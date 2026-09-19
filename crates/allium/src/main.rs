@@ -947,6 +947,11 @@ fn resolve_v4_imports(
         if let Ok(rp) = std::fs::canonicalize(dir.join(target)) {
             if let Some(src) = by_path.get(&rp) {
                 take(src);
+            } else if let Ok(src) = std::fs::read_to_string(&rp) {
+                // #79: resolve a `use`d local library from disk even when it was not passed on the
+                // command line, so a single-file `analyse consumer.allium` still sees the contract it
+                // depends on. Files passed on the CLI take precedence (the branch above).
+                take(&src);
             }
         }
     }
