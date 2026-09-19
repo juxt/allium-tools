@@ -42,7 +42,10 @@ const TYPE_STOPS: &[&str] = &[
 pub fn parse(source: &str) -> ParseResult {
     let tokens = lex(source);
     let mut p = Parser { source, tokens, pos: 0, diagnostics: Vec::new() };
-    let module = p.parse_module();
+    let mut module = p.parse_module();
+    // Surface entity-body attributes (`entity E { a : T }`) as observable functions `a(E) : T`, so
+    // every downstream pass sees them the same as a standalone `observable state a(E) : T`.
+    expand_entity_attributes(&mut module, source);
     ParseResult { module, diagnostics: p.diagnostics }
 }
 
@@ -253,22 +256,28 @@ impl<'s> Parser<'s> {
 
     /// Capture the NAMES in a `(name [: type], …)` list, for scope. Types are
     /// consumed but not returned. Empty if there is no `(`.
-    fn capture_params(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
+    /// Returns (param names, param types parallel to names). A param with no `: T` gets an empty
+    /// type string (e.g. an observable domain `f(Account)`, where the sole "param" is the type name).
+    fn capture_params(&mut self) -> (Vec<String>, Vec<String>) {
+        let mut names = Vec::new();
+        let mut types = Vec::new();
         if !matches!(self.cur().tok, Tok::LParen) {
-            return out;
+            return (names, types);
         }
         self.advance(); // (
         while !matches!(self.cur().tok, Tok::RParen | Tok::Eof) {
             if let Tok::Ident(n) = &self.cur().tok {
-                out.push(n.clone());
+                names.push(n.clone());
                 self.advance();
             } else {
                 self.advance();
                 continue;
             }
+            let mut ty = String::new();
             if matches!(self.cur().tok, Tok::Colon) {
                 self.advance();
+                let ty_start = self.span().start;
+                let mut ty_end = ty_start;
                 let mut depth = 0i32;
                 loop {
                     match &self.cur().tok {
@@ -279,15 +288,18 @@ impl<'s> Parser<'s> {
                         Tok::Comma if depth == 0 => break,
                         _ => {}
                     }
+                    ty_end = self.span().end;
                     self.advance();
                 }
+                ty = self.source[ty_start..ty_end].trim().to_string();
             }
+            types.push(ty);
             if matches!(self.cur().tok, Tok::Comma) {
                 self.advance();
             }
         }
         self.eat(Tok::RParen);
-        out
+        (names, types)
     }
 
     fn parse_item(&mut self) -> Option<Item> {
@@ -305,7 +317,7 @@ impl<'s> Parser<'s> {
                 let mut it = Item::new(ItemKind::Entity, start);
                 it.name = self.take_name();
                 if matches!(self.cur().tok, Tok::LBrace) {
-                    self.skip_balanced(); // record body { ... }
+                    it.body = self.record_balanced(); // retain the body span; expanded into attribute observables in `parse`
                 }
                 it
             }
@@ -328,7 +340,7 @@ impl<'s> Parser<'s> {
                 self.advance();
                 let mut it = Item::new(ItemKind::Given, start);
                 it.name = self.take_name();
-                it.params = self.capture_params();
+                (it.params, it.param_types) = self.capture_params();
                 if matches!(self.cur().tok, Tok::Eq) {
                     self.advance();
                     it.body = self.read_raw(ITEM_STARTERS, false);
@@ -412,7 +424,7 @@ impl<'s> Parser<'s> {
     fn parse_named_typed(&mut self, kind: ItemKind, start: Span) -> Item {
         let mut it = Item::new(kind, start);
         it.name = self.take_name();
-        it.params = self.capture_params();
+        (it.params, it.param_types) = self.capture_params();
         if matches!(self.cur().tok, Tok::Colon) {
             self.advance();
             it.body = self.read_raw(TYPE_STOPS, false); // raw type text, stopping at `where`
@@ -434,7 +446,7 @@ impl<'s> Parser<'s> {
     fn parse_role_pred(&mut self, kind: ItemKind, start: Span) -> Item {
         let mut it = Item::new(kind, start);
         it.name = self.take_name();
-        it.params = self.capture_params(); // parameterised role predicate, e.g. `fault f(i, j) means …`
+        (it.params, it.param_types) = self.capture_params(); // parameterised role predicate, e.g. `fault f(i, j) means …`
         if self.eat_ident("means") {
             it.body = self.read_raw(ITEM_STARTERS, false);
         }
@@ -445,7 +457,7 @@ impl<'s> Parser<'s> {
     fn parse_action(&mut self, start: Span) -> Item {
         let mut it = Item::new(ItemKind::Action, start);
         it.name = self.take_name();
-        it.params = self.capture_params();
+        (it.params, it.param_types) = self.capture_params();
         if self.eat_ident("requires") {
             it.requires = self.read_raw(ITEM_STARTERS_PLUS_ENSURES, true);
         }
@@ -513,6 +525,40 @@ impl<'s> Parser<'s> {
     }
 
     /// Skip a balanced `(...)`, `{...}` or `[...]` starting at the current token.
+    /// Like `skip_balanced`, but returns the span of the content BETWEEN the brackets (exclusive),
+    /// so an entity body `{ … }` can be retained and parsed into attributes rather than discarded.
+    fn record_balanced(&mut self) -> Option<Span> {
+        let open = self.cur().tok.clone();
+        let close = match open {
+            Tok::LParen => Tok::RParen,
+            Tok::LBrace => Tok::RBrace,
+            Tok::LBracket => Tok::RBracket,
+            _ => return None,
+        };
+        let inner_start = self.span().end; // just past the opening bracket
+        let mut inner_end = inner_start;
+        let mut depth = 0i32;
+        loop {
+            match &self.cur().tok {
+                Tok::Eof => break,
+                t if *t == open => depth += 1,
+                t if std::mem::discriminant(t) == std::mem::discriminant(&close) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        inner_end = self.span().start; // just before the closing bracket
+                        self.advance();
+                        break;
+                    }
+                    self.advance();
+                    continue;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+        Some(Span::new(inner_start, inner_end))
+    }
+
     fn skip_balanced(&mut self) {
         let open = self.cur().tok.clone();
         let close = match open {
@@ -592,4 +638,193 @@ pub fn detect_version(source: &str) -> Option<u32> {
         break; // first non-comment line
     }
     None
+}
+
+/// Expand each entity's body attributes into observable-function items on the same declaration:
+/// `entity E { a : T }` yields a synthetic `observable state a(E) : T` (the calculus reading). A
+/// standalone `observable state a(E)` already present is left as the source of truth (no duplicate).
+fn expand_entity_attributes(module: &mut Module, src: &str) {
+    for d in &mut module.decls {
+        let existing: std::collections::HashSet<String> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::State)
+            .filter_map(|it| it.name.clone())
+            .collect();
+        let mut synth: Vec<Item> = Vec::new();
+        for it in d.items.iter().filter(|it| it.kind == ItemKind::Entity) {
+            let (Some(ename), Some(bsp)) = (it.name.clone(), it.body) else { continue };
+            for (attr, tyspan) in parse_entity_fields(bsp, src) {
+                if existing.contains(&attr) {
+                    continue;
+                }
+                let mut s = Item::new(ItemKind::State, tyspan);
+                s.name = Some(attr);
+                s.params = vec![ename.clone()];
+                s.param_types = vec![String::new()];
+                s.body = Some(tyspan);
+                synth.push(s);
+            }
+        }
+        d.items.extend(synth);
+    }
+}
+
+/// Parse an entity body span into `(attribute name, type span)` pairs. Comments are stripped;
+/// fields split on top-level newline/comma/semicolon (respecting `(){}[]` nesting, so a
+/// `set { A | B }` type stays whole). Non-attribute body content (nested `invariant`/`transitions`
+/// blocks, `Derived` expression fields, generic `<…>` types) is skipped — see the module docs for the
+/// current limits — rather than mis-parsed.
+fn parse_entity_fields(body: Span, src: &str) -> Vec<(String, Span)> {
+    let text = &src[body.start..body.end];
+    // Blank ASCII comment bytes to spaces (length- and offset-preserving; keeps UTF-8 valid).
+    let orig = text.as_bytes();
+    let mut clean = orig.to_vec();
+    let mut i = 0;
+    while i < orig.len() {
+        if orig[i] == b'-' && i + 1 < orig.len() && orig[i + 1] == b'-' {
+            let mut j = i;
+            while j < orig.len() && orig[j] != b'\n' {
+                if orig[j] < 128 {
+                    clean[j] = b' ';
+                }
+                j += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    let cleaned = String::from_utf8(clean).unwrap_or_else(|_| text.to_string());
+    let bytes = cleaned.as_bytes();
+    let n = bytes.len();
+
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut field_start = 0usize;
+    let mut push_field = |lo: usize, hi: usize, out: &mut Vec<(String, Span)>| {
+        if let Some((name, tstart, tend)) = split_entity_field(&cleaned[lo..hi]) {
+            out.push((name, Span::new(body.start + lo + tstart, body.start + lo + tend)));
+        }
+    };
+    let mut idx = 0usize;
+    while idx < n {
+        match bytes[idx] as char {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth -= 1,
+            '\n' | ',' | ';' if depth <= 0 => {
+                push_field(field_start, idx, &mut out);
+                field_start = idx + 1;
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    push_field(field_start, n, &mut out);
+    out
+}
+
+/// Split one entity-body field `name : Type` into (name, type-start, type-end) byte offsets within
+/// the slice. Returns None for anything that is not a simple typed attribute.
+fn split_entity_field(seg: &str) -> Option<(String, usize, usize)> {
+    let colon = seg.find(':')?;
+    let name = seg[..colon].trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None; // nested block header (`invariant X {`), qualified path, etc.
+    }
+    if matches!(name, "invariant" | "transitions" | "terminal" | "init" | "action") {
+        return None;
+    }
+    let rest = &seg[colon + 1..];
+    let trimmed = rest.trim();
+    if trimmed.is_empty() || trimmed.contains('=') || trimmed.contains('!') {
+        return None; // a `Derived` expression field, not a type
+    }
+    let leading = rest.len() - rest.trim_start().len();
+    let tstart = colon + 1 + leading;
+    let tend = tstart + trimmed.len();
+    Some((name.to_string(), tstart, tend))
+}
+
+#[cfg(test)]
+mod entity_body_tests {
+    use super::*;
+
+    // The literal TigerBeetle-ledger entity syntax (entity-body attributes, incl. a `set { … }`),
+    // plus an action and fault referencing them.
+    const LEDGER: &str = r#"-- allium: 4
+component Ledger
+  entity Account {
+    id              : Id
+    ledger          : LedgerId
+    debits_posted   : Nat          -- cumulative posted debits
+    credits_posted  : Nat
+    debits_pending  : Nat
+    credits_pending : Nat
+    flags           : set { DebitsMustNotExceedCredits | CreditsMustNotExceedDebits }
+  }
+  entity Transfer {
+    id             : Id
+    debit_account  : Account
+    credit_account : Account
+    amount         : Nat
+    flags          : set { Pending }
+  }
+  fault overdrawn(a : Account) means debits_posted(a) > credits_posted(a)
+  action post_single(t : Transfer)
+    requires amount(t) > 0
+    ensures debits_posted(debit_account(t)) = old(debits_posted(debit_account(t))) + amount(t)
+end
+"#;
+
+    fn observable<'a>(d: &'a Decl, name: &str) -> Option<&'a Item> {
+        d.items.iter().find(|it| it.kind == ItemKind::State && it.name.as_deref() == Some(name))
+    }
+
+    #[test]
+    fn entity_attributes_become_observables() {
+        let r = parse(LEDGER);
+        let d = &r.module.decls[0];
+        // Account attributes, with domain Account and their declared range.
+        for (n, dom, ty) in [
+            ("debits_posted", "Account", "Nat"),
+            ("credits_posted", "Account", "Nat"),
+            ("debits_pending", "Account", "Nat"),
+            ("credits_pending", "Account", "Nat"),
+            ("id", "Account", "Id"),
+            ("ledger", "Account", "LedgerId"),
+        ] {
+            let it = observable(d, n).unwrap_or_else(|| panic!("missing observable `{n}`"));
+            assert_eq!(it.params, vec![dom.to_string()], "{n} domain");
+            assert_eq!(it.body.unwrap().slice(LEDGER).trim(), ty, "{n} range");
+        }
+        // Transfer attributes, including entity-typed ones.
+        let da = observable(d, "debit_account").unwrap();
+        assert_eq!(da.params, vec!["Transfer".to_string()]);
+        assert_eq!(da.body.unwrap().slice(LEDGER).trim(), "Account");
+        assert_eq!(observable(d, "amount").unwrap().body.unwrap().slice(LEDGER).trim(), "Nat");
+    }
+
+    #[test]
+    fn set_enum_attribute_parses_whole() {
+        let r = parse(LEDGER);
+        let d = &r.module.decls[0];
+        // `flags` appears on both entities; the first-declared (Account) wins the name.
+        let flags = observable(d, "flags").unwrap();
+        assert_eq!(
+            flags.body.unwrap().slice(LEDGER).trim(),
+            "set { DebitsMustNotExceedCredits | CreditsMustNotExceedDebits }"
+        );
+    }
+
+    #[test]
+    fn param_types_are_retained() {
+        let r = parse(LEDGER);
+        let d = &r.module.decls[0];
+        let act = d.items.iter().find(|it| it.kind == ItemKind::Action).unwrap();
+        assert_eq!(act.params, vec!["t".to_string()]);
+        assert_eq!(act.param_types, vec!["Transfer".to_string()], "action param type retained");
+        let flt = d.items.iter().find(|it| it.kind == ItemKind::Fault).unwrap();
+        assert_eq!(flt.param_types, vec!["Account".to_string()], "fault param type retained");
+    }
 }

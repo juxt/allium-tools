@@ -88,6 +88,10 @@ pub struct Item {
     /// Parameter/argument names in the item's `(…)`, e.g. an action's params or a
     /// relation's arguments. In scope for this item's predicate bodies.
     pub params: Vec<String>,
+    /// Declared type of each param, parallel to `params` (empty string where the param carried no
+    /// `: T` annotation, e.g. an observable domain `f(Account)` where the "param" is itself the type).
+    /// Retained so consumers need not infer an action/fault param's entity type from usage.
+    pub param_types: Vec<String>,
     /// Modifiers seen before the item keyword: `pub`, `abstract`, `readable`.
     pub modifiers: Vec<String>,
     /// Raw predicate span for `means`/`init`/`establish` bodies.
@@ -111,6 +115,7 @@ impl Item {
             kind,
             name: None,
             params: Vec::new(),
+            param_types: Vec::new(),
             modifiers: Vec::new(),
             body: None,
             requires: None,
