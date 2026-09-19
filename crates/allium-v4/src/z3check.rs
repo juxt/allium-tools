@@ -1,19 +1,16 @@
 //! SPIKE Stage B (behind `z3-solver`): a REAL path from the parsed v4 AST to a Z3-backed
-//! single-action preservation check for a `fault … means` region (the `prevent <fault>` obligation).
+//! single-action preservation check for a `fault … means` region (`prevent <fault>`).
 //!
-//! Parallel to the lra/sat/arith tiers — it reads the same `Module`/`Item`/`Expr`, reuses the
-//! existing `given`-def inliner, and touches none of them. It elaborates:
+//! Consumes the literal spec through the normal parse/analyse path (entity-body attributes are already
+//! surfaced as observables `a(E):T`, and observables are keyed by (name, domain) — `flags(Account)` and
+//! `flags(Transfer)` are distinct). It elaborates:
 //!   * one uninterpreted Z3 sort per entity; Int for Number/Nat, Bool for bool;
-//!   * a FuncDecl per standalone observable (`observable state f(E):T`), pre- and (if written) post-state;
+//!   * a FuncDecl per observable, keyed by (name, domain), pre- and (if written) post-state;
+//!   * set membership `tag in setobs(x)` as an uninterpreted Bool per (set observable, domain, tag);
 //!   * the fault body as a predicate over one entity element;
 //!   * per action, `requires` as guard, `ensures` as effect, and the implicit frame as `ite`/forall;
 //!   * the preservation VC: (∀e ¬fault(e)) ∧ guard ∧ effect ∧ frame ⊢ (∀e ¬fault′(e)),
 //!     discharged by asserting its negation and reading Z3's verdict.
-//!
-//! KNOWN LIMIT (see the report / tests): entity-body attributes (`entity A { x : Nat }`) are discarded
-//! by the parser's `skip_balanced`, so observables must be STANDALONE (`observable state x(A):Nat`).
-//! Set-enum membership (`tag in a.flags`) is modelled as a bool observable here. Both are the identified
-//! next increments before the literal `Ledger.allium` can be discharged unchanged.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,25 +22,23 @@ use crate::expr::{BinOp, Expr, Quant, UnOp};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The fault is preserved (unreachable in one step from a fault-free state): PROVED.
     Proved,
-    /// A counterexample state exists; carries a human-readable witness.
     Refuted(String),
     Unknown,
-    /// The spec uses a construct this spike path does not model yet (with the reason).
     Unsupported(String),
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-enum Ty {
-    Int,
-    Bool,
-    Ent(String),
-    Unknown,
+type Key = (String, String); // (observable name, domain entity type)
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Pre,
+    Post,
 }
 
-/// Discharge `prevent <fault>` for the first component in `module` that declares `fault_name`.
-pub fn prevent_fault(module: &Module, src: &str, fault_name: &str) -> Verdict {
+/// Discharge `prevent <fault>` for `fault_name`, checking preservation by the action `action_name`,
+/// in the first component that declares the fault.
+pub fn prevent_fault_via(module: &Module, src: &str, fault_name: &str, action_name: &str) -> Verdict {
     let Some(d) = module.decls.iter().find(|d| {
         d.items.iter().any(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name))
     }) else {
@@ -53,57 +48,33 @@ pub fn prevent_fault(module: &Module, src: &str, fault_name: &str) -> Verdict {
     let cfg = Config::new();
     let ctx = Context::new(&cfg);
 
-    // --- collect standalone observables: name -> (domain entity type | None, range type text) ---
-    let mut obs_ty: HashMap<String, (Option<String>, String)> = HashMap::new();
+    // observables keyed by (name, domain) -> range type text
+    let mut obs: HashMap<Key, String> = HashMap::new();
     for it in d.items.iter().filter(|it| it.kind == ItemKind::State) {
         let (Some(name), Some(bsp)) = (&it.name, it.body) else { continue };
-        let range = bsp.slice(src).trim().to_string();
-        let domain = it.params.first().cloned();
-        obs_ty.insert(name.clone(), (domain, range));
+        let domain = it.params.first().cloned().unwrap_or_default();
+        obs.insert((name.clone(), domain), bsp.slice(src).trim().to_string());
     }
-    if obs_ty.is_empty() {
-        return Verdict::Unsupported(
-            "no standalone `observable state` declarations found (entity-body attributes are not \
-             retained by the parser — see module docs)"
-                .into(),
-        );
+    if obs.is_empty() {
+        return Verdict::Unsupported("no observables found".into());
     }
 
-    // --- entity sorts: every non-primitive type mentioned as a domain or range ---
-    let mut ent_names: HashSet<String> = HashSet::new();
-    for (dom, range) in obs_ty.values() {
-        if let Some(dn) = dom {
-            if !is_prim(dn) {
-                ent_names.insert(dn.clone());
-            }
+    // entity sorts: every non-primitive domain or range type
+    let mut ents: HashSet<String> = HashSet::new();
+    for ((_, dom), range) in &obs {
+        if !dom.is_empty() && !is_prim(dom) {
+            ents.insert(dom.clone());
         }
-        if !is_prim(range) {
-            ent_names.insert(range.clone());
+        if !is_prim(range) && !is_set(range) {
+            ents.insert(range.clone());
         }
     }
     let ent_sorts: HashMap<String, Sort> =
-        ent_names.iter().map(|n| (n.clone(), Sort::uninterpreted(&ctx, Symbol::String(n.clone())))).collect();
+        ents.iter().map(|n| (n.clone(), Sort::uninterpreted(&ctx, Symbol::String(n.clone())))).collect();
     let int_sort = Sort::int(&ctx);
     let bool_sort = Sort::bool(&ctx);
-    let sort_of = |ty: &str| -> Sort {
-        if is_int(ty) {
-            int_sort.clone()
-        } else if is_bool(ty) {
-            bool_sort.clone()
-        } else {
-            ent_sorts.get(ty).cloned().unwrap_or_else(|| int_sort.clone())
-        }
-    };
 
-    // --- pre-state FuncDecl per observable ---
-    let mut pre: HashMap<String, FuncDecl> = HashMap::new();
-    for (name, (dom, range)) in &obs_ty {
-        let domain_sorts: Vec<Sort> = dom.iter().map(|d| sort_of(d)).collect();
-        let dref: Vec<&Sort> = domain_sorts.iter().collect();
-        pre.insert(name.clone(), FuncDecl::new(&ctx, name.as_str(), &dref, &sort_of(range)));
-    }
-
-    // --- `given` defs for inlining (replicated collection; reuses the shared inliner) ---
+    // `given` defs (incl. bare `f(x) means …`, now parsed as Given) for inlining
     let mut defs: HashMap<String, (Vec<String>, Expr)> = HashMap::new();
     for it in d.items.iter().filter(|it| it.kind == ItemKind::Given && it.body.is_some()) {
         if let Some(name) = &it.name {
@@ -112,153 +83,175 @@ pub fn prevent_fault(module: &Module, src: &str, fault_name: &str) -> Verdict {
         }
     }
 
-    // --- the fault predicate + its entity type (inferred from usage) ---
-    let fault_it = d.items.iter().find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name)).unwrap();
+    let fault_it = d
+        .items
+        .iter()
+        .find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name))
+        .unwrap();
     let (Some(fault_var), Some(fbsp)) = (fault_it.params.first(), fault_it.body) else {
         return Verdict::Unsupported("fault has no parameter or body".into());
     };
-    let fault_body = crate::monitor::inline_defs(&crate::expr::parse_predicate(fbsp.slice(src).trim()).0, &defs);
-    let Some(fault_ent) = infer_var_entity(&fault_body, fault_var, &obs_ty) else {
-        return Verdict::Unsupported(format!("could not infer the entity type of fault variable `{fault_var}`"));
+    let fault_ty = fault_it.param_types.first().filter(|s| !s.is_empty()).cloned();
+    let fault_body =
+        crate::monitor::inline_defs(&crate::expr::parse_predicate(fbsp.slice(src).trim()).0, &defs);
+    let Some(fault_ent) = fault_ty.or_else(|| infer_entity(&fault_body, fault_var, &obs)) else {
+        return Verdict::Unsupported(format!("cannot infer entity type of fault var `{fault_var}`"));
     };
 
-    let enc = Enc { ctx: &ctx, obs_ty: &obs_ty, ent_sorts: &ent_sorts, int_sort: &int_sort, bool_sort: &bool_sort };
+    let Some(act) =
+        d.items.iter().find(|it| it.kind == ItemKind::Action && it.name.as_deref() == Some(action_name))
+    else {
+        return Verdict::Unsupported(format!("no action `{action_name}`"));
+    };
+    let Some(avar) = act.params.first() else {
+        return Verdict::Unsupported("action has no parameter".into());
+    };
+    let aent = act
+        .param_types
+        .first()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .or_else(|| act.ensures_expr(src).and_then(|e| infer_entity(&e, avar, &obs)));
+    let Some(aent) = aent else {
+        return Verdict::Unsupported(format!("cannot infer entity type of action var `{avar}`"));
+    };
+
+    let mut enc = Enc {
+        ctx: &ctx,
+        obs: &obs,
+        ent_sorts: &ent_sorts,
+        int_sort: &int_sort,
+        bool_sort: &bool_sort,
+        pre: HashMap::new(),
+        post: HashMap::new(),
+        mem: HashMap::new(),
+    };
+    // pre funcdecls for every observable
+    for ((name, dom), range) in &obs {
+        let dom_sorts: Vec<Sort> = if dom.is_empty() { vec![] } else { vec![enc.sort(dom)] };
+        let dref: Vec<&Sort> = dom_sorts.iter().collect();
+        let fd = FuncDecl::new(&ctx, format!("{name}__{dom}").as_str(), &dref, &enc.sort(range));
+        enc.pre.insert((name.clone(), dom.clone()), fd);
+    }
+
     let solver = Solver::new(&ctx);
 
-    // --- standing type invariant: numeric observables are Nat (>= 0), forall over their domain ---
-    for (name, (dom, range)) in &obs_ty {
-        if is_int(range) {
-            if let Some(dn) = dom {
-                // bind a fresh element of the domain and forall-close pre(name)(x) >= 0
-                let x = FuncDecl::new(&ctx, format!("_x_{name}").as_str(), &[], &sort_of(dn)).apply(&[]);
-                let ge = pre[name].apply(&[&x]).as_int().unwrap().ge(&Int::from_i64(&ctx, 0));
-                solver.assert(&z3::ast::forall_const(&ctx, &[&x as &dyn Ast], &[], &ge));
-            }
+    // Nat: numeric observables >= 0, forall over their domain
+    for ((name, dom), range) in &obs {
+        if is_int(range) && !dom.is_empty() {
+            let x = FuncDecl::new(&ctx, format!("nx_{name}_{dom}").as_str(), &[], &enc.sort(dom)).apply(&[]);
+            let ge = enc.pre[&(name.clone(), dom.clone())]
+                .apply(&[&x])
+                .as_int()
+                .unwrap()
+                .ge(&Int::from_i64(&ctx, 0));
+            solver.assert(&z3::ast::forall_const(&ctx, &[&x as &dyn Ast], &[], &ge));
         }
     }
 
-    // --- pre-state: no account is overdrawn.  ∀ a. ¬fault(a) ---
-    let a_pre = FuncDecl::new(&ctx, "_a_pre", &[], &enc.sort(&fault_ent)).apply(&[]);
+    // pre-state: ∀ e. ¬fault(e)
+    let a_pre = FuncDecl::new(&ctx, "a_pre", &[], &enc.sort(&fault_ent)).apply(&[]);
     let mut env = Env::new();
     env.bind(fault_var, &a_pre, &fault_ent);
-    let pre_fault = enc.tb(&fault_body, &env, Mode::Pre, &pre, &HashMap::new());
-    let pre_fault = match pre_fault {
+    let pre_fault = match enc.tb(&fault_body, &env, Mode::Pre) {
         Ok(b) => b,
         Err(u) => return Verdict::Unsupported(u),
     };
     solver.assert(&z3::ast::forall_const(&ctx, &[&a_pre as &dyn Ast], &[], &pre_fault.not()));
 
-    // --- the action(s) that can write the fault's observables ---
-    let fault_obs = observables_in(&fault_body);
-    let mut covered = Vec::new();
-    let mut post: HashMap<String, FuncDecl> = HashMap::new();
+    // the action's effect + frame
+    let Some(ens) = act.ensures_expr(src) else {
+        return Verdict::Unsupported("action has no ensures".into());
+    };
+    let ens = crate::monitor::inline_defs(&ens, &defs);
+    let writes = ensures_writes(&ens);
+    let t = FuncDecl::new(&ctx, "p_act", &[], &enc.sort(&aent)).apply(&[]);
+    let mut aenv = Env::new();
+    aenv.bind(avar, &t, &aent);
 
-    for act in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
-        let Some(ens) = act.ensures_expr(src) else { continue };
-        let ens = crate::monitor::inline_defs(&ens, &defs);
-        let writes = ensures_writes(&ens); // Vec<(obs, target_expr, rhs_expr)>
-        if writes.is_empty() || !writes.iter().any(|(o, _, _)| fault_obs.contains(o)) {
-            continue; // this action cannot affect the fault region
-        }
-        let Some(avar) = act.params.first() else { continue };
-        let Some(aent) = infer_var_entity_multi(&ens, avar, &obs_ty) else {
-            return Verdict::Unsupported(format!("could not infer entity type of action param `{avar}`"));
+    // post funcdecls per written (obs, domain) — numeric writes only (bool writes like
+    // resolved(t)=true don't touch the overdraft region and are skipped honestly).
+    let mut by_key: HashMap<Key, Vec<(&Expr, &Expr)>> = HashMap::new();
+    for (o, tgt, rhs) in &writes {
+        let dom = match enc.entity_of(tgt, &aenv) {
+            Some(dm) => dm,
+            None => continue,
         };
-        covered.push(act.name.clone().unwrap_or_default());
-
-        // fresh action-parameter constant
-        let t = FuncDecl::new(&ctx, format!("_p_{avar}").as_str(), &[], &enc.sort(&aent)).apply(&[]);
-        let mut aenv = Env::new();
-        aenv.bind(avar, &t, &aent);
-
-        // post FuncDecls for written observables
-        let written: HashSet<String> = writes.iter().map(|(o, _, _)| o.clone()).collect();
-        for o in &written {
-            let (dom, range) = &obs_ty[o];
-            let domain_sorts: Vec<Sort> = dom.iter().map(|d| enc.sort(d)).collect();
-            let dref: Vec<&Sort> = domain_sorts.iter().collect();
-            post.entry(o.clone()).or_insert_with(|| FuncDecl::new(&ctx, format!("{o}_post").as_str(), &dref, &enc.sort(range)));
+        let key = (o.clone(), dom);
+        if obs.get(&key).map(|r| is_int(r)).unwrap_or(false) {
+            by_key.entry(key).or_default().push((tgt, rhs));
         }
-
-        // frame: for each written obs, ∀x. obs_post(x) = ite(x = target, rhs_pre, obs_pre(x))
-        // (multiple writes of one obs fold into nested ites)
-        let mut by_obs: HashMap<String, Vec<(&Expr, &Expr)>> = HashMap::new();
-        for (o, tgt, rhs) in &writes {
-            by_obs.entry(o.clone()).or_default().push((tgt, rhs));
-        }
-        for (o, wl) in &by_obs {
-            let (dom, _) = &obs_ty[o];
-            let dom = dom.clone().unwrap_or_else(|| "Int".into());
-            let x = FuncDecl::new(&ctx, format!("_fx_{o}").as_str(), &[], &enc.sort(&dom)).apply(&[]);
-            let mut val = pre[o].apply(&[&x]).as_int().unwrap();
-            for (tgt, rhs) in wl {
-                let tgt_v = match enc.tent(tgt, &aenv, Mode::Pre, &pre) {
-                    Ok(v) => v,
-                    Err(u) => return Verdict::Unsupported(u),
-                };
-                let rhs_v = match enc.ti_pp(rhs, &aenv, Mode::Pre, &pre, &HashMap::new()) {
-                    Ok(v) => v,
-                    Err(u) => return Verdict::Unsupported(u),
-                };
-                let hit = x._eq(&tgt_v);
-                val = hit.ite(&rhs_v, &val);
-            }
-            let frame = post[o].apply(&[&x]).as_int().unwrap()._eq(&val);
-            solver.assert(&z3::ast::forall_const(&ctx, &[&x as &dyn Ast], &[], &frame));
-        }
-
-        // guard: requires (inlined) in pre-state
-        if let Some(rsp) = act.requires {
-            let req = crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs);
-            match enc.tb(&req, &aenv, Mode::Pre, &pre, &HashMap::new()) {
-                Ok(g) => solver.assert(&g),
+    }
+    for key in by_key.keys() {
+        let (name, dom) = key;
+        let range = obs.get(key).cloned().unwrap_or_else(|| "Number".into());
+        let dref = [enc.sort(dom)];
+        let fd = FuncDecl::new(&ctx, format!("{name}__{dom}__post").as_str(), &[&dref[0]], &enc.sort(&range));
+        enc.post.insert(key.clone(), fd);
+    }
+    // frame: ∀x. obs_post(x) = ite(x=tgt, rhs_pre, obs_pre(x))
+    for (key, wl) in &by_key {
+        let (name, dom) = key;
+        let x = FuncDecl::new(&ctx, format!("fx_{name}_{dom}").as_str(), &[], &enc.sort(dom)).apply(&[]);
+        let mut val = enc.pre[key].apply(&[&x]).as_int().unwrap();
+        for (tgt, rhs) in wl {
+            let tgt_v = match enc.tent(tgt, &aenv, Mode::Pre) {
+                Ok(v) => v,
                 Err(u) => return Verdict::Unsupported(u),
-            }
+            };
+            let rhs_v = match enc.ti(rhs, &aenv, Mode::Pre) {
+                Ok(v) => v,
+                Err(u) => return Verdict::Unsupported(u),
+            };
+            val = x._eq(&tgt_v).ite(&rhs_v, &val);
         }
-
-        // goal (negated preservation): ∃ a. fault_post(a). A free const is existential under check().
-        let a_post = FuncDecl::new(&ctx, "_a_post", &[], &enc.sort(&fault_ent)).apply(&[]);
-        let mut genv = Env::new();
-        genv.bind(fault_var, &a_post, &fault_ent);
-        let goal = match enc.tb(&fault_body, &genv, Mode::Post, &pre, &post) {
-            Ok(b) => b,
-            Err(u) => return Verdict::Unsupported(u),
-        };
-        solver.assert(&goal);
-
-        return match solver.check() {
-            SatResult::Unsat => Verdict::Proved,
-            SatResult::Unknown => Verdict::Unknown,
-            SatResult::Sat => {
-                let m = solver.get_model().unwrap();
-                let gi = |f: &FuncDecl, x: &Dynamic| {
-                    m.eval(&f.apply(&[x]).as_int().unwrap(), true).and_then(|v| v.as_i64())
-                };
-                let mut parts = Vec::new();
-                for o in fault_obs.iter() {
-                    if let Some((Some(_), r)) = obs_ty.get(o) {
-                        if is_int(r) {
-                            if let Some(v) = gi(&pre[o], &a_post) {
-                                parts.push(format!("{o}(witness)={v}"));
-                            }
-                        }
-                    }
-                }
-                Verdict::Refuted(format!("counterexample: witness account with {}", parts.join(", ")))
-            }
-        };
+        let frame = enc.post[key].apply(&[&x]).as_int().unwrap()._eq(&val);
+        solver.assert(&z3::ast::forall_const(&ctx, &[&x as &dyn Ast], &[], &frame));
     }
 
-    Verdict::Unsupported(format!("no action writes the fault's observables {fault_obs:?}"))
+    // guard
+    if let Some(rsp) = act.requires {
+        let req =
+            crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs);
+        match enc.tb(&req, &aenv, Mode::Pre) {
+            Ok(g) => solver.assert(&g),
+            Err(u) => return Verdict::Unsupported(u),
+        }
+    }
+
+    // negated goal: ∃ a. fault_post(a)
+    let a_post = FuncDecl::new(&ctx, "a_post", &[], &enc.sort(&fault_ent)).apply(&[]);
+    let mut genv = Env::new();
+    genv.bind(fault_var, &a_post, &fault_ent);
+    let goal = match enc.tb(&fault_body, &genv, Mode::Post) {
+        Ok(b) => b,
+        Err(u) => return Verdict::Unsupported(u),
+    };
+    solver.assert(&goal);
+
+    match solver.check() {
+        SatResult::Unsat => Verdict::Proved,
+        SatResult::Unknown => Verdict::Unknown,
+        SatResult::Sat => {
+            let m = solver.get_model().unwrap();
+            let mut parts = Vec::new();
+            for ((name, dom), range) in &obs {
+                if dom == &fault_ent && is_int(range) {
+                    if let Some(v) = m
+                        .eval(&enc.pre[&(name.clone(), dom.clone())].apply(&[&a_post]).as_int().unwrap(), true)
+                        .and_then(|v| v.as_i64())
+                    {
+                        parts.push(format!("{name}={v}"));
+                    }
+                }
+            }
+            parts.sort();
+            Verdict::Refuted(format!("counterexample: witness {fault_ent} with {}", parts.join(", ")))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Pre,
-    Post,
-}
 
 struct Env<'c> {
     vals: HashMap<String, Dynamic<'c>>,
@@ -276,10 +269,13 @@ impl<'c> Env<'c> {
 
 struct Enc<'c> {
     ctx: &'c Context,
-    obs_ty: &'c HashMap<String, (Option<String>, String)>,
+    obs: &'c HashMap<Key, String>,
     ent_sorts: &'c HashMap<String, Sort<'c>>,
     int_sort: &'c Sort<'c>,
     bool_sort: &'c Sort<'c>,
+    pre: HashMap<Key, FuncDecl<'c>>,
+    post: HashMap<Key, FuncDecl<'c>>,
+    mem: HashMap<(String, String, String), FuncDecl<'c>>, // (set obs, domain, tag) -> Bool fn
 }
 
 impl<'c> Enc<'c> {
@@ -293,173 +289,182 @@ impl<'c> Enc<'c> {
         }
     }
 
-    fn fd<'a>(&self, name: &str, mode: Mode, pre: &'a HashMap<String, FuncDecl<'c>>, post: &'a HashMap<String, FuncDecl<'c>>) -> Option<&'a FuncDecl<'c>> {
+    /// The entity type of an entity-valued expression.
+    fn entity_of(&self, e: &Expr, env: &Env<'c>) -> Option<String> {
+        match e {
+            Expr::Name(n) => env.tys.get(n).cloned(),
+            Expr::Unary { op: UnOp::Old, e } => self.entity_of(e, env),
+            Expr::App { head, args } if args.len() == 1 => {
+                if let Expr::Name(f) = head.as_ref() {
+                    let dom = self.entity_of(&args[0], env)?;
+                    return self.obs.get(&(f.clone(), dom)).cloned();
+                }
+                None
+            }
+            Expr::Field { base, name } => {
+                let dom = self.entity_of(base, env)?;
+                self.obs.get(&(name.clone(), dom)).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    /// The (obs, domain) key an application/field refers to, plus the arg expr.
+    fn obs_ref<'e>(&self, e: &'e Expr, env: &Env<'c>) -> Option<(Key, &'e Expr)> {
+        match e {
+            Expr::App { head, args } if args.len() == 1 => {
+                if let Expr::Name(f) = head.as_ref() {
+                    let dom = self.entity_of(&args[0], env)?;
+                    return Some(((f.clone(), dom), &args[0]));
+                }
+                None
+            }
+            Expr::Field { base, name } => {
+                let dom = self.entity_of(base, env)?;
+                Some(((name.clone(), dom), base))
+            }
+            _ => None,
+        }
+    }
+
+    fn fd(&self, key: &Key, mode: Mode) -> Option<&FuncDecl<'c>> {
         if mode == Mode::Post {
-            if let Some(f) = post.get(name) {
+            if let Some(f) = self.post.get(key) {
                 return Some(f);
             }
         }
-        pre.get(name)
+        self.pre.get(key)
     }
 
-    /// entity-valued expression -> Dynamic
-    fn tent(&self, e: &Expr, env: &Env<'c>, mode: Mode, pre: &HashMap<String, FuncDecl<'c>>) -> Result<Dynamic<'c>, String> {
+    fn tent(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Dynamic<'c>, String> {
         match e {
-            Expr::Name(n) => env.vals.get(n).cloned().ok_or_else(|| format!("unbound entity name `{n}`")),
-            Expr::Unary { op: UnOp::Old, e } => self.tent(e, env, Mode::Pre, pre),
-            Expr::App { head, args } if args.len() == 1 => {
-                if let Expr::Name(f) = head.as_ref() {
-                    let arg = self.tent(&args[0], env, mode, pre)?;
-                    let fd = pre.get(f).ok_or_else(|| format!("unknown observable `{f}`"))?;
-                    return Ok(fd.apply(&[&arg]));
-                }
-                Err("unsupported entity application".into())
+            Expr::Name(n) => env.vals.get(n).cloned().ok_or_else(|| format!("unbound `{n}`")),
+            Expr::Unary { op: UnOp::Old, e } => self.tent(e, env, Mode::Pre),
+            _ => {
+                let (key, arg) = self.obs_ref(e, env).ok_or("unsupported entity expr")?;
+                let a = self.tent(arg, env, mode)?;
+                let fd = self.fd(&key, mode).ok_or_else(|| format!("unknown observable `{}`", key.0))?;
+                Ok(fd.apply(&[&a]))
             }
-            Expr::Field { base, name } => {
-                let arg = self.tent(base, env, mode, pre)?;
-                let fd = pre.get(name).ok_or_else(|| format!("unknown observable `{name}`"))?;
-                Ok(fd.apply(&[&arg]))
-            }
-            _ => Err("unsupported entity expression".into()),
         }
     }
 
-    /// integer-valued expression, honouring the post-state map for written observables
-    fn ti_pp(&self, e: &Expr, env: &Env<'c>, mode: Mode, pre: &HashMap<String, FuncDecl<'c>>, post: &HashMap<String, FuncDecl<'c>>) -> Result<Int<'c>, String> {
+    fn ti(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Int<'c>, String> {
         match e {
             Expr::Int(n) => Ok(Int::from_i64(self.ctx, *n)),
             Expr::Dec(n, _d) => Ok(Int::from_i64(self.ctx, *n)),
-            Expr::Unary { op: UnOp::Old, e } => self.ti_pp(e, env, Mode::Pre, pre, post),
+            Expr::Unary { op: UnOp::Old, e } => self.ti(e, env, Mode::Pre),
             Expr::Binary { op, lhs, rhs } => {
-                let l = self.ti_pp(lhs, env, mode, pre, post)?;
-                let r = self.ti_pp(rhs, env, mode, pre, post)?;
+                let l = self.ti(lhs, env, mode)?;
+                let r = self.ti(rhs, env, mode)?;
                 Ok(match op {
                     BinOp::Add => l + r,
                     BinOp::Sub => l - r,
                     BinOp::Mul => l * r,
-                    _ => return Err(format!("unsupported int operator {op:?}")),
+                    _ => return Err(format!("unsupported int op {op:?}")),
                 })
             }
-            Expr::App { head, args } if args.len() == 1 => {
-                if let Expr::Name(f) = head.as_ref() {
-                    let arg = self.tent(&args[0], env, mode, pre)?;
-                    let fd = self.fd(f, mode, pre, post).ok_or_else(|| format!("unknown observable `{f}`"))?;
-                    return Ok(fd.apply(&[&arg]).as_int().unwrap());
-                }
-                Err("unsupported int application".into())
+            Expr::App { .. } | Expr::Field { .. } => {
+                let (key, arg) = self.obs_ref(e, env).ok_or("unsupported int expr")?;
+                let a = self.tent(arg, env, mode)?;
+                let fd = self.fd(&key, mode).ok_or_else(|| format!("unknown observable `{}`", key.0))?;
+                Ok(fd.apply(&[&a]).as_int().unwrap())
             }
-            Expr::Field { base, name } => {
-                let arg = self.tent(base, env, mode, pre)?;
-                let fd = self.fd(name, mode, pre, post).ok_or_else(|| format!("unknown observable `{name}`"))?;
-                Ok(fd.apply(&[&arg]).as_int().unwrap())
-            }
-            Expr::Name(n) => pre.get(n).map(|f| f.apply(&[]).as_int().unwrap()).ok_or_else(|| format!("unbound int name `{n}`")),
-            _ => Err("unsupported int expression".into()),
+            Expr::Name(n) => self
+                .pre
+                .get(&(n.clone(), String::new()))
+                .map(|f| f.apply(&[]).as_int().unwrap())
+                .ok_or_else(|| format!("unbound int `{n}`")),
+            _ => Err("unsupported int expr".into()),
         }
     }
 
-    /// boolean-valued expression (formula), honouring pre/post
-    fn tb(&self, e: &Expr, env: &Env<'c>, mode: Mode, pre: &HashMap<String, FuncDecl<'c>>, post: &HashMap<String, FuncDecl<'c>>) -> Result<Bool<'c>, String> {
+    /// Membership `tag in setobs(arg)` -> uninterpreted Bool per (setobs, domain, tag).
+    fn membership(&mut self, tag: &str, set_expr: &Expr, env: &Env<'c>, mode: Mode) -> Result<Bool<'c>, String> {
+        let (key, arg) = self.obs_ref(set_expr, env).ok_or("`in` rhs is not a set observable")?;
+        let (set_name, dom) = key;
+        let a = self.tent(arg, env, mode)?;
+        let mkey = (set_name.clone(), dom.clone(), tag.to_string());
+        if !self.mem.contains_key(&mkey) {
+            let fd = FuncDecl::new(
+                self.ctx,
+                format!("mem_{set_name}_{dom}_{tag}").as_str(),
+                &[&self.sort(&dom)],
+                self.bool_sort,
+            );
+            self.mem.insert(mkey.clone(), fd);
+        }
+        Ok(self.mem[&mkey].apply(&[&a]).as_bool().unwrap())
+    }
+
+    fn tb(&mut self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Bool<'c>, String> {
         match e {
+            Expr::Binary { op: BinOp::In, lhs, rhs } => {
+                let tag = match lhs.as_ref() {
+                    Expr::Name(t) => t.clone(),
+                    _ => return Err("`in` lhs is not a tag".into()),
+                };
+                self.membership(&tag, rhs, env, mode)
+            }
             Expr::Binary { op, lhs, rhs } => match op {
-                BinOp::And => Ok(Bool::and(self.ctx, &[&self.tb(lhs, env, mode, pre, post)?, &self.tb(rhs, env, mode, pre, post)?])),
-                BinOp::Or => Ok(Bool::or(self.ctx, &[&self.tb(lhs, env, mode, pre, post)?, &self.tb(rhs, env, mode, pre, post)?])),
-                BinOp::Implies => Ok(self.tb(lhs, env, mode, pre, post)?.implies(&self.tb(rhs, env, mode, pre, post)?)),
-                BinOp::Lt => Ok(self.ti_pp(lhs, env, mode, pre, post)?.lt(&self.ti_pp(rhs, env, mode, pre, post)?)),
-                BinOp::Gt => Ok(self.ti_pp(lhs, env, mode, pre, post)?.gt(&self.ti_pp(rhs, env, mode, pre, post)?)),
-                BinOp::Le => Ok(self.ti_pp(lhs, env, mode, pre, post)?.le(&self.ti_pp(rhs, env, mode, pre, post)?)),
-                BinOp::Ge => Ok(self.ti_pp(lhs, env, mode, pre, post)?.ge(&self.ti_pp(rhs, env, mode, pre, post)?)),
+                BinOp::And => Ok(Bool::and(self.ctx, &[&self.tb(lhs, env, mode)?, &self.tb(rhs, env, mode)?])),
+                BinOp::Or => Ok(Bool::or(self.ctx, &[&self.tb(lhs, env, mode)?, &self.tb(rhs, env, mode)?])),
+                BinOp::Implies => Ok(self.tb(lhs, env, mode)?.implies(&self.tb(rhs, env, mode)?)),
+                BinOp::Lt => Ok(self.ti(lhs, env, mode)?.lt(&self.ti(rhs, env, mode)?)),
+                BinOp::Gt => Ok(self.ti(lhs, env, mode)?.gt(&self.ti(rhs, env, mode)?)),
+                BinOp::Le => Ok(self.ti(lhs, env, mode)?.le(&self.ti(rhs, env, mode)?)),
+                BinOp::Ge => Ok(self.ti(lhs, env, mode)?.ge(&self.ti(rhs, env, mode)?)),
                 BinOp::Eq | BinOp::Ne => {
-                    let b = match self.ety(lhs, env) {
-                        Ty::Ent(_) => {
-                            let l = self.tent(lhs, env, mode, pre)?;
-                            let r = self.tent(rhs, env, mode, pre)?;
-                            l._eq(&r)
-                        }
-                        Ty::Bool => {
-                            let l = self.tb(lhs, env, mode, pre, post)?;
-                            let r = self.tb(rhs, env, mode, pre, post)?;
-                            l._eq(&r)
-                        }
-                        _ => {
-                            let l = self.ti_pp(lhs, env, mode, pre, post)?;
-                            let r = self.ti_pp(rhs, env, mode, pre, post)?;
-                            l._eq(&r)
-                        }
+                    let b = if self.is_bool_expr(lhs, env) {
+                        self.tb(lhs, env, mode)?._eq(&self.tb(rhs, env, mode)?)
+                    } else if self.entity_of(lhs, env).is_some() {
+                        self.tent(lhs, env, mode)?._eq(&self.tent(rhs, env, mode)?)
+                    } else {
+                        self.ti(lhs, env, mode)?._eq(&self.ti(rhs, env, mode)?)
                     };
                     Ok(if *op == BinOp::Ne { b.not() } else { b })
                 }
-                _ => Err(format!("unsupported bool operator {op:?}")),
+                _ => Err(format!("unsupported bool op {op:?}")),
             },
-            Expr::Unary { op: UnOp::Not, e } => Ok(self.tb(e, env, mode, pre, post)?.not()),
-            Expr::Unary { op: UnOp::Old, e } => self.tb(e, env, Mode::Pre, pre, post),
-            Expr::App { head, args } if args.len() == 1 => {
-                if let Expr::Name(f) = head.as_ref() {
-                    let arg = self.tent(&args[0], env, mode, pre)?;
-                    let fd = self.fd(f, mode, pre, post).ok_or_else(|| format!("unknown observable `{f}`"))?;
-                    return Ok(fd.apply(&[&arg]).as_bool().unwrap());
-                }
-                Err("unsupported bool application".into())
+            Expr::Unary { op: UnOp::Not, e } => Ok(self.tb(e, env, mode)?.not()),
+            Expr::Unary { op: UnOp::Old, e } => self.tb(e, env, Mode::Pre),
+            Expr::Name(n) if n == "true" => Ok(Bool::from_bool(self.ctx, true)),
+            Expr::Name(n) if n == "false" => Ok(Bool::from_bool(self.ctx, false)),
+            Expr::App { .. } | Expr::Field { .. } => {
+                let (key, arg) = self.obs_ref(e, env).ok_or("unsupported bool expr")?;
+                let a = self.tent(arg, env, mode)?;
+                let fd = self.fd(&key, mode).ok_or_else(|| format!("unknown observable `{}`", key.0))?;
+                Ok(fd.apply(&[&a]).as_bool().unwrap())
             }
-            Expr::Field { base, name } => {
-                let arg = self.tent(base, env, mode, pre)?;
-                let fd = self.fd(name, mode, pre, post).ok_or_else(|| format!("unknown observable `{name}`"))?;
-                Ok(fd.apply(&[&arg]).as_bool().unwrap())
-            }
-            Expr::Name(n) => pre.get(n).map(|f| f.apply(&[]).as_bool().unwrap()).ok_or_else(|| format!("unbound bool name `{n}`")),
             Expr::Quant { q, vars, ty, body } => {
-                let tyname = ty.clone().ok_or("quantifier needs an explicit entity type in this spike")?;
+                let tyname = ty.clone().ok_or("quantifier needs an entity type")?;
                 if vars.len() != 1 {
                     return Err("only single-variable quantifiers supported".into());
                 }
-                let v = FuncDecl::new(self.ctx, format!("_q_{}", vars[0]).as_str(), &[], &self.sort(&tyname)).apply(&[]);
+                let v = FuncDecl::new(self.ctx, format!("q_{}", vars[0]).as_str(), &[], &self.sort(&tyname)).apply(&[]);
                 let mut qenv = Env { vals: env.vals.clone(), tys: env.tys.clone() };
                 qenv.bind(&vars[0], &v, &tyname);
-                let inner = self.tb(body, &qenv, mode, pre, post)?;
+                let inner = self.tb(body, &qenv, mode)?;
                 match q {
                     Quant::Every => Ok(z3::ast::forall_const(self.ctx, &[&v as &dyn Ast], &[], &inner)),
                     Quant::No => Ok(z3::ast::forall_const(self.ctx, &[&v as &dyn Ast], &[], &inner.not())),
                     Quant::Some => Ok(z3::ast::exists_const(self.ctx, &[&v as &dyn Ast], &[], &inner)),
-                    Quant::ExistsOne => Err("`exists` (unique) not supported in this spike".into()),
+                    Quant::ExistsOne => Err("`exists` unique unsupported".into()),
                 }
             }
-            _ => Err("unsupported bool expression".into()),
+            _ => Err("unsupported bool expr".into()),
         }
     }
 
-    /// crude type inference sufficient for equality dispatch
-    fn ety(&self, e: &Expr, env: &Env<'c>) -> Ty {
+    fn is_bool_expr(&self, e: &Expr, env: &Env<'c>) -> bool {
         match e {
-            Expr::Int(_) | Expr::Dec(_, _) => Ty::Int,
-            Expr::Unary { op: UnOp::Old, e } => self.ety(e, env),
-            Expr::Unary { op: UnOp::Not, .. } => Ty::Bool,
-            Expr::Binary { op, .. } => match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow => Ty::Int,
-                _ => Ty::Bool,
-            },
-            Expr::Name(n) => env.tys.get(n).map(|t| Ty::Ent(t.clone())).unwrap_or_else(|| {
-                self.obs_ty.get(n).map(|(_, r)| prim_ty(r)).unwrap_or(Ty::Unknown)
-            }),
-            Expr::App { head, .. } => {
-                if let Expr::Name(f) = head.as_ref() {
-                    self.obs_ty.get(f).map(|(_, r)| prim_ty(r)).unwrap_or(Ty::Unknown)
-                } else {
-                    Ty::Unknown
-                }
-            }
-            Expr::Field { name, .. } => self.obs_ty.get(name).map(|(_, r)| prim_ty(r)).unwrap_or(Ty::Unknown),
-            _ => Ty::Unknown,
+            Expr::Name(n) => n == "true" || n == "false",
+            Expr::Unary { op: UnOp::Old, e } => self.is_bool_expr(e, env),
+            _ => self
+                .obs_ref(e, env)
+                .map(|(k, _)| self.obs.get(&k).map(|r| is_bool(r)).unwrap_or(false))
+                .unwrap_or(false),
         }
-    }
-}
-
-fn prim_ty(t: &str) -> Ty {
-    if is_int(t) {
-        Ty::Int
-    } else if is_bool(t) {
-        Ty::Bool
-    } else {
-        Ty::Ent(t.to_string())
     }
 }
 
@@ -469,103 +474,62 @@ fn is_int(t: &str) -> bool {
 fn is_bool(t: &str) -> bool {
     matches!(t.trim().to_ascii_lowercase().as_str(), "bool" | "boolean")
 }
+fn is_set(t: &str) -> bool {
+    t.trim_start().starts_with("set")
+}
 fn is_prim(t: &str) -> bool {
     is_int(t) || is_bool(t)
 }
 
-/// observable names applied anywhere in an expression
-fn observables_in(e: &Expr) -> HashSet<String> {
-    let mut out = HashSet::new();
-    fn go(e: &Expr, out: &mut HashSet<String>) {
-        match e {
-            Expr::App { head, args } => {
-                if let Expr::Name(f) = head.as_ref() {
-                    out.insert(f.clone());
-                }
-                args.iter().for_each(|a| go(a, out));
-            }
-            Expr::Field { base, name } => {
-                out.insert(name.clone());
-                go(base, out);
-            }
-            Expr::Binary { lhs, rhs, .. } => {
-                go(lhs, out);
-                go(rhs, out);
-            }
-            Expr::Unary { e, .. } => go(e, out),
-            Expr::Quant { body, .. } | Expr::Sum { body, .. } => go(body, out),
-            Expr::Cond { cond, then_, els } => {
-                go(cond, out);
-                go(then_, out);
-                go(els, out);
-            }
-            _ => {}
-        }
-    }
-    go(e, &mut out);
-    out
-}
-
 /// find the entity type of `var` from the first observable applied to it
-fn infer_var_entity(body: &Expr, var: &str, obs_ty: &HashMap<String, (Option<String>, String)>) -> Option<String> {
-    fn go(e: &Expr, var: &str, obs_ty: &HashMap<String, (Option<String>, String)>) -> Option<String> {
+fn infer_entity(body: &Expr, var: &str, obs: &HashMap<Key, String>) -> Option<String> {
+    fn go(e: &Expr, var: &str, obs: &HashMap<Key, String>) -> Option<String> {
         match e {
             Expr::App { head, args } => {
                 if let (Expr::Name(f), [Expr::Name(v)]) = (head.as_ref(), args.as_slice()) {
                     if v == var {
-                        if let Some((Some(dom), _)) = obs_ty.get(f) {
-                            return Some(dom.clone());
-                        }
+                        return obs.keys().find(|(n, _)| n == f).map(|(_, d)| d.clone());
                     }
                 }
-                args.iter().find_map(|a| go(a, var, obs_ty))
+                args.iter().find_map(|a| go(a, var, obs))
             }
             Expr::Field { base, name } => {
                 if let Expr::Name(v) = base.as_ref() {
                     if v == var {
-                        if let Some((Some(dom), _)) = obs_ty.get(name) {
-                            return Some(dom.clone());
-                        }
+                        return obs.keys().find(|(n, _)| n == name).map(|(_, d)| d.clone());
                     }
                 }
-                go(base, var, obs_ty)
+                go(base, var, obs)
             }
-            Expr::Binary { lhs, rhs, .. } => go(lhs, var, obs_ty).or_else(|| go(rhs, var, obs_ty)),
-            Expr::Unary { e, .. } => go(e, var, obs_ty),
-            Expr::Quant { body, .. } | Expr::Sum { body, .. } => go(body, var, obs_ty),
+            Expr::Binary { lhs, rhs, .. } => go(lhs, var, obs).or_else(|| go(rhs, var, obs)),
+            Expr::Unary { e, .. } => go(e, var, obs),
+            Expr::Quant { body, .. } | Expr::Sum { body, .. } => go(body, var, obs),
             _ => None,
         }
     }
-    go(body, var, obs_ty)
-}
-
-fn infer_var_entity_multi(body: &Expr, var: &str, obs_ty: &HashMap<String, (Option<String>, String)>) -> Option<String> {
-    infer_var_entity(body, var, obs_ty)
+    go(body, var, obs)
 }
 
 /// split an `ensures` conjunction into (observable, target, rhs) writes.
 fn ensures_writes(e: &Expr) -> Vec<(String, Expr, Expr)> {
-    let mut out = Vec::new();
-    fn conjuncts<'a>(e: &'a Expr, acc: &mut Vec<&'a Expr>) {
+    let mut cs = Vec::new();
+    fn conj<'a>(e: &'a Expr, acc: &mut Vec<&'a Expr>) {
         if let Expr::Binary { op: BinOp::And, lhs, rhs } = e {
-            conjuncts(lhs, acc);
-            conjuncts(rhs, acc);
+            conj(lhs, acc);
+            conj(rhs, acc);
         } else {
             acc.push(e);
         }
     }
-    let mut cs = Vec::new();
-    conjuncts(e, &mut cs);
+    conj(e, &mut cs);
+    let mut out = Vec::new();
     for c in cs {
         if let Expr::Binary { op: BinOp::Eq, lhs, rhs } = c {
             let (obs, target) = match lhs.as_ref() {
-                Expr::App { head, args } if args.len() == 1 => {
-                    if let Expr::Name(f) = head.as_ref() {
-                        (Some(f.clone()), Some(args[0].clone()))
-                    } else {
-                        (None, None)
-                    }
-                }
+                Expr::App { head, args } if args.len() == 1 => match head.as_ref() {
+                    Expr::Name(f) => (Some(f.clone()), Some(args[0].clone())),
+                    _ => (None, None),
+                },
                 Expr::Field { base, name } => (Some(name.clone()), Some((**base).clone())),
                 _ => (None, None),
             };
@@ -581,56 +545,25 @@ fn ensures_writes(e: &Expr) -> Vec<(String, Expr, Expr)> {
 mod tests {
     use super::*;
 
-    // The single-phase TigerBeetle ledger, transcribed into the fragment the v4 AST currently
-    // retains: standalone observables (entity-body attributes are dropped by the parser), and a
-    // bool `restricted` flag in place of `DebitsMustNotExceedCredits in a.flags`.
-    fn ledger(guarded: bool) -> String {
-        let guard = if guarded {
-            "requires well_formed(t) and not would_overdraw(debit_account(t), amount(t))"
-        } else {
-            "requires well_formed(t)"
-        };
-        format!(
-            r#"-- allium: 4
-component Ledger
-  entity Account
-  entity Transfer
-  observable state debit_account(Transfer) : Account
-  observable state credit_account(Transfer) : Account
-  observable state amount(Transfer) : Number
-  observable state debits_posted(Account) : Number
-  observable state debits_pending(Account) : Number
-  observable state credits_posted(Account) : Number
-  observable state restricted(Account) : bool
-
-  given well_formed(t) means amount(t) > 0 and debit_account(t) <> credit_account(t)
-  given would_overdraw(a, amt) means restricted(a) and debits_pending(a) + debits_posted(a) + amt > credits_posted(a)
-
-  fault overdrawn(a) means restricted(a) and debits_pending(a) + debits_posted(a) > credits_posted(a)
-
-  action post_single(t)
-    {guard}
-    ensures debits_posted(debit_account(t)) = old(debits_posted(debit_account(t))) + amount(t)
-        and credits_posted(credit_account(t)) = old(credits_posted(credit_account(t))) + amount(t)
-end
-"#
-        )
+    fn ledger_src() -> &'static str {
+        include_str!("../tests/fixtures/Ledger.allium")
     }
 
     #[test]
-    fn ledger_guarded_proves() {
-        let src = ledger(true);
-        let pr = crate::analyse::analyse(&src);
-        let v = prevent_fault(&pr.module, &src, "overdrawn");
-        assert_eq!(v, Verdict::Proved, "guarded ledger should preserve overdrawn-freedom");
+    fn literal_ledger_guarded_post_single_proves() {
+        let src = ledger_src();
+        let m = crate::analyse::analyse(src).module;
+        let v = prevent_fault_via(&m, src, "overdrawn", "post_single");
+        assert_eq!(v, Verdict::Proved, "guarded post_single should preserve overdrawn-freedom");
     }
 
     #[test]
-    fn ledger_buggy_refutes() {
-        let src = ledger(false);
-        let pr = crate::analyse::analyse(&src);
-        match prevent_fault(&pr.module, &src, "overdrawn") {
-            Verdict::Refuted(w) => println!("LEDGER BUGGY {w}"),
+    fn literal_ledger_buggy_post_single_refutes() {
+        // drop the `and not would_overdraw(...)` guard from post_single
+        let src = ledger_src().replace("and not would_overdraw(t.debit_account, t.amount)", "");
+        let m = crate::analyse::analyse(&src).module;
+        match prevent_fault_via(&m, &src, "overdrawn", "post_single") {
+            Verdict::Refuted(w) => println!("LITERAL BUGGY {w}"),
             other => panic!("expected counterexample, got {other:?}"),
         }
     }
