@@ -1476,6 +1476,23 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 format!(" Obligation: `{}`{over}.{hint}", crate::expr::render(e))
             };
 
+            // For the boolean tier, ground a single-variable universal invariant to its body:
+            // `every p :: committed(p) implies version_checked(p)` and the bare
+            // `committed(p) implies version_checked(p)` must entail a promise identically. The SAT
+            // layer names atoms arg-agnostically, so instantiating both promise and guarantee at the
+            // same implicit entity is sound for this one-entity fragment; without it a consumer that
+            // writes the natural quantified form fails to entail a promise the bare form discharges.
+            let x_guar_bool: Vec<Expr> = x_guar
+                .iter()
+                .map(|g| match universal_body(g) {
+                    // Re-normalize the stripped body: `normalize` does not recurse through a `Quant`,
+                    // so the quantified variable is still its source name (`p`) while the promise's is
+                    // canonicalized (`_e`). Normalizing again aligns them for the arg-agnostic SAT layer.
+                    Some((vars, body)) if vars.len() == 1 && !has_quant(&body) => normalize(&body),
+                    _ => g.clone(),
+                })
+                .collect();
+
             let mut entailed = Vec::new();
             let mut failed = Vec::new();
             let mut skipped = Vec::new();
@@ -1488,7 +1505,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 if !has_quant(&body) && boolean_fragment_rel(&body, &x_bool, &all_obs) {
                     // Boolean promise: entailment via SAT.
                     let neg = Expr::Unary { op: UnOp::Not, e: Box::new(body.clone()) };
-                    let mut es: Vec<&Expr> = x_guar.iter().collect();
+                    let mut es: Vec<&Expr> = x_guar_bool.iter().collect();
                     es.push(&neg);
                     match crate::sat::satisfiable(&es, &bnames) {
                         None => entailed.push(pname.clone()),
@@ -3572,6 +3589,18 @@ mod tests {
         assert!(any(ok, "`Impl` SATISFIES contract `Settle`"), "{:?}", msgs(ok));
         let bad = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
         assert!(any(bad, "does NOT satisfy contract `Settle`"), "{:?}", msgs(bad));
+    }
+
+    #[test]
+    fn refinement_boolean_tier_grounds_quantified_invariants() {
+        // A boolean promise must entail identically whether the consumer writes its invariant in the
+        // bare free-variable form or the natural quantified `every p :: ...` form. Regression for the
+        // validation finding: the quantified form previously failed to entail a promise the bare form
+        // discharged. Soundness: a quantified invariant with the WRONG consequent must still NOT entail.
+        let quant_ok = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  invariant a means every t : T :: settled(t) implies funded(t)\nend\n";
+        assert!(any(quant_ok, "`Impl` SATISFIES contract `Settle`"), "quantified invariant must entail like the bare form: {:?}", msgs(quant_ok));
+        let quant_bad = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means every t : T :: settled(t) implies cash(t)\nend\n";
+        assert!(any(quant_bad, "does NOT satisfy contract `Settle`"), "grounding must not manufacture entailment from the wrong consequent: {:?}", msgs(quant_bad));
     }
 
     #[test]
