@@ -231,9 +231,26 @@ impl<'s> Parser<'s> {
             let mut ty = String::new();
             if matches!(self.cur().tok, Tok::Colon) {
                 self.advance();
-                if let Some(sp) = self.read_raw(&[], /*stop_paren*/ true) {
-                    ty = sp.slice(self.source).trim().to_string();
+                // Read the type up to a TOP-LEVEL comma or closing bracket, so a comma-separated list
+                // (`satisfies (s : store/X, g : gl/Y)`) parses into one param per entry. `read_raw` stops
+                // at `)` but not at `,`, which would collapse the whole list into the first param's type.
+                // Mirrors `capture_params`; brackets nest so a parametric type `f(Account)` is intact.
+                let ty_start = self.span().start;
+                let mut ty_end = ty_start;
+                let mut depth = 0i32;
+                loop {
+                    match &self.cur().tok {
+                        Tok::Eof => break,
+                        Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                        Tok::RParen | Tok::RBrace | Tok::RBracket if depth == 0 => break,
+                        Tok::RParen | Tok::RBrace | Tok::RBracket => depth -= 1,
+                        Tok::Comma if depth == 0 => break,
+                        _ => {}
+                    }
+                    ty_end = self.span().end;
+                    self.advance();
                 }
+                ty = self.source.get(ty_start..ty_end).unwrap_or("").trim().to_string();
             }
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             out.push(Param { span: start.merge(end), name, ty });
@@ -906,5 +923,19 @@ end
         assert_eq!(act.param_types, vec!["Transfer".to_string()], "action param type retained");
         let flt = d.items.iter().find(|it| it.kind == ItemKind::Fault).unwrap();
         assert_eq!(flt.param_types, vec!["Account".to_string()], "fault param type retained");
+    }
+
+    #[test]
+    fn multi_contract_satisfies_splits_on_commas() {
+        // `satisfies (s : store/X, g : gl/Y)` must parse into one param per contract. Regression:
+        // the type reader stopped at `)` but not at a top-level comma, collapsing the whole list
+        // into the first param's type (which was then looked up as one bogus contract name).
+        let src = "-- allium: 4\ncomponent C satisfies (s : store/LoanAccountStore, g : gl/GeneralLedger)\n  entity Post\n  observable state committed(Post) : bool\nend\n";
+        let d = &parse(src).module.decls[0];
+        assert_eq!(d.satisfies.len(), 2, "two contracts, two params: {:?}", d.satisfies);
+        assert_eq!(d.satisfies[0].name, "s");
+        assert_eq!(d.satisfies[0].ty, "store/LoanAccountStore");
+        assert_eq!(d.satisfies[1].name, "g");
+        assert_eq!(d.satisfies[1].ty, "gl/GeneralLedger");
     }
 }
