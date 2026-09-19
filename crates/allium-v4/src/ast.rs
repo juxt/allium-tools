@@ -77,6 +77,10 @@ pub enum ItemKind {
     /// `budget <metric> <cmp> <threshold> over <window>` — a statistical/SLA obligation (latency
     /// percentile, error rate) over a cohort window, monitored-never-proved. PROVISIONAL name. Body raw.
     Budget,
+    /// `prevent <fault>` — an obligation that a named `fault`'s region is unreachable (discharged by the
+    /// preservation checkers). The cited fault name is held in `witnesses[0]`; the item is nameless so it
+    /// never clashes with the fault it cites.
+    Prevent,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,6 +92,10 @@ pub struct Item {
     /// Parameter/argument names in the item's `(…)`, e.g. an action's params or a
     /// relation's arguments. In scope for this item's predicate bodies.
     pub params: Vec<String>,
+    /// Declared type of each param, parallel to `params` (empty string where the param carried no
+    /// `: T` annotation, e.g. an observable domain `f(Account)` where the "param" is itself the type).
+    /// Retained so consumers need not infer an action/fault param's entity type from usage.
+    pub param_types: Vec<String>,
     /// Modifiers seen before the item keyword: `pub`, `abstract`, `readable`.
     pub modifiers: Vec<String>,
     /// Raw predicate span for `means`/`init`/`establish` bodies.
@@ -111,6 +119,7 @@ impl Item {
             kind,
             name: None,
             params: Vec::new(),
+            param_types: Vec::new(),
             modifiers: Vec::new(),
             body: None,
             requires: None,

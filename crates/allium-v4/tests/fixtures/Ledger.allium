@@ -1,0 +1,108 @@
+-- TigerBeetle-style double-entry ledger, a component in the adopted surface. Illustrative surface;
+-- names provisional (naming pass pending). A MIXED example: mostly a component (entities, the transfer
+-- state machine, a local invariant with its discharge, and a runtime monitor), with no forced
+-- contract/component refinement split. Compare ./original.tigerbeetle-invariants.md. See ./NOTES.md.
+
+component Ledger
+
+  entity Id
+  entity LedgerId
+
+  -- ---- entities with attributes ----
+  -- Account's attributes are observable domain data (a running system reads the balances), so they
+  -- carry no per-attribute marker: the observability marking lives on standalone `state`/`event`, and
+  -- entity attributes are observable by their nature (DECISIONS.md 2026-07-29, Finding 3).
+  entity Account {
+    id              : Id
+    ledger          : LedgerId
+    debits_posted   : Nat          -- cumulative posted debits
+    credits_posted  : Nat          -- cumulative posted credits
+    debits_pending  : Nat          -- reserved by pending transfers, not yet posted
+    credits_pending : Nat
+    flags           : set { DebitsMustNotExceedCredits | CreditsMustNotExceedDebits }
+  }
+
+  entity Transfer {
+    id             : Id
+    ledger         : LedgerId
+    debit_account  : Account
+    credit_account : Account
+    amount         : Nat
+    flags          : set { Pending }            -- Pending = two-phase; otherwise single-phase
+  }
+
+  -- resolve-once bookkeeping for two-phase transfers (standalone, telemetry-readable state)
+  observable state resolved(Transfer) : bool
+
+  -- ---- helpers ----
+  well_formed(t : Transfer) means
+        t.amount > 0
+    and t.debit_account.ledger = t.ledger
+    and t.credit_account.ledger = t.ledger
+    and t.debit_account <> t.credit_account
+
+  would_overdraw(a : Account, amt : Nat) means
+        DebitsMustNotExceedCredits in a.flags
+    and a.debits_pending + a.debits_posted + amt > a.credits_posted
+
+  -- ---- actions: the transfer state machine ----
+
+  init  every a : Account :: a.debits_posted = 0 and a.credits_posted = 0
+                       and a.debits_pending = 0 and a.credits_pending = 0
+
+  -- single-phase: post immediately
+  action post_single(t : Transfer)
+    requires well_formed(t) and not (Pending in t.flags)
+         and not would_overdraw(t.debit_account, t.amount)
+    ensures  t.debit_account.debits_posted   = old(t.debit_account.debits_posted)   + t.amount
+         and t.credit_account.credits_posted = old(t.credit_account.credits_posted) + t.amount
+
+  -- two-phase step 1: reserve into *_pending
+  action create_pending(t : Transfer)
+    requires well_formed(t) and Pending in t.flags
+         and not would_overdraw(t.debit_account, t.amount)
+    ensures  t.debit_account.debits_pending   = old(t.debit_account.debits_pending)   + t.amount
+         and t.credit_account.credits_pending = old(t.credit_account.credits_pending) + t.amount
+         and resolved(t) = false
+
+  -- two-phase step 2a: post the reservation (resolve-once via the `not resolved` guard)
+  action post_pending(t : Transfer)
+    requires Pending in t.flags and not resolved(t)
+    ensures  resolved(t) = true
+         and t.debit_account.debits_pending   = old(t.debit_account.debits_pending)   - t.amount
+         and t.debit_account.debits_posted    = old(t.debit_account.debits_posted)    + t.amount
+         and t.credit_account.credits_pending = old(t.credit_account.credits_pending) - t.amount
+         and t.credit_account.credits_posted  = old(t.credit_account.credits_posted)  + t.amount
+
+  -- two-phase step 2b: void the reservation (resolve-once)
+  action void_pending(t : Transfer)
+    requires Pending in t.flags and not resolved(t)
+    ensures  resolved(t) = true
+         and t.debit_account.debits_pending   = old(t.debit_account.debits_pending)   - t.amount
+         and t.credit_account.credits_pending = old(t.credit_account.credits_pending) - t.amount
+
+  -- ---- faults, invariants, discharges ----
+
+  -- CONSERVATION is STRUCTURAL, not an aggregate to prove: every posting moves a debit and a credit by
+  -- the same amount atomically, and the actions are the only writers, so a one-sided posting is
+  -- unreachable and books-balance is a free consequence, off the design-time proof path. But you STILL
+  -- check it on the RUNNING system (the other modality): the same predicate is a runtime MONITOR,
+  -- exactly Jepsen's bank test (total balance constant under concurrent transfers and fault injection).
+  -- Here the aggregate is welcome, on the monitor rather than the proof path.
+  monitored fault books_dont_balance means
+    sum(a : Account :: a.debits_posted) <> sum(a : Account :: a.credits_posted)
+
+  -- OVERDRAFT: a flagged account whose debits (pending + posted) exceed its credits.
+  fault overdrawn(a : Account) means
+        DebitsMustNotExceedCredits in a.flags
+    and a.debits_pending + a.debits_posted > a.credits_posted
+
+  -- Discharged on the ACTION GUARD, not a standing strengthening: the only actions that raise an
+  -- account's debits (post_single, create_pending) require `not would_overdraw(...)`, which is exactly
+  -- the condition that would push debits (pending + posted) past credits. So overdrawn is unreachable
+  -- by construction (the D1 Nat-overdraft shape). There is no lemma to cite in `by`: the guard over
+  -- the frame carries it, and preventing overdrawn IS the statement "no overdraft, proved".
+  prevent overdrawn
+
+  -- NEXT SLICE (not rendered): linked all-or-nothing chains — batch atomicity + ordering. See NOTES.
+end
