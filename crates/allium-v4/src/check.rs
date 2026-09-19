@@ -31,10 +31,17 @@ pub fn check(source: &str) -> ParseResult {
 fn collect_enum_values(src: &str) -> HashSet<String> {
     let toks = lex(src);
     let mut out = HashSet::new();
-    let mut stack: Vec<(bool, Vec<String>)> = Vec::new();
+    // (has_pipe, set_prefixed, idents). A `{…}` yields enum tags when it either contains `|` (a
+    // multi-variant enum) OR is a `set { … }` type (a set of tags), which covers a single-tag set
+    // like `set { Pending }` that has no pipe.
+    let mut stack: Vec<(bool, bool, Vec<String>)> = Vec::new();
+    let mut prev: Option<Tok> = None;
     for t in &toks {
         match &t.tok {
-            Tok::LBrace => stack.push((false, Vec::new())),
+            Tok::LBrace => {
+                let set_prefixed = matches!(&prev, Some(Tok::Ident(s)) if s == "set");
+                stack.push((false, set_prefixed, Vec::new()));
+            }
             Tok::Pipe => {
                 if let Some(f) = stack.last_mut() {
                     f.0 = true;
@@ -42,18 +49,19 @@ fn collect_enum_values(src: &str) -> HashSet<String> {
             }
             Tok::Ident(s) => {
                 if let Some(f) = stack.last_mut() {
-                    f.1.push(s.clone());
+                    f.2.push(s.clone());
                 }
             }
             Tok::RBrace => {
-                if let Some((has_pipe, idents)) = stack.pop() {
-                    if has_pipe {
+                if let Some((has_pipe, set_prefixed, idents)) = stack.pop() {
+                    if has_pipe || set_prefixed {
                         out.extend(idents);
                     }
                 }
             }
             _ => {}
         }
+        prev = Some(t.tok.clone());
     }
     out
 }

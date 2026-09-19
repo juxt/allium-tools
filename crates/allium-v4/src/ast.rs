@@ -77,6 +77,10 @@ pub enum ItemKind {
     /// `budget <metric> <cmp> <threshold> over <window>` — a statistical/SLA obligation (latency
     /// percentile, error rate) over a cohort window, monitored-never-proved. PROVISIONAL name. Body raw.
     Budget,
+    /// `prevent <fault>` — an obligation that a named `fault`'s region is unreachable (discharged by the
+    /// preservation checkers). The cited fault name is held in `witnesses[0]`; the item is nameless so it
+    /// never clashes with the fault it cites.
+    Prevent,
 }
 
 #[derive(Debug, Clone, Serialize)]

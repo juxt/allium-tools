@@ -17,7 +17,7 @@ pub struct ParseResult {
 const ITEM_STARTERS: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
     "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
-    "transitions", "pub", "abstract", "readable", "contract", "component", "use", "end", "satisfies",
+    "transitions", "prevent", "monitored", "pub", "abstract", "readable", "contract", "component", "use", "end", "satisfies",
 ];
 
 /// Stops for capturing a `transitions` block: every item starter and `end`, but NOT `terminal` — the
@@ -305,7 +305,11 @@ impl<'s> Parser<'s> {
     fn parse_item(&mut self) -> Option<Item> {
         let start = self.span();
         let mut modifiers = Vec::new();
-        while self.is_ident("pub") || self.is_ident("abstract") || self.is_ident("readable") {
+        while self.is_ident("pub")
+            || self.is_ident("abstract")
+            || self.is_ident("readable")
+            || self.is_ident("monitored")
+        {
             modifiers.push(self.cur_ident().unwrap());
             self.advance();
         }
@@ -396,6 +400,16 @@ impl<'s> Parser<'s> {
             Some("establish") => {
                 self.advance();
                 self.parse_establish(start)
+            }
+            // `prevent <fault>` — cite a fault to prove unreachable. Nameless so it never clashes with
+            // the cited fault; the fault name rides in `witnesses`.
+            Some("prevent") => {
+                self.advance();
+                let mut it = Item::new(ItemKind::Prevent, start);
+                if let Some(n) = self.take_name() {
+                    it.witnesses.push(n);
+                }
+                it
             }
             Some(_) => {
                 // A bare projection: `name(args) : type`, e.g. `readable balance(Handle) : Cur.Amount`.
@@ -542,6 +556,13 @@ impl<'s> Parser<'s> {
     /// NOT match an in-body function application like `f(t)` (nothing, or an operator, follows the `)`).
     fn at_bare_item_head(&self) -> bool {
         let Tok::Ident(s) = &self.cur().tok else { return false };
+        // A modifier or `prevent` at a line start begins a new item, so a preceding body stops here.
+        // (Plain keyword item-starters are handled by each caller's own `stops` list, which correctly
+        // varies by context — e.g. a `transitions` block deliberately does NOT stop at its inner
+        // `terminal:` line — so we must not force-stop on all starters here.)
+        if matches!(s.as_str(), "monitored" | "pub" | "abstract" | "readable" | "prevent") {
+            return true;
+        }
         if matches!(
             s.as_str(),
             "and" | "or" | "implies" | "not" | "in" | "then" | "else" | "when"
@@ -550,6 +571,8 @@ impl<'s> Parser<'s> {
         ) {
             return false;
         }
+        // A bare defined helper head: `name means …` or `name(params) means …`. Only `means` — NOT `:`
+        // — so a quantifier binder (`t : T`) or a transitions `terminal:` line is never misread.
         let mut i = self.pos + 1;
         if matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::LParen)) {
             let mut depth = 0i32;
@@ -569,8 +592,7 @@ impl<'s> Parser<'s> {
                 i += 1;
             }
         }
-        matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::Colon))
-            || matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(k)) if k == "means")
+        matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(k)) if k == "means")
     }
 
     /// Skip a balanced `(...)`, `{...}` or `[...]` starting at the current token.

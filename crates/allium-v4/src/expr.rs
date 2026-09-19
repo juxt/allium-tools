@@ -247,17 +247,51 @@ impl<'s> ExprParser<'s> {
         Expr::Quant { q, vars, ty, body: Box::new(body) }
     }
 
-    /// A `sum`/`total` is an aggregate (not a plain name) when an identifier binder
-    /// and a `::` follow it.
+    /// A `sum`/`total` is an aggregate (not a plain name) when a binder and `::` follow it, either
+    /// bare (`sum x :: t`) or parenthesised (`sum(x : T :: t)`).
     fn binder_follows(&self) -> bool {
-        matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
-            && self.has_double_colon_ahead()
+        match self.tokens.get(self.pos + 1).map(|t| &t.tok) {
+            Some(Tok::Ident(_)) => self.has_double_colon_ahead(),
+            Some(Tok::LParen) => self.paren_has_binder(),
+            _ => false,
+        }
     }
 
-    /// `sum x[, y] [: T] :: term`. The body parses at arithmetic precedence (bp 5), so
-    /// it stops before a comparison: `sum p :: f(p) = k` is `(sum p :: f(p)) = k`.
+    /// `sum ( ident … :: … )` — an identifier immediately inside the paren, with a `::` before the
+    /// matching close.
+    fn paren_has_binder(&self) -> bool {
+        if !matches!(self.tokens.get(self.pos + 2).map(|t| &t.tok), Some(Tok::Ident(_))) {
+            return false;
+        }
+        let mut i = self.pos + 1;
+        let mut depth = 0i32;
+        while let Some(t) = self.tokens.get(i) {
+            match &t.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                Tok::ColonColon if depth == 1 => return true,
+                Tok::Eof => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// `sum x[, y] [: T] :: term`, or the parenthesised `sum(x [: T] :: term)`. The body parses at
+    /// arithmetic precedence (bp 5), so it stops before a comparison: `sum p :: f(p) = k` is
+    /// `(sum p :: f(p)) = k`.
     fn aggregate(&mut self) -> Expr {
         self.adv(); // 'sum' / 'total'
+        let paren = matches!(self.cur().tok, Tok::LParen);
+        if paren {
+            self.adv(); // consume '('
+        }
         let mut vars = Vec::new();
         loop {
             if let Tok::Ident(v) = &self.cur().tok {
@@ -285,6 +319,9 @@ impl<'s> ExprParser<'s> {
             self.adv();
         }
         let body = self.expr(5);
+        if paren && matches!(self.cur().tok, Tok::RParen) {
+            self.adv(); // consume the matching ')'
+        }
         Expr::Sum { vars, ty, body: Box::new(body) }
     }
 
