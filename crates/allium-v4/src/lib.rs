@@ -17,6 +17,8 @@ pub mod sat;
 pub mod span;
 #[cfg(feature = "z3-solver")]
 pub mod z3_spike;
+#[cfg(feature = "z3-solver")]
+pub mod z3check;
 pub mod types;
 
 pub use analyse::{analyse, analyse_with_imports, route_json};
