@@ -45,6 +45,10 @@ component Ledger
         DebitsMustNotExceedCredits in a.flags
     and a.debits_pending + a.debits_posted + amt > a.credits_posted
 
+  would_overcredit(a : Account, amt : Nat) means
+        CreditsMustNotExceedDebits in a.flags
+    and a.credits_pending + a.credits_posted + amt > a.debits_posted
+
   -- ---- actions: the transfer state machine ----
 
   init  every a : Account :: a.debits_posted = 0 and a.credits_posted = 0
@@ -54,6 +58,7 @@ component Ledger
   action post_single(t : Transfer)
     requires well_formed(t) and not (Pending in t.flags)
          and not would_overdraw(t.debit_account, t.amount)
+         and not would_overcredit(t.credit_account, t.amount)
     ensures  t.debit_account.debits_posted   = old(t.debit_account.debits_posted)   + t.amount
          and t.credit_account.credits_posted = old(t.credit_account.credits_posted) + t.amount
 
@@ -61,6 +66,7 @@ component Ledger
   action create_pending(t : Transfer)
     requires well_formed(t) and Pending in t.flags
          and not would_overdraw(t.debit_account, t.amount)
+         and not would_overcredit(t.credit_account, t.amount)
     ensures  t.debit_account.debits_pending   = old(t.debit_account.debits_pending)   + t.amount
          and t.credit_account.credits_pending = old(t.credit_account.credits_pending) + t.amount
          and resolved(t) = false
@@ -103,6 +109,14 @@ component Ledger
   -- by construction (the D1 Nat-overdraft shape). There is no lemma to cite in `by`: the guard over
   -- the frame carries it, and preventing overdrawn IS the statement "no overdraft, proved".
   prevent overdrawn
+
+  -- OVERCREDIT: the symmetric bound — a flagged account whose credits (pending + posted) exceed its
+  -- debits (TB `credits_must_not_exceed_debits`, error `exceeds_debits`). Discharged on the credit-side
+  -- guard of the posting actions, mirror of overdrawn.
+  fault overcredited(a : Account) means
+        CreditsMustNotExceedDebits in a.flags
+    and a.credits_pending + a.credits_posted > a.debits_posted
+  prevent overcredited
 
   -- NEXT SLICE (not rendered): linked all-or-nothing chains — batch atomicity + ordering. See NOTES.
 end

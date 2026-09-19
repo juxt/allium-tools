@@ -169,8 +169,7 @@ pub fn prevent_fault_via(module: &Module, src: &str, fault_name: &str, action_na
     let mut aenv = Env::new();
     aenv.bind(avar, &t, &aent);
 
-    // post funcdecls per written (obs, domain) — numeric writes only (bool writes like
-    // resolved(t)=true don't touch the overdraft region and are skipped honestly).
+    // post funcdecls per written (obs, domain), numeric AND boolean (e.g. resolved(t)=true/false).
     let mut by_key: HashMap<Key, Vec<(&Expr, &Expr)>> = HashMap::new();
     for (o, tgt, rhs) in &writes {
         let dom = match enc.entity_of(tgt, &aenv) {
@@ -178,7 +177,7 @@ pub fn prevent_fault_via(module: &Module, src: &str, fault_name: &str, action_na
             None => continue,
         };
         let key = (o.clone(), dom);
-        if obs.get(&key).map(|r| is_int(r)).unwrap_or(false) {
+        if obs.contains_key(&key) {
             by_key.entry(key).or_default().push((tgt, rhs));
         }
     }
@@ -189,23 +188,40 @@ pub fn prevent_fault_via(module: &Module, src: &str, fault_name: &str, action_na
         let fd = FuncDecl::new(&ctx, format!("{name}__{dom}__post").as_str(), &[&dref[0]], &enc.sort(&range));
         enc.post.insert(key.clone(), fd);
     }
-    // frame: ∀x. obs_post(x) = ite(x=tgt, rhs_pre, obs_pre(x))
+    // frame: ∀x. obs_post(x) = ite(x=tgt, rhs_pre, obs_pre(x)). Int and Bool observables alike.
     for (key, wl) in &by_key {
         let (name, dom) = key;
+        let is_bool_obs = obs.get(key).map(|r| is_bool(r)).unwrap_or(false);
         let x = FuncDecl::new(&ctx, format!("fx_{name}_{dom}").as_str(), &[], &enc.sort(dom)).apply(&[]);
-        let mut val = enc.pre[key].apply(&[&x]).as_int().unwrap();
-        for (tgt, rhs) in wl {
-            let tgt_v = match enc.tent(tgt, &aenv, Mode::Pre) {
-                Ok(v) => v,
-                Err(u) => return Verdict::Unsupported(u),
-            };
-            let rhs_v = match enc.ti(rhs, &aenv, Mode::Pre) {
-                Ok(v) => v,
-                Err(u) => return Verdict::Unsupported(u),
-            };
-            val = x._eq(&tgt_v).ite(&rhs_v, &val);
-        }
-        let frame = enc.post[key].apply(&[&x]).as_int().unwrap()._eq(&val);
+        let frame = if is_bool_obs {
+            let mut val = enc.pre[key].apply(&[&x]).as_bool().unwrap();
+            for (tgt, rhs) in wl {
+                let tgt_v = match enc.tent(tgt, &aenv, Mode::Pre) {
+                    Ok(v) => v,
+                    Err(u) => return Verdict::Unsupported(u),
+                };
+                let rhs_v = match enc.tb(rhs, &aenv, Mode::Pre) {
+                    Ok(v) => v,
+                    Err(u) => return Verdict::Unsupported(u),
+                };
+                val = x._eq(&tgt_v).ite(&rhs_v, &val);
+            }
+            enc.post[key].apply(&[&x]).as_bool().unwrap()._eq(&val)
+        } else {
+            let mut val = enc.pre[key].apply(&[&x]).as_int().unwrap();
+            for (tgt, rhs) in wl {
+                let tgt_v = match enc.tent(tgt, &aenv, Mode::Pre) {
+                    Ok(v) => v,
+                    Err(u) => return Verdict::Unsupported(u),
+                };
+                let rhs_v = match enc.ti(rhs, &aenv, Mode::Pre) {
+                    Ok(v) => v,
+                    Err(u) => return Verdict::Unsupported(u),
+                };
+                val = x._eq(&tgt_v).ite(&rhs_v, &val);
+            }
+            enc.post[key].apply(&[&x]).as_int().unwrap()._eq(&val)
+        };
         solver.assert(&z3::ast::forall_const(&ctx, &[&x as &dyn Ast], &[], &frame));
     }
 
@@ -541,6 +557,93 @@ fn ensures_writes(e: &Expr) -> Vec<(String, Expr, Expr)> {
     out
 }
 
+/// Observable names applied anywhere in an expression (App heads and Field names).
+fn observables_in(e: &Expr) -> HashSet<String> {
+    let mut out = HashSet::new();
+    fn go(e: &Expr, out: &mut HashSet<String>) {
+        match e {
+            Expr::App { head, args } => {
+                if let Expr::Name(f) = head.as_ref() {
+                    out.insert(f.clone());
+                }
+                args.iter().for_each(|a| go(a, out));
+            }
+            Expr::Field { base, name } => {
+                out.insert(name.clone());
+                go(base, out);
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                go(lhs, out);
+                go(rhs, out);
+            }
+            Expr::Unary { e, .. } => go(e, out),
+            Expr::Quant { body, .. } | Expr::Sum { body, .. } => go(body, out),
+            Expr::Cond { cond, then_, els } => {
+                go(cond, out);
+                go(then_, out);
+                go(els, out);
+            }
+            _ => {}
+        }
+    }
+    go(e, &mut out);
+    out
+}
+
+fn collect_defs(d: &crate::ast::Decl, src: &str) -> HashMap<String, (Vec<String>, Expr)> {
+    let mut defs = HashMap::new();
+    for it in d.items.iter().filter(|it| it.kind == ItemKind::Given && it.body.is_some()) {
+        if let Some(name) = &it.name {
+            defs.insert(
+                name.clone(),
+                (it.params.clone(), crate::expr::parse_predicate(it.body.unwrap().slice(src).trim()).0),
+            );
+        }
+    }
+    defs
+}
+
+/// Per-action verdicts: discharge `prevent <fault>` against every action whose `ensures` writes an
+/// observable the fault reads. A fault is Proved overall only if every such writer preserves it.
+pub fn prevent_fault_report(module: &Module, src: &str, fault_name: &str) -> Vec<(String, Verdict)> {
+    let Some(d) = module.decls.iter().find(|d| {
+        d.items.iter().any(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name))
+    }) else {
+        return vec![("<no such fault>".into(), Verdict::Unsupported(fault_name.into()))];
+    };
+    let defs = collect_defs(d, src);
+    let fault_it =
+        d.items.iter().find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name)).unwrap();
+    let fobs: HashSet<String> = fault_it
+        .body
+        .map(|b| observables_in(&crate::monitor::inline_defs(&crate::expr::parse_predicate(b.slice(src).trim()).0, &defs)))
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for act in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
+        let Some(name) = &act.name else { continue };
+        let written: HashSet<String> = act
+            .ensures_expr(src)
+            .map(|e| {
+                ensures_writes(&crate::monitor::inline_defs(&e, &defs)).into_iter().map(|(o, _, _)| o).collect()
+            })
+            .unwrap_or_default();
+        if written.intersection(&fobs).next().is_some() {
+            out.push((name.clone(), prevent_fault_via(module, src, fault_name, name)));
+        }
+    }
+    out
+}
+
+/// `prevent <fault>`: Proved iff every fault-writing action preserves it; else the first non-Proved.
+pub fn prevent_fault(module: &Module, src: &str, fault_name: &str) -> Verdict {
+    for (_, v) in prevent_fault_report(module, src, fault_name) {
+        if v != Verdict::Proved {
+            return v;
+        }
+    }
+    Verdict::Proved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,22 +652,65 @@ mod tests {
         include_str!("../tests/fixtures/Ledger.allium")
     }
 
+    // ---- balance bounds, BOTH directions, across ALL fault-writing actions ----
+
     #[test]
-    fn literal_ledger_guarded_post_single_proves() {
+    fn overdraft_proved_by_all_actions() {
         let src = ledger_src();
         let m = crate::analyse::analyse(src).module;
-        let v = prevent_fault_via(&m, src, "overdrawn", "post_single");
-        assert_eq!(v, Verdict::Proved, "guarded post_single should preserve overdrawn-freedom");
+        let report = prevent_fault_report(&m, src, "overdrawn");
+        for (act, v) in &report {
+            assert_eq!(*v, Verdict::Proved, "overdrawn must be preserved by `{act}`, got {v:?}");
+        }
+        // all four posting actions are checked
+        let names: Vec<&str> = report.iter().map(|(n, _)| n.as_str()).collect();
+        for a in ["post_single", "create_pending", "post_pending", "void_pending"] {
+            assert!(names.contains(&a), "expected `{a}` among overdrawn writers, got {names:?}");
+        }
+        assert_eq!(prevent_fault(&m, src, "overdrawn"), Verdict::Proved);
     }
 
     #[test]
-    fn literal_ledger_buggy_post_single_refutes() {
-        // drop the `and not would_overdraw(...)` guard from post_single
+    fn overcredit_proved_by_all_actions() {
+        let src = ledger_src();
+        let m = crate::analyse::analyse(src).module;
+        for (act, v) in prevent_fault_report(&m, src, "overcredited") {
+            assert_eq!(v, Verdict::Proved, "overcredited must be preserved by `{act}`, got {v:?}");
+        }
+        assert_eq!(prevent_fault(&m, src, "overcredited"), Verdict::Proved);
+    }
+
+    #[test]
+    fn two_phase_overdraft_proved_guard_free() {
+        // post_pending (pending->posted, sum invariant) and void_pending (decreases pending) carry NO
+        // would_overdraw guard, yet preserve overdrawn by their arithmetic alone.
+        let src = ledger_src();
+        let m = crate::analyse::analyse(src).module;
+        assert_eq!(prevent_fault_via(&m, src, "overdrawn", "post_pending"), Verdict::Proved);
+        assert_eq!(prevent_fault_via(&m, src, "overdrawn", "void_pending"), Verdict::Proved);
+        assert_eq!(prevent_fault_via(&m, src, "overcredited", "post_pending"), Verdict::Proved);
+        assert_eq!(prevent_fault_via(&m, src, "overcredited", "void_pending"), Verdict::Proved);
+    }
+
+    // ---- bug variants: dropping a guard is caught, mapped to the TB error ----
+
+    #[test]
+    fn dropping_debit_guard_is_caught_exceeds_credits() {
         let src = ledger_src().replace("and not would_overdraw(t.debit_account, t.amount)", "");
         let m = crate::analyse::analyse(&src).module;
-        match prevent_fault_via(&m, &src, "overdrawn", "post_single") {
-            Verdict::Refuted(w) => println!("LITERAL BUGGY {w}"),
-            other => panic!("expected counterexample, got {other:?}"),
+        match prevent_fault(&m, &src, "overdrawn") {
+            Verdict::Refuted(w) => println!("BUG exceeds_credits: {w}"),
+            other => panic!("dropping would_overdraw must be caught, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dropping_credit_guard_is_caught_exceeds_debits() {
+        let src = ledger_src().replace("and not would_overcredit(t.credit_account, t.amount)", "");
+        let m = crate::analyse::analyse(&src).module;
+        match prevent_fault(&m, &src, "overcredited") {
+            Verdict::Refuted(w) => println!("BUG exceeds_debits: {w}"),
+            other => panic!("dropping would_overcredit must be caught, got {other:?}"),
         }
     }
 }
