@@ -1,10 +1,7 @@
-# SPIKE (branch v4-z3): make the Z3 build/link reproducible without manual env vars.
-# Homebrew Z3 4.15.x on Apple Silicon: header + dylib under /opt/homebrew.
-# A real integration would feature-gate `z3` and/or use `static-link-z3` so default and
-# wasm builds don't require a system Z3. This file is spike scaffolding, not for merge as-is.
+# The only Z3 setting needed globally: the header path for z3-sys's bindgen step. It is read
+# ONLY when building with `--features z3-solver` (z3-sys is an optional dep); default/CI/wasm
+# builds never consult it, so this is harmless when Z3 is absent. Link path + runtime rpath are
+# scoped to the feature in crates/allium-v4/build.rs. Override the header via the env var if your
+# Z3 lives elsewhere (e.g. Linux: /usr/include/z3.h).
 [env]
 Z3_SYS_Z3_HEADER = "/opt/homebrew/include/z3.h"
-DYLD_LIBRARY_PATH = "/opt/homebrew/lib"
-
-[build]
-rustflags = ["-L", "/opt/homebrew/lib"]

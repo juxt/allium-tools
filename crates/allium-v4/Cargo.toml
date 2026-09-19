@@ -7,4 +7,10 @@ repository.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-z3 = "0.12"
+z3 = { version = "0.12", optional = true }
+
+[features]
+# Optional Z3-backed preservation checker. OFF by default so the default build, CI and the
+# wasm target need no system Z3 (Z3 cannot compile to wasm). Enable with `--features z3-solver`;
+# requires a system libz3 (see build.rs / .cargo/config.toml for the Homebrew paths).
+z3-solver = ["dep:z3"]

@@ -15,6 +15,7 @@ pub mod lra;
 pub mod parser;
 pub mod sat;
 pub mod span;
+#[cfg(feature = "z3-solver")]
 pub mod z3_spike;
 pub mod types;
 
