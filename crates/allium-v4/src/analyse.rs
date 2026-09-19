@@ -505,7 +505,67 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
             !proved_safe.iter().any(|y| d.message.contains(&format!("can break invariant `{y}`")))
         });
     }
+    // Z3-backed `prevent <fault>` verdicts, only in the featured build. The default build is unchanged.
+    #[cfg(feature = "z3-solver")]
+    z3_prevent_diagnostics(&mut r, source);
     r
+}
+
+/// For each `prevent <fault>`, run the multi-action preservation check and emit a unified diagnostic:
+/// `info` when proved unreachable across every fault-writing action, `error` (with the reaching action
+/// and the counterexample witness) when refuted. Featured build only.
+#[cfg(feature = "z3-solver")]
+fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
+    use crate::z3check::{prevent_fault_report, Verdict};
+    let mut diags = Vec::new();
+    for d in &r.module.decls {
+        for it in d.items.iter().filter(|it| it.kind == ItemKind::Prevent) {
+            let Some(fault) = it.witnesses.first() else { continue };
+            let report = prevent_fault_report(&r.module, src, fault);
+            let mut proved: Vec<String> = Vec::new();
+            let mut refuted: Option<(String, String)> = None;
+            let mut undecided: Vec<String> = Vec::new();
+            for (act, v) in &report {
+                match v {
+                    Verdict::Proved => proved.push(act.clone()),
+                    Verdict::Refuted(w) => {
+                        refuted = Some((act.clone(), w.clone()));
+                        break;
+                    }
+                    Verdict::Unknown => undecided.push(format!("{act} (unknown)")),
+                    Verdict::Unsupported(u) => undecided.push(format!("{act} ({u})")),
+                }
+            }
+            let diag = if let Some((act, witness)) = refuted {
+                Diagnostic::error(it.span, format!("prevent {fault}: REACHABLE via {act} — {witness}"))
+                    .with_code("prevent-refuted")
+            } else if proved.is_empty() && undecided.is_empty() {
+                Diagnostic::info(
+                    it.span,
+                    format!("prevent {fault}: no fault-writing action found (vacuously preserved)"),
+                )
+                .with_code("prevent-proved")
+            } else if undecided.is_empty() {
+                Diagnostic::info(
+                    it.span,
+                    format!("prevent {fault}: proved unreachable across {}", proved.join(", ")),
+                )
+                .with_code("prevent-proved")
+            } else {
+                Diagnostic::info(
+                    it.span,
+                    format!(
+                        "prevent {fault}: proved across [{}]; not decided for [{}]",
+                        proved.join(", "),
+                        undecided.join(", ")
+                    ),
+                )
+                .with_code("prevent-partial")
+            };
+            diags.push(diag);
+        }
+    }
+    r.diagnostics.append(&mut diags);
 }
 
 /// The token inside the first pair of backticks in a message (a component name in our diagnostics).

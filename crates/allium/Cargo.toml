@@ -14,3 +14,8 @@ allium-parser = { path = "../allium-parser", version = "3.0.0" }
 allium-v4 = { path = "../allium-v4", version = "3.6.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[features]
+# Forward to allium-v4's optional Z3 checker. OFF by default; enable with
+# `cargo build -p allium-cli --release --features z3-solver` (requires a system libz3).
+z3-solver = ["allium-v4/z3-solver"]
