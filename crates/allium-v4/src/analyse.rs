@@ -1453,6 +1453,29 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
             bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
             let all_obs: HashSet<String> = x_bool.union(&c_bool).cloned().collect();
 
+            // The contract's own declared vocabulary, and the consumer's. Used to REVEAL a failing
+            // promise's predicate and the observable names it is over, so a consumer that cannot read
+            // the contract's source still sees the obligation and which of its names it does not model.
+            let c_vocab: HashSet<String> = c_bool.iter().cloned().chain(_c_st.keys().cloned()).collect();
+            let x_vocab: HashSet<String> = x_bool.iter().cloned().chain(x_st.keys().cloned()).collect();
+            let reveal = |pname: &str| -> String {
+                let pe = promises.iter().find(|(n, _)| n == pname).map(|(_, e)| e);
+                let Some(e) = pe else { return String::new() };
+                let mut names = Vec::new();
+                crate::expr::free_names(e, &mut Vec::new(), &mut names);
+                let mut vocab: Vec<String> = names.into_iter().map(|(n, _)| n).filter(|n| c_vocab.contains(n)).collect();
+                vocab.sort();
+                vocab.dedup();
+                let missing: Vec<String> = vocab.iter().filter(|n| !x_vocab.contains(*n)).cloned().collect();
+                let over = if vocab.is_empty() { String::new() } else { format!(" over {}", vocab.join(", ")) };
+                let hint = if !missing.is_empty() {
+                    format!(" `{}` does not model: {}. Declare them as observable state, or map the contract's names to yours with `given {} means <your expression>`, then re-check.", d.name, missing.join(", "), missing[0])
+                } else {
+                    format!(" `{}` models these names but its invariants do not force the promise; strengthen an invariant or an action guard so it holds.", d.name)
+                };
+                format!(" Obligation: `{}`{over}.{hint}", crate::expr::render(e))
+            };
+
             let mut entailed = Vec::new();
             let mut failed = Vec::new();
             let mut skipped = Vec::new();
@@ -1505,13 +1528,13 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 out.push(Diagnostic::warning(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}).{}{}", d.name, cname, entailed.join(", "), assuming, footing)));
             } else {
                 for f in &failed {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants, the detailed layer does not guarantee the abstract contract.", d.name, cname, f)).with_code("contract-not-satisfied"));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants.{}", d.name, cname, f, reveal(f))).with_code("contract-not-satisfied"));
                 }
                 if !entailed.is_empty() {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))));
                 }
                 for s in &skipped {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).", d.name, cname, s)));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))));
                 }
             }
         }
@@ -3549,6 +3572,22 @@ mod tests {
         assert!(any(ok, "`Impl` SATISFIES contract `Settle`"), "{:?}", msgs(ok));
         let bad = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
         assert!(any(bad, "does NOT satisfy contract `Settle`"), "{:?}", msgs(bad));
+    }
+
+    #[test]
+    fn refinement_reveals_obligation_and_fix() {
+        // A failing `satisfies` must REVEAL the promise's predicate, the vocabulary it is over, and a
+        // structural fix, not just name the promise — so a consumer that cannot read the contract's
+        // source can still model the obligation. Vocabulary gap: consumer lacks `funded`.
+        let vocab_gap = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
+        let m = msgs(vocab_gap);
+        assert!(m.iter().any(|s| s.contains("Obligation: `settled(t) implies funded(t)`")), "reveals predicate: {m:?}");
+        assert!(m.iter().any(|s| s.contains("over funded, settled")), "reveals vocabulary: {m:?}");
+        assert!(m.iter().any(|s| s.contains("does not model: funded")), "names the missing observable: {m:?}");
+        assert!(m.iter().any(|s| s.contains("given funded means")), "suggests the given-mapping fix: {m:?}");
+        // Logical gap: consumer models both names but its invariant does not force the promise.
+        let logic_gap = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
+        assert!(msgs(logic_gap).iter().any(|s| s.contains("models these names but its invariants do not force")), "logical-gap hint: {:?}", msgs(logic_gap));
     }
 
     #[test]

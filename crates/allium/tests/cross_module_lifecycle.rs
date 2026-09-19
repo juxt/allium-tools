@@ -1376,11 +1376,23 @@ fn t61_cross_module_given_is_inlined_into_preservation() {
         "cross-module `given` dbl must inline so the break in `tie` is caught.\n{stdout}"
     );
 
-    // The importer alone cannot resolve `dbl`, so it stays opaque — no break, no false verdict.
+    // #79: the importer analysed ALONE now resolves its `use`d library from disk (the
+    // package-manager flow), so `dbl` inlines and the same break surfaces without passing
+    // both files. The verdict is justified: the CLI read the library it depends on.
     let (_ok2, stdout2) = run("analyse", &[&dir.file("main.allium")]);
     assert!(
-        !stdout2.contains("can break arithmetic invariant `tie`"),
-        "the importer analysed alone must not manufacture a verdict it cannot justify.\n{stdout2}"
+        stdout2.contains("can break arithmetic invariant `tie`"),
+        "the importer alone must resolve its local `use` from disk and catch the break.\n{stdout2}"
+    );
+
+    // Soundness floor preserved: when the `use`d file is genuinely absent, `dbl` stays
+    // opaque — no break, no false verdict manufactured from a dependency it cannot read.
+    let orphan = TempDir::new("61-given-orphan");
+    orphan.write("main.allium", MAIN_61);
+    let (_ok3, stdout3) = run("analyse", &[&orphan.file("main.allium")]);
+    assert!(
+        !stdout3.contains("can break arithmetic invariant `tie`"),
+        "an unresolvable dependency must not manufacture a verdict.\n{stdout3}"
     );
 }
 
