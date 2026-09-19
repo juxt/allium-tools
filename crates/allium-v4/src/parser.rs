@@ -500,6 +500,18 @@ impl<'s> Parser<'s> {
         let mut depth: i32 = 0;
         let mut consumed = false;
         loop {
+            // A BARE item head (`name means …`, `name(params) means …`, `name : T`) begins a new item
+            // but is not a keyword, so no `stops` list can name it. Stop when one starts a fresh line, so
+            // a type or `means`/`ensures` body does not swallow the next bare helper. Newline-gated and
+            // depth-0 only, so in-line function applications and bracketed content are unaffected.
+            if depth == 0 && consumed {
+                let cur_start = self.cur().span.start;
+                if self.source.get(end..cur_start).is_some_and(|s| s.contains('\n'))
+                    && self.at_bare_item_head()
+                {
+                    break;
+                }
+            }
             match &self.cur().tok {
                 Tok::Eof => break,
                 Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
@@ -522,6 +534,43 @@ impl<'s> Parser<'s> {
         } else {
             None
         }
+    }
+
+    /// True if the current token begins a new BARE (keyword-less) item: an identifier — not a
+    /// predicate-continuation word — optionally followed by a balanced `(…)`, then `means` or `:`.
+    /// This precisely matches `name means …`, `name(params) means …` and `name[(dom)] : T`, and does
+    /// NOT match an in-body function application like `f(t)` (nothing, or an operator, follows the `)`).
+    fn at_bare_item_head(&self) -> bool {
+        let Tok::Ident(s) = &self.cur().tok else { return false };
+        if matches!(
+            s.as_str(),
+            "and" | "or" | "implies" | "not" | "in" | "then" | "else" | "when"
+                | "every" | "some" | "no" | "all" | "each" | "forall" | "exists"
+                | "sum" | "count" | "fraction" | "old" | "if"
+        ) {
+            return false;
+        }
+        let mut i = self.pos + 1;
+        if matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::LParen)) {
+            let mut depth = 0i32;
+            while let Some(t) = self.tokens.get(i) {
+                match &t.tok {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    Tok::Eof => return false,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::Colon))
+            || matches!(self.tokens.get(i).map(|t| &t.tok), Some(Tok::Ident(k)) if k == "means")
     }
 
     /// Skip a balanced `(...)`, `{...}` or `[...]` starting at the current token.
