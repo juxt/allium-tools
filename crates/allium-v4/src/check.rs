@@ -231,11 +231,18 @@ pub fn wellformedness(module: &Module) -> Vec<Diagnostic> {
             ));
         }
 
-        // Within a declaration, no two named items share a name.
-        let mut item_names: HashMap<&str, ()> = HashMap::new();
+        // Within a declaration, no two named items share a name — EXCEPT observables, which are
+        // keyed by (name, domain): `id(Account)` and `id(Transfer)` are distinct and both legal.
+        // A genuine clash (same name and same domain, or two same-named non-observables) still errors.
+        let mut item_names: HashSet<(String, String)> = HashSet::new();
         for it in &d.items {
             if let Some(name) = &it.name {
-                if item_names.insert(name.as_str(), ()).is_some() {
+                let domain = if it.kind == ItemKind::State {
+                    it.params.first().cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                if !item_names.insert((name.clone(), domain)) {
                     out.push(Diagnostic::error(
                         it.span,
                         format!("`{name}` is declared more than once in `{}`", d.name),

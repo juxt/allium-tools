@@ -645,17 +645,19 @@ pub fn detect_version(source: &str) -> Option<u32> {
 /// standalone `observable state a(E)` already present is left as the source of truth (no duplicate).
 fn expand_entity_attributes(module: &mut Module, src: &str) {
     for d in &mut module.decls {
-        let existing: std::collections::HashSet<String> = d
+        // Observables are keyed by (name, domain): `id(Account)` and `id(Transfer)` are DISTINCT.
+        // Only an exact (name, domain) match with an existing standalone observable is suppressed.
+        let existing: std::collections::HashSet<(String, String)> = d
             .items
             .iter()
             .filter(|it| it.kind == ItemKind::State)
-            .filter_map(|it| it.name.clone())
+            .filter_map(|it| it.name.clone().map(|n| (n, it.params.first().cloned().unwrap_or_default())))
             .collect();
         let mut synth: Vec<Item> = Vec::new();
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Entity) {
             let (Some(ename), Some(bsp)) = (it.name.clone(), it.body) else { continue };
             for (attr, tyspan) in parse_entity_fields(bsp, src) {
-                if existing.contains(&attr) {
+                if existing.contains(&(attr.clone(), ename.clone())) {
                     continue;
                 }
                 let mut s = Item::new(ItemKind::State, tyspan);
@@ -809,12 +811,19 @@ end
     fn set_enum_attribute_parses_whole() {
         let r = parse(LEDGER);
         let d = &r.module.decls[0];
-        // `flags` appears on both entities; the first-declared (Account) wins the name.
-        let flags = observable(d, "flags").unwrap();
+        // `flags` appears on both entities; overloaded per domain, both survive with their own type.
+        let over = |name: &str, dom: &str| {
+            d.items.iter().find(|it| {
+                it.kind == ItemKind::State
+                    && it.name.as_deref() == Some(name)
+                    && it.params.first().map(String::as_str) == Some(dom)
+            })
+        };
         assert_eq!(
-            flags.body.unwrap().slice(LEDGER).trim(),
+            over("flags", "Account").unwrap().body.unwrap().slice(LEDGER).trim(),
             "set { DebitsMustNotExceedCredits | CreditsMustNotExceedDebits }"
         );
+        assert_eq!(over("flags", "Transfer").unwrap().body.unwrap().slice(LEDGER).trim(), "set { Pending }");
     }
 
     #[test]
