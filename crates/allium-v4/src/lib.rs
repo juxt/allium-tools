@@ -15,6 +15,7 @@ pub mod lra;
 pub mod parser;
 pub mod sat;
 pub mod span;
+pub mod z3_spike;
 pub mod types;
 
 pub use analyse::{analyse, analyse_with_imports, route_json};

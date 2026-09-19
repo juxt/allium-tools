@@ -1,0 +1,10 @@
+# SPIKE (branch v4-z3): make the Z3 build/link reproducible without manual env vars.
+# Homebrew Z3 4.15.x on Apple Silicon: header + dylib under /opt/homebrew.
+# A real integration would feature-gate `z3` and/or use `static-link-z3` so default and
+# wasm builds don't require a system Z3. This file is spike scaffolding, not for merge as-is.
+[env]
+Z3_SYS_Z3_HEADER = "/opt/homebrew/include/z3.h"
+DYLD_LIBRARY_PATH = "/opt/homebrew/lib"
+
+[build]
+rustflags = ["-L", "/opt/homebrew/lib"]

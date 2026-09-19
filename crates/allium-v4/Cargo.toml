@@ -7,3 +7,4 @@ repository.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+z3 = "0.12"
