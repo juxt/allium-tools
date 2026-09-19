@@ -538,7 +538,14 @@ fn split_variants(inner: &str) -> Vec<String> {
 /// The variants of an inline enum/sum type `{ a | paid { at : Time } | c }`: each part's tag (the name
 /// before any `{`) and its payload fields (`name : type` pairs inside the braces, empty for a bare tag).
 fn parse_variants(ty: &str) -> Option<Vec<(String, Vec<(String, String)>)>> {
-    let inner = ty.trim().strip_prefix('{')?.strip_suffix('}')?;
+    // Accept both the bare `{ a | b }` and the keyword-led `enum { a | b }` forms. Without this, an
+    // `enum {` type silently yields no variants, disabling the lifecycle-skip and the deadlock check.
+    let t = ty.trim();
+    let t = match t.strip_prefix("enum") {
+        Some(rest) if rest.trim_start().starts_with('{') => rest.trim_start(),
+        _ => t,
+    };
+    let inner = t.strip_prefix('{')?.strip_suffix('}')?;
     let mut out = Vec::new();
     for part in split_variants(inner) {
         if part.is_empty() {
@@ -3177,17 +3184,16 @@ pub fn feasibility(module: &Module, src: &str) -> Vec<Diagnostic> {
 pub fn coverage(module: &Module, src: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for d in &module.decls {
-        let named: Vec<(String, Expr)> = d
-            .items
-            .iter()
-            .filter(|it| it.kind == ItemKind::Action)
-            .filter_map(|it| {
-                it.requires
-                    .map(|sp| (it.name.clone().unwrap_or_else(|| "<anon>".into()), crate::expr::parse_predicate(sp.slice(src)).0))
-            })
-            .collect();
+        // RATIFIED 2026-09-19 (DECISIONS.md): a component's ACTION set is a nondeterministic, PARTIAL
+        // guarded-transition set by default, NOT a case-analysis — overlap is nondeterminism and gaps are
+        // partiality, so disjoint-and-exhaustive is a category error on actions. `coverage` therefore no
+        // longer derives a case-split from actions. Disjoint-and-exhaustive remains the right check for the
+        // genuine case-analysis carriers (function-by-cases, predicate-by-cases, fault-split,
+        // discharge-dispatch); wiring those here is recorded follow-on work, and the bounded enumeration
+        // machinery below is retained for them.
+        let named: Vec<(String, Expr)> = Vec::new();
         if named.len() < 2 {
-            continue; // not a case-split
+            continue; // no case-analysis carrier wired (actions are not one)
         }
         // A lifecycle is not a decision table. When every guarded action is a transition — its guard reads
         // an enum state that its own `ensures` writes — disjointness and exhaustiveness of the guards are
@@ -3839,9 +3845,11 @@ mod tests {
         // ambiguous classification: no disjointness/exhaustiveness verdict should be raised.
         let life = "-- allium: 4\ncomponent Node\n  entity I\n  observable state status(I) : { starting | running | dead }\n  init means status(i) = starting\n  action go\n    requires status(i) = starting\n    ensures status(i) = running\n  action drain\n    requires status(i) = running\n    ensures status(i) = dead\n  action die\n    requires status(i) = running\n    ensures status(i) = dead\nend\n";
         assert!(!any(life, "case-split"), "a lifecycle is not a case-split: {:?}", msgs(life));
-        // A genuine decision table (actions derive an output from disjoint input guards) still is one.
+        // RATIFIED 2026-09-19: even a decision-table-shaped ACTION set is no longer a case-split — the
+        // action set is nondeterministic and partial by default. (Checking a genuine case-analysis needs a
+        // function-by-cases/predicate-by-cases carrier, or the deferred opt-in determinism assertion.)
         let table = "-- allium: 4\ncomponent Rate\n  entity L\n  observable state tier(L) : Number\n  observable state rate(L) : Number\n  action low\n    requires tier(l) < 100\n    ensures rate(l) = 2\n  action high\n    requires tier(l) >= 100\n    ensures rate(l) = 5\nend\n";
-        assert!(any(table, "case-split in `Rate`"), "a decision table is still checked: {:?}", msgs(table));
+        assert!(!any(table, "case-split"), "actions are not a case-split (ratified): {:?}", msgs(table));
         // A transition that ALSO updates arithmetic state (`settle` sets phase AND paid) is still a
         // lifecycle transition, not a case-split.
         let mixed = "-- allium: 4\ncomponent S\n  entity T\n  observable state phase(T) : { pending | settled | failed }\n  observable state paid(T) : Money\n  observable state amount(T) : Money\n  init means phase(t) = pending\n  action settle\n    requires phase(t) = pending\n    ensures phase(t) = settled and paid(t) = amount(t)\n  action fail\n    requires phase(t) = pending\n    ensures phase(t) = failed\nend\n";
@@ -3970,20 +3978,22 @@ mod tests {
     }
 
     #[test]
-    fn coverage_disjoint_exhaustive_split_is_clean() {
+    fn disjoint_actions_are_not_a_case_split() {
+        // RATIFIED 2026-09-19: an action set — even with disjoint, exhaustive guards — is not a
+        // case-analysis, so no case-split verdict (disjoint/exhaustive) is emitted for actions.
         let src = format!(
             "{HDR}  action x(t : T) requires a(t) ; ensures done(t)\n  action y(t : T) requires not a(t) ; ensures done(t)\nend\n"
         );
-        assert!(any(&src, "is DISJOINT (sound"));
-        assert!(any(&src, "is exhaustive"));
+        assert!(!any(&src, "case-split"), "actions are not a case-split (ratified): {:?}", msgs(&src));
     }
 
     #[test]
-    fn coverage_flags_overlap_and_gap() {
+    fn overlapping_partial_actions_are_not_flagged() {
+        // RATIFIED 2026-09-19: overlapping guards are nondeterminism and gaps are partiality — expected
+        // for an action set, not an ambiguous/incomplete case-split. No case-split verdict is emitted.
         let src = format!(
             "{HDR}  action x(t : T) requires a(t) ; ensures done(t)\n  action y(t : T) requires b(t) ; ensures done(t)\nend\n"
         );
-        assert!(any(&src, "is NOT disjoint"));
-        assert!(any(&src, "uncovered"));
+        assert!(!any(&src, "case-split"), "overlapping/partial actions are not a case-split (ratified): {:?}", msgs(&src));
     }
 }
