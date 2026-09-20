@@ -3365,6 +3365,25 @@ mod tests {
     fn any(src: &str, needle: &str) -> bool {
         msgs(src).iter().any(|m| m.contains(needle))
     }
+    /// Error-severity messages only — for asserting a problem is LOUD (gates), not a soft warning.
+    fn errs(src: &str) -> Vec<String> {
+        analyse(src).diagnostics.into_iter().filter(|d| d.is_error()).map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn malformed_content_is_loud() {
+        // A predicate that does not parse is an ERROR, not a soft warning: analysis would otherwise
+        // run against a body that constrains nothing and report a meaningless green.
+        let dangling = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bool\n  invariant i means every a : A :: x(a) and\nend\n";
+        assert!(errs(dangling).iter().any(|m| m.contains("does not parse")), "malformed predicate must be an error: {:?}", errs(dangling));
+        // A repeated `requires` is a loud error (the second guard was previously dropped silently).
+        let two_req = "-- allium: 4\ncomponent C\n  entity A\n  observable state r(A) : bool\n  observable state s(A) : bool\n  observable state d(A) : bool\n  action go(a : A)\n    requires r(a)\n    requires s(a)\n    ensures d(a)\nend\n";
+        assert!(errs(two_req).iter().any(|m| m.contains("single `requires`")), "repeated requires must be an error: {:?}", errs(two_req));
+        // Stray input at an item boundary (after an entity line, so no preceding raw read swallows it)
+        // is reported, not silently swallowed as a phantom bodyless given.
+        let stray = "-- allium: 4\ncomponent C\n  entity A\n  gibberish\n  entity B\nend\n";
+        assert!(errs(stray).iter().any(|m| m.contains("unexpected input")), "stray item must be reported: {:?}", errs(stray));
+    }
 
     const HDR: &str = "-- allium: 4\ncomponent R\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  observable state c(T) : bool\n";
 
