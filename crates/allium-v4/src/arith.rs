@@ -626,6 +626,15 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                     st2.insert(format!("{m}'"), t);
                 }
             }
+            // Action parameters are free variables the CALLER chooses: an unconstrained numeric param
+            // (a repayment `amount`, a settlement discount) can drive a bound past its limit, so
+            // register it as a solver variable rather than treating it as an unknown term and skipping
+            // the action. A `requires` guard still constrains it (`amount <= balance` closes the hole).
+            for (pn, pt) in it.params.iter().zip(it.param_types.iter()) {
+                if numeric(pt) {
+                    st2.entry(pn.clone()).or_insert_with(|| pt.clone());
+                }
+            }
             // Effect: prime the written state in `ensures`, then lower. Any skip => abandon this action.
             let effect_expr = crate::analyse::prime(&ensures, &modified_numeric, false);
             let (effect_cons, effect_notes) = ground(&effect_expr, &st2);

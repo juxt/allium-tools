@@ -3399,6 +3399,17 @@ mod tests {
         assert!(!errs(ok).iter().any(|m| m.contains("does not parse")), "valid types must not be flagged: {:?}", errs(ok));
     }
 
+    #[test]
+    fn arith_preservation_treats_action_params_as_free_vars() {
+        // A caller-chosen numeric parameter can drive a bound past its limit; preservation must catch
+        // an unguarded parametric effect and clear the guarded one. Without this, a naturally-modelled
+        // `repay(l, amount)` escapes the balance-floor check entirely.
+        let bad = "-- allium: 4\ncomponent C\n  entity L\n  observable state balance(L) : Money\n  invariant nn means balance(l) >= 0\n  action withdraw(l : L, amt : Money)\n    requires amt > 0\n    ensures balance(l) = old(balance(l)) - amt\nend\n";
+        assert!(any(bad, "can break arithmetic invariant `nn`"), "unguarded param effect must be caught: {:?}", msgs(bad));
+        let ok = "-- allium: 4\ncomponent C\n  entity L\n  observable state balance(L) : Money\n  invariant nn means balance(l) >= 0\n  action withdraw(l : L, amt : Money)\n    requires amt > 0 and amt <= balance(l)\n    ensures balance(l) = old(balance(l)) - amt\nend\n";
+        assert!(!any(ok, "can break arithmetic invariant `nn`"), "guarded param effect must be clean: {:?}", msgs(ok));
+    }
+
     const HDR: &str = "-- allium: 4\ncomponent R\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  observable state c(T) : bool\n";
 
     #[test]
