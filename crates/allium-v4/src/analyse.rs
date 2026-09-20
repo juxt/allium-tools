@@ -3383,6 +3383,20 @@ mod tests {
         // is reported, not silently swallowed as a phantom bodyless given.
         let stray = "-- allium: 4\ncomponent C\n  entity A\n  gibberish\n  entity B\nend\n";
         assert!(errs(stray).iter().any(|m| m.contains("unexpected input")), "stray item must be reported: {:?}", errs(stray));
+        // Arbitrary text absorbed into a type span is an error (types are validated, not free text).
+        let bad_type = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bool frobnicate\n  invariant i means every a : A :: x(a)\nend\n";
+        assert!(errs(bad_type).iter().any(|m| m.contains("type of `x`")), "junk in a type must be an error: {:?}", errs(bad_type));
+        // An unknown glyph is surfaced, not silently dropped by the lexer.
+        let glyph = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bo@ol\n  invariant i means every a : A :: x(a)\nend\n";
+        assert!(!errs(glyph).is_empty(), "an unknown glyph must be reported: {:?}", errs(glyph));
+    }
+
+    #[test]
+    fn valid_type_shapes_still_parse() {
+        // The strict type check must accept every real type form: bare, dotted, set/enum literal, and
+        // the parametric money type. Regression against over-tightening.
+        let ok = "-- allium: 4\ncomponent C\n  entity A\n  observable state a(A) : bool\n  observable state b(A) : Cur.Amount\n  observable state c(A) : Money(gbp)\n  observable state d(A) : set { Pending | Done }\n  observable state e(A) : { open | closed }\n  invariant i means every x : A :: a(x)\nend\n";
+        assert!(!errs(ok).iter().any(|m| m.contains("does not parse")), "valid types must not be flagged: {:?}", errs(ok));
     }
 
     const HDR: &str = "-- allium: 4\ncomponent R\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  observable state c(T) : bool\n";
