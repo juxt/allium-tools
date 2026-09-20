@@ -190,8 +190,11 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
                     } else {
                         pd[0].message.clone()
                     };
+                    // A predicate that does not parse is malformed INPUT, not a soft advisory: the
+                    // analysis that follows would run against a body that constrains nothing, so a
+                    // green result would be meaningless. Raise it loudly as an error so it gates.
                     out.push(
-                        Diagnostic::warning(
+                        Diagnostic::error(
                             it.span,
                             format!("predicate in `{}` does not parse: {reason}.", d.name),
                         )

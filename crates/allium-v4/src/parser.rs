@@ -154,8 +154,26 @@ impl<'s> Parser<'s> {
                 items.push(item);
             }
             if self.pos == before {
-                // No progress: skip a token to guarantee termination.
-                self.advance();
+                // Unrecognised content: `parse_item` did not accept the current token as an item.
+                // Rather than silently skip it (which let stray or malformed tokens vanish without a
+                // trace, so a green result meant nothing), skip to the next item head, `end`, or EOF
+                // and report ONE error over the whole junk region. Anything in the file that is not a
+                // valid item is now loud.
+                let desc = self.token_desc();
+                let junk_start = self.span().start;
+                let mut junk_end = self.span().end;
+                self.advance(); // guarantee progress past the offending token
+                while !self.at_eof()
+                    && !self.is_ident("end")
+                    && !matches!(&self.cur().tok, Tok::Ident(s) if is_starter(s))
+                {
+                    junk_end = self.span().end;
+                    self.advance();
+                }
+                self.error(
+                    Span::new(junk_start, junk_end),
+                    format!("unexpected input in `{name}`: expected an item (entity, state, invariant, action, guarantee, …) or `end`, found {desc}"),
+                );
             }
         }
         let end = self.span();
@@ -429,13 +447,23 @@ impl<'s> Parser<'s> {
                 it
             }
             Some(_) => {
-                // A bare projection: `name(args) : type`, e.g. `readable balance(Handle) : Cur.Amount`.
-                self.parse_named_typed(ItemKind::Given, start)
+                // A bare projection/helper: `name(args) : type` or `name [(args)] means <body>`
+                // (e.g. `readable balance(Handle) : Cur.Amount`). Accept it as an item ONLY if the name
+                // is actually followed by `(`, `:`, or `means`. A lone bare identifier is not an item;
+                // returning None (consuming nothing) lets the item loop report it loudly rather than
+                // swallowing it as a phantom bodyless given.
+                let next = self.tokens.get(self.pos + 1).map(|t| &t.tok);
+                let is_item_head = matches!(next, Some(Tok::LParen | Tok::Colon))
+                    || matches!(next, Some(Tok::Ident(k)) if k == "means");
+                if is_item_head {
+                    self.parse_named_typed(ItemKind::Given, start)
+                } else {
+                    return None;
+                }
             }
-            None => {
-                self.error(start, format!("expected a body item, found {}", self.token_desc()));
-                return None;
-            }
+            // Not the start of any item. Consume nothing and let the item loop report it once, with
+            // recovery, so unexpected input is loud but does not derail the rest of the declaration.
+            None => return None,
         };
         item.modifiers = modifiers;
         item.span = start.merge(self.tokens[self.pos.saturating_sub(1)].span);
@@ -490,7 +518,17 @@ impl<'s> Parser<'s> {
         it.name = self.take_name();
         (it.params, it.param_types) = self.capture_params();
         if self.eat_ident("requires") {
-            it.requires = self.read_raw(ITEM_STARTERS_PLUS_ENSURES, true);
+            // Stop at a second `requires` (CLAUSES includes it) so the first guard parses cleanly
+            // rather than swallowing the next line into a malformed predicate.
+            it.requires = self.read_raw(ITEM_STARTERS_PLUS_CLAUSES, true);
+        }
+        // A repeated `requires` is not supported (unlike `ensures`, which conjoins). Flag it loudly
+        // and keep the first guard, rather than silently dropping the guard into a mis-parse.
+        while self.is_ident("requires") {
+            let sp = self.span();
+            self.eat_ident("requires");
+            let _ = self.read_raw(ITEM_STARTERS_PLUS_CLAUSES, true);
+            self.error(sp, "an action takes a single `requires`; combine guards into one clause with `and` (e.g. `requires a and b`)");
         }
         self.eat(Tok::Semi);
         // One or more `ensures` clauses; multiple clauses read as their conjunction (Item::ensures_expr).
