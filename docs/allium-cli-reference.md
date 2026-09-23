@@ -170,6 +170,8 @@ Passing `analyse <spec> --baseline <previous-spec>` adds a regression check acro
 | `guarantee-weakened` / `guarantee-removed` | A guarantee's new form no longer entails its baseline, or is gone | Decided cases only; anything outside the boolean and linear fragments is skipped, never flagged |
 | `invariant-weakened` / `invariant-removed` | A safety ceiling has been loosened or dropped, so it now permits states the baseline forbade | Decided cases only |
 | `requirement-weakened` / `requirement-removed` | A requirement now demands less than the baseline promised, or is gone | Decided cases only |
+| `prevent-removed` / `fault-weakened` | A `prevent <fault>` safety obligation was dropped, or a fault's definition now catches fewer bad states | Structural; fault-weakening decided cases only |
+| `objective-removed` / `objective-deadline-loosened` | A liveness objective was dropped, or its `within` deadline was increased so it demands less | Numeric bounds only; symbolic deadlines skipped |
 
 This catches a regression that is otherwise invisible. A weaker promise admits more behaviours, so it has a larger model set, so every reachability and preservation check stays green. A weaker invariant is an easier ceiling to satisfy, so the same. The only way to see the loss is to compare against what was promised before, which is what the baseline gives. On a weakening or removal the message states the fact and requires an explicit sign-off from whoever owns the promise: it does not offer the model a self-approval step. The `--baseline` surface and the diagnostic names are provisional.
 
