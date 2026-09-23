@@ -1,0 +1,7 @@
+-- allium: 4
+component Acct
+  entity U
+  observable state bal(U) : Money
+  fault overdrawn(u : U) means bal(u) < 0
+  prevent overdrawn
+end

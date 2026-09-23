@@ -1,0 +1,6 @@
+-- allium: 4
+component Q
+  entity R
+  observable state done : bool
+  objective done within 5
+end

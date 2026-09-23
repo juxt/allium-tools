@@ -520,7 +520,10 @@ pub fn guarantee_weakening_check(new_src: &str, baseline_src: &str) -> Vec<Diagn
     desugar_where(&mut nr.module);
     let mut br = crate::check::check(baseline_src);
     desugar_where(&mut br.module);
-    guarantee_weakening(&nr.module, new_src, &br.module, baseline_src)
+    let mut out = guarantee_weakening(&nr.module, new_src, &br.module, baseline_src);
+    out.extend(prevent_weakening(&nr.module, new_src, &br.module, baseline_src));
+    out.extend(objective_weakening(&nr.module, new_src, &br.module, baseline_src));
+    out
 }
 
 /// For each `prevent <fault>`, run the multi-action preservation check and emit a unified diagnostic:
@@ -1784,6 +1787,184 @@ pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, basel
                 if let Some(false) = entails_guarantee(new_g, old_g, &bnames, &obs, &st) {
                     let (msg, code) = weakened_msg(role.clone(), &nd.name, gname, old_g);
                     out.push(Diagnostic::warning(nd.span, msg).with_code(code));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Baseline-diff regression for DROPPED SAFETY NETS: `prevent <fault>` items. A `prevent F` declares that
+/// fault `F`'s region must be proven unreachable (discharged by the preservation checkers). Dropping a
+/// `prevent` is invisible to every remaining check: nothing then proves the fault cannot occur, and a
+/// reachability check stays green because the obligation to refute it is simply gone. Only the baseline diff
+/// catches it.
+///
+/// Two regressions, both matched by fault name (a prevent is nameless; its fault is `witnesses[0]`):
+///   * baseline `prevent F`, new spec still declares fault `F` but no longer `prevent`s it → `prevent-removed`.
+///   * fault `F`'s own body redefined so the new fault catches a STRICT SUBSET of the old (new ⊨ old but
+///     old ⇏ new, i.e. it flags fewer bad states) while a `prevent F` is kept in both → `fault-weakened`.
+/// Sound: `fault-weakened` uses the same entailment machinery as `guarantee_weakening`; an UNDECIDED result
+/// is skipped, never flagged. A prevent dropped because its fault was also dropped is NOT a prevent-removed
+/// (the whole obligation is gone with its subject; nothing false-alarms), matching the brief's "for a fault
+/// the new spec still declares".
+pub fn prevent_weakening(new: &Module, new_src: &str, baseline: &Module, baseline_src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    // Fault names a decl declares, and its `prevent`ed fault names, in one source.
+    let faults_of = |d: &crate::ast::Decl| -> HashSet<String> {
+        d.items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Fault)
+            .filter_map(|it| it.name.clone())
+            .collect()
+    };
+    let prevents_of = |d: &crate::ast::Decl| -> HashSet<String> {
+        d.items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Prevent)
+            .filter_map(|it| it.witnesses.first().cloned())
+            .collect()
+    };
+    // A fault's (entity var, predicate body), for the strict-subset entailment test.
+    let fault_body_of = |d: &crate::ast::Decl, name: &str, src: &str| -> Option<Expr> {
+        let it = d
+            .items
+            .iter()
+            .find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(name))?;
+        Some(normalize(&parse_predicate(it.body?.slice(src)).0))
+    };
+    for bd in baseline.decls.iter().filter(|d| {
+        matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+    }) {
+        let Some(nd) = new.decls.iter().find(|d| {
+            d.name == bd.name
+                && matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+        }) else {
+            continue;
+        };
+        let b_prevents = prevents_of(bd);
+        let n_prevents = prevents_of(nd);
+        let n_faults = faults_of(nd);
+        // Shared boolean/numeric vocabulary across the two versions, for the entailment test.
+        let (b_bool, n_bool) = (bool_names_of(bd, baseline_src), bool_names_of(nd, new_src));
+        let mut bnames: HashSet<String> = n_bool.union(&b_bool).cloned().collect();
+        bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
+        let obs_of = |d: &crate::ast::Decl| -> HashSet<String> {
+            d.items
+                .iter()
+                .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+                .filter_map(|it| it.name.clone())
+                .collect()
+        };
+        let obs: HashSet<String> = obs_of(nd).union(&obs_of(bd)).cloned().collect();
+        let st_of = |d: &crate::ast::Decl, src: &str| -> HashMap<String, String> {
+            d.items
+                .iter()
+                .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+                .filter_map(|it| Some((it.name.clone()?, it.body?.slice(src).trim().to_string())))
+                .collect()
+        };
+        let mut st = st_of(nd, new_src);
+        for (k, v) in st_of(bd, baseline_src) {
+            st.entry(k).or_insert(v);
+        }
+        for fault in &b_prevents {
+            if n_prevents.contains(fault) {
+                // Kept: check the fault body was not narrowed to catch a strict subset of bad states.
+                if let (Some(old_body), Some(new_body)) = (
+                    fault_body_of(bd, fault, baseline_src),
+                    fault_body_of(nd, fault, new_src),
+                ) {
+                    // Narrowed = new flags fewer bad states = new ⊨ old but old ⇏ new.
+                    let new_entails_old = entails_guarantee(&new_body, &old_body, &bnames, &obs, &st);
+                    let old_entails_new = entails_guarantee(&old_body, &new_body, &bnames, &obs, &st);
+                    if new_entails_old == Some(true) && old_entails_new == Some(false) {
+                        out.push(Diagnostic::warning(nd.span, format!(
+                            "fault `{fault}` in `{}` was WEAKENED: its body now catches a STRICT SUBSET of the bad states the baseline flagged, so `prevent {fault}` now proves less than it did. Fewer bad states are ruled out and every remaining check stays green — this narrowing is only visible against the baseline. Restore the original fault definition. If narrowing it is genuinely intended, that is a deliberate weakening of a safety property and needs explicit sign-off from whoever owns the safety property — it must not be self-approved.",
+                            nd.name,
+                        )).with_code("fault-weakened"));
+                    }
+                }
+                continue;
+            }
+            // Dropped prevent. Only flag it if the fault itself is still declared — otherwise the whole
+            // obligation is gone with its subject and there is nothing to restore.
+            if n_faults.contains(fault) {
+                out.push(Diagnostic::warning(nd.span, format!(
+                    "prevent for fault `{fault}` in `{}` was REMOVED: the baseline required `{fault}` to be proven unreachable and the new spec no longer does. A dropped safety obligation is invisible to the remaining checks — nothing now proves this fault cannot occur. Restore the `prevent`, or if dropping the obligation is genuinely intended it needs explicit sign-off from whoever owns the safety property — it must not be self-approved.",
+                    nd.name,
+                )).with_code("prevent-removed"));
+            }
+        }
+    }
+    out
+}
+
+/// Baseline-diff regression for WEAKENED LIVENESS PROMISES: `objective <goal> within <bound> …` items. An
+/// objective is a bounded liveness obligation (the anti-vacuity floor: what the system must ACHIEVE).
+/// Dropping one, or loosening its deadline, is invisible to the safety-oriented reachability checks — those
+/// only ever prove states unreachable, never that a goal is eventually reached. Only the baseline diff catches
+/// it. Matched by (goal, name):
+///   * a baseline objective absent from the new spec → `objective-removed`.
+///   * the same objective's `within` bound INCREASED (a larger numeric literal demands less: the goal is
+///     promised later, a weaker guarantee) → `objective-deadline-loosened`, naming old and new bounds.
+/// Sound: if either bound is not a comparable numeric literal, the deadline comparison is skipped cleanly
+/// (no false alarm) — only a decided loosening of two numeric literals is flagged.
+pub fn objective_weakening(new: &Module, new_src: &str, baseline: &Module, baseline_src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    // A decl's objectives, keyed by an identity of (name-or-goal). Objectives may be nameless, so the goal
+    // text is the fallback match key; where a name exists it is preferred so a renamed goal still matches.
+    let objectives_of = |d: &crate::ast::Decl, src: &str| -> Vec<(String, ObjectiveParts)> {
+        d.items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Objective)
+            .filter_map(|it| {
+                let parts = parse_objective_body(it.body?.slice(src));
+                let key = it.name.clone().unwrap_or_else(|| parts.goal.clone());
+                Some((key, parts))
+            })
+            .collect()
+    };
+    // Parse a bound clause as a comparable numeric literal; `None` for a named/symbolic deadline (`eod`).
+    let numeric_bound = |b: &Option<String>| -> Option<f64> {
+        b.as_deref().and_then(|s| s.trim().parse::<f64>().ok())
+    };
+    for bd in baseline.decls.iter().filter(|d| {
+        matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+    }) {
+        let Some(nd) = new.decls.iter().find(|d| {
+            d.name == bd.name
+                && matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+        }) else {
+            // Whole decl gone: every baseline objective is removed.
+            for (key, _) in objectives_of(bd, baseline_src) {
+                out.push(Diagnostic::warning(bd.span, format!(
+                    "objective `{key}` in `{}` was REMOVED: the baseline promised the system would achieve this goal within a bound and the new spec no longer declares it. A dropped liveness promise is invisible to the reachability checks — nothing now requires this goal to be reached. Restore the objective. If dropping it is genuinely intended, that is a deliberate weakening of a liveness promise and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
+                    bd.name,
+                )).with_code("objective-removed"));
+            }
+            continue;
+        };
+        let n_objs = objectives_of(nd, new_src);
+        for (key, b_parts) in objectives_of(bd, baseline_src) {
+            let Some((_, n_parts)) = n_objs.iter().find(|(k, _)| *k == key) else {
+                out.push(Diagnostic::warning(nd.span, format!(
+                    "objective `{key}` in `{}` was REMOVED: the baseline promised the system would achieve this goal within a bound and the new spec no longer declares it. A dropped liveness promise is invisible to the reachability checks — nothing now requires this goal to be reached. Restore the objective. If dropping it is genuinely intended, that is a deliberate weakening of a liveness promise and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
+                    nd.name,
+                )).with_code("objective-removed"));
+                continue;
+            };
+            // Deadline loosened: both bounds numeric literals and the new one is strictly larger.
+            if let (Some(old_b), Some(new_b)) = (numeric_bound(&b_parts.bound), numeric_bound(&n_parts.bound)) {
+                if new_b > old_b {
+                    let (ob, nb) = (
+                        b_parts.bound.as_deref().unwrap_or("").trim(),
+                        n_parts.bound.as_deref().unwrap_or("").trim(),
+                    );
+                    out.push(Diagnostic::warning(nd.span, format!(
+                        "objective `{key}` in `{}` had its deadline LOOSENED: the `within` bound increased from `{ob}` to `{nb}`. A larger bound demands less — the system is promised to achieve the goal later, so the liveness guarantee is weaker. This is invisible to the reachability checks. Restore the tighter bound. If loosening it is genuinely required, that is a deliberate weakening of a liveness promise and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
+                        nd.name,
+                    )).with_code("objective-deadline-loosened"));
                 }
             }
         }
@@ -4754,5 +4935,55 @@ mod tests {
         assert!(codes.contains(&Some("guarantee-removed")), "the dropped guarantee is removed: {:?}", weakening_msgs(new, baseline));
         assert!(!codes.contains(&Some("invariant-weakened")), "the guarantee must not weaken the invariant: {:?}", weakening_msgs(new, baseline));
         assert!(!codes.contains(&Some("invariant-removed")), "the new invariant has no baseline to remove: {:?}", weakening_msgs(new, baseline));
+    }
+
+    // --- prevent / objective baseline regressions ---------------------------------------------------
+
+    #[test]
+    fn prevent_removed_is_flagged() {
+        // Baseline prevents fault `overdrawn`; the new spec still declares the fault but drops the prevent.
+        let baseline = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  fault overdrawn(u : U) means bal(u) < 0\n  prevent overdrawn\nend\n";
+        let new = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  fault overdrawn(u : U) means bal(u) < 0\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("prevent-removed")), "a dropped prevent must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(weakening_msgs(new, baseline).iter().any(|m| m.contains("overdrawn") && m.contains("Acct")), "names the fault and decl: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn prevent_kept_is_not_flagged() {
+        // Both versions declare the fault and prevent it: no regression.
+        let baseline = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  fault overdrawn(u : U) means bal(u) < 0\n  prevent overdrawn\nend\n";
+        let new = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  fault overdrawn(u : U) means bal(u) < 0\n  prevent overdrawn\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(!codes.contains(&Some("prevent-removed")), "a kept prevent must not fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("fault-weakened")), "an unchanged fault must not fire: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn objective_removed_is_flagged() {
+        let baseline = "-- allium: 4\ncomponent Q\n  entity R\n  observable state pending : Number\n  observable state drained(R) : bool\n  objective drained(r) within eod\nend\n";
+        let new = "-- allium: 4\ncomponent Q\n  entity R\n  observable state pending : Number\n  observable state drained(R) : bool\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("objective-removed")), "a dropped objective must fire: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn objective_deadline_loosened_is_flagged() {
+        // within 5 -> within 10: a larger bound demands less, a weaker liveness promise.
+        let baseline = "-- allium: 4\ncomponent Q\n  entity R\n  observable state done : bool\n  objective done within 5\nend\n";
+        let new = "-- allium: 4\ncomponent Q\n  entity R\n  observable state done : bool\n  objective done within 10\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("objective-deadline-loosened")), "a loosened deadline must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(weakening_msgs(new, baseline).iter().any(|m| m.contains("`5`") && m.contains("`10`")), "names old and new bounds: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn objective_deadline_tightened_is_not_flagged() {
+        // within 10 -> within 5: a smaller bound is stronger, fine.
+        let baseline = "-- allium: 4\ncomponent Q\n  entity R\n  observable state done : bool\n  objective done within 10\nend\n";
+        let new = "-- allium: 4\ncomponent Q\n  entity R\n  observable state done : bool\n  objective done within 5\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(!codes.contains(&Some("objective-deadline-loosened")), "a tightened deadline must not fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("objective-removed")), "an unchanged objective must not be removed: {:?}", weakening_msgs(new, baseline));
     }
 }
