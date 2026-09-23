@@ -1719,7 +1719,7 @@ pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, basel
                     Diagnostic::warning(
                         bd.span,
                         format!(
-                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks — restore it or record the decision to drop it.",
+                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate change to a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
                             bd.name, gname
                         ),
                     )
@@ -1736,7 +1736,7 @@ pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, basel
                     Diagnostic::warning(
                         nd.span,
                         format!(
-                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks — restore it or record the decision to drop it.",
+                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate change to a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
                             bd.name, gname
                         ),
                     )
@@ -1758,7 +1758,7 @@ pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, basel
                     Diagnostic::warning(
                         nd.span,
                         format!(
-                            "guarantee `{}.{}` was WEAKENED: the new form no longer entails its baseline form ({}). A weaker promise admits more behaviours, so every reachability check stays green — this promise regression is only visible against the baseline. Restore the stronger promise or record the decision to relax it.",
+                            "guarantee `{}.{}` was WEAKENED: the new form no longer entails its baseline form ({}). A weaker promise admits more behaviours, so every reachability check stays green — this promise regression is only visible against the baseline. Restore the original promise. If relaxing it is genuinely required, that is a deliberate weakening of a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
                             nd.name, gname, crate::expr::render(old_g)
                         ),
                     )
@@ -1862,7 +1862,7 @@ pub fn rely_discharge(module: &Module, src: &str, imports: &crate::arith::Import
                 // genuine environmental assumption, left to the rely role's "assumed" report, not flagged.
                 out.push(Diagnostic::warning(
                     d.span,
-                    format!("rely `{rname}` in `{}` is NOT discharged by any library guarantee in scope, the component depends on a property no library it uses provides. Verify the assumption or depend on a library that guarantees it.", d.name),
+                    format!("rely `{rname}` in `{}` is NOT discharged by any library guarantee in scope, the component depends on a property no library it uses provides. This is an unbacked assumption about the environment: depend on a library that guarantees it, or have whoever owns the deployment confirm the assumption genuinely holds — do not treat it as satisfied without that.", d.name),
                 ));
             }
         }
@@ -2101,7 +2101,7 @@ pub fn circular_reliance(module: &Module, src: &str, imports: &crate::arith::Imp
             Diagnostic::warning(
                 span,
                 format!(
-                    "circular reliance: {path}. The reliance relation is not well-founded — each discharge leans on the other's guarantee, so neither is grounded. Admissible only if one edge is strictly guarded, so its guarantee holds one step longer than the assumption it feeds (Abadi–Lamport machine-closure); verify that exception, or break the cycle."
+                    "circular reliance: {path}. The reliance relation is not well-founded — each discharge leans on the other's guarantee, so neither is grounded. Break the cycle. It is admissible only if one edge is strictly guarded, so its guarantee holds one step longer than the assumption it feeds (Abadi–Lamport machine-closure); that exception is not machine-checked here, so if you believe it applies it needs explicit human confirmation — do not self-certify it."
                 ),
             )
             .with_code("circular-reliance"),
