@@ -16,6 +16,69 @@ use crate::parser::{parse, ParseResult};
 /// Value/relation names the checker treats as always in scope.
 const BUILTINS: &[&str] = &["none", "true", "false", "some", "no", "old"];
 
+/// A type must be a well-formed SHAPE and nothing more: an optional `set`, then either a brace
+/// literal (`{ a | b }` / `set { … }`) or a dotted name (`Account`, `Cur.Amount`), with no trailing
+/// tokens. Structural only — it does not check the name resolves. Returns Some(reason) if malformed.
+/// This is what stops arbitrary text after a `: type` being absorbed silently into the type span.
+fn malformed_type(text: &str) -> Option<String> {
+    let toks = lex(text);
+    let at = |i: usize| toks.get(i).map(|x| &x.tok);
+    let mut i = 0;
+    if matches!(at(i), Some(Tok::Ident(k)) if k == "set") {
+        i += 1;
+    }
+    match at(i) {
+        Some(Tok::LBrace) => {
+            let mut depth = 0i32;
+            loop {
+                match at(i) {
+                    None | Some(Tok::Eof) => return Some("a `{` in the type is never closed".into()),
+                    Some(Tok::LBrace) => depth += 1,
+                    Some(Tok::RBrace) => {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        Some(Tok::Ident(_)) => {
+            i += 1;
+            while matches!(at(i), Some(Tok::Dot)) && matches!(at(i + 1), Some(Tok::Ident(_))) {
+                i += 2;
+            }
+            // Optional parametric argument: `Money(gbp)`, a dimensioned/parameterised type.
+            if matches!(at(i), Some(Tok::LParen)) {
+                let mut depth = 0i32;
+                loop {
+                    match at(i) {
+                        None | Some(Tok::Eof) => return Some("a `(` in the type is never closed".into()),
+                        Some(Tok::LParen) => depth += 1,
+                        Some(Tok::RParen) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+        }
+        _ => return Some("expected a type name or `{ … }`".into()),
+    }
+    match at(i) {
+        Some(Tok::Eof) | None => None,
+        _ => Some("unexpected trailing text after the type".into()),
+    }
+}
+
 /// Parse, then run well-formedness and name resolution. What `allium check` runs for v4.
 pub fn check(source: &str) -> ParseResult {
     let mut r = parse(source);
@@ -173,9 +236,55 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
                 | ItemKind::Rely
                 | ItemKind::Establish
                 | ItemKind::Init => it.body.iter().copied().collect(),
-                // State/Given bodies are types or definitions; skip for now.
+                // State/Given type-or-definition bodies are validated below, not as predicates.
                 _ => Vec::new(),
             };
+
+            // Types and `where` refinements must be well-formed too: no arbitrary text may hide in a
+            // type span (the classic way stray input got absorbed silently) or a refinement clause.
+            let item_name = it.name.as_deref().unwrap_or("?");
+            match it.kind {
+                ItemKind::State => {
+                    if let Some(sp) = it.body {
+                        let text = sp.slice(src).trim();
+                        if let Some(reason) = malformed_type(text) {
+                            out.push(
+                                Diagnostic::error(it.span, format!("type of `{item_name}` in `{}` does not parse: {reason}.", d.name))
+                                    .with_code("malformed-type")
+                                    .with_fix("Give a type name, a dotted name, or a `{ a | b }` set/enum literal."),
+                            );
+                        }
+                    }
+                }
+                ItemKind::Given => {
+                    // A `given` body is either a type annotation or a `means` definition. Accept it if it
+                    // is a well-formed type OR a well-formed predicate/computation; otherwise it is junk.
+                    if let Some(sp) = it.body {
+                        let text = strip_means(sp.slice(src)).trim().to_string();
+                        if !text.is_empty() && malformed_type(&text).is_some() {
+                            let (_e, pd) = parse_predicate(&text);
+                            if !pd.is_empty() {
+                                out.push(
+                                    Diagnostic::error(it.span, format!("definition of `{item_name}` in `{}` does not parse: {}.", d.name, pd[0].message))
+                                        .with_code("malformed-given"),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(wp) = it.where_pred {
+                let text = wp.slice(src).trim();
+                let (_e, pd) = parse_predicate(text);
+                if text.is_empty() || !pd.is_empty() {
+                    let reason = if text.is_empty() { "the refinement is empty".to_string() } else { pd[0].message.clone() };
+                    out.push(
+                        Diagnostic::error(it.span, format!("`where` refinement on `{item_name}` in `{}` does not parse: {reason}.", d.name))
+                            .with_code("malformed-where"),
+                    );
+                }
+            }
             for span in spans {
                 let text = strip_means(span.slice(src));
                 let (e, pd) = parse_predicate(text);
@@ -190,8 +299,11 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
                     } else {
                         pd[0].message.clone()
                     };
+                    // A predicate that does not parse is malformed INPUT, not a soft advisory: the
+                    // analysis that follows would run against a body that constrains nothing, so a
+                    // green result would be meaningless. Raise it loudly as an error so it gates.
                     out.push(
-                        Diagnostic::warning(
+                        Diagnostic::error(
                             it.span,
                             format!("predicate in `{}` does not parse: {reason}.", d.name),
                         )

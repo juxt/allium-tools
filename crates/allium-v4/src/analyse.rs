@@ -1513,6 +1513,46 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
             bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
             let all_obs: HashSet<String> = x_bool.union(&c_bool).cloned().collect();
 
+            // The contract's own declared vocabulary, and the consumer's. Used to REVEAL a failing
+            // promise's predicate and the observable names it is over, so a consumer that cannot read
+            // the contract's source still sees the obligation and which of its names it does not model.
+            let c_vocab: HashSet<String> = c_bool.iter().cloned().chain(_c_st.keys().cloned()).collect();
+            let x_vocab: HashSet<String> = x_bool.iter().cloned().chain(x_st.keys().cloned()).collect();
+            let reveal = |pname: &str| -> String {
+                let pe = promises.iter().find(|(n, _)| n == pname).map(|(_, e)| e);
+                let Some(e) = pe else { return String::new() };
+                let mut names = Vec::new();
+                crate::expr::free_names(e, &mut Vec::new(), &mut names);
+                let mut vocab: Vec<String> = names.into_iter().map(|(n, _)| n).filter(|n| c_vocab.contains(n)).collect();
+                vocab.sort();
+                vocab.dedup();
+                let missing: Vec<String> = vocab.iter().filter(|n| !x_vocab.contains(*n)).cloned().collect();
+                let over = if vocab.is_empty() { String::new() } else { format!(" over {}", vocab.join(", ")) };
+                let hint = if !missing.is_empty() {
+                    format!(" `{}` does not model: {}. Declare them as observable state, or map the contract's names to yours with `given {} means <your expression>`, then re-check.", d.name, missing.join(", "), missing[0])
+                } else {
+                    format!(" `{}` models these names but its invariants do not force the promise; strengthen an invariant or an action guard so it holds.", d.name)
+                };
+                format!(" Obligation: `{}`{over}.{hint}", crate::expr::render(e))
+            };
+
+            // For the boolean tier, ground a single-variable universal invariant to its body:
+            // `every p :: committed(p) implies version_checked(p)` and the bare
+            // `committed(p) implies version_checked(p)` must entail a promise identically. The SAT
+            // layer names atoms arg-agnostically, so instantiating both promise and guarantee at the
+            // same implicit entity is sound for this one-entity fragment; without it a consumer that
+            // writes the natural quantified form fails to entail a promise the bare form discharges.
+            let x_guar_bool: Vec<Expr> = x_guar
+                .iter()
+                .map(|g| match universal_body(g) {
+                    // Re-normalize the stripped body: `normalize` does not recurse through a `Quant`,
+                    // so the quantified variable is still its source name (`p`) while the promise's is
+                    // canonicalized (`_e`). Normalizing again aligns them for the arg-agnostic SAT layer.
+                    Some((vars, body)) if vars.len() == 1 && !has_quant(&body) => normalize(&body),
+                    _ => g.clone(),
+                })
+                .collect();
+
             let mut entailed = Vec::new();
             let mut failed = Vec::new();
             let mut skipped = Vec::new();
@@ -1525,7 +1565,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 if !has_quant(&body) && boolean_fragment_rel(&body, &x_bool, &all_obs) {
                     // Boolean promise: entailment via SAT.
                     let neg = Expr::Unary { op: UnOp::Not, e: Box::new(body.clone()) };
-                    let mut es: Vec<&Expr> = x_guar.iter().collect();
+                    let mut es: Vec<&Expr> = x_guar_bool.iter().collect();
                     es.push(&neg);
                     match crate::sat::satisfiable(&es, &bnames) {
                         None => entailed.push(pname.clone()),
@@ -1565,13 +1605,13 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 out.push(Diagnostic::warning(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}).{}{}", d.name, cname, entailed.join(", "), assuming, footing)));
             } else {
                 for f in &failed {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants, the detailed layer does not guarantee the abstract contract.", d.name, cname, f)).with_code("contract-not-satisfied"));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants.{}", d.name, cname, f, reveal(f))).with_code("contract-not-satisfied"));
                 }
                 if !entailed.is_empty() {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))));
                 }
                 for s in &skipped {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).", d.name, cname, s)));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))));
                 }
             }
         }
@@ -3385,6 +3425,50 @@ mod tests {
     fn any(src: &str, needle: &str) -> bool {
         msgs(src).iter().any(|m| m.contains(needle))
     }
+    /// Error-severity messages only — for asserting a problem is LOUD (gates), not a soft warning.
+    fn errs(src: &str) -> Vec<String> {
+        analyse(src).diagnostics.into_iter().filter(|d| d.is_error()).map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn malformed_content_is_loud() {
+        // A predicate that does not parse is an ERROR, not a soft warning: analysis would otherwise
+        // run against a body that constrains nothing and report a meaningless green.
+        let dangling = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bool\n  invariant i means every a : A :: x(a) and\nend\n";
+        assert!(errs(dangling).iter().any(|m| m.contains("does not parse")), "malformed predicate must be an error: {:?}", errs(dangling));
+        // A repeated `requires` is a loud error (the second guard was previously dropped silently).
+        let two_req = "-- allium: 4\ncomponent C\n  entity A\n  observable state r(A) : bool\n  observable state s(A) : bool\n  observable state d(A) : bool\n  action go(a : A)\n    requires r(a)\n    requires s(a)\n    ensures d(a)\nend\n";
+        assert!(errs(two_req).iter().any(|m| m.contains("single `requires`")), "repeated requires must be an error: {:?}", errs(two_req));
+        // Stray input at an item boundary (after an entity line, so no preceding raw read swallows it)
+        // is reported, not silently swallowed as a phantom bodyless given.
+        let stray = "-- allium: 4\ncomponent C\n  entity A\n  gibberish\n  entity B\nend\n";
+        assert!(errs(stray).iter().any(|m| m.contains("unexpected input")), "stray item must be reported: {:?}", errs(stray));
+        // Arbitrary text absorbed into a type span is an error (types are validated, not free text).
+        let bad_type = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bool frobnicate\n  invariant i means every a : A :: x(a)\nend\n";
+        assert!(errs(bad_type).iter().any(|m| m.contains("type of `x`")), "junk in a type must be an error: {:?}", errs(bad_type));
+        // An unknown glyph is surfaced, not silently dropped by the lexer.
+        let glyph = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bo@ol\n  invariant i means every a : A :: x(a)\nend\n";
+        assert!(!errs(glyph).is_empty(), "an unknown glyph must be reported: {:?}", errs(glyph));
+    }
+
+    #[test]
+    fn valid_type_shapes_still_parse() {
+        // The strict type check must accept every real type form: bare, dotted, set/enum literal, and
+        // the parametric money type. Regression against over-tightening.
+        let ok = "-- allium: 4\ncomponent C\n  entity A\n  observable state a(A) : bool\n  observable state b(A) : Cur.Amount\n  observable state c(A) : Money(gbp)\n  observable state d(A) : set { Pending | Done }\n  observable state e(A) : { open | closed }\n  invariant i means every x : A :: a(x)\nend\n";
+        assert!(!errs(ok).iter().any(|m| m.contains("does not parse")), "valid types must not be flagged: {:?}", errs(ok));
+    }
+
+    #[test]
+    fn arith_preservation_treats_action_params_as_free_vars() {
+        // A caller-chosen numeric parameter can drive a bound past its limit; preservation must catch
+        // an unguarded parametric effect and clear the guarded one. Without this, a naturally-modelled
+        // `repay(l, amount)` escapes the balance-floor check entirely.
+        let bad = "-- allium: 4\ncomponent C\n  entity L\n  observable state balance(L) : Money\n  invariant nn means balance(l) >= 0\n  action withdraw(l : L, amt : Money)\n    requires amt > 0\n    ensures balance(l) = old(balance(l)) - amt\nend\n";
+        assert!(any(bad, "can break arithmetic invariant `nn`"), "unguarded param effect must be caught: {:?}", msgs(bad));
+        let ok = "-- allium: 4\ncomponent C\n  entity L\n  observable state balance(L) : Money\n  invariant nn means balance(l) >= 0\n  action withdraw(l : L, amt : Money)\n    requires amt > 0 and amt <= balance(l)\n    ensures balance(l) = old(balance(l)) - amt\nend\n";
+        assert!(!any(ok, "can break arithmetic invariant `nn`"), "guarded param effect must be clean: {:?}", msgs(ok));
+    }
 
     const HDR: &str = "-- allium: 4\ncomponent R\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  observable state c(T) : bool\n";
 
@@ -3609,6 +3693,34 @@ mod tests {
         assert!(any(ok, "`Impl` SATISFIES contract `Settle`"), "{:?}", msgs(ok));
         let bad = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
         assert!(any(bad, "does NOT satisfy contract `Settle`"), "{:?}", msgs(bad));
+    }
+
+    #[test]
+    fn refinement_boolean_tier_grounds_quantified_invariants() {
+        // A boolean promise must entail identically whether the consumer writes its invariant in the
+        // bare free-variable form or the natural quantified `every p :: ...` form. Regression for the
+        // validation finding: the quantified form previously failed to entail a promise the bare form
+        // discharged. Soundness: a quantified invariant with the WRONG consequent must still NOT entail.
+        let quant_ok = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  invariant a means every t : T :: settled(t) implies funded(t)\nend\n";
+        assert!(any(quant_ok, "`Impl` SATISFIES contract `Settle`"), "quantified invariant must entail like the bare form: {:?}", msgs(quant_ok));
+        let quant_bad = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means every t : T :: settled(t) implies cash(t)\nend\n";
+        assert!(any(quant_bad, "does NOT satisfy contract `Settle`"), "grounding must not manufacture entailment from the wrong consequent: {:?}", msgs(quant_bad));
+    }
+
+    #[test]
+    fn refinement_reveals_obligation_and_fix() {
+        // A failing `satisfies` must REVEAL the promise's predicate, the vocabulary it is over, and a
+        // structural fix, not just name the promise — so a consumer that cannot read the contract's
+        // source can still model the obligation. Vocabulary gap: consumer lacks `funded`.
+        let vocab_gap = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
+        let m = msgs(vocab_gap);
+        assert!(m.iter().any(|s| s.contains("Obligation: `settled(t) implies funded(t)`")), "reveals predicate: {m:?}");
+        assert!(m.iter().any(|s| s.contains("over funded, settled")), "reveals vocabulary: {m:?}");
+        assert!(m.iter().any(|s| s.contains("does not model: funded")), "names the missing observable: {m:?}");
+        assert!(m.iter().any(|s| s.contains("given funded means")), "suggests the given-mapping fix: {m:?}");
+        // Logical gap: consumer models both names but its invariant does not force the promise.
+        let logic_gap = "-- allium: 4\ncontract Settle\n  entity T\n  observable state settled(T) : bool\n  observable state funded(T) : bool\n  guarantee sif means settled(t) implies funded(t)\nend\ncomponent Impl satisfies (s : Settle)\n  entity T\n  observable state settled(T) : bool\n  observable state cash(T) : bool\n  observable state funded(T) : bool\n  invariant a means settled(t) implies cash(t)\nend\n";
+        assert!(msgs(logic_gap).iter().any(|s| s.contains("models these names but its invariants do not force")), "logical-gap hint: {:?}", msgs(logic_gap));
     }
 
     #[test]

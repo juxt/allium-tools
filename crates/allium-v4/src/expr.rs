@@ -482,6 +482,80 @@ pub fn free_names(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<(String, Span
     }
 }
 
+/// Render an expression back to readable source-like text. Not a round-trip
+/// pretty-printer: it exists so a diagnostic can SHOW a promise's predicate (and
+/// the vocabulary it is over), not just name it, so a consumer that cannot read
+/// the contract's source can still see the obligation it must honour.
+pub fn render(e: &Expr) -> String {
+    fn bin(op: &BinOp) -> &'static str {
+        match op {
+            BinOp::Implies => "implies",
+            BinOp::Or => "or",
+            BinOp::And => "and",
+            BinOp::Eq => "=",
+            BinOp::Ne => "!=",
+            BinOp::In => "in",
+            BinOp::Lt => "<",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Ge => ">=",
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Pow => "^",
+        }
+    }
+    // Parenthesise a child that is itself a binary/quant/cond, so the reveal is
+    // unambiguous without tracking exact precedence.
+    fn atomic(e: &Expr) -> bool {
+        matches!(e, Expr::Name(_) | Expr::Int(_) | Expr::Dec(..) | Expr::SetLit(_) | Expr::App { .. } | Expr::Field { .. } | Expr::Error)
+    }
+    fn wrap(e: &Expr) -> String {
+        if atomic(e) || matches!(e, Expr::Unary { .. }) {
+            render(e)
+        } else {
+            format!("({})", render(e))
+        }
+    }
+    match e {
+        Expr::Quant { q, vars, ty, body } => {
+            let kw = match q {
+                Quant::Every => "every",
+                Quant::Some => "some",
+                Quant::No => "no",
+                Quant::ExistsOne => "exists one",
+            };
+            let tya = ty.as_ref().map(|t| format!(" : {t}")).unwrap_or_default();
+            format!("{kw} {}{} :: {}", vars.join(", "), tya, render(body))
+        }
+        Expr::Sum { vars, ty, body } => {
+            let tya = ty.as_ref().map(|t| format!(" : {t}")).unwrap_or_default();
+            format!("sum {}{} :: {}", vars.join(", "), tya, render(body))
+        }
+        Expr::Binary { op, lhs, rhs } => format!("{} {} {}", wrap(lhs), bin(op), wrap(rhs)),
+        Expr::Unary { op: UnOp::Not, e } => format!("not {}", wrap(e)),
+        Expr::Unary { op: UnOp::Old, e } => format!("old({})", render(e)),
+        Expr::Cond { cond, then_, els } => format!("if {} then {} else {}", render(cond), render(then_), render(els)),
+        Expr::App { head, args } => {
+            let a: Vec<String> = args.iter().map(render).collect();
+            format!("{}({})", render(head), a.join(", "))
+        }
+        Expr::Field { base, name } => format!("{}.{}", render(base), name),
+        Expr::Name(s) => s.clone(),
+        Expr::Int(n) => n.to_string(),
+        Expr::Dec(num, den) => {
+            if *den != 0 && num % den == 0 {
+                (num / den).to_string()
+            } else {
+                format!("{num}/{den}")
+            }
+        }
+        Expr::SetLit(s) => s.clone(),
+        Expr::Error => "<error>".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

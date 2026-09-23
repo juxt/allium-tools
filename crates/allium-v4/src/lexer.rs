@@ -38,6 +38,9 @@ pub enum Tok {
     Star,       // *
     Slash,      // /
     Caret,      // ^
+    /// A byte that is not part of any token. Kept (not dropped) so the parser can report it: no
+    /// arbitrary unknown text is silently tolerated.
+    Unknown(char),
     Eof,
 }
 
@@ -162,12 +165,9 @@ pub fn lex(src: &str) -> Vec<Token> {
                 '*' => (Tok::Star, 1),
                 '/' => (Tok::Slash, 1),
                 '^' => (Tok::Caret, 1),
-                // Unknown byte: skip it so lexing never wedges. The parser reports
-                // structural problems; a stray glyph is not worth a lexer error.
-                _ => {
-                    i += 1;
-                    continue;
-                }
+                // Unknown byte: emit it as an `Unknown` token (not dropped) so the parser reports it.
+                // Arbitrary text in the file is never silently tolerated.
+                _ => (Tok::Unknown(c), 1),
             },
         };
         push(&mut out, tok, i, i + len);

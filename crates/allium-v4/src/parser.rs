@@ -154,8 +154,26 @@ impl<'s> Parser<'s> {
                 items.push(item);
             }
             if self.pos == before {
-                // No progress: skip a token to guarantee termination.
-                self.advance();
+                // Unrecognised content: `parse_item` did not accept the current token as an item.
+                // Rather than silently skip it (which let stray or malformed tokens vanish without a
+                // trace, so a green result meant nothing), skip to the next item head, `end`, or EOF
+                // and report ONE error over the whole junk region. Anything in the file that is not a
+                // valid item is now loud.
+                let desc = self.token_desc();
+                let junk_start = self.span().start;
+                let mut junk_end = self.span().end;
+                self.advance(); // guarantee progress past the offending token
+                while !self.at_eof()
+                    && !self.is_ident("end")
+                    && !matches!(&self.cur().tok, Tok::Ident(s) if is_starter(s))
+                {
+                    junk_end = self.span().end;
+                    self.advance();
+                }
+                self.error(
+                    Span::new(junk_start, junk_end),
+                    format!("unexpected input in `{name}`: expected an item (entity, state, invariant, action, guarantee, …) or `end`, found {desc}"),
+                );
             }
         }
         let end = self.span();
@@ -231,9 +249,26 @@ impl<'s> Parser<'s> {
             let mut ty = String::new();
             if matches!(self.cur().tok, Tok::Colon) {
                 self.advance();
-                if let Some(sp) = self.read_raw(&[], /*stop_paren*/ true) {
-                    ty = sp.slice(self.source).trim().to_string();
+                // Read the type up to a TOP-LEVEL comma or closing bracket, so a comma-separated list
+                // (`satisfies (s : store/X, g : gl/Y)`) parses into one param per entry. `read_raw` stops
+                // at `)` but not at `,`, which would collapse the whole list into the first param's type.
+                // Mirrors `capture_params`; brackets nest so a parametric type `f(Account)` is intact.
+                let ty_start = self.span().start;
+                let mut ty_end = ty_start;
+                let mut depth = 0i32;
+                loop {
+                    match &self.cur().tok {
+                        Tok::Eof => break,
+                        Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                        Tok::RParen | Tok::RBrace | Tok::RBracket if depth == 0 => break,
+                        Tok::RParen | Tok::RBrace | Tok::RBracket => depth -= 1,
+                        Tok::Comma if depth == 0 => break,
+                        _ => {}
+                    }
+                    ty_end = self.span().end;
+                    self.advance();
                 }
+                ty = self.source.get(ty_start..ty_end).unwrap_or("").trim().to_string();
             }
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             out.push(Param { span: start.merge(end), name, ty });
@@ -412,13 +447,23 @@ impl<'s> Parser<'s> {
                 it
             }
             Some(_) => {
-                // A bare projection: `name(args) : type`, e.g. `readable balance(Handle) : Cur.Amount`.
-                self.parse_named_typed(ItemKind::Given, start)
+                // A bare projection/helper: `name(args) : type` or `name [(args)] means <body>`
+                // (e.g. `readable balance(Handle) : Cur.Amount`). Accept it as an item ONLY if the name
+                // is actually followed by `(`, `:`, or `means`. A lone bare identifier is not an item;
+                // returning None (consuming nothing) lets the item loop report it loudly rather than
+                // swallowing it as a phantom bodyless given.
+                let next = self.tokens.get(self.pos + 1).map(|t| &t.tok);
+                let is_item_head = matches!(next, Some(Tok::LParen | Tok::Colon))
+                    || matches!(next, Some(Tok::Ident(k)) if k == "means");
+                if is_item_head {
+                    self.parse_named_typed(ItemKind::Given, start)
+                } else {
+                    return None;
+                }
             }
-            None => {
-                self.error(start, format!("expected a body item, found {}", self.token_desc()));
-                return None;
-            }
+            // Not the start of any item. Consume nothing and let the item loop report it once, with
+            // recovery, so unexpected input is loud but does not derail the rest of the declaration.
+            None => return None,
         };
         item.modifiers = modifiers;
         item.span = start.merge(self.tokens[self.pos.saturating_sub(1)].span);
@@ -473,7 +518,17 @@ impl<'s> Parser<'s> {
         it.name = self.take_name();
         (it.params, it.param_types) = self.capture_params();
         if self.eat_ident("requires") {
-            it.requires = self.read_raw(ITEM_STARTERS_PLUS_ENSURES, true);
+            // Stop at a second `requires` (CLAUSES includes it) so the first guard parses cleanly
+            // rather than swallowing the next line into a malformed predicate.
+            it.requires = self.read_raw(ITEM_STARTERS_PLUS_CLAUSES, true);
+        }
+        // A repeated `requires` is not supported (unlike `ensures`, which conjoins). Flag it loudly
+        // and keep the first guard, rather than silently dropping the guard into a mis-parse.
+        while self.is_ident("requires") {
+            let sp = self.span();
+            self.eat_ident("requires");
+            let _ = self.read_raw(ITEM_STARTERS_PLUS_CLAUSES, true);
+            self.error(sp, "an action takes a single `requires`; combine guards into one clause with `and` (e.g. `requires a and b`)");
         }
         self.eat(Tok::Semi);
         // One or more `ensures` clauses; multiple clauses read as their conjunction (Item::ensures_expr).
@@ -906,5 +961,19 @@ end
         assert_eq!(act.param_types, vec!["Transfer".to_string()], "action param type retained");
         let flt = d.items.iter().find(|it| it.kind == ItemKind::Fault).unwrap();
         assert_eq!(flt.param_types, vec!["Account".to_string()], "fault param type retained");
+    }
+
+    #[test]
+    fn multi_contract_satisfies_splits_on_commas() {
+        // `satisfies (s : store/X, g : gl/Y)` must parse into one param per contract. Regression:
+        // the type reader stopped at `)` but not at a top-level comma, collapsing the whole list
+        // into the first param's type (which was then looked up as one bogus contract name).
+        let src = "-- allium: 4\ncomponent C satisfies (s : store/LoanAccountStore, g : gl/GeneralLedger)\n  entity Post\n  observable state committed(Post) : bool\nend\n";
+        let d = &parse(src).module.decls[0];
+        assert_eq!(d.satisfies.len(), 2, "two contracts, two params: {:?}", d.satisfies);
+        assert_eq!(d.satisfies[0].name, "s");
+        assert_eq!(d.satisfies[0].ty, "store/LoanAccountStore");
+        assert_eq!(d.satisfies[1].name, "g");
+        assert_eq!(d.satisfies[1].ty, "gl/GeneralLedger");
     }
 }
