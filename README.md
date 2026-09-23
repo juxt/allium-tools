@@ -80,6 +80,8 @@ Pre-built binaries for Linux, macOS and Windows (not yet signed) are available o
 - `allium plan` — derive test obligations from a specification.
 - `allium model` — extract the domain model as structured data.
 
+For the full list of what each command verifies at design time and at runtime, with the soundness boundaries stated plainly, see the [CLI capabilities reference](docs/allium-cli-reference.md).
+
 With the CLI installed, your LLM validates every `.allium` file after writing or editing it, catching structural errors before they accumulate.
 
 ## Editor support
@@ -117,6 +119,7 @@ Install [allium-mode](https://github.com/juxt/allium-mode) via `straight.el`, Do
 ## Documentation
 
 - [Allium language](https://juxt.github.io/allium/) — rationale, usage examples, language reference
+- [CLI capabilities reference](docs/allium-cli-reference.md) — what `check`, `analyse` and `monitor` verify, with soundness boundaries and non-goals
 - [Architecture overview](docs/project/architecture.md)
 - [Editor setup guides](docs/editors/)
 - [Contributing guide](CONTRIBUTING.md)
