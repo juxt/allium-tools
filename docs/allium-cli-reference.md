@@ -161,6 +161,17 @@ When specs import one another, two consistency checks run across the boundary.
 
 Circular reliance is the dynamic half of the composition soundness condition: two well-owned promises can still lean on each other in a cycle, so neither is independently grounded, and a per-module reading never sees it. The check builds the graph whose edge A to B means a `rely` of A is discharged by B's guarantees, and reports any cycle.
 
+### Guarantee weakening across a baseline
+
+Passing `analyse <spec> --baseline <previous-spec>` adds a regression check across an edit. For each guarantee present in both, matched by declaration and name, it verifies the new form still entails the old one. If it does not, the promise has been weakened, and if a baseline guarantee is gone it has been removed.
+
+| Check | What it establishes | Boundary |
+|---|---|---|
+| `guarantee-weakened` | A guarantee's new form no longer entails its baseline form | Decided cases only; a guarantee outside the boolean and linear fragments is skipped, never flagged |
+| `guarantee-removed` | A guarantee promised in the baseline is absent from the new spec | Structural |
+
+This catches a regression that is otherwise invisible. A weaker promise admits more behaviours, so it has a larger model set, so every reachability and preservation check stays green. The only way to see the loss is to compare against what was promised before, which is what the baseline gives. The `--baseline` surface and the diagnostic names are provisional.
+
 ## Runtime monitoring
 
 `monitor` checks a spec's invariants against a trace from a running system, one row per line. It
