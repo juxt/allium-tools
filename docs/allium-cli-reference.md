@@ -157,6 +157,9 @@ When specs import one another, two consistency checks run across the boundary.
 |---|---|---|
 | Refinement | A consumer that `satisfies` an imported contract has guarantees whose union entails the contract's obligation | Entailment, not behavioural simulation; boolean fragment |
 | Rely discharge | A consumer's `rely` is backed by an imported library's `guarantee`, else it stays honestly assumed | Boolean fragment; arithmetic relies stay assumed |
+| Circular reliance | The rely/discharge dependency graph is well-founded, no cycle in which A relies on B's guarantee while B relies on A's | Cycle detection over the graph; the legitimate strictly-guarded case (Abadi–Lamport machine-closure) is flagged for the author to verify, not yet auto-exempted |
+
+Circular reliance is the dynamic half of the composition soundness condition: two well-owned promises can still lean on each other in a cycle, so neither is independently grounded, and a per-module reading never sees it. The check builds the graph whose edge A to B means a `rely` of A is discharged by B's guarantees, and reports any cycle.
 
 ## Runtime monitoring
 
