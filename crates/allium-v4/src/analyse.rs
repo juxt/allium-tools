@@ -552,7 +552,7 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
                 }
             }
             let diag = if let Some((act, witness)) = refuted {
-                Diagnostic::error(it.span, format!("prevent {fault}: REACHABLE via {act} — {witness}"))
+                Diagnostic::error(it.span, format!("prevent `{fault}` FAILS: the fault is reachable. Action `{act}` drives the system into the fault's region (e.g. {witness}), so the `prevent` obligation does not hold. Guard `{act}` so it cannot enter that region, or strengthen an invariant that rules the region out."))
                     .with_code("prevent-refuted")
             } else if proved.is_empty() && undecided.is_empty() {
                 Diagnostic::info(
@@ -1087,7 +1087,7 @@ pub fn preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                     let w: Vec<String> = m.iter().map(|(k, v)| format!("{k}={}", if *v { "T" } else { "F" })).collect();
                     out.push(Diagnostic::warning(
                         d.span,
-                        format!("`init` in `{}` does not establish invariant `{iname}`: the initial state can violate it (e.g. {}).", d.name, pretty(&w.join(", "))),
+                        format!("`init` in `{}` does not establish invariant `{iname}`: the initial state can violate it (e.g. {}). Strengthen `init` so it rules out that state, or weaken the invariant to one `init` establishes.", d.name, pretty(&w.join(", "))),
                     ));
                 }
             }
@@ -2703,7 +2703,7 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
             for name in &unchecked {
                 out.push(Diagnostic::warning(
                     d.span,
-                    format!("relational invariant `{name}` in `{}` is NOT preservation-checked: a two-entity property over a numeric key is beyond the boolean relational fragment, and the arithmetic tier is single-entity. Its consistency may be reported, but no action is verified to preserve it (a rule that duplicates the key would pass silently).", d.name),
+                    format!("relational invariant `{name}` in `{}` is NOT preservation-checked: a two-entity property over a numeric key is beyond the boolean relational fragment, and the arithmetic tier is single-entity. No action is verified to preserve it, so a rule that duplicates the key would pass unflagged. Do not read a clean result as assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
                 ));
             }
         }
@@ -2957,7 +2957,7 @@ pub fn bmc(module: &Module, src: &str) -> Vec<Diagnostic> {
                     out.push(Diagnostic::warning(
                         d.span,
                         format!(
-                            "invariant `{iname}` in `{}` is REACHABLY VIOLATED in {k} step(s): init -> {} -> a state where it fails. A concrete counterexample, not just a non-inductive warning.",
+                            "invariant `{iname}` in `{}` is REACHABLY VIOLATED in {k} step(s): init -> {} -> a state where it fails. This is a concrete counterexample the implementation can reach. Guard an action on that path so the violating state is unreachable, or correct the invariant if it is stated wrongly.",
                             d.name,
                             trace.join(" -> ")
                         ),
@@ -3027,7 +3027,7 @@ pub fn bmc(module: &Module, src: &str) -> Vec<Diagnostic> {
             if !live {
                 out.push(Diagnostic::warning(
                     d.span,
-                    format!("action `{}` in `{}` is never enabled in any reachable state (within {BMC_MAX} steps): its guard is never satisfied, so it can never fire, dead code, or a guard that contradicts the reachable states.", act.name, d.name),
+                    format!("action `{}` in `{}` is never enabled in any reachable state (within {BMC_MAX} steps): its guard is never satisfied, so the action can never fire. Correct the guard so a reachable state enables it, or remove the action if it is genuinely dead.", act.name, d.name),
                 ).with_code("action-never-enabled"));
             }
         }
@@ -3282,7 +3282,7 @@ pub fn bmc_enum(module: &Module, src: &str) -> Vec<Diagnostic> {
                             out.push(Diagnostic::warning(
                                 d.span,
                                 format!(
-                                    "invariant `{iname}` in `{}` is REACHABLY VIOLATED in {} step(s): {} reaches {{{}}}, where it fails. A concrete counterexample, not just a non-inductive warning.",
+                                    "invariant `{iname}` in `{}` is REACHABLY VIOLATED in {} step(s): {} reaches {{{}}}, where it fails. This is a concrete counterexample the implementation can reach. Guard an action on that path so the violating state is unreachable, or correct the invariant if it is stated wrongly.",
                                     d.name,
                                     path.len(),
                                     trace,
@@ -3864,7 +3864,7 @@ pub fn feasibility(module: &Module, src: &str) -> Vec<Diagnostic> {
                         axioms.iter().enumerate().filter(|(k, _)| active[*k]).map(|(_, (nm, _))| nm.clone()).collect();
                     out.push(Diagnostic::warning(
                         d.span,
-                        format!("requirement `{}` in `{}` is INFEASIBLE under the contract: no acceptable report satisfies it. Blocked by: {}. The integration would emit reports the contract rejects.", rname, d.name, core.join(", ")),
+                        format!("requirement `{}` in `{}` is INFEASIBLE under the contract: no acceptable report satisfies it, so the integration would emit reports the contract rejects. Blocked by: {}. Change the requirement to a report the contract accepts, or reconcile the blocking axiom(s) with the contract's owner.", rname, d.name, core.join(", ")),
                     ));
                 }
             }

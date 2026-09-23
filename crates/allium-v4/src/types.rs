@@ -236,7 +236,7 @@ fn divisive(l: &Ty, r: &Ty, at: Span, out: &mut Vec<Diagnostic>) -> Ty {
         (Ty::Num(a), Ty::Num(b)) => {
             out.push(Diagnostic::error(
                 at,
-                format!("cannot divide {} by {}: incompatible dimensions", a.desc(), b.desc()),
+                format!("cannot divide {} by {}: incompatible dimensions (divide by the same dimension for a ratio, or by a dimensionless scalar to keep the numerator's dimension)", a.desc(), b.desc()),
             ));
             Ty::Unknown
         }

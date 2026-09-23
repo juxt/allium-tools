@@ -587,7 +587,7 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                     if violated {
                         out.push(Diagnostic::warning(
                             d.span,
-                            format!("`init` in `{}` does not establish arithmetic invariant `{iname}`: the initial state can violate it.", d.name),
+                            format!("`init` in `{}` does not establish arithmetic invariant `{iname}`: the initial state can violate the bound. Set `init` so the bound holds from the start, or weaken the invariant to one `init` establishes.", d.name),
                         ));
                     }
                 }
@@ -1154,7 +1154,7 @@ pub fn enum_guarded_preservation(module: &Module, src: &str, imports: &Imports) 
                         let hint = if has_free_ref(&residual) {
                             format!(" It holds at init only if `{}`, state this assumption (e.g. a `where` refinement on the input).", crate::analyse::pretty(&crate::analyse::canon(&residual)))
                         } else {
-                            String::new()
+                            " Set `init` so the bound holds in this guard's case, or weaken the invariant to one `init` establishes.".to_string()
                         };
                         out.push(Diagnostic::warning(
                             d.span,
@@ -2649,7 +2649,7 @@ fn requirement_probe(
             out.push(Diagnostic::warning(
                 comp_span,
                 format!(
-                    "requirement `{name}` in `{comp}` is INFEASIBLE against the invariants (arithmetic): no model has it hold together with them (core: {}). The invariants are satisfiable only by this scenario never occurring.",
+                    "requirement `{name}` in `{comp}` is INFEASIBLE against the invariants (arithmetic): no model has it hold together with them (core: {}), so the invariants are satisfiable only by this scenario never occurring. Reconcile the requirement with the conflicting invariant(s) in the core, or drop whichever one does not belong.",
                     core.join(", ")
                 ),
             ));
@@ -2703,7 +2703,7 @@ pub fn reachability(module: &Module, src: &str) -> Vec<Diagnostic> {
                 out.push(Diagnostic::warning(
                     d.span,
                     format!(
-                        "invariants in `{}` hold only VACUOUSLY: when `{}` is true, no value satisfies them (conflicting core: {}). A guarded constraint that can never be active is a hidden conflict or dead scenario, not a clean spec.",
+                        "invariants in `{}` hold only VACUOUSLY: when `{}` is true, no value satisfies them (conflicting core: {}). A guarded constraint that can never be active is a hidden conflict or dead scenario, so a clean result here proves nothing. Reconcile the conflicting invariant(s) in the core so the guarded case can actually hold.",
                         d.name, g, core.join(", ")
                     ),
                 ));
