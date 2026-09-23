@@ -471,6 +471,7 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
     r.diagnostics.append(&mut tier_report(&r.module, source));
     r.diagnostics.append(&mut refinement(&r.module, source, imports));
     r.diagnostics.append(&mut rely_discharge(&r.module, source, imports));
+    r.diagnostics.append(&mut circular_reliance(&r.module, source, imports));
     r.diagnostics.append(&mut fault_restatement(&r.module, source));
     r.diagnostics.append(&mut ceiling_without_floor(&r.module));
     r.diagnostics.append(&mut objective_report(&r.module, source));
@@ -1715,6 +1716,246 @@ pub fn rely_discharge(module: &Module, src: &str, imports: &crate::arith::Import
                 ));
             }
         }
+    }
+    out
+}
+
+/// W2 circular-reliance detection (CONSTRUCTS.md W2). The reliance relation must be well-founded: no cycle
+/// in which the discharge of A's `rely` leans on B's guarantee while B's `rely` leans on A's. Such a cycle is
+/// a soundness hole — each decl proves its guarantee only by assuming the other's, so neither is grounded.
+///
+/// Builds a directed graph over declarations (local contracts/components, plus imported contracts as
+/// provider-only nodes) with an edge A -> B when some `rely` of A is DISCHARGED by the guarantees of a
+/// DIFFERENT decl B. "Discharged" reuses the entailment machinery of `rely_discharge`/`refinement`: boolean
+/// relies via `crate::sat::satisfiable` (rely body negated against B's guarantees; unsat => entailed),
+/// arithmetic relies via `crate::arith::entails_guarded_linear`/`entails_linear`. Unlike `rely_discharge`,
+/// which pools every library guarantee together, this attributes discharge to the SPECIFIC provider B so the
+/// edges are per-provider — the graph structure is what cycle detection needs.
+///
+/// Any cycle is reported once (normalised by rotating to the lexicographically smallest node, reverse
+/// duplicates skipped) as a `circular-reliance` warning naming the path. An apparent cycle is admissible only
+/// if one edge is strictly guarded — the guarantee holds one step longer than the assumption it feeds
+/// (Abadi–Lamport machine-closure). That exemption is NOT machine-checked here; the message tells the author
+/// to verify it or break the cycle.
+// TODO(W2): guarded machine-closure exemption — prove the one-step-longer edge with the Z3 backend and
+// suppress the cycle when established. Until then every cycle is reported for the author to discharge by hand.
+pub fn circular_reliance(module: &Module, src: &str, imports: &crate::arith::Imports) -> Vec<Diagnostic> {
+    // A node in the reliance graph: a decl that carries relies and/or guarantees. Providers-only nodes
+    // (imported contracts) carry guarantees but no relies, so they can be a B but never start an edge.
+    struct Node {
+        name: String,
+        span: Option<crate::span::Span>,
+        // Guarantees this node provides, as normalized boolean/arith predicates, with vocabulary.
+        guarantees: Vec<Expr>,
+        guar_bool: HashSet<String>,
+        guar_st: HashMap<String, String>,
+        // Relies this node depends on: (rely-name, normalized body).
+        relies: Vec<(String, Expr)>,
+        rely_bool: HashSet<String>,
+        rely_st: HashMap<String, String>,
+    }
+
+    // Guarantees of a decl: its Guarantee items and, as `contract_promises_of` treats them for contracts,
+    // Invariant/Axiom promises. Both contracts and components may carry these.
+    let guarantees_of = |d: &crate::ast::Decl| -> Vec<Expr> {
+        d.items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::Guarantee | ItemKind::Invariant | ItemKind::Axiom))
+            .filter_map(|it| {
+                let body = parse_predicate(it.body?.slice(src)).0;
+                let body = universal_body(&body).map(|(_, b)| b).unwrap_or(body);
+                Some(normalize(&body))
+            })
+            .collect()
+    };
+    let relies_of = |d: &crate::ast::Decl| -> Vec<(String, Expr)> {
+        d.items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Rely)
+            .filter_map(|it| Some((it.name.clone()?, normalize(&parse_predicate(it.body?.slice(src)).0))))
+            .collect()
+    };
+    let st_of = |d: &crate::ast::Decl| -> HashMap<String, String> {
+        d.items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+            .filter_map(|it| Some((it.name.clone()?, it.body?.slice(src).trim().to_string())))
+            .collect()
+    };
+
+    let mut nodes: Vec<Node> = Vec::new();
+    for d in module.decls.iter().filter(|d| matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)) {
+        let relies = relies_of(d);
+        let guarantees = guarantees_of(d);
+        nodes.push(Node {
+            name: d.name.clone(),
+            span: Some(d.span),
+            guarantees,
+            guar_bool: bool_names_of(d, src),
+            guar_st: st_of(d),
+            relies,
+            rely_bool: bool_names_of(d, src),
+            rely_st: st_of(d),
+        });
+    }
+    // Imported contracts are provider-only nodes: their guarantees can discharge a local rely (so they may be
+    // a B), but they never carry relies, so they never start an edge and can never close a cycle themselves.
+    for (name, (promises, c_bool, c_st)) in &imports.contracts {
+        let guarantees: Vec<Expr> = promises
+            .iter()
+            .map(|(_, p)| normalize(&universal_body(p).map(|(_, b)| b).unwrap_or_else(|| p.clone())))
+            .collect();
+        nodes.push(Node {
+            name: name.clone(),
+            span: None,
+            guarantees,
+            guar_bool: c_bool.clone(),
+            guar_st: c_st.clone(),
+            relies: Vec::new(),
+            rely_bool: HashSet::new(),
+            rely_st: c_st.clone(),
+        });
+    }
+
+    // No relies anywhere => no graph => nothing to report. Never false-alarm.
+    if nodes.iter().all(|n| n.relies.is_empty()) {
+        return Vec::new();
+    }
+
+    // Does node B's guarantees discharge (entail) rely `r` of node A? Boolean fragment via SAT (¬r with B's
+    // guarantees unsat => entailed), else linear-arithmetic via the simplex. Same logic as `rely_discharge`,
+    // attributed to the single provider B.
+    let discharges = |a: &Node, r: &Expr, b: &Node| -> bool {
+        if b.guarantees.is_empty() {
+            return false;
+        }
+        // Strip a leading universal and RE-NORMALIZE the body: `normalize` does not recurse through a
+        // `Quant`, so a rely written `every e :: p(e)` still carries its source variable while the
+        // guarantee's was canonicalized to `ENT`. Re-normalizing aligns them for the arg-agnostic SAT layer
+        // (the same trick `refinement` uses for its ground-a-universal-invariant step).
+        let body = universal_body(r).map(|(_, b)| normalize(&b)).unwrap_or_else(|| r.clone());
+        let all_obs: HashSet<String> = a.rely_bool.union(&b.guar_bool).cloned().collect();
+        if !has_quant(&body) && boolean_fragment_rel(&body, &a.rely_bool, &all_obs) {
+            let mut bnames = all_obs.clone();
+            bnames.extend(all_obs.iter().map(|n| format!("{n}'")));
+            let neg = Expr::Unary { op: UnOp::Not, e: Box::new(body.clone()) };
+            let mut es: Vec<&Expr> = b.guarantees.iter().collect();
+            es.push(&neg);
+            crate::sat::satisfiable(&es, &bnames).is_none()
+        } else {
+            // Arithmetic rely: entailed if B's guarantees force it. Type map spans A and B.
+            let mut st = b.guar_st.clone();
+            st.extend(a.rely_st.clone());
+            matches!(
+                crate::arith::entails_guarded_linear(&b.guarantees, r, &st)
+                    .or_else(|| crate::arith::entails_linear(&b.guarantees, r, &st)),
+                Some(true)
+            )
+        }
+    };
+
+    // Adjacency: edges[a] = set of b such that some rely of A is discharged by B (B != A).
+    let n = nodes.len();
+    let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (ai, a) in nodes.iter().enumerate() {
+        for (_rname, r) in &a.relies {
+            for (bi, b) in nodes.iter().enumerate() {
+                if ai == bi {
+                    continue;
+                }
+                if discharges(a, r, b) {
+                    edges[ai].insert(bi);
+                }
+            }
+        }
+    }
+
+    // Cycle enumeration by DFS with a recursion stack. When we reach a node already on the stack we have a
+    // cycle; record the node-index slice from that node to the top of the stack.
+    let mut cycles: Vec<Vec<usize>> = Vec::new();
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut visited = vec![false; n];
+    fn dfs(
+        u: usize,
+        edges: &[BTreeSet<usize>],
+        on_stack: &mut [bool],
+        stack: &mut Vec<usize>,
+        visited: &mut [bool],
+        cycles: &mut Vec<Vec<usize>>,
+    ) {
+        visited[u] = true;
+        on_stack[u] = true;
+        stack.push(u);
+        for &v in &edges[u] {
+            if on_stack[v] {
+                // Found a back-edge to `v`, which is somewhere on the current stack. The cycle is the stack
+                // suffix starting at v.
+                if let Some(pos) = stack.iter().position(|&x| x == v) {
+                    cycles.push(stack[pos..].to_vec());
+                }
+            } else if !visited[v] {
+                dfs(v, edges, on_stack, stack, visited, cycles);
+            }
+        }
+        stack.pop();
+        on_stack[u] = false;
+    }
+    for u in 0..n {
+        if !visited[u] {
+            dfs(u, &edges, &mut on_stack, &mut stack, &mut visited, &mut cycles);
+        }
+    }
+
+    // Dedupe cycles. Normalise each to a canonical rotation (rotate so the lexicographically smallest node
+    // name leads), then treat a cycle and its reverse as the same. Report each canonical cycle once.
+    let mut seen: HashSet<Vec<usize>> = HashSet::new();
+    let mut out = Vec::new();
+    for cyc in &cycles {
+        if cyc.is_empty() {
+            continue;
+        }
+        // Rotate to start at the index whose node name is smallest.
+        let start = (0..cyc.len())
+            .min_by(|&i, &j| nodes[cyc[i]].name.cmp(&nodes[cyc[j]].name))
+            .unwrap();
+        let rotate = |c: &[usize], s: usize| -> Vec<usize> {
+            c.iter().cycle().skip(s).take(c.len()).copied().collect()
+        };
+        let forward = rotate(cyc, start);
+        // Reverse form, also rotated to its smallest-named lead, for reverse-duplicate suppression.
+        let mut rev: Vec<usize> = cyc.clone();
+        rev.reverse();
+        let rstart = (0..rev.len())
+            .min_by(|&i, &j| nodes[rev[i]].name.cmp(&nodes[rev[j]].name))
+            .unwrap();
+        let reverse = rotate(&rev, rstart);
+        let canonical = std::cmp::min(forward.clone(), reverse);
+        if !seen.insert(canonical) {
+            continue;
+        }
+        // Build the human-readable path: "A relies on B, B relies on A".
+        let names: Vec<&str> = forward.iter().map(|&i| nodes[i].name.as_str()).collect();
+        let mut hops: Vec<String> = Vec::new();
+        for i in 0..names.len() {
+            let from = names[i];
+            let to = names[(i + 1) % names.len()];
+            hops.push(format!("{from} relies on {to}"));
+        }
+        let path = hops.join(", ");
+        let span = forward
+            .iter()
+            .find_map(|&i| nodes[i].span)
+            .unwrap_or_else(|| crate::span::Span::new(0, 0));
+        out.push(
+            Diagnostic::warning(
+                span,
+                format!(
+                    "circular reliance: {path}. The reliance relation is not well-founded — each discharge leans on the other's guarantee, so neither is grounded. Admissible only if one edge is strictly guarded, so its guarantee holds one step longer than the assumption it feeds (Abadi–Lamport machine-closure); verify that exception, or break the cycle."
+                ),
+            )
+            .with_code("circular-reliance"),
+        );
     }
     out
 }
@@ -4167,5 +4408,49 @@ mod tests {
             "{HDR}  action x(t : T) requires a(t) ; ensures done(t)\n  action y(t : T) requires b(t) ; ensures done(t)\nend\n"
         );
         assert!(!any(&src, "case-split"), "overlapping/partial actions are not a case-split (ratified): {:?}", msgs(&src));
+    }
+
+    #[test]
+    fn circular_reliance_two_node_cycle_is_flagged() {
+        // W2: A's rely `p` is discharged by B's guarantee `p`, and B's rely `q` by A's guarantee `q`.
+        // The reliance relation cycles A -> B -> A: neither guarantee is grounded. Must be flagged.
+        let src = "-- allium: 4\n\
+            component A\n  entity E\n  observable state p(E) : bool\n  observable state q(E) : bool\n  guarantee gA means every e :: q(e)\n  rely rA means every e :: p(e)\nend\n\
+            component B\n  entity E\n  observable state p(E) : bool\n  observable state q(E) : bool\n  guarantee gB means every e :: p(e)\n  rely rB means every e :: q(e)\nend\n";
+        assert!(
+            analyse(src).diagnostics.iter().any(|d| d.code == Some("circular-reliance")),
+            "genuine reliance cycle must be flagged: {:?}",
+            msgs(src)
+        );
+        assert!(any(src, "circular reliance"), "message must name the circularity: {:?}", msgs(src));
+    }
+
+    #[test]
+    fn circular_reliance_acyclic_chain_is_not_flagged() {
+        // A relies on B (B's guarantee `p` discharges A's rely `p`); B relies on C (C's guarantee `q`
+        // discharges B's rely `q`); C has no rely. The graph A -> B -> C is a DAG: no cycle, no flag.
+        let src = "-- allium: 4\n\
+            component A\n  entity E\n  observable state p(E) : bool\n  rely rA means every e :: p(e)\nend\n\
+            component B\n  entity E\n  observable state p(E) : bool\n  observable state q(E) : bool\n  guarantee gB means every e :: p(e)\n  rely rB means every e :: q(e)\nend\n\
+            component C\n  entity E\n  observable state q(E) : bool\n  guarantee gC means every e :: q(e)\nend\n";
+        assert!(
+            !analyse(src).diagnostics.iter().any(|d| d.code == Some("circular-reliance")),
+            "an acyclic reliance chain must not be flagged: {:?}",
+            msgs(src)
+        );
+    }
+
+    #[test]
+    fn circular_reliance_no_relies_never_false_alarms() {
+        // No `rely` items anywhere: there is no reliance graph, so the pass must be silent. This is the
+        // critical never-false-alarm guarantee — the tool's discipline.
+        let src = "-- allium: 4\n\
+            component A\n  entity E\n  observable state p(E) : bool\n  guarantee gA means every e :: p(e)\nend\n\
+            component B\n  entity E\n  observable state q(E) : bool\n  guarantee gB means every e :: q(e)\nend\n";
+        assert!(
+            !analyse(src).diagnostics.iter().any(|d| d.code == Some("circular-reliance")),
+            "a spec with no relies must never trigger circular-reliance: {:?}",
+            msgs(src)
+        );
     }
 }

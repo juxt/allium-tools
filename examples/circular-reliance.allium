@@ -1,0 +1,24 @@
+-- allium: 4
+
+-- W2 circular-reliance demo. Two components each discharge their own `rely` from the
+-- other's `guarantee`, so the reliance relation cycles: Ledger relies on Clock, Clock
+-- relies on Ledger. Neither guarantee is grounded — each is proved only by assuming the
+-- other. `allium analyse` flags this as a soundness hole (circular-reliance).
+
+component Ledger
+  entity E
+  observable state balanced(E) : bool
+  observable state ordered(E) : bool
+  -- Ledger promises entries are balanced, ASSUMING the clock keeps events ordered.
+  guarantee entries_balanced means every e :: balanced(e)
+  rely events_ordered means every e :: ordered(e)
+end
+
+component Clock
+  entity E
+  observable state balanced(E) : bool
+  observable state ordered(E) : bool
+  -- Clock promises events are ordered, ASSUMING the ledger stays balanced.
+  guarantee events_ordered means every e :: ordered(e)
+  rely entries_balanced means every e :: balanced(e)
+end
