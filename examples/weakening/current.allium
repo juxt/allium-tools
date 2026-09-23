@@ -1,0 +1,6 @@
+-- allium: 4
+component Account
+  entity U
+  observable state bal(U) : Money
+  guarantee floor means every u :: bal(u) >= 5
+end

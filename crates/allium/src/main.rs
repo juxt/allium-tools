@@ -54,12 +54,18 @@ Exit codes:
 const ANALYSE_HELP: &str = "\
 allium analyse - analyse process completeness
 
-Usage: allium analyse <path>...
+Usage: allium analyse [--baseline <path>] <path>...
 
 Runs structural checks (same as `check`) plus process-level analysis:
 data flow tracing, edge reachability, deadlock detection, conflict
 detection, and invariant verification. Outputs JSON with a `diagnostics`
 array and a `coverage` array (what was verified, in which tier).
+
+With `--baseline <path>` (v4 specs), also compares each guarantee against
+its form in the baseline spec and flags any that were WEAKENED (the new
+promise no longer entails the old) or REMOVED — regressions that stay
+invisible to reachability checks because a weaker promise admits more
+behaviours.
 
 Severities: `error` blocks, `warning` is a problem to fix, `info` is an
 advisory or a positive result. Advisories and coverage never fail the run.
@@ -423,7 +429,36 @@ fn run_multi_file(
     args: &[String],
     analyse_file: impl Fn(&Path, &str, &allium_parser::ParseResult, &SourceMap, &HashSet<String>, &HashSet<String>, &HashMap<String, HashSet<String>>, &HashMap<String, HashMap<String, HashSet<String>>>, &AmbiguousImports, &ReverseContributions, &HashMap<String, HashSet<String>>, &HashMap<String, HashSet<String>>, &HashSet<String>) -> FileResult,
 ) -> ExitCode {
-    let files = resolve_files(args);
+    // Optional `--baseline <path>`: a previous version of the primary spec to compare against for
+    // guarantee weakening (v4 `analyse` only). Strip the flag and its value before resolving spec files
+    // so the baseline path is not itself treated as a spec to analyse.
+    let mut baseline_path: Option<PathBuf> = None;
+    let mut file_args: Vec<String> = Vec::new();
+    {
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "--baseline" {
+                if let Some(p) = it.next() {
+                    baseline_path = Some(PathBuf::from(p));
+                }
+            } else if let Some(p) = a.strip_prefix("--baseline=") {
+                baseline_path = Some(PathBuf::from(p));
+            } else {
+                file_args.push(a.clone());
+            }
+        }
+    }
+    let baseline_src: Option<String> = match &baseline_path {
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    let files = resolve_files(&file_args);
     if files.is_empty() {
         eprintln!("No .allium files found.");
         return ExitCode::from(2);
@@ -479,6 +514,11 @@ fn run_multi_file(
                     let (imports, mut fetch_diags) = resolve_v4_imports(path, source, &by_path);
                     let mut r = allium_v4::analyse_with_imports(source, &imports);
                     r.diagnostics.append(&mut fetch_diags);
+                    // `--baseline`: after the normal analysis, compare each guarantee against its baseline
+                    // form and append any weakening/removal diagnostics. Absent baseline leaves this untouched.
+                    if let Some(bsrc) = &baseline_src {
+                        r.diagnostics.append(&mut allium_v4::guarantee_weakening_check(source, bsrc));
+                    }
                     r
                 }
                 _ => allium_v4::parse(source),

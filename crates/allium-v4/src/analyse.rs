@@ -512,6 +512,17 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
     r
 }
 
+/// Public entry for the `--baseline` comparison: parse both sources and run [`guarantee_weakening`],
+/// returning only the extra diagnostics (the primary spec's own analysis is run separately by the caller).
+/// Parsing mirrors `analyse_with_imports` (check + `desugar_where`) so guarantees written via sugar are seen.
+pub fn guarantee_weakening_check(new_src: &str, baseline_src: &str) -> Vec<Diagnostic> {
+    let mut nr = crate::check::check(new_src);
+    desugar_where(&mut nr.module);
+    let mut br = crate::check::check(baseline_src);
+    desugar_where(&mut br.module);
+    guarantee_weakening(&nr.module, new_src, &br.module, baseline_src)
+}
+
 /// For each `prevent <fault>`, run the multi-action preservation check and emit a unified diagnostic:
 /// `info` when proved unreachable across every fault-writing action, `error` (with the reaching action
 /// and the counterexample witness) when refuted. Featured build only.
@@ -1614,6 +1625,145 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 for s in &skipped {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))));
                 }
+            }
+        }
+    }
+    out
+}
+
+/// Does `new_g` entail `old_g`? `Some(true)` = the new promise delivers at least everything the old one
+/// did (same or strictly stronger); `Some(false)` = a decided weakening (`new ⇏ old`); `None` = UNDECIDED,
+/// the guarantee body is outside the boolean and linear fragments, so we cannot prove weakening and must not
+/// flag it. Mirrors the entailment dispatch in [`refinement`]: boolean via SAT (`new ∧ ¬old` unsat ⇒
+/// entailed), linear via the simplex (state-guarded first, then plain). `bnames`/`st` describe the shared
+/// vocabulary; `new_g`/`old_g` are already normalised.
+fn entails_guarantee(
+    new_g: &Expr,
+    old_g: &Expr,
+    bnames: &HashSet<String>,
+    obs: &HashSet<String>,
+    st: &HashMap<String, String>,
+) -> Option<bool> {
+    // Ground a single-variable universal to its body, as refinement does, so the quantified and bare forms
+    // are treated identically by the arg-agnostic SAT layer.
+    let ground = |g: &Expr| -> Expr {
+        match universal_body(g) {
+            Some((vars, body)) if vars.len() == 1 && !has_quant(&body) => normalize(&body),
+            _ => g.clone(),
+        }
+    };
+    let new_body = ground(new_g);
+    let old_body = universal_body(old_g).map(|(_, b)| b).unwrap_or_else(|| old_g.clone());
+    if !has_quant(&old_body) && !has_quant(&new_body)
+        && boolean_fragment_rel(&old_body, obs, obs)
+        && boolean_fragment_rel(&new_body, obs, obs)
+    {
+        // Boolean: new entails old iff `new ∧ ¬old` is unsatisfiable.
+        let neg = Expr::Unary { op: UnOp::Not, e: Box::new(old_body.clone()) };
+        let es: Vec<&Expr> = vec![&new_body, &neg];
+        return match crate::sat::satisfiable(&es, bnames) {
+            None => Some(true),
+            Some(_) => Some(false),
+        };
+    }
+    // Linear-arithmetic: the new guarantee is the sole hypothesis, the old guarantee the promise.
+    crate::arith::entails_guarded_linear(std::slice::from_ref(new_g), old_g, st)
+        .or_else(|| crate::arith::entails_linear(std::slice::from_ref(new_g), old_g, st))
+}
+
+/// Guarantee-weakening detection across a baseline (previous) version of a spec.
+///
+/// A guarantee is a promise. Weakening it (admitting more behaviours) is structurally INVISIBLE to normal
+/// analysis: every reachability check stays green because a weaker promise has a LARGER model set. The only
+/// way to catch it is to compare against the prior version. For each guarantee present in both specs, matched
+/// by (declaration name, guarantee item name), this checks `new ⊨ old` — the new promise must deliver at
+/// least everything the old one did:
+///   * `new ⇏ old`  → `guarantee-weakened` (a promise regression, invisible to reachability checks).
+///   * `new ⊨ old`  → fine (same or strictly stronger), no diagnostic.
+///   * a baseline guarantee with no new counterpart → `guarantee-removed`.
+/// Sound: if entailment is UNDECIDED (nonlinear/quantified-unhandled, outside both fragments) the guarantee
+/// is skipped, since we cannot prove it weakened. Only a real, decided weakening is flagged.
+pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, baseline_src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    // Collect a decl's guarantees keyed by name, with its boolean vocabulary and numeric type map.
+    let guarantees_of = |d: &crate::ast::Decl, src: &str| -> (Vec<(String, Expr)>, HashSet<String>, HashSet<String>, HashMap<String, String>) {
+        let gs: Vec<(String, Expr)> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Guarantee)
+            .filter_map(|it| Some((it.name.clone()?, normalize(&parse_predicate(it.body?.slice(src)).0))))
+            .collect();
+        let bool = bool_names_of(d, src);
+        let obs: HashSet<String> = d
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+            .filter_map(|it| it.name.clone())
+            .collect();
+        let st: HashMap<String, String> = d
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+            .filter_map(|it| Some((it.name.clone()?, it.body?.slice(src).trim().to_string())))
+            .collect();
+        (gs, bool, obs, st)
+    };
+    let carries_guarantees = |d: &crate::ast::Decl| matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component);
+    for bd in baseline.decls.iter().filter(|d| carries_guarantees(d)) {
+        let Some(nd) = new.decls.iter().find(|d| d.name == bd.name && carries_guarantees(d)) else {
+            // The whole decl is gone; its guarantees are handled below only if a matching decl exists.
+            // Report each baseline guarantee as removed.
+            let (b_gs, _, _, _) = guarantees_of(bd, baseline_src);
+            for (gname, _) in &b_gs {
+                out.push(
+                    Diagnostic::warning(
+                        bd.span,
+                        format!(
+                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks — restore it or record the decision to drop it.",
+                            bd.name, gname
+                        ),
+                    )
+                    .with_code("guarantee-removed"),
+                );
+            }
+            continue;
+        };
+        let (b_gs, b_bool, b_obs, b_st) = guarantees_of(bd, baseline_src);
+        let (n_gs, n_bool, n_obs, n_st) = guarantees_of(nd, new_src);
+        for (gname, old_g) in &b_gs {
+            let Some((_, new_g)) = n_gs.iter().find(|(n, _)| n == gname) else {
+                out.push(
+                    Diagnostic::warning(
+                        nd.span,
+                        format!(
+                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks — restore it or record the decision to drop it.",
+                            bd.name, gname
+                        ),
+                    )
+                    .with_code("guarantee-removed"),
+                );
+                continue;
+            };
+            // Shared vocabulary across the two versions, plus primed forms for the SAT encoder.
+            let mut bnames: HashSet<String> = n_bool.union(&b_bool).cloned().collect();
+            bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
+            let obs: HashSet<String> = n_obs.union(&b_obs).cloned().collect();
+            let mut st = n_st.clone();
+            for (k, v) in &b_st {
+                st.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            // Only a DECIDED non-entailment is a weakening. UNDECIDED (None) is skipped — never a false alarm.
+            if let Some(false) = entails_guarantee(new_g, old_g, &bnames, &obs, &st) {
+                out.push(
+                    Diagnostic::warning(
+                        nd.span,
+                        format!(
+                            "guarantee `{}.{}` was WEAKENED: the new form no longer entails its baseline form ({}). A weaker promise admits more behaviours, so every reachability check stays green — this promise regression is only visible against the baseline. Restore the stronger promise or record the decision to relax it.",
+                            nd.name, gname, crate::expr::render(old_g)
+                        ),
+                    )
+                    .with_code("guarantee-weakened"),
+                );
             }
         }
     }
@@ -4452,5 +4602,69 @@ mod tests {
             "a spec with no relies must never trigger circular-reliance: {:?}",
             msgs(src)
         );
+    }
+
+    // --- guarantee weakening across a baseline ------------------------------------------------------
+
+    fn weakening_codes(new_src: &str, baseline_src: &str) -> Vec<Option<&'static str>> {
+        super::guarantee_weakening_check(new_src, baseline_src)
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+    fn weakening_msgs(new_src: &str, baseline_src: &str) -> Vec<String> {
+        super::guarantee_weakening_check(new_src, baseline_src)
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    #[test]
+    fn guarantee_weakened_is_flagged() {
+        // Numeric (LRA path): baseline promises bal >= 10, new promises the weaker bal >= 5. new ⇏ old.
+        let baseline = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 10\nend\n";
+        let new = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 5\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("guarantee-weakened")), "numeric weakening must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(weakening_msgs(new, baseline).iter().any(|m| m.contains("Acct.floor")), "names decl.guarantee: {:?}", weakening_msgs(new, baseline));
+
+        // Boolean variant: baseline promises (a implies b); new drops the antecedent to just `a` — which
+        // does NOT entail `a implies b` (weaker in the b direction). new ⇏ old.
+        let bl_bool = "-- allium: 4\ncomponent C\n  entity E\n  observable state a(E) : bool\n  observable state b(E) : bool\n  guarantee g means every e :: a(e) implies b(e)\nend\n";
+        let nw_bool = "-- allium: 4\ncomponent C\n  entity E\n  observable state a(E) : bool\n  observable state b(E) : bool\n  guarantee g means every e :: a(e) or b(e)\nend\n";
+        assert!(weakening_codes(nw_bool, bl_bool).contains(&Some("guarantee-weakened")), "boolean weakening must fire: {:?}", weakening_msgs(nw_bool, bl_bool));
+    }
+
+    #[test]
+    fn guarantee_strengthened_is_not_flagged() {
+        // Baseline bal >= 5, new bal >= 10 (strictly stronger): new ⊨ old, so no diagnostic.
+        let baseline = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 5\nend\n";
+        let new = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 10\nend\n";
+        assert!(weakening_codes(new, baseline).is_empty(), "a strengthened guarantee must not be flagged: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn guarantee_unchanged_is_not_flagged() {
+        let spec = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 10\nend\n";
+        assert!(weakening_codes(spec, spec).is_empty(), "an unchanged guarantee must not be flagged: {:?}", weakening_msgs(spec, spec));
+    }
+
+    #[test]
+    fn guarantee_removed_is_flagged() {
+        // Baseline has guarantee `floor`; new omits it entirely (decl still present).
+        let baseline = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\n  guarantee floor means every u :: bal(u) >= 10\nend\n";
+        let new = "-- allium: 4\ncomponent Acct\n  entity U\n  observable state bal(U) : Money\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("guarantee-removed")), "a removed guarantee must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("guarantee-weakened")), "removal is not weakening: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn guarantee_weakening_undecidable_does_not_false_alarm() {
+        // A guarantee body outside the boolean and linear fragments (nonlinear multiplication) is UNDECIDED:
+        // even though the two forms differ, we cannot prove weakening, so nothing is flagged. Soundness.
+        let baseline = "-- allium: 4\ncomponent Q\n  entity U\n  observable state x(U) : Money\n  observable state y(U) : Money\n  guarantee g means every u :: x(u) * y(u) >= 100\nend\n";
+        let new = "-- allium: 4\ncomponent Q\n  entity U\n  observable state x(U) : Money\n  observable state y(U) : Money\n  guarantee g means every u :: x(u) * y(u) >= 1\nend\n";
+        assert!(weakening_codes(new, baseline).is_empty(), "an undecidable guarantee must never false-alarm: {:?}", weakening_msgs(new, baseline));
     }
 }

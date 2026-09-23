@@ -21,7 +21,7 @@ pub mod z3_spike;
 pub mod z3check;
 pub mod types;
 
-pub use analyse::{analyse, analyse_with_imports, route_json};
+pub use analyse::{analyse, analyse_with_imports, guarantee_weakening, guarantee_weakening_check, route_json};
 pub use ast::Module;
 pub use monitor::{monitor, monitor_schedule};
 pub use check::check;
