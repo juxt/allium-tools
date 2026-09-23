@@ -1,0 +1,6 @@
+-- allium: 4
+component Ledger
+  entity A
+  observable state bal(A) : Money
+  invariant floor means every a :: bal(a) >= 0
+end

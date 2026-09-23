@@ -1671,26 +1671,29 @@ fn entails_guarantee(
         .or_else(|| crate::arith::entails_linear(std::slice::from_ref(new_g), old_g, st))
 }
 
-/// Guarantee-weakening detection across a baseline (previous) version of a spec.
+/// Baseline-diff weakening detection across a baseline (previous) version of a spec, for the three
+/// promise-bearing roles: guarantees, invariants and requirements.
 ///
-/// A guarantee is a promise. Weakening it (admitting more behaviours) is structurally INVISIBLE to normal
-/// analysis: every reachability check stays green because a weaker promise has a LARGER model set. The only
-/// way to catch it is to compare against the prior version. For each guarantee present in both specs, matched
-/// by (declaration name, guarantee item name), this checks `new ⊨ old` — the new promise must deliver at
-/// least everything the old one did:
-///   * `new ⇏ old`  → `guarantee-weakened` (a promise regression, invisible to reachability checks).
+/// A guarantee is a promise; an invariant is a ceiling on reachable states; a requirement is a demanded
+/// behaviour. Weakening any of them (admitting more behaviours, permitting more states, demanding less) is
+/// structurally INVISIBLE to normal analysis: every reachability check stays green because a weaker property
+/// has a LARGER model set. The only way to catch it is to compare against the prior version. For each item
+/// present in both specs, matched by (declaration name, item name, ROLE — invariants only to invariants,
+/// guarantees to guarantees, requirements to requirements; roles are never crossed), this checks
+/// `new ⊨ old` — the new form must deliver at least everything the old one did:
+///   * `new ⇏ old`  → `<role>-weakened` (a regression, invisible to reachability checks).
 ///   * `new ⊨ old`  → fine (same or strictly stronger), no diagnostic.
-///   * a baseline guarantee with no new counterpart → `guarantee-removed`.
-/// Sound: if entailment is UNDECIDED (nonlinear/quantified-unhandled, outside both fragments) the guarantee
-/// is skipped, since we cannot prove it weakened. Only a real, decided weakening is flagged.
+///   * a baseline item with no new counterpart of the same role → `<role>-removed`.
+/// Sound: if entailment is UNDECIDED (nonlinear/quantified-unhandled, outside both fragments) the item is
+/// skipped, since we cannot prove it weakened. Only a real, decided weakening is flagged.
 pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, baseline_src: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    // Collect a decl's guarantees keyed by name, with its boolean vocabulary and numeric type map.
-    let guarantees_of = |d: &crate::ast::Decl, src: &str| -> (Vec<(String, Expr)>, HashSet<String>, HashSet<String>, HashMap<String, String>) {
+    // Collect a decl's items of one role, keyed by name, with its boolean vocabulary and numeric type map.
+    let items_of = |d: &crate::ast::Decl, role: ItemKind, src: &str| -> (Vec<(String, Expr)>, HashSet<String>, HashSet<String>, HashMap<String, String>) {
         let gs: Vec<(String, Expr)> = d
             .items
             .iter()
-            .filter(|it| it.kind == ItemKind::Guarantee)
+            .filter(|it| it.kind == role)
             .filter_map(|it| Some((it.name.clone()?, normalize(&parse_predicate(it.body?.slice(src)).0))))
             .collect();
         let bool = bool_names_of(d, src);
@@ -1708,62 +1711,80 @@ pub fn guarantee_weakening(new: &Module, new_src: &str, baseline: &Module, basel
             .collect();
         (gs, bool, obs, st)
     };
-    let carries_guarantees = |d: &crate::ast::Decl| matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component);
-    for bd in baseline.decls.iter().filter(|d| carries_guarantees(d)) {
-        let Some(nd) = new.decls.iter().find(|d| d.name == bd.name && carries_guarantees(d)) else {
-            // The whole decl is gone; its guarantees are handled below only if a matching decl exists.
-            // Report each baseline guarantee as removed.
-            let (b_gs, _, _, _) = guarantees_of(bd, baseline_src);
-            for (gname, _) in &b_gs {
-                out.push(
-                    Diagnostic::warning(
-                        bd.span,
-                        format!(
-                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate change to a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
-                            bd.name, gname
-                        ),
-                    )
-                    .with_code("guarantee-removed"),
-                );
-            }
-            continue;
-        };
-        let (b_gs, b_bool, b_obs, b_st) = guarantees_of(bd, baseline_src);
-        let (n_gs, n_bool, n_obs, n_st) = guarantees_of(nd, new_src);
-        for (gname, old_g) in &b_gs {
-            let Some((_, new_g)) = n_gs.iter().find(|(n, _)| n == gname) else {
-                out.push(
-                    Diagnostic::warning(
-                        nd.span,
-                        format!(
-                            "guarantee `{}.{}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate change to a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
-                            bd.name, gname
-                        ),
-                    )
-                    .with_code("guarantee-removed"),
-                );
+    // Role-specific wording. `removed`/`weakened` messages match the hardened, no-self-approval style; the
+    // `{}`/`{}` placeholders are (decl, item) for `removed` and (decl, item, rendered-baseline) for
+    // `weakened`. Guarantee wording is UNCHANGED from before this pass was generalised.
+    let removed_msg = |role: ItemKind, decl: &str, name: &str| -> (String, &'static str) {
+        match role {
+            ItemKind::Guarantee => (format!(
+                "guarantee `{decl}.{name}` was REMOVED: the baseline promised it and the new spec no longer declares it. A dropped promise is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate change to a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved."
+            ), "guarantee-removed"),
+            ItemKind::Invariant => (format!(
+                "invariant `{decl}.{name}` was REMOVED: the baseline forbade the states it ruled out and the new spec no longer declares it. A dropped invariant is a weaker ceiling, invisible to reachability checks — every reachability check stays green because the states it forbade are no longer forbidden. Restore it. If dropping it is genuinely intended, that is a deliberate weakening of an invariant and needs explicit sign-off from whoever owns the invariant — it must not be self-approved."
+            ), "invariant-removed"),
+            ItemKind::Requirement => (format!(
+                "requirement `{decl}.{name}` was REMOVED: the baseline demanded it and the new spec no longer declares it. A dropped requirement demands less than the baseline promised and is invisible to reachability checks. Restore it. If dropping it is genuinely intended, that is a deliberate weakening of a requirement and needs explicit sign-off from whoever owns the requirement — it must not be self-approved."
+            ), "requirement-removed"),
+            _ => unreachable!("guarantee_weakening only handles guarantee/invariant/requirement roles"),
+        }
+    };
+    let weakened_msg = |role: ItemKind, decl: &str, name: &str, old: &Expr| -> (String, &'static str) {
+        let rendered = crate::expr::render(old);
+        match role {
+            ItemKind::Guarantee => (format!(
+                "guarantee `{decl}.{name}` was WEAKENED: the new form no longer entails its baseline form ({rendered}). A weaker promise admits more behaviours, so every reachability check stays green — this promise regression is only visible against the baseline. Restore the original promise. If relaxing it is genuinely required, that is a deliberate weakening of a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved."
+            ), "guarantee-weakened"),
+            ItemKind::Invariant => (format!(
+                "invariant `{decl}.{name}` was WEAKENED: the new form no longer entails its baseline form ({rendered}). A weakened invariant permits states the baseline forbade and is invisible to reachability checks — a weaker ceiling is easier to satisfy, so every reachability check stays green; this regression is only visible against the baseline. Restore the original invariant. If relaxing it is genuinely required, that is a deliberate weakening of an invariant and needs explicit sign-off from whoever owns the invariant — it must not be self-approved."
+            ), "invariant-weakened"),
+            ItemKind::Requirement => (format!(
+                "requirement `{decl}.{name}` was WEAKENED: the new form no longer entails its baseline form ({rendered}). A weakened requirement demands less than the baseline promised, so every reachability check stays green — this regression is only visible against the baseline. Restore the original requirement. If relaxing it is genuinely required, that is a deliberate weakening of a requirement and needs explicit sign-off from whoever owns the requirement — it must not be self-approved."
+            ), "requirement-weakened"),
+            _ => unreachable!("guarantee_weakening only handles guarantee/invariant/requirement roles"),
+        }
+    };
+    let carries = |d: &crate::ast::Decl| {
+        matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+            && d.items.iter().any(|it| {
+                matches!(it.kind, ItemKind::Guarantee | ItemKind::Invariant | ItemKind::Requirement)
+            })
+    };
+    const ROLES: [ItemKind; 3] = [ItemKind::Guarantee, ItemKind::Invariant, ItemKind::Requirement];
+    for bd in baseline.decls.iter().filter(|d| carries(d)) {
+        let matching_new = new.decls.iter().find(|d| {
+            d.name == bd.name && matches!(d.kind, crate::ast::DeclKind::Contract | crate::ast::DeclKind::Component)
+        });
+        for role in ROLES {
+            let Some(nd) = matching_new else {
+                // The whole decl is gone: report each baseline item of this role as removed.
+                let (b_gs, _, _, _) = items_of(bd, role.clone(), baseline_src);
+                for (gname, _) in &b_gs {
+                    let (msg, code) = removed_msg(role.clone(), &bd.name, gname);
+                    out.push(Diagnostic::warning(bd.span, msg).with_code(code));
+                }
                 continue;
             };
-            // Shared vocabulary across the two versions, plus primed forms for the SAT encoder.
-            let mut bnames: HashSet<String> = n_bool.union(&b_bool).cloned().collect();
-            bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
-            let obs: HashSet<String> = n_obs.union(&b_obs).cloned().collect();
-            let mut st = n_st.clone();
-            for (k, v) in &b_st {
-                st.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            // Only a DECIDED non-entailment is a weakening. UNDECIDED (None) is skipped — never a false alarm.
-            if let Some(false) = entails_guarantee(new_g, old_g, &bnames, &obs, &st) {
-                out.push(
-                    Diagnostic::warning(
-                        nd.span,
-                        format!(
-                            "guarantee `{}.{}` was WEAKENED: the new form no longer entails its baseline form ({}). A weaker promise admits more behaviours, so every reachability check stays green — this promise regression is only visible against the baseline. Restore the original promise. If relaxing it is genuinely required, that is a deliberate weakening of a promised guarantee and needs explicit sign-off from whoever owns the promise — it must not be self-approved.",
-                            nd.name, gname, crate::expr::render(old_g)
-                        ),
-                    )
-                    .with_code("guarantee-weakened"),
-                );
+            let (b_gs, b_bool, b_obs, b_st) = items_of(bd, role.clone(), baseline_src);
+            let (n_gs, n_bool, n_obs, n_st) = items_of(nd, role.clone(), new_src);
+            for (gname, old_g) in &b_gs {
+                let Some((_, new_g)) = n_gs.iter().find(|(n, _)| n == gname) else {
+                    let (msg, code) = removed_msg(role.clone(), &bd.name, gname);
+                    out.push(Diagnostic::warning(nd.span, msg).with_code(code));
+                    continue;
+                };
+                // Shared vocabulary across the two versions, plus primed forms for the SAT encoder.
+                let mut bnames: HashSet<String> = n_bool.union(&b_bool).cloned().collect();
+                bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
+                let obs: HashSet<String> = n_obs.union(&b_obs).cloned().collect();
+                let mut st = n_st.clone();
+                for (k, v) in &b_st {
+                    st.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+                // Only a DECIDED non-entailment is a weakening. UNDECIDED (None) is skipped — never a false alarm.
+                if let Some(false) = entails_guarantee(new_g, old_g, &bnames, &obs, &st) {
+                    let (msg, code) = weakened_msg(role.clone(), &nd.name, gname, old_g);
+                    out.push(Diagnostic::warning(nd.span, msg).with_code(code));
+                }
             }
         }
     }
@@ -4666,5 +4687,72 @@ mod tests {
         let baseline = "-- allium: 4\ncomponent Q\n  entity U\n  observable state x(U) : Money\n  observable state y(U) : Money\n  guarantee g means every u :: x(u) * y(u) >= 100\nend\n";
         let new = "-- allium: 4\ncomponent Q\n  entity U\n  observable state x(U) : Money\n  observable state y(U) : Money\n  guarantee g means every u :: x(u) * y(u) >= 1\nend\n";
         assert!(weakening_codes(new, baseline).is_empty(), "an undecidable guarantee must never false-alarm: {:?}", weakening_msgs(new, baseline));
+    }
+
+    // --- invariant weakening across a baseline ------------------------------------------------------
+
+    #[test]
+    fn invariant_weakened_is_flagged() {
+        // Baseline invariant is bal >= 0; new relaxes the floor to bal >= 0 - 100 (LRA path). new ⇏ old.
+        let baseline = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\n  invariant floor means every a :: bal(a) >= 0\nend\n";
+        let new = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\n  invariant floor means every a :: bal(a) >= 0 - 100\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("invariant-weakened")), "invariant weakening must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("guarantee-weakened")), "invariant must not be reported as a guarantee: {:?}", weakening_msgs(new, baseline));
+        assert!(weakening_msgs(new, baseline).iter().any(|m| m.contains("Ledger.floor")), "names decl.invariant: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn invariant_strengthened_is_not_flagged() {
+        // Baseline bal >= 0, new bal >= 10 (strictly tighter ceiling): new ⊨ old, so no diagnostic.
+        let baseline = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\n  invariant floor means every a :: bal(a) >= 0\nend\n";
+        let new = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\n  invariant floor means every a :: bal(a) >= 10\nend\n";
+        assert!(weakening_codes(new, baseline).is_empty(), "a strengthened invariant must not be flagged: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn invariant_removed_is_flagged() {
+        // Baseline has invariant `floor`; new omits it entirely (decl still present).
+        let baseline = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\n  invariant floor means every a :: bal(a) >= 0\nend\n";
+        let new = "-- allium: 4\ncomponent Ledger\n  entity A\n  observable state bal(A) : Money\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("invariant-removed")), "a removed invariant must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("invariant-weakened")), "removal is not weakening: {:?}", weakening_msgs(new, baseline));
+    }
+
+    // --- requirement weakening across a baseline ----------------------------------------------------
+
+    #[test]
+    fn requirement_weakened_is_flagged() {
+        // A requirement carries a `means <pred>` body, so the same entailment test applies. Baseline demands
+        // (a and b); new demands only `a`, which does NOT entail `a and b`. new ⇏ old — a weaker demand.
+        let baseline = "-- allium: 4\ncomponent C\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  requirement r means a(t) and b(t)\nend\n";
+        let new = "-- allium: 4\ncomponent C\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  requirement r means a(t)\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("requirement-weakened")), "requirement weakening must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("guarantee-weakened")), "requirement must not be reported as a guarantee: {:?}", weakening_msgs(new, baseline));
+        assert!(weakening_msgs(new, baseline).iter().any(|m| m.contains("C.r")), "names decl.requirement: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn requirement_removed_is_flagged() {
+        let baseline = "-- allium: 4\ncomponent C\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\n  requirement r means a(t) and b(t)\nend\n";
+        let new = "-- allium: 4\ncomponent C\n  entity T\n  observable state a(T) : bool\n  observable state b(T) : bool\nend\n";
+        let codes = weakening_codes(new, baseline);
+        assert!(codes.contains(&Some("requirement-removed")), "a removed requirement must fire: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("requirement-weakened")), "removal is not weakening: {:?}", weakening_msgs(new, baseline));
+    }
+
+    #[test]
+    fn roles_are_not_crossed() {
+        // A guarantee in the baseline and a same-named invariant in the new spec are DIFFERENT roles: neither
+        // a weakening nor a removal should be reported across the role boundary.
+        let baseline = "-- allium: 4\ncomponent C\n  entity U\n  observable state bal(U) : Money\n  guarantee g means every u :: bal(u) >= 10\nend\n";
+        let new = "-- allium: 4\ncomponent C\n  entity U\n  observable state bal(U) : Money\n  invariant g means every u :: bal(u) >= 0\nend\n";
+        let codes = weakening_codes(new, baseline);
+        // The guarantee is genuinely gone → guarantee-removed. The invariant is new, no baseline counterpart.
+        assert!(codes.contains(&Some("guarantee-removed")), "the dropped guarantee is removed: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("invariant-weakened")), "the guarantee must not weaken the invariant: {:?}", weakening_msgs(new, baseline));
+        assert!(!codes.contains(&Some("invariant-removed")), "the new invariant has no baseline to remove: {:?}", weakening_msgs(new, baseline));
     }
 }
