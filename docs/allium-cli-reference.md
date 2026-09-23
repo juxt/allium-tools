@@ -161,16 +161,17 @@ When specs import one another, two consistency checks run across the boundary.
 
 Circular reliance is the dynamic half of the composition soundness condition: two well-owned promises can still lean on each other in a cycle, so neither is independently grounded, and a per-module reading never sees it. The check builds the graph whose edge A to B means a `rely` of A is discharged by B's guarantees, and reports any cycle.
 
-### Guarantee weakening across a baseline
+### Promise weakening across a baseline
 
-Passing `analyse <spec> --baseline <previous-spec>` adds a regression check across an edit. For each guarantee present in both, matched by declaration and name, it verifies the new form still entails the old one. If it does not, the promise has been weakened, and if a baseline guarantee is gone it has been removed.
+Passing `analyse <spec> --baseline <previous-spec>` adds a regression check across an edit. For each promised item present in both, matched by declaration, name and role, it verifies the new form still entails the old one. If it does not, the promise has been weakened, and if a baseline item is gone it has been removed. The check covers three roles and never crosses them (an invariant is only ever compared to an invariant of the same name).
 
 | Check | What it establishes | Boundary |
 |---|---|---|
-| `guarantee-weakened` | A guarantee's new form no longer entails its baseline form | Decided cases only; a guarantee outside the boolean and linear fragments is skipped, never flagged |
-| `guarantee-removed` | A guarantee promised in the baseline is absent from the new spec | Structural |
+| `guarantee-weakened` / `guarantee-removed` | A guarantee's new form no longer entails its baseline, or is gone | Decided cases only; anything outside the boolean and linear fragments is skipped, never flagged |
+| `invariant-weakened` / `invariant-removed` | A safety ceiling has been loosened or dropped, so it now permits states the baseline forbade | Decided cases only |
+| `requirement-weakened` / `requirement-removed` | A requirement now demands less than the baseline promised, or is gone | Decided cases only |
 
-This catches a regression that is otherwise invisible. A weaker promise admits more behaviours, so it has a larger model set, so every reachability and preservation check stays green. The only way to see the loss is to compare against what was promised before, which is what the baseline gives. The `--baseline` surface and the diagnostic names are provisional.
+This catches a regression that is otherwise invisible. A weaker promise admits more behaviours, so it has a larger model set, so every reachability and preservation check stays green. A weaker invariant is an easier ceiling to satisfy, so the same. The only way to see the loss is to compare against what was promised before, which is what the baseline gives. On a weakening or removal the message states the fact and requires an explicit sign-off from whoever owns the promise: it does not offer the model a self-approval step. The `--baseline` surface and the diagnostic names are provisional.
 
 ## Runtime monitoring
 
