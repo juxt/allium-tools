@@ -1,0 +1,13 @@
+-- allium: 4
+component Q
+  entity R
+  observable state pending : Number
+  observable state all_drained : bool
+  invariant nn means pending >= 0
+  invariant conn means not all_drained implies pending >= 1
+  action process
+    requires pending >= 1
+    ensures pending = old(pending) - 1
+  objective all_drained within eod
+    measure pending decreasing
+end

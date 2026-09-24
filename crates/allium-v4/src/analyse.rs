@@ -513,6 +513,36 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
             !proved_safe.iter().any(|y| d.message.contains(&format!("can break invariant `{y}`")))
         });
     }
+    // A behavioural contract refusal ("action `A` does not preserve expectation `X`") already reports, at
+    // the contract level and with fix guidance, exactly what the raw preservation pass reports as
+    // "action `A` … can break invariant `X`". A consumer that `satisfies` a contract declares each
+    // obligation as an invariant to earn entailment, so both passes see the SAME break for the same action
+    // and name. Keep the richer contract message; drop the raw duplicate (matched on action AND name, so an
+    // unrelated invariant of the same name is untouched).
+    let contract_broken: std::collections::HashSet<(String, String)> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some("contract-not-satisfied"))
+        .filter_map(|d| {
+            Some((quoted_after(&d.message, "action `")?, quoted_after_tick(&d.message, "does not preserve ")?))
+        })
+        .collect();
+    if !contract_broken.is_empty() {
+        r.diagnostics.retain(|d| {
+            let broken = quoted_after(&d.message, "action `")
+                .zip(quoted_after(&d.message, "can break invariant `"))
+                .map_or(false, |pair| contract_broken.contains(&pair));
+            !broken
+        });
+    }
+
+    // Belt and braces: no two diagnostics should be byte-identical (same code, span, severity, message).
+    // A pass that runs over both the raw and the observable-augmented module, or a name checked under two
+    // tiers, can otherwise surface the very same finding twice. Keep the first, drop exact repeats.
+    let mut seen = std::collections::HashSet::new();
+    r.diagnostics
+        .retain(|d| seen.insert((d.span.start, d.span.end, d.severity as u8, d.code, d.message.clone())));
+
     // Z3-backed `prevent <fault>` verdicts, only in the featured build. The default build is unchanged.
     #[cfg(feature = "z3-solver")]
     z3_prevent_diagnostics(&mut r, source);
@@ -595,6 +625,22 @@ fn first_backtick(msg: &str) -> Option<String> {
     let a = msg.find('`')? + 1;
     let b = msg[a..].find('`')? + a;
     Some(msg[a..b].to_string())
+}
+
+/// The backtick-quoted token immediately following `marker`. `quoted_after(m, "action `")` on
+/// "action `foo` in `bar`" yields `foo`. Returns `None` if the marker or a closing backtick is absent.
+fn quoted_after(msg: &str, marker: &str) -> Option<String> {
+    let rest = msg.split_once(marker)?.1;
+    rest.split('`').next().map(|s| s.to_string())
+}
+
+/// The backtick-quoted token after the FIRST backtick that follows `marker`, for markers that do not end
+/// on the backtick. `quoted_after_tick(m, "does not preserve ")` on "does not preserve expectation `x`, …"
+/// yields `x` (skipping the word `expectation`).
+fn quoted_after_tick(msg: &str, marker: &str) -> Option<String> {
+    let rest = msg.split_once(marker)?.1;
+    let rest = rest.split_once('`')?.1;
+    rest.split('`').next().map(|s| s.to_string())
 }
 
 /// Split the inside of an enum/variant type on top-level `|`, ignoring `|` nested inside a variant's
@@ -4275,6 +4321,46 @@ mod tests {
         // An unknown glyph is surfaced, not silently dropped by the lexer.
         let glyph = "-- allium: 4\ncomponent C\n  entity A\n  observable state x(A) : bo@ol\n  invariant i means every a : A :: x(a)\nend\n";
         assert!(!errs(glyph).is_empty(), "an unknown glyph must be reported: {:?}", errs(glyph));
+    }
+
+    /// Every distinct diagnostic (by code, span, severity, message) that `analyse` returns for `src`,
+    /// paired with how many times it occurs — for asserting nothing comes back twice.
+    fn dup_counts(src: &str) -> Vec<(String, usize)> {
+        let mut counts: std::collections::HashMap<(Option<&str>, usize, usize, u8, String), usize> =
+            std::collections::HashMap::new();
+        for d in analyse(src).diagnostics {
+            *counts.entry((d.code, d.span.start, d.span.end, d.severity as u8, d.message.clone())).or_insert(0) += 1;
+        }
+        counts.into_iter().filter(|(_, n)| *n > 1).map(|((_, _, _, _, m), n)| (m, n)).collect()
+    }
+
+    #[test]
+    fn contract_refusal_supersedes_raw_invariant_break() {
+        // demo14 shape. A consumer that `satisfies` a contract declares each obligation as an invariant to
+        // earn entailment, so an action that breaks it is reported by BOTH the preservation pass ("can break
+        // invariant `keep_ok`") and the contract pass ("does not preserve expectation `keep_ok`"): the same
+        // finding, twice. Keep the richer contract message; the raw duplicate must be dropped.
+        let src = "-- allium: 4\ncontract V\n  entity I\n  observable state settles(I) : bool\n  observable state ok(I) : bool\n  expects keep_ok means settles(i) implies ok(i)\nend\ncomponent C satisfies (v : V)\n  entity I\n  observable state settles(I) : bool\n  observable state ok(I) : bool\n  invariant keep_ok means settles(i) implies ok(i)\n  action go(i : I)\n    ensures settles(i)\nend\n";
+        assert!(any(src, "does not preserve expectation `keep_ok`"), "the contract refusal must remain: {:?}", msgs(src));
+        assert!(!any(src, "can break invariant `keep_ok`"), "the raw invariant-break duplicate must be superseded: {:?}", msgs(src));
+        // The supersession is scoped to contract-satisfying components: a plain component with the same
+        // invariant break, no `satisfies`, still gets the raw diagnostic (nothing else reports it there).
+        let plain = "-- allium: 4\ncomponent P\n  entity I\n  observable state settles(I) : bool\n  observable state ok(I) : bool\n  invariant keep_ok means settles(i) implies ok(i)\n  action go(i : I)\n    ensures settles(i)\nend\n";
+        assert!(any(plain, "can break invariant `keep_ok`"), "a non-contract break must still be reported: {:?}", msgs(plain));
+    }
+
+    #[test]
+    fn analyse_returns_no_duplicate_diagnostics() {
+        // No pass may surface a byte-identical finding twice. Guard the demo14-shaped cross-module case
+        // (two obligations broken by one action) and an ordinary arithmetic spec, where a name checked under
+        // two tiers, or a pass run over both the raw and the observable-augmented module, could otherwise
+        // repeat itself.
+        let cross = "-- allium: 4\ncontract V\n  entity I\n  observable state settles(I) : bool\n  observable state ok(I) : bool\n  observable state safe(I) : bool\n  expects keep_ok means settles(i) implies ok(i)\n  expects keep_safe means settles(i) implies safe(i)\nend\ncomponent C satisfies (v : V)\n  entity I\n  observable state settles(I) : bool\n  observable state ok(I) : bool\n  observable state safe(I) : bool\n  invariant keep_ok means settles(i) implies ok(i)\n  invariant keep_safe means settles(i) implies safe(i)\n  action go(i : I)\n    ensures settles(i)\nend\n";
+        let arith = "-- allium: 4\ncomponent B\n  entity L\n  observable state balance(L) : Money\n  invariant nn means balance(l) >= 0\n  action withdraw(l : L, amt : Money)\n    requires amt > 0\n    ensures balance(l) = old(balance(l)) - amt\nend\n";
+        for src in [cross, arith] {
+            let dupes = dup_counts(src);
+            assert!(dupes.is_empty(), "analyse returned duplicate diagnostics: {dupes:?}");
+        }
     }
 
     #[test]
