@@ -76,10 +76,10 @@ advisory or a positive result. Advisories and coverage never fail the run.
 
 With `--min-severity <info|warning|error>`, show only diagnostics at that
 severity or more severe: `warning` hides advisories, `error` shows only
-errors. `-q` (`--quiet`) is shorthand for `--min-severity warning`. The
-filter is display-only, so it never changes the exit code: a spec with
-warnings still exits 1 even under `--min-severity error`. The `coverage`
-field is unaffected.
+errors. `-q` (`--quiet`) is shorthand for `--min-severity warning`. Above
+`info` this also empties the `coverage` array, which is advisory metadata.
+The filter is display-only, so it never changes the exit code: a spec with
+warnings still exits 1 even under `--min-severity error`.
 
 Exit codes:
   0  No errors or warnings (advisories and coverage are allowed)
@@ -591,9 +591,11 @@ fn run_multi_file(
                     diagnostics.push(json);
                 }
             }
-            // Display filter (exit code already fixed above). `coverage` is its own field, not part of the
-            // diagnostics stream, so it is left intact.
+            // Display filter (exit code already fixed above). Coverage entries are info-level advisories in
+            // their own field, so `-q`/`--min-severity` above info quiets them too, not just the diagnostics
+            // stream.
             filter_by_severity(&mut diagnostics, min_severity);
+            filter_by_severity(&mut coverage, min_severity);
             let output = serde_json::json!({
                 "command": command,
                 "spec_file": path.display().to_string(),
