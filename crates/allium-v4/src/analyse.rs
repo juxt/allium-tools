@@ -106,6 +106,42 @@ fn parse_transitions_body(body: &str) -> TransBlock {
 /// Synthesised item bodies are appended to a returned extended source (appending never moves the original
 /// offsets, so existing spans stay valid); each synth item's diagnostic span is the `transitions` block, so
 /// a break points at what the author wrote, not at generated text.
+/// Read inline lifecycle markers from an enum type literal. `{ initial fresh | checked | terminal done }`
+/// returns the clean enum text `{ fresh | checked | done }`, the initial tag, and the terminal tags.
+/// Returns `None` when the type is not an enum literal or carries no `initial`/`terminal` marker, so an
+/// ordinary enum is left untouched.
+fn parse_lifecycle_enum(ty: &str) -> Option<(String, Option<String>, Vec<String>)> {
+    let inner = ty.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let mut clean: Vec<String> = Vec::new();
+    let mut initial: Option<String> = None;
+    let mut terminals: Vec<String> = Vec::new();
+    let mut saw_marker = false;
+    for part in inner.split('|') {
+        let p = part.trim();
+        let tag = if let Some(r) = p.strip_prefix("initial ") {
+            initial = Some(r.trim().to_string());
+            saw_marker = true;
+            r.trim()
+        } else if let Some(r) = p.strip_prefix("terminal ") {
+            terminals.push(r.trim().to_string());
+            saw_marker = true;
+            r.trim()
+        } else {
+            p
+        };
+        // Only a bare single-word tag is a lifecycle enum value; anything else (a record variant, a type)
+        // means this is not the simple enum lifecycle this sugar targets, so leave it alone.
+        if tag.is_empty() || tag.split_whitespace().count() != 1 {
+            return None;
+        }
+        clean.push(tag.to_string());
+    }
+    if !saw_marker {
+        return None;
+    }
+    Some((format!("{{ {} }}", clean.join(" | ")), initial, terminals))
+}
+
 pub(crate) fn desugar_transitions(module: &mut Module, src: &str) -> String {
     use crate::ast::{Item, ItemKind};
     let mut ext = String::from(src);
@@ -115,6 +151,34 @@ pub(crate) fn desugar_transitions(module: &mut Module, src: &str) -> String {
         ext.push_str(text);
         crate::span::Span::new(start, ext.len())
     };
+    // Inline lifecycle markers on an enum state: `: { initial fresh | checked | terminal done }` marks the
+    // start and terminal value(s) in the state declaration itself, instead of separate `init means …` and
+    // `terminal …` items. Desugar each to exactly those items and rewrite the state's type to the clean
+    // enum, so everything downstream sees an ordinary `{ fresh | checked | done }`. (Same effect as the
+    // `initial`/`terminal` clauses inside a `transitions` block, but without generating edge-actions.)
+    for d in module.decls.iter_mut() {
+        let mut synth: Vec<Item> = Vec::new();
+        for it in d.items.iter_mut() {
+            if it.kind != ItemKind::State {
+                continue;
+            }
+            let (Some(obs), Some(body)) = (it.name.clone(), it.body) else { continue };
+            if let Some((clean, initial, terminals)) = parse_lifecycle_enum(body.slice(src)) {
+                it.body = Some(push(&mut ext, &clean));
+                if let Some(t) = initial {
+                    let mut init = Item::new(ItemKind::Init, it.span);
+                    init.body = Some(push(&mut ext, &format!("{obs}(e) = {t}")));
+                    synth.push(init);
+                }
+                for t in &terminals {
+                    let mut term = Item::new(ItemKind::Terminal, it.span);
+                    term.body = Some(push(&mut ext, &format!("{obs}(e) = {t}")));
+                    synth.push(term);
+                }
+            }
+        }
+        d.items.extend(synth);
+    }
     for d in module.decls.iter_mut() {
         if !d.items.iter().any(|it| it.kind == ItemKind::Transitions) {
             continue;
@@ -4428,6 +4492,24 @@ mod tests {
             let dupes = dup_counts(src);
             assert!(dupes.is_empty(), "analyse returned duplicate diagnostics: {dupes:?}");
         }
+    }
+
+    #[test]
+    fn inline_lifecycle_markers_desugar_to_init_and_terminal() {
+        // `{ initial fresh | checked | terminal done }` must behave exactly like a separate
+        // `init means pc = fresh` + `terminal pc = done`: fresh is the start (not flagged unreachable),
+        // done is terminal (not flagged stuck), and a two-step withdraw's overdraft is still caught.
+        let marked = "-- allium: 4\ncomponent Bank\n  entity Acct\n  entity W\n  observable state balance(Acct) : Number\n  observable state amount(W) : Number\n  observable state pc(W) : { initial fresh | checked | terminal done }\n  invariant nn means balance(a) >= 0\n  action check(w : W, a : Acct)\n    requires pc(w) = fresh and amount(w) <= balance(a)\n    ensures pc(w) = checked\n  action withdraw(w : W, a : Acct)\n    requires pc(w) = checked\n    ensures pc(w) = done and balance(a) = old(balance(a)) - amount(w)\nend\n";
+        assert!(any(marked, "can break arithmetic invariant `nn`"), "the overdraft must still be caught: {:?}", msgs(marked));
+        assert!(!any(marked, "unreachable"), "the `initial` marker must make `fresh` reachable: {:?}", msgs(marked));
+        assert!(!any(marked, "stuck"), "the `terminal` marker must mark `done` terminal: {:?}", msgs(marked));
+        // The parser of the marker itself: an ordinary enum and a non-enum are left untouched.
+        assert_eq!(super::parse_lifecycle_enum("{ open | closed }"), None);
+        assert_eq!(super::parse_lifecycle_enum("Number"), None);
+        let (clean, init, term) = super::parse_lifecycle_enum("{ initial fresh | checked | terminal done }").unwrap();
+        assert_eq!(clean, "{ fresh | checked | done }");
+        assert_eq!(init, Some("fresh".to_string()));
+        assert_eq!(term, vec!["done".to_string()]);
     }
 
     #[test]
