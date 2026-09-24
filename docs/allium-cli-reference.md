@@ -151,13 +151,17 @@ deliberately not treated as case-splits.
 
 ### Cross-module
 
-When specs import one another, two consistency checks run across the boundary.
+When specs import one another, the checker verifies the consumer honours the imported contract across the boundary.
+
+A `contract` states two directions, now distinguished by role. A `guarantee` is what the contract provides to a consumer, which the consumer may `rely` on. An `expects` is an obligation the contract places on its consumer, which a `component ... satisfies (c : Contract)` must uphold. An `expects` is never offered as a provision, so a consumer cannot discharge a `rely` with a contract's `expects`.
 
 | Check | What it establishes | Boundary |
 |---|---|---|
-| Refinement | A consumer that `satisfies` an imported contract has guarantees whose union entails the contract's obligation | Entailment, not behavioural simulation; boolean fragment |
-| Rely discharge | A consumer's `rely` is backed by an imported library's `guarantee`, else it stays honestly assumed | Boolean fragment; arithmetic relies stay assumed |
+| Contract satisfaction | A consumer that `satisfies` a contract upholds each of its obligations (`expects`, and legacy obligation-`guarantee`s): its invariants entail each, AND, for a state machine, **every action preserves each** | Behavioural for state machines (the promise is injected into the per-action preservation VC); boolean and linear-arithmetic fragments; relational/nonlinear obligations are reported not-checked, not silently passed |
+| Rely discharge | A consumer's `rely` is backed by an imported library's `guarantee`, else it stays honestly assumed | Boolean via SAT and linear-arithmetic via the simplex; a rely in the consumer's own vocabulary is left honestly assumed |
 | Circular reliance | The rely/discharge dependency graph is well-founded, no cycle in which A relies on B's guarantee while B relies on A's | Cycle detection over the graph; the legitimate strictly-guarded case (Abadi–Lamport machine-closure) is flagged for the author to verify, not yet auto-exempted |
+
+Satisfaction is behavioural, not a paper check: declaring an obligation as an invariant is not enough, the consumer's actions must maintain it. A consumer whose action reaches a state that breaks a contract obligation is refused, naming the action, so a later change that violates the imported contract is caught at design time without ever running the other side.
 
 Circular reliance is the dynamic half of the composition soundness condition: two well-owned promises can still lean on each other in a cycle, so neither is independently grounded, and a per-module reading never sees it. The check builds the graph whose edge A to B means a `rely` of A is discharged by B's guarantees, and reports any cycle.
 
