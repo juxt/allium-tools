@@ -644,17 +644,50 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                     st2.entry(pn.clone()).or_insert_with(|| pt.clone());
                 }
             }
-            // Effect: prime the written state in `ensures`, then lower. Any skip => abandon this action.
-            let effect_expr = crate::analyse::prime(&ensures, &modified_numeric, false);
-            let (effect_cons, effect_notes) = ground(&effect_expr, &st2);
-            if effect_notes || effect_cons.is_empty() {
+            // Effect: prime the written state in each `ensures` conjunct, then lower. A FINITE (enum/bool)
+            // conjunct carries no linear content — drop it (as a bare boolean effect already is) so an
+            // action that also steps an enum status or flag is still checked, rather than abandoned the
+            // moment its ensures mentions one. A genuine unmodelled (nonlinear) note still abandons it.
+            let mut effect_cons = Vec::new();
+            let mut effect_bail = false;
+            for conj in conjuncts(&ensures) {
+                if finite_atom(conj, &st2).is_some() {
+                    continue;
+                }
+                let primed = crate::analyse::prime(conj, &modified_numeric, false);
+                let (cc, n) = ground(&primed, &st2);
+                if n {
+                    effect_bail = true;
+                    break;
+                }
+                effect_cons.extend(cc);
+            }
+            if effect_bail || effect_cons.is_empty() {
                 continue;
             }
             let guard_cons = match &guard {
                 Some(g) => {
-                    let (c, n) = ground(g, &st2);
-                    if n {
-                        continue; // an unmodelled guard could hide a real constraint -> skip, don't false-alarm
+                    // Ground the guard conjunct by conjunct. A FINITE (enum/bool) guard atom carries no
+                    // linear constraint, so drop it — exactly as a bare boolean guard is already handled —
+                    // and keep checking the action, rather than skipping it wholesale on the first enum
+                    // atom (which silently passed the whole action, missing overdraft-style breaks). A
+                    // conjunct that grounds to a genuine unmodelled (nonlinear) note is still a reason to
+                    // stay conservative and skip.
+                    let mut c = Vec::new();
+                    let mut bail = false;
+                    for conj in conjuncts(g) {
+                        if finite_atom(conj, &st2).is_some() {
+                            continue; // enum/bool guard: no arithmetic content
+                        }
+                        let (cc, n) = ground(conj, &st2);
+                        if n {
+                            bail = true;
+                            break;
+                        }
+                        c.extend(cc);
+                    }
+                    if bail {
+                        continue;
                     }
                     c
                 }
@@ -3045,6 +3078,19 @@ mod tests {
     fn run_ap(src: &str) -> Vec<String> {
         let m = parse(src).module;
         super::arith_preservation(&m, src, &super::Imports::default()).into_iter().map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn enum_guarded_action_is_arith_checked() {
+        // Regression: an enum/bool guard (or enum effect) on an action used to make the guard/effect
+        // ground to a note and SKIP the whole action in the arithmetic pass, silently passing
+        // overdraft-style breaks. A finite (enum/bool) atom carries no linear content, so it is dropped and
+        // the action is still checked. This is the two-step check/withdraw from Bank.tla.
+        let bad = "-- allium: 4\ncomponent Bank\n  entity Acct\n  entity Act\n  observable state balance(Acct) : Number\n  observable state amount(Act) : Number\n  observable state pc(Act) : { fresh | checked | done }\n  invariant nn means balance(x) >= 0\n  action check(a : Act, x : Acct)\n    requires pc(a) = fresh and amount(a) <= balance(x)\n    ensures pc(a) = checked\n  action withdraw(a : Act, x : Acct)\n    requires pc(a) = checked\n    ensures pc(a) = done and balance(x) = old(balance(x)) - amount(a)\nend\n";
+        assert!(any(&run_ap(bad), "can break arithmetic invariant `nn`"), "an enum-guarded withdraw that overdraws must be caught: {:#?}", run_ap(bad));
+        // The atomic version tests the same balance it subtracts from, so it preserves the bound: clean.
+        let good = "-- allium: 4\ncomponent Bank\n  entity Acct\n  entity Act\n  observable state balance(Acct) : Number\n  observable state amount(Act) : Number\n  observable state pc(Act) : { fresh | done }\n  invariant nn means balance(x) >= 0\n  action caw(a : Act, x : Acct)\n    requires pc(a) = fresh and amount(a) <= balance(x)\n    ensures pc(a) = done and balance(x) = old(balance(x)) - amount(a)\nend\n";
+        assert!(!any(&run_ap(good), "can break arithmetic invariant `nn`"), "the atomic check-and-withdraw preserves the bound: {:#?}", run_ap(good));
     }
 
     #[test]
