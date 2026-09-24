@@ -85,6 +85,18 @@ pub fn check(source: &str) -> ParseResult {
     r.diagnostics.append(&mut wellformedness(&r.module));
     r.diagnostics.append(&mut resolve_names(&r.module, source));
     r.diagnostics.append(&mut crate::types::typecheck(&r.module, source));
+    // A spec that declares `satisfies` carries cross-module contract obligations that `check` does NOT
+    // verify — satisfaction is a semantic check, run by `analyse`. Say so, so a clean `check` is not
+    // mistaken for a consumer that honours its contract.
+    if let Some(d) = r.module.decls.iter().find(|d| !d.satisfies.is_empty()) {
+        r.diagnostics.push(
+            Diagnostic::info(
+                d.span,
+                "this spec declares `satisfies`, but `check` does not verify cross-module contract obligations. A clean `check` does not certify that the consumer honours the contract; run `allium analyse` to check satisfaction.".to_string(),
+            )
+            .with_code("check-skips-cross-module"),
+        );
+    }
     r
 }
 
