@@ -1,0 +1,14 @@
+-- allium: 4
+
+-- A contract states both directions explicitly:
+--   `guarantee` — what the contract PROVIDES to a relier.
+--   `expects`   — an obligation the contract imposes ON its consumer.
+-- A component that `satisfies` this contract must behaviourally uphold the
+-- `expects` item; `guarantee` is what a `rely` on this contract may lean on.
+contract Dedup
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  -- what the consumer must uphold: every applied event is first deduplicated
+  expects dedup means applied(e) implies deduped(e)
+end

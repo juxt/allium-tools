@@ -55,6 +55,13 @@ pub enum ItemKind {
     // roles). All share the `<role> <name> [means <pred>]` shape.
     Invariant,
     Guarantee,
+    /// `expects <name> means <pred>` in a contract — an obligation the contract imposes ON its consumer
+    /// (the consumer-direction of a contract, distinct from `guarantee`, which is what the contract
+    /// PROVIDES). A component that `satisfies` the contract must behaviourally uphold every `expects` item,
+    /// exactly as it must an obligation-promise. Unlike a guarantee it is NOT a provision: `rely_discharge`
+    /// never lets a consumer discharge a `rely` with a contract's `expects`. Same `<role> <name> means <pred>`
+    /// shape as guarantee; named predicate body.
+    Expects,
     Fault,
     Requirement,
     Axiom,

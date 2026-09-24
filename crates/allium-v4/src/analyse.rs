@@ -1445,6 +1445,17 @@ pub(crate) fn contract_promises_of(c: &crate::ast::Decl, src: &str) -> crate::ar
     (ps, bool_names_of(c, src), c_st)
 }
 
+/// A contract's `expects` items as (name, predicate): the obligations it imposes ON its consumer. Kept
+/// separate from [`contract_promises_of`] (which gathers guarantees, and feeds provisions) so an `expects`
+/// enters refinement as an obligation but is NEVER pooled as a provision by `rely_discharge`.
+pub(crate) fn contract_expects_of(c: &crate::ast::Decl, src: &str) -> Vec<(String, Expr)> {
+    c.items
+        .iter()
+        .filter(|it| it.kind == ItemKind::Expects)
+        .filter_map(|it| Some((it.name.clone().unwrap_or_else(|| "<anon>".into()), parse_predicate(it.body?.slice(src)).0)))
+        .collect()
+}
+
 /// Append the observable declarations a `satisfies`-clause imports from another module into the decl the
 /// boolean/arithmetic passes see, so a cross-module obligation over the contract's names is checkable without
 /// the consumer re-declaring them locally. For each observable in the imported contract(s) the consumer does
@@ -1581,6 +1592,19 @@ pub fn extract_contracts(source: &str) -> HashMap<String, crate::arith::Contract
         .collect()
 }
 
+/// Every contract's `expects` items in a module, for the [`crate::arith::Imports`] a consumer sees. Parallel
+/// to [`extract_contracts`] but kept in a separate map so imported `expects` are obligations in refinement,
+/// never provisions in `rely_discharge`.
+pub fn extract_contract_expects(source: &str) -> HashMap<String, Vec<(String, Expr)>> {
+    let module = crate::parse(source).module;
+    module
+        .decls
+        .iter()
+        .filter(|d| d.kind == crate::ast::DeclKind::Contract)
+        .map(|c| (c.name.clone(), contract_expects_of(c, source)))
+        .collect()
+}
+
 pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let promises_of = |name: &str| -> Option<crate::arith::ContractPromises> {
@@ -1589,6 +1613,15 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
             return Some(contract_promises_of(c, src));
         }
         imports.contracts.get(name).cloned()
+    };
+    // A contract's `expects` obligations (local decl first, then an imported module). These are folded into
+    // the promise set the consumer must SATISFY (entailment + per-action behavioural preservation) but are
+    // NOT provisions — `rely_discharge` never sees them.
+    let expects_of = |name: &str| -> Vec<(String, Expr)> {
+        if let Some(c) = module.decls.iter().find(|d| d.name == name) {
+            return contract_expects_of(c, src);
+        }
+        imports.expects.get(name).cloned().unwrap_or_default()
     };
     for d in &module.decls {
         if d.satisfies.is_empty() {
@@ -1638,7 +1671,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
         let kw = if d.kind == crate::ast::DeclKind::Contract { "contract" } else { "component" };
         for sat in &d.satisfies {
             let cname = &sat.ty;
-            let (promises, c_bool, _c_st) = match promises_of(cname) {
+            let (mut promises, c_bool, _c_st) = match promises_of(cname) {
                 Some(x) => x,
                 None => {
                     // Enforce namespaced references: an imported contract must be named `alias/Name`.
@@ -1656,6 +1689,13 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                     continue;
                 }
             };
+            // Fold the contract's `expects` obligations into the promise set: they route through the SAME
+            // entailment + per-action preservation path as guarantees. Record their names so a verdict can
+            // word them as "expectation" (consumer-obligation) rather than "promise". Guarantees are unchanged.
+            let expects = expects_of(cname);
+            let expectation_names: HashSet<String> = expects.iter().map(|(n, _)| n.clone()).collect();
+            promises.extend(expects);
+            let obligation_word = |name: &str| if expectation_names.contains(name) { "expectation" } else { "promise" };
             let mut bnames: HashSet<String> = x_bool.union(&c_bool).cloned().collect();
             bnames.extend(bnames.clone().into_iter().map(|n| format!("{n}'")));
             let all_obs: HashSet<String> = x_bool.union(&c_bool).cloned().collect();
@@ -1796,21 +1836,22 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 // the consumer declared it (or a stronger invariant) to earn entailment. Name the contract, the
                 // promise, and the offending action, so the refusal is actionable and self-checking.
                 for (p, action) in &behavioural_fail {
+                    let word = obligation_word(p);
                     let obligation = promises
                         .iter()
                         .find(|(n, _)| n == p)
-                        .map(|(_, e)| format!(" Obligation: `{}`. Add a guard (`requires …`) or postcondition to `{action}` so it maintains the promise, or restrict the action.", crate::expr::render(e)))
+                        .map(|(_, e)| format!(" Obligation: `{}`. Add a guard (`requires …`) or postcondition to `{action}` so it maintains the {word}, or restrict the action.", crate::expr::render(e)))
                         .unwrap_or_default();
                     out.push(
                         Diagnostic::warning(
                             d.span,
-                            format!("{kw} `{}` does NOT satisfy contract `{}`: action `{}` does not preserve promise `{}`, it can reach a state that violates it (declaring the promise as an invariant is not enough; the action itself must maintain it).{}", d.name, cname, action, p, obligation),
+                            format!("{kw} `{}` does NOT satisfy contract `{}`: action `{}` does not preserve {word} `{}`, it can reach a state that violates it (declaring the {word} as an invariant is not enough; the action itself must maintain it).{}", d.name, cname, action, p, obligation),
                         )
                         .with_code("contract-not-satisfied"),
                     );
                 }
                 for f in &failed {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants.{}", d.name, cname, f, reveal(f))).with_code("contract-not-satisfied"));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: {} `{}` is not entailed by its invariants.{}", d.name, cname, obligation_word(f), f, reveal(f))).with_code("contract-not-satisfied"));
                 }
                 if !entailed.is_empty() {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))));
@@ -4386,6 +4427,46 @@ mod tests {
         assert!(
             ds.iter().any(|x| x.contains("SATISFIES contract `kafka/KafkaAtLeastOnce`")),
             "an actionless entailing consumer must still SATISFY: {ds:?}"
+        );
+    }
+
+    #[test]
+    fn expects_obligation_must_be_preserved_by_actions() {
+        // `expects` names the consumer-obligation direction. A local contract's `expects dedup` is an
+        // obligation the consumer must behaviourally uphold: its `apply` action establishes `applied`
+        // without `deduped`, stepping to a state that violates it. Must be REFUSED, naming the action,
+        // and worded as an "expectation".
+        let src = "-- allium: 4\ncontract Dedup\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  expects dedup means applied(e) implies deduped(e)\nend\ncomponent Sneaky satisfies (c : Dedup)\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  invariant apply_needs_dedup means applied(e) implies deduped(e)\n  action apply(e : Event)\n    ensures applied(e)\nend\n";
+        assert!(
+            any(src, "does NOT satisfy") && any(src, "action `apply`") && any(src, "expectation `dedup`"),
+            "the action-violated expectation must be refused, naming `apply` and the expectation: {:?}",
+            msgs(src)
+        );
+        assert!(!any(src, "SATISFIES contract `Dedup`"), "must not certify SATISFIES: {:?}", msgs(src));
+    }
+
+    #[test]
+    fn expects_obligation_satisfied_when_preserved() {
+        // A consumer whose `apply` establishes BOTH applied and deduped preserves the contract's `expects`
+        // obligation, so it SATISFIES.
+        let src = "-- allium: 4\ncontract Dedup\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  expects dedup means applied(e) implies deduped(e)\nend\ncomponent Good satisfies (c : Dedup)\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  invariant apply_needs_dedup means applied(e) implies deduped(e)\n  action apply(e : Event)\n    ensures applied(e) and deduped(e)\nend\n";
+        assert!(any(src, "SATISFIES contract `Dedup`"), "an expectation-preserving machine must SATISFY: {:?}", msgs(src));
+        assert!(!any(src, "does NOT satisfy"), "no refusal expected: {:?}", msgs(src));
+    }
+
+    #[test]
+    fn expects_is_not_a_provision_for_rely() {
+        // `expects` is an obligation, not a provision. A consumer that `rely`s on a property which only the
+        // contract's `expects` (not its guarantee) would supply must NOT have that rely discharged — the
+        // expects is never pooled into `rely_discharge`'s provisions. The contract carries a real guarantee
+        // too, so rely_discharge runs; the rely leans only on the expects-only property.
+        let src = "-- allium: 4\ncontract Lib\n  entity Event\n  observable state ordered(Event) : bool\n  observable state fresh(Event) : bool\n  guarantee is_ordered means ordered(e)\n  expects consumer_fresh means fresh(e)\nend\ncomponent Consumer\n  entity Event\n  observable state fresh(Event) : bool\n  rely needs_fresh means fresh(e)\nend\n";
+        // No message may say `needs_fresh` is DISCHARGED: the only thing that would supply `fresh` is the
+        // contract's `expects`, and expects is never pooled as a provision.
+        assert!(
+            !msgs(src).iter().any(|m| m.contains("needs_fresh") && m.contains("DISCHARGED")),
+            "a rely met only by a contract's `expects` must not be discharged: {:?}",
+            msgs(src)
         );
     }
 

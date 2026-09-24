@@ -959,11 +959,20 @@ fn resolve_v4_imports(
         let mut take = |src: &str| {
             imports.givens.extend(allium_v4::arith::extract_givens(src));
             let contracts = allium_v4::analyse::extract_contracts(src);
+            let expects = allium_v4::analyse::extract_contract_expects(src);
             match &alias {
-                Some(a) => imports
-                    .contracts
-                    .extend(contracts.into_iter().map(|(k, v)| (format!("{a}/{k}"), v))),
-                None => imports.contracts.extend(contracts), // parser already flagged the missing alias
+                Some(a) => {
+                    imports
+                        .contracts
+                        .extend(contracts.into_iter().map(|(k, v)| (format!("{a}/{k}"), v)));
+                    imports
+                        .expects
+                        .extend(expects.into_iter().map(|(k, v)| (format!("{a}/{k}"), v)));
+                }
+                None => {
+                    imports.contracts.extend(contracts); // parser already flagged the missing alias
+                    imports.expects.extend(expects);
+                }
             }
         };
         // A git coordinate is fetched once into `.allium/cache` in the working directory and read

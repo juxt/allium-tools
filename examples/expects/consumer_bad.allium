@@ -1,0 +1,21 @@
+-- allium: 4
+
+-- Breaks the contract's `expects dedup`: `apply` establishes `applied` without
+-- `deduped`, stepping to a state that violates the expectation. Declaring the
+-- invariant is not enough; the action itself must maintain it. REFUSED, naming
+-- the offending action, worded as an "expectation".
+contract Dedup
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  expects dedup means applied(e) implies deduped(e)
+end
+
+component BadConsumer satisfies (c : Dedup)
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  invariant apply_needs_dedup means applied(e) implies deduped(e)
+  action apply(e : Event)
+    ensures applied(e)
+end

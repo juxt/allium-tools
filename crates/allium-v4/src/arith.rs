@@ -790,6 +790,10 @@ pub struct Imports {
     /// Imported contracts a component may `satisfy`: name -> (promises, boolean names, state/given types).
     /// Pre-extracted so the refinement pass can resolve a contract declared in another module.
     pub contracts: HashMap<String, ContractPromises>,
+    /// Imported contracts' `expects` items: name -> (expect-name, predicate). Kept SEPARATE from `contracts`
+    /// so an `expects` is an obligation checked in refinement but never pooled as a provision by
+    /// `rely_discharge` (a consumer must not discharge a `rely` with a contract's `expects`).
+    pub expects: HashMap<String, Vec<(String, Expr)>>,
 }
 
 /// A contract's checkable surface: its promises (name, predicate), its boolean-valued names, and the raw

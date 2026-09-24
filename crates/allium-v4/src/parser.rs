@@ -16,7 +16,7 @@ pub struct ParseResult {
 /// Item keywords that terminate a raw predicate / type at bracket depth 0.
 const ITEM_STARTERS: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "transitions", "prevent", "monitored", "pub", "abstract", "readable", "contract", "component", "use", "end", "satisfies",
 ];
 
@@ -24,7 +24,7 @@ const ITEM_STARTERS: &[&str] = &[
 /// block carries its own inner `terminal: <tag>` line, which must be captured, not treated as a new item.
 const TRANSITION_STOPS: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "transitions",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "transitions",
     "pub", "abstract", "readable", "contract", "component", "use", "end", "satisfies",
 ];
 
@@ -35,7 +35,7 @@ fn is_starter(s: &str) -> bool {
 /// Stops for reading a type: the item starters plus `where`, which begins a refinement clause.
 const TYPE_STOPS: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "transitions", "pub", "abstract", "readable", "contract", "component", "use", "end", "satisfies", "where",
 ];
 
@@ -715,21 +715,21 @@ impl<'s> Parser<'s> {
 
 const ITEM_STARTERS_PLUS_ENSURES: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "pub", "abstract", "readable", "contract", "component", "use", "end",
     "satisfies", "ensures",
 ];
 
 const ITEM_STARTERS_PLUS_CLAUSES: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "pub", "abstract", "readable", "contract", "component", "use", "end",
     "satisfies", "ensures", "requires",
 ];
 
 const ITEM_STARTERS_PLUS_BY: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
-    "guarantee", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "pub", "abstract", "readable", "contract", "component", "use", "end",
     "satisfies", "by",
 ];
@@ -740,6 +740,8 @@ fn role_kind(s: &str) -> Option<ItemKind> {
     Some(match s {
         "invariant" => ItemKind::Invariant,
         "guarantee" => ItemKind::Guarantee,
+        // consumer-obligation direction of a contract; parses exactly like guarantee (named predicate body)
+        "expects" => ItemKind::Expects,
         "fault" => ItemKind::Fault,
         "requirement" => ItemKind::Requirement,
         "axiom" => ItemKind::Axiom,
