@@ -1900,7 +1900,9 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: {} `{}` is not entailed by its invariants.{}", d.name, cname, obligation_word(f), f, reveal(f))).with_code("contract-not-satisfied"));
                 }
                 if !entailed.is_empty() {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))));
+                    // A positive breakdown of which promises DID hold, shown alongside the refusal for
+                    // context. Advisory, not a problem to fix (the refusal above carries the gate), so info.
+                    out.push(Diagnostic::info(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))).with_code("contract-entailed"));
                 }
                 for s in &skipped {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))));
