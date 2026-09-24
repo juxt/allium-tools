@@ -443,11 +443,18 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
     // over the extended source (original + appended synth bodies). Original spans are unchanged.
     let ext = desugar_transitions(&mut r.module, source);
     let source: &str = &ext;
+    // Increment 2: make cross-module BOOLEAN obligations visible to the preservation passes. A consumer that
+    // `satisfies` an imported contract need not re-declare that contract's observables locally: inject them
+    // (as `State` items over an extended source) into a copy of the module the boolean passes read. For a
+    // spec with no imported `satisfies` this is a no-op (the module is returned unchanged, same source), so
+    // single-file behaviour is untouched.
+    let (bmod, bsrc) = augment_module_with_imported_observables(&r.module, source, imports);
+    let bsource: &str = &bsrc;
     r.diagnostics.append(&mut coverage(&r.module, source));
-    r.diagnostics.append(&mut consistency(&r.module, source));
+    r.diagnostics.append(&mut consistency(&bmod, bsource));
     r.diagnostics.append(&mut feasibility(&r.module, source));
-    r.diagnostics.append(&mut preservation(&r.module, source));
-    r.diagnostics.append(&mut relational_preservation(&r.module, source));
+    r.diagnostics.append(&mut preservation(&bmod, bsource));
+    r.diagnostics.append(&mut relational_preservation(&bmod, bsource));
     // 2-entity numeric ordering preservation (#49). Where it actually checks an invariant, drop the weaker
     // "NOT preservation-checked" note that relational_preservation emitted for it.
     let (mut rel_arith, rel_checked) = crate::arith::relational_arith_preservation(&r.module, source);
@@ -456,7 +463,7 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
             && rel_checked.iter().any(|n| d.message.contains(&format!("relational invariant `{n}`"))))
     });
     r.diagnostics.append(&mut rel_arith);
-    r.diagnostics.append(&mut bmc(&r.module, source));
+    r.diagnostics.append(&mut bmc(&bmod, bsource));
     r.diagnostics.append(&mut bmc_enum(&r.module, source));
     r.diagnostics.append(&mut reserved_tag_check(&r.module, source));
     r.diagnostics.append(&mut crate::arith::arithmetic(&r.module, source, imports));
@@ -1438,6 +1445,131 @@ pub(crate) fn contract_promises_of(c: &crate::ast::Decl, src: &str) -> crate::ar
     (ps, bool_names_of(c, src), c_st)
 }
 
+/// Append the observable declarations a `satisfies`-clause imports from another module into the decl the
+/// boolean/arithmetic passes see, so a cross-module obligation over the contract's names is checkable without
+/// the consumer re-declaring them locally. For each observable in the imported contract(s) the consumer does
+/// NOT already declare, synthesise a `State` item over an extended source carrying its type text (`bool`,
+/// `{ a | b }`, `Money`, …). Optionally append `promise_src` as an `Invariant` named `inv_name`, so the same
+/// preservation VC that checks a locally-declared invariant checks an injected contract promise (Increment 1).
+/// Returns the augmented decl and the extended source both refer into. Non-import decls are returned unchanged.
+///
+/// `contracts` resolves a `satisfies` type to its [`crate::arith::ContractPromises`] (local or imported); the
+/// injection reads only its state/given type map (`c_st`), which is arg-agnostic, matching how the VC names
+/// atoms by observable, not by entity.
+fn augment_with_imported_observables<'a>(
+    d: &crate::ast::Decl,
+    src: &str,
+    contracts: &impl Fn(&str) -> Option<crate::arith::ContractPromises>,
+    inject: Option<(&str, &str)>,
+) -> (crate::ast::Decl, String) {
+    use crate::ast::{Item, ItemKind};
+    let mut ext = String::from(src);
+    let mut push = |ext: &mut String, text: &str| -> crate::span::Span {
+        ext.push('\n');
+        let start = ext.len();
+        ext.push_str(text);
+        crate::span::Span::new(start, ext.len())
+    };
+    let mut aug = d.clone();
+    let already: HashSet<String> = d
+        .items
+        .iter()
+        .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+        .filter_map(|it| it.name.clone())
+        .collect();
+    let mut injected: HashSet<String> = HashSet::new();
+    for sat in &d.satisfies {
+        let Some((_ps, _bool, c_st)) = contracts(&sat.ty) else { continue };
+        let mut names: Vec<(&String, &String)> = c_st.iter().collect();
+        names.sort_by(|a, b| a.0.cmp(b.0)); // deterministic order for stable spans/output
+        for (name, ty) in names {
+            if already.contains(name) || !injected.insert(name.clone()) {
+                continue; // consumer models it, or another satisfied contract already contributed it
+            }
+            let mut st = Item::new(ItemKind::State, d.span);
+            st.name = Some(name.clone());
+            st.body = Some(push(&mut ext, ty)); // body slice is the type text, exactly as `bool_names_of` reads it
+            aug.items.push(st);
+        }
+    }
+    if let Some((inv_name, promise_src)) = inject {
+        let mut inv = Item::new(ItemKind::Invariant, d.span);
+        inv.name = Some(inv_name.to_string());
+        inv.body = Some(push(&mut ext, promise_src));
+        aug.items.push(inv);
+    }
+    (aug, ext)
+}
+
+/// Resolve a `satisfies` type name to its promises: a local contract in `module` first, then an imported one.
+/// The closure the injection/refinement helpers take, so both read the same resolution rule.
+fn contract_resolver<'a>(
+    module: &'a Module,
+    src: &'a str,
+    imports: &'a crate::arith::Imports,
+) -> impl Fn(&str) -> Option<crate::arith::ContractPromises> + 'a {
+    move |name: &str| {
+        if let Some(c) = module.decls.iter().find(|d| d.name == name && d.kind == crate::ast::DeclKind::Contract) {
+            return Some(contract_promises_of(c, src));
+        }
+        imports.contracts.get(name).cloned()
+    }
+}
+
+/// Module-wide form of [`augment_with_imported_observables`] for the boolean passes (Increment 2): inject
+/// each consumer's imported contract observables into a copy of the whole module, over ONE shared extended
+/// source so every synthesised span resolves. If no decl satisfies an imported/local contract that adds
+/// observables, the original module and source are returned (no clone cost changes behaviour).
+fn augment_module_with_imported_observables(
+    module: &Module,
+    src: &str,
+    imports: &crate::arith::Imports,
+) -> (Module, String) {
+    use crate::ast::{Item, ItemKind};
+    let resolve = contract_resolver(module, src, imports);
+    let mut ext = String::from(src);
+    let mut push = |ext: &mut String, text: &str| -> crate::span::Span {
+        ext.push('\n');
+        let start = ext.len();
+        ext.push_str(text);
+        crate::span::Span::new(start, ext.len())
+    };
+    let mut aug = module.clone();
+    let mut changed = false;
+    for d in aug.decls.iter_mut() {
+        if d.satisfies.is_empty() {
+            continue;
+        }
+        let already: HashSet<String> = d
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::State | ItemKind::Given))
+            .filter_map(|it| it.name.clone())
+            .collect();
+        let mut injected: HashSet<String> = HashSet::new();
+        for sat in &d.satisfies {
+            let Some((_ps, _bool, c_st)) = resolve(&sat.ty) else { continue };
+            let mut names: Vec<(&String, &String)> = c_st.iter().collect();
+            names.sort_by(|a, b| a.0.cmp(b.0));
+            for (name, ty) in names {
+                if already.contains(name) || !injected.insert(name.clone()) {
+                    continue;
+                }
+                let mut st = Item::new(ItemKind::State, d.span);
+                st.name = Some(name.clone());
+                st.body = Some(push(&mut ext, ty));
+                d.items.push(st);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        (aug, ext)
+    } else {
+        (module.clone(), String::from(src))
+    }
+}
+
 /// Every contract in a module, pre-extracted for consumers that `use` it (see [`crate::arith::Imports`]).
 pub fn extract_contracts(source: &str) -> HashMap<String, crate::arith::ContractPromises> {
     let module = crate::parse(source).module;
@@ -1568,10 +1700,52 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 })
                 .collect();
 
+            // Increment 1: SATISFIES must reflect BEHAVIOUR, not just declared entailment. For a state
+            // machine, a promise is only satisfied if every action PRESERVES it — declaring the promise (or a
+            // stronger invariant) as an invariant is not enough if an action can step from a good state to one
+            // that violates the promise. Inject the promise as an invariant obligation and run it through the
+            // EXISTING per-action preservation VC (`preservation` for the boolean fragment, `arith_preservation`
+            // for the linear one) over a single-decl module carrying the consumer's actions and the imported
+            // contract's observables. Returns the first action that breaks it, or None if every action
+            // preserves it (or there is nothing checkable to break — then behaviour cannot refute the promise).
+            let is_machine = d.items.iter().any(|it| it.kind == ItemKind::Action);
+            let behavioural_break = |promise: &Expr| -> Option<String> {
+                if !is_machine {
+                    return None;
+                }
+                // Map abstract->detail vocabulary first, so the injected invariant is over names the actions
+                // write, exactly as the entailment check maps them.
+                let mapped = crate::monitor::inline_defs(promise, &x_defs);
+                let inv_name = "__contract_promise__";
+                let promise_src = crate::expr::render(&mapped);
+                let (dec, esrc) =
+                    augment_with_imported_observables(d, src, &promises_of, Some((inv_name, &promise_src)));
+                let m = Module { version: None, span: dec.span, decls: vec![dec] };
+                let mut ds = preservation(&m, &esrc);
+                ds.append(&mut crate::arith::arith_preservation(&m, &esrc, imports));
+                // A "can break invariant `__contract_promise__`" finding names the offending action first
+                // (`action `<name>` in `...``). Pull that action name back out for the refusal message.
+                ds.into_iter()
+                    .find(|di| di.message.contains("can break") && di.message.contains(inv_name))
+                    .and_then(|di| {
+                        di.message
+                            .strip_prefix("action `")
+                            .and_then(|rest| rest.split('`').next())
+                            .map(|s| s.to_string())
+                    })
+            };
+            let mut behavioural_fail: Vec<(String, String)> = Vec::new();
+
             let mut entailed = Vec::new();
             let mut failed = Vec::new();
             let mut skipped = Vec::new();
             for (pname, promise) in &promises {
+                // Behavioural gate (Increment 1): does any action break this promise? If so, the consumer
+                // does NOT satisfy it, whatever its declared invariants entail.
+                if let Some(action) = behavioural_break(promise) {
+                    behavioural_fail.push((pname.clone(), action));
+                    continue;
+                }
                 // Rewrite the promise from abstract to detail vocabulary via the component's definitions.
                 let mapped = crate::monitor::inline_defs(promise, &x_defs);
                 let pn = normalize(&mapped);
@@ -1601,14 +1775,13 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                     }
                 }
             }
-            if failed.is_empty() && skipped.is_empty() && !entailed.is_empty() {
+            if failed.is_empty() && skipped.is_empty() && behavioural_fail.is_empty() && !entailed.is_empty() {
                 // The guarantee is conditional on the entailing invariants holding. For a state machine
                 // that condition is discharged by the preservation pass (each invariant proved INDUCTIVE);
                 // for a purely declarative component the invariants are assumed. Say so, so the reader
                 // knows the guarantee's footing rather than over-reading "SATISFIES".
-                let is_machine = d.items.iter().any(|it| it.kind == ItemKind::Action);
                 let footing = if is_machine {
-                    " Provided those invariants are maintained (the preservation pass checks each action; see any findings above), the contract holds in every reachable state."
+                    " Every action was checked to preserve each promise (the preservation VC), so the contract holds in every reachable state."
                 } else {
                     " This holds wherever those invariants hold (a declarative component; no actions to check for preservation)."
                 };
@@ -1617,8 +1790,25 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 } else {
                     format!(" Assuming its rely-conditions ({}), which the environment must provide.", x_relies.join(", "))
                 };
-                out.push(Diagnostic::warning(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}).{}{}", d.name, cname, entailed.join(", "), assuming, footing)));
+                out.push(Diagnostic::warning(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}), and every action preserves them.{}{}", d.name, cname, entailed.join(", "), assuming, footing)));
             } else {
+                // Behavioural refusal (Increment 1): a promise an action can violate is NOT satisfied, even if
+                // the consumer declared it (or a stronger invariant) to earn entailment. Name the contract, the
+                // promise, and the offending action, so the refusal is actionable and self-checking.
+                for (p, action) in &behavioural_fail {
+                    let obligation = promises
+                        .iter()
+                        .find(|(n, _)| n == p)
+                        .map(|(_, e)| format!(" Obligation: `{}`. Add a guard (`requires …`) or postcondition to `{action}` so it maintains the promise, or restrict the action.", crate::expr::render(e)))
+                        .unwrap_or_default();
+                    out.push(
+                        Diagnostic::warning(
+                            d.span,
+                            format!("{kw} `{}` does NOT satisfy contract `{}`: action `{}` does not preserve promise `{}`, it can reach a state that violates it (declaring the promise as an invariant is not enough; the action itself must maintain it).{}", d.name, cname, action, p, obligation),
+                        )
+                        .with_code("contract-not-satisfied"),
+                    );
+                }
                 for f in &failed {
                     out.push(Diagnostic::warning(d.span, format!("{kw} `{}` does NOT satisfy contract `{}`: promise `{}` is not entailed by its invariants.{}", d.name, cname, f, reveal(f))).with_code("contract-not-satisfied"));
                 }
@@ -4151,6 +4341,49 @@ mod tests {
         assert!(
             ds.iter().any(|m| m.contains("unqualified") && m.contains("kafka/KafkaAtLeastOnce")),
             "expected an unqualified-reference suggestion, got: {ds:?}"
+        );
+    }
+
+    #[test]
+    fn satisfies_requires_action_preserves_promise() {
+        // Increment 1, the key case. `Sneaky` declares the contract's promise as an invariant (so the pure
+        // entailment check is satisfied), but its `apply` action establishes `applied` without `deduped`,
+        // stepping from a good state to one that violates the promise. Behavioural satisfaction must REFUSE
+        // it, naming the action, and must NOT emit the bare SATISFIES.
+        let src = "-- allium: 4\ncomponent Sneaky satisfies (k : kafka/KafkaAtLeastOnce)\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  invariant apply_needs_dedup means applied(e) implies deduped(e)\n  action apply(e : Event)\n    ensures applied(e)\nend\n";
+        let m = crate::parse(src).module;
+        let ds: Vec<String> = super::refinement(&m, src, &kafka_imports()).into_iter().map(|d| d.message).collect();
+        assert!(
+            ds.iter().any(|x| x.contains("does NOT satisfy") && x.contains("apply_needs_dedup") && x.contains("action `apply`")),
+            "the action-violated promise must be refused, naming `apply`: {ds:?}"
+        );
+        assert!(!ds.iter().any(|x| x.contains("SATISFIES contract")), "must not certify SATISFIES: {ds:?}");
+    }
+
+    #[test]
+    fn satisfies_when_actions_preserve_promise() {
+        // The consumer's `apply` establishes BOTH applied and deduped, so no action can step to a state
+        // violating `applied => deduped`. Behaviour preserves the promise: SATISFIES.
+        let src = "-- allium: 4\ncomponent Good satisfies (k : kafka/KafkaAtLeastOnce)\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  invariant apply_needs_dedup means applied(e) implies deduped(e)\n  action apply(e : Event)\n    ensures applied(e) and deduped(e)\nend\n";
+        let m = crate::parse(src).module;
+        let ds: Vec<String> = super::refinement(&m, src, &kafka_imports()).into_iter().map(|d| d.message).collect();
+        assert!(
+            ds.iter().any(|x| x.contains("SATISFIES contract `kafka/KafkaAtLeastOnce`") && x.contains("every action preserves them")),
+            "a promise-preserving machine must SATISFY: {ds:?}"
+        );
+        assert!(!ds.iter().any(|x| x.contains("does NOT satisfy")), "no refusal expected: {ds:?}");
+    }
+
+    #[test]
+    fn satisfies_no_actions_still_entailment() {
+        // Backward compatibility: a consumer with NO actions whose invariants entail the promise still
+        // passes on entailment alone (nothing to check for preservation).
+        let src = "-- allium: 4\ncomponent Decl satisfies (k : kafka/KafkaAtLeastOnce)\n  entity Event\n  observable state applied(Event) : bool\n  observable state deduped(Event) : bool\n  invariant apply_needs_dedup means applied(e) implies deduped(e)\nend\n";
+        let m = crate::parse(src).module;
+        let ds: Vec<String> = super::refinement(&m, src, &kafka_imports()).into_iter().map(|d| d.message).collect();
+        assert!(
+            ds.iter().any(|x| x.contains("SATISFIES contract `kafka/KafkaAtLeastOnce`")),
+            "an actionless entailing consumer must still SATISFY: {ds:?}"
         );
     }
 

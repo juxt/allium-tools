@@ -1,0 +1,9 @@
+-- allium: 4
+-- A library contract: at-least-once delivery with dedup. An event may only be
+-- APPLIED once it has been DEDUPED, so a redelivery is not applied twice.
+contract KafkaAtLeastOnce
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  guarantee apply_needs_dedup means applied(e) implies deduped(e)
+end

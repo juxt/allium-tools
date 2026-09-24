@@ -1,0 +1,14 @@
+-- allium: 4
+use "contract.allium" as kafka
+
+-- Declares the contract's promise as an invariant to LOOK like it satisfies the
+-- contract, but its `apply` action establishes `applied` without `deduped`, so a
+-- reachable step violates the promise. Behavioural satisfaction must refuse this.
+component Sneaky satisfies (k : kafka/KafkaAtLeastOnce)
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  invariant apply_needs_dedup means applied(e) implies deduped(e)
+  action apply(e : Event)
+    ensures applied(e)
+end

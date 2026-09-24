@@ -1,0 +1,14 @@
+-- allium: 4
+use "contract.allium" as kafka
+
+-- The same promise, but `apply` establishes BOTH applied and deduped, so no
+-- reachable step can violate `applied => deduped`. Behaviour preserves the
+-- promise, so the consumer genuinely satisfies the contract.
+component Good satisfies (k : kafka/KafkaAtLeastOnce)
+  entity Event
+  observable state applied(Event) : bool
+  observable state deduped(Event) : bool
+  invariant apply_needs_dedup means applied(e) implies deduped(e)
+  action apply(e : Event)
+    ensures applied(e) and deduped(e)
+end
