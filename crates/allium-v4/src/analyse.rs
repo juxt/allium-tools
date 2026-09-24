@@ -1154,14 +1154,23 @@ pub fn preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
             };
             let guard_raw = it.requires.map(|sp| parse_predicate(sp.slice(src)).0);
             // Normalise the action's entity variables to the same canonical entity as the invariants.
-            // An action touching more than one distinct entity cannot be collapsed soundly, so skip it.
+            // An action may touch several entities; collapsing them to one canonical is sound UNLESS the
+            // same observable is applied to two of them (`balance(from)`/`balance(to)`), the relational case
+            // the relational pass owns. Otherwise (disjoint observables per entity) we check it rather than
+            // silently skipping, which used to pass every multi-entity action.
             let mut ev = HashSet::new();
             collect_entity_vars(&ensures_raw, &mut ev);
             if let Some(g) = &guard_raw {
                 collect_entity_vars(g, &mut ev);
             }
             if ev.len() > 1 {
-                continue;
+                let mut exprs: Vec<&Expr> = vec![&ensures_raw];
+                if let Some(g) = &guard_raw {
+                    exprs.push(g);
+                }
+                if collapse_conflates_entities(&exprs, &all_obs, &ev) {
+                    continue;
+                }
             }
             let ensures = rename_entity(&ensures_raw, &ev);
             let guard = guard_raw.map(|g| rename_entity(&g, &ev));
@@ -3678,6 +3687,62 @@ pub(crate) fn collect_entity_vars(e: &Expr, out: &mut HashSet<String>) {
     }
 }
 
+/// Gather, per observable, the set of DISTINCT entity variables it is applied to in `e`. Used to decide
+/// whether collapsing an action's entities to one canonical is sound.
+fn collect_obs_entities(
+    e: &Expr,
+    obs: &HashSet<String>,
+    ev: &HashSet<String>,
+    map: &mut HashMap<String, HashSet<String>>,
+) {
+    match e {
+        Expr::App { head, args } => {
+            if let Expr::Name(h) = &**head {
+                if obs.contains(h) {
+                    for a in args {
+                        if let Expr::Name(v) = a {
+                            if ev.contains(v) {
+                                map.entry(h.clone()).or_default().insert(v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            for a in args {
+                collect_obs_entities(a, obs, ev, map);
+            }
+            collect_obs_entities(head, obs, ev, map);
+        }
+        Expr::Field { base, .. } => collect_obs_entities(base, obs, ev, map),
+        Expr::Unary { e, .. } => collect_obs_entities(e, obs, ev, map),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_obs_entities(lhs, obs, ev, map);
+            collect_obs_entities(rhs, obs, ev, map);
+        }
+        Expr::Cond { cond, then_, els } => {
+            collect_obs_entities(cond, obs, ev, map);
+            collect_obs_entities(then_, obs, ev, map);
+            collect_obs_entities(els, obs, ev, map);
+        }
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => collect_obs_entities(body, obs, ev, map),
+        _ => {}
+    }
+}
+
+/// Whether collapsing every entity variable in `exprs` to one canonical would be UNSOUND: it is, exactly
+/// when some observable is applied to two distinct entity variables (e.g. `balance(from)` and
+/// `balance(to)`), because the collapse would then conflate two different entities into one symbol. When
+/// no observable is shared across entities, the collapse is sound even with several entities in play, so a
+/// single-entity preservation check may proceed rather than skipping a multi-entity action outright (which
+/// silently passes it). The genuinely relational case is left to the relational pass.
+pub(crate) fn collapse_conflates_entities(exprs: &[&Expr], obs: &HashSet<String>, ev: &HashSet<String>) -> bool {
+    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+    for e in exprs {
+        collect_obs_entities(e, obs, ev, &mut map);
+    }
+    map.values().any(|s| s.len() > 1)
+}
+
 /// Rename every name in `vars` to the canonical entity `ENT`.
 pub(crate) fn rename_entity(e: &Expr, vars: &HashSet<String>) -> Expr {
     match e {
@@ -4363,6 +4428,18 @@ mod tests {
             let dupes = dup_counts(src);
             assert!(dupes.is_empty(), "analyse returned duplicate diagnostics: {dupes:?}");
         }
+    }
+
+    #[test]
+    fn multi_entity_action_is_preservation_checked() {
+        // Regression: the boolean preservation pass used to skip EVERY action touching more than one
+        // entity, silently passing it. A single-entity invariant (paid implies reserved) must be checked
+        // even when the action also touches another entity, as long as no observable is shared across them.
+        let bad = "-- allium: 4\ncomponent M\n  entity B\n  entity E\n  observable state sold(E) : Number\n  observable state reserved(B) : bool\n  observable state paid(B) : bool\n  invariant paid_needs_seat means paid(b) implies reserved(b)\n  action bad_pay(b : B, e : E)\n    ensures paid(b) and sold(e) = old(sold(e)) + 1\nend\n";
+        assert!(any(bad, "can break invariant `paid_needs_seat`"), "a multi-entity action that breaks a single-entity invariant must be caught: {:?}", msgs(bad));
+        // Same action but establishing reserved too -> genuinely preserving -> clean, no false alarm.
+        let good = "-- allium: 4\ncomponent M\n  entity B\n  entity E\n  observable state sold(E) : Number\n  observable state reserved(B) : bool\n  observable state paid(B) : bool\n  invariant paid_needs_seat means paid(b) implies reserved(b)\n  action pay(b : B, e : E)\n    ensures paid(b) and reserved(b) and sold(e) = old(sold(e)) + 1\nend\n";
+        assert!(!any(good, "can break invariant `paid_needs_seat`"), "a preserving multi-entity action must be clean: {:?}", msgs(good));
     }
 
     #[test]

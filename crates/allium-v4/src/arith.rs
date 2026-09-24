@@ -601,14 +601,23 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                 None => continue,
             };
             let guard_raw = it.requires.map(|sp| crate::monitor::inline_defs(&parse_predicate(sp.slice(src)).0, &defs));
-            // One entity only (an action over two distinct entities cannot collapse soundly).
+            // An action may touch several entities; collapsing them to one canonical is sound UNLESS the
+            // same observable is applied to two of them (the relational case, owned by the relational pass).
+            // Otherwise (disjoint observables per entity) we check it rather than skipping, which used to
+            // pass every multi-entity action silently.
             let mut ev = HashSet::new();
             crate::analyse::collect_entity_vars(&ensures_raw, &mut ev);
             if let Some(g) = &guard_raw {
                 crate::analyse::collect_entity_vars(g, &mut ev);
             }
             if ev.len() > 1 {
-                continue;
+                let mut exprs: Vec<&Expr> = vec![&ensures_raw];
+                if let Some(g) = &guard_raw {
+                    exprs.push(g);
+                }
+                if crate::analyse::collapse_conflates_entities(&exprs, &state_names, &ev) {
+                    continue;
+                }
             }
             let ensures = crate::analyse::rename_entity(&ensures_raw, &ev);
             let guard = guard_raw.map(|g| crate::analyse::rename_entity(&g, &ev));
@@ -3032,6 +3041,27 @@ mod tests {
     fn reach(src: &str) -> Vec<String> {
         let m = crate::parser::parse(src).module;
         super::reachability(&m, src).into_iter().map(|d| d.message).collect()
+    }
+    fn run_ap(src: &str) -> Vec<String> {
+        let m = parse(src).module;
+        super::arith_preservation(&m, src, &super::Imports::default()).into_iter().map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn multi_entity_action_is_arith_checked() {
+        // Regression: the pass used to skip EVERY action touching more than one entity, silently passing
+        // it. A single-entity arithmetic invariant (sold <= capacity) must be checked even when the action
+        // also touches other entities, as long as no observable is applied to two of them.
+        // Unguarded increment across three entities -> capacity bound broken, must be caught.
+        let bad = "-- allium: 4\ncomponent M\n  entity E\n  entity B\n  entity C\n  observable state capacity(E) : Number\n  observable state sold(E) : Number\n  observable state held(C) : Number\n  observable state reserved(B) : bool\n  invariant within means sold(e) <= capacity(e)\n  action book(b : B, e : E, c : C)\n    ensures reserved(b) and sold(e) = old(sold(e)) + 1 and held(c) = old(held(c)) + 1\nend\n";
+        assert!(any(&run_ap(bad), "can break arithmetic invariant `within`"), "multi-entity overbook must be caught: {:#?}", run_ap(bad));
+        // The real-valued-safe guard (sold + 1 <= capacity) makes the same action preserve the bound.
+        let good = "-- allium: 4\ncomponent M\n  entity E\n  entity B\n  entity C\n  observable state capacity(E) : Number\n  observable state sold(E) : Number\n  observable state held(C) : Number\n  observable state reserved(B) : bool\n  invariant within means sold(e) <= capacity(e)\n  action book(b : B, e : E, c : C)\n    requires sold(e) + 1 <= capacity(e)\n    ensures reserved(b) and sold(e) = old(sold(e)) + 1 and held(c) = old(held(c)) + 1\nend\n";
+        assert!(!any(&run_ap(good), "can break arithmetic invariant `within`"), "a guarded multi-entity increment must be clean: {:#?}", run_ap(good));
+        // Genuinely relational: the SAME observable on two entities of one type cannot be collapsed soundly,
+        // so this pass leaves it to the relational pass and must NOT report a break here.
+        let rel = "-- allium: 4\ncomponent M\n  entity A\n  observable state bal(A) : Number\n  invariant nn means bal(a) >= 0\n  action xfer(x : A, y : A)\n    ensures bal(x) = old(bal(x)) - 1 and bal(y) = old(bal(y)) + 1\nend\n";
+        assert!(!any(&run_ap(rel), "can break arithmetic invariant `nn`"), "same-observable-two-entities is the relational pass's job, not this one: {:#?}", run_ap(rel));
     }
 
     const HDR: &str = "-- allium: 4\ncomponent Loan\n  entity Period\n  given disbursed : Money\n  observable state emi(Period) : Money\n  observable state rate_factor(Period) : Rate\n  observable state interest(Period) : Money\n  observable state principal(Period) : Money\n  observable state outstanding_start(Period) : Money\n  observable state is_last(Period) : bool\n";
