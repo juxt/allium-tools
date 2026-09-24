@@ -1790,7 +1790,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                 } else {
                     format!(" Assuming its rely-conditions ({}), which the environment must provide.", x_relies.join(", "))
                 };
-                out.push(Diagnostic::warning(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}), and every action preserves them.{}{}", d.name, cname, entailed.join(", "), assuming, footing)));
+                out.push(Diagnostic::info(d.span, format!("{kw} `{}` SATISFIES contract `{}`: its invariants entail every promise ({}), and every action preserves them.{}{}", d.name, cname, entailed.join(", "), assuming, footing)).with_code("contract-satisfied"));
             } else {
                 // Behavioural refusal (Increment 1): a promise an action can violate is NOT satisfied, even if
                 // the consumer declared it (or a stronger invariant) to earn entailment. Name the contract, the
@@ -2167,7 +2167,9 @@ pub fn objective_weakening(new: &Module, new_src: &str, baseline: &Module, basel
 /// `rely` is BACKED by an imported library's `guarantee`: if the union of imported guarantees entails a
 /// rely, that rely is DISCHARGED by the dependency rather than merely assumed of the environment. A rely a
 /// consumer depends on but no imported library provides stays assumed — the honest gap (an assumption about
-/// a dependency the dependency does not make). Boolean fragment; arithmetic relies stay assumed for now.
+/// a dependency the dependency does not make). Boolean relies discharge via SAT; arithmetic relies discharge
+/// via the linear-arithmetic tier when an imported guarantee entails them. A rely in the consumer's own
+/// vocabulary that no library covers is left honestly assumed (a genuine environmental assumption).
 pub fn rely_discharge(module: &Module, src: &str, imports: &crate::arith::Imports) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     // Guarantees available from every library contract in scope — imported (the package dependency) or
