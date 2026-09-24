@@ -3699,14 +3699,19 @@ pub fn bmc_enum(module: &Module, src: &str) -> Vec<Diagnostic> {
         if closed && sound_closure {
             for (iname, _) in &invs {
                 if !reported.contains(iname) && !indeterminate.contains(iname) {
-                    out.push(Diagnostic::warning(
-                        d.span,
-                        format!(
-                            "invariant `{iname}` in `{}` is PROVED SAFE: no reachable state violates it (explicit-state, {} reachable state(s) explored to fixpoint). An exact proof over the whole lifecycle, not a bounded search.",
-                            d.name,
-                            seen.len()
-                        ),
-                    ));
+                    // A positive proof result, like the k-induction verdict above: advisory, never a problem
+                    // to fix, so it must not gate the exit code. Info, not warning.
+                    out.push(
+                        Diagnostic::info(
+                            d.span,
+                            format!(
+                                "invariant `{iname}` in `{}` is PROVED SAFE: no reachable state violates it (explicit-state, {} reachable state(s) explored to fixpoint). An exact proof over the whole lifecycle, not a bounded search.",
+                                d.name,
+                                seen.len()
+                            ),
+                        )
+                        .with_code("invariant-safe"),
+                    );
                 }
             }
         }
