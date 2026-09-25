@@ -577,7 +577,7 @@ fn run_multi_file(
                 any_issues = true;
             }
             // Route v4 diagnostics through the unified serializer: resolve the byte span to a
-            // {file,line,col} location, lowercase the severity, carry code/fix, and drop exact
+            // `file:line:col` location, lowercase the severity, carry code/fix, and drop exact
             // duplicates (name resolution can report the same undeclared name twice).
             let source_map = SourceMap::new(source.as_str());
             let mut seen = HashSet::new();
@@ -1238,7 +1238,7 @@ fn cmd_model(args: &[String]) -> ExitCode {
 
 /// Serialise a v4 diagnostic into the unified LLM-facing shape: a stable `code`, lowercased
 /// `severity`, the `message` (what is wrong), an optional `fix` (the remedy, structural only), and a
-/// resolved `location` (file/line/col from the byte span). This replaces the raw serde dump of the
+/// resolved `location` (standard `file:line:col` from the byte span). This replaces the raw serde dump of the
 /// v4 `Diagnostic` (which leaked byte offsets and a capitalised severity) so `check` and `analyse`
 /// speak one schema to their LLM consumers.
 /// Rank a lowercased severity string for threshold comparison: higher is more severe.
@@ -1292,11 +1292,8 @@ fn v4_diagnostic_to_json(
         "code": d.code,
         "severity": severity,
         "message": d.message,
-        "location": {
-            "file": path.display().to_string(),
-            "line": line + 1,
-            "col": col + 1,
-        }
+        // standard `file:line:col` — clickable in terminals/editors, greppable, one field not three
+        "location": format!("{}:{}:{}", path.display(), line + 1, col + 1),
     });
     if let Some(fix) = &d.fix {
         obj["fix"] = serde_json::Value::String(fix.clone());
@@ -1319,11 +1316,8 @@ fn diagnostic_to_json(
         "code": d.code,
         "severity": severity,
         "message": d.message,
-        "location": {
-            "file": path.display().to_string(),
-            "line": line + 1,
-            "col": col + 1,
-        }
+        // standard `file:line:col` — clickable in terminals/editors, greppable, one field not three
+        "location": format!("{}:{}:{}", path.display(), line + 1, col + 1),
     })
 }
 

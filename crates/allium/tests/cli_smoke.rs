@@ -176,9 +176,13 @@ fn v4_check_diagnostic_uses_unified_shape() {
     let d = one_diag(&stdout);
     assert_eq!(d["code"], "undeclared-name", "stable code expected: {stdout}");
     assert_eq!(d["severity"], "warning", "severity must be lowercase: {stdout}");
-    assert!(d["location"]["file"].is_string(), "location.file expected: {stdout}");
-    assert!(d["location"]["line"].is_number(), "location.line expected: {stdout}");
-    assert!(d["location"]["col"].is_number(), "location.col expected: {stdout}");
+    // location is the standard `file:line:col` string, not a sub-object
+    let loc = d["location"].as_str().expect(&format!("location is a file:line:col string: {stdout}"));
+    let (file, line, col) = split_location(loc);
+    assert!(file.ends_with(".allium"), "location names the file: {loc}");
+    assert!(line.parse::<u32>().is_ok(), "location has a line number: {loc}");
+    assert!(col.parse::<u32>().is_ok(), "location has a column number: {loc}");
+    assert!(d.get("location").and_then(|l| l.as_object()).is_none(), "location must not be a sub-object: {stdout}");
     assert!(d["fix"].is_string(), "a structural fix string expected: {stdout}");
     assert!(d.get("span").is_none(), "raw byte span must not appear: {stdout}");
     assert!(
@@ -206,11 +210,8 @@ fn v4_contradiction_carries_code_fix_and_keeps_gate_keyword() {
     );
     // Component `C` is on line 2 (line 1 is the version marker). A resolved location, not the old
     // {0,0} stub that reported line 1 for every component-level contradiction.
-    assert_eq!(
-        c["location"]["line"].as_u64(),
-        Some(2),
-        "contradiction should resolve to the component's real line, not the 0/0 stub: {stdout}"
-    );
+    let (_, line, _) = split_location(c["location"].as_str().expect("location is a string"));
+    assert_eq!(line, "2", "contradiction should resolve to the component's real line: {stdout}");
 }
 
 #[test]
@@ -225,6 +226,71 @@ fn v4_identical_diagnostics_are_deduplicated() {
         .filter(|d| d["message"].as_str().map(|m| m.contains("`bal`")).unwrap_or(false))
         .count();
     assert_eq!(bal, 1, "the duplicate undeclared-name warning should be de-duplicated: {stdout}");
+}
+
+/// Split a `file:line:col` location into its three parts (rsplit, so a unix path with no colons is safe).
+fn split_location(loc: &str) -> (String, String, String) {
+    let parts: Vec<&str> = loc.rsplitn(3, ':').collect(); // [col, line, file...]
+    assert_eq!(parts.len(), 3, "location must be `file:line:col`, got `{loc}`");
+    (parts[2].to_string(), parts[1].to_string(), parts[0].to_string())
+}
+
+fn diags_of(command: &str, name: &str, src: &str) -> Vec<serde_json::Value> {
+    let spec = SpecFile::new(name, src);
+    let out = allium().arg(command).arg(spec.arg()).output().expect("spawn allium");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| panic!("valid JSON: {stdout}"));
+    json["diagnostics"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn no_diagnostic_appears_more_than_once() {
+    // exact-duplicate guard across several specs: no two diagnostics share (code, message, location).
+    for (name, src, cmd) in [
+        ("nodup-dup", V4_DUP, "check"),
+        ("nodup-undecl", V4_UNDECLARED, "check"),
+        ("nodup-contra", V4_CONTRADICTION, "analyse"),
+    ] {
+        let ds = diags_of(cmd, name, src);
+        let mut seen = std::collections::HashSet::new();
+        for d in &ds {
+            let key = (d["code"].clone(), d["message"].clone(), d["location"].clone());
+            assert!(seen.insert(key), "duplicate diagnostic in `{name}`: {d}");
+        }
+    }
+}
+
+// (unique per-test tags below: SpecFile keys its temp path by tag+pid, so tests must not share tags)
+
+#[test]
+fn every_warning_carries_a_code() {
+    // regression guard for the "warnings without a code" gap: no warning may have a null/absent code.
+    for (name, src, cmd) in [
+        ("codes-dup", V4_DUP, "check"),
+        ("codes-undecl", V4_UNDECLARED, "check"),
+        ("codes-entity", V4_UNDECLARED_ENTITY, "check"),
+        ("codes-contra", V4_CONTRADICTION, "analyse"),
+    ] {
+        for d in diags_of(cmd, name, src) {
+            if d["severity"] == "warning" {
+                assert!(
+                    d["code"].as_str().map(|c| !c.is_empty()).unwrap_or(false),
+                    "warning without a code in `{name}`: {d}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn location_is_a_file_line_col_string_everywhere() {
+    for (name, src, cmd) in [("loc-undecl", V4_UNDECLARED, "check"), ("loc-contra", V4_CONTRADICTION, "analyse")] {
+        for d in diags_of(cmd, name, src) {
+            let loc = d["location"].as_str().unwrap_or_else(|| panic!("location must be a string in `{name}`: {d}"));
+            let (_, line, col) = split_location(loc);
+            assert!(line.parse::<u32>().is_ok() && col.parse::<u32>().is_ok(), "`{loc}` is not file:line:col");
+        }
+    }
 }
 
 #[test]
