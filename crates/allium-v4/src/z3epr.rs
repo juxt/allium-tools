@@ -969,49 +969,63 @@ fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut HashSet<(String, S
     }
 }
 
-/// Existential-under-universal edges, walking a formula at surface quantifier form. `no`/`lone` are
-/// universal after negation, so they extend the enclosing-universal set like `every`.
-fn qag_quant_edges(e: &Expr, univ: &[String], edges: &mut HashSet<(String, String)>) {
+/// Existential-under-universal edges, POLARITY-AWARE. Under an odd number of negations a `∀` Skolemises
+/// like a `∃` (and draws edges) and vice versa, so a surface-only walk misses real cycles. `pos` is the
+/// current polarity (true = positive/asserted, false = under an odd negation). At the effective polarity a
+/// binder is universal (extends the enclosing set) or existential (draws an edge from each enclosing sort).
+fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, edges: &mut HashSet<(String, String)>) {
     match e {
-        Expr::Quant { q, ty, body, .. } => match q {
-            Quant::Every | Quant::No => {
+        Expr::Quant { q, ty, body, .. } => {
+            // effective role of the binder at this polarity; `no x :: P` == `∀x ¬P`, so its body is negated
+            let universal = match q {
+                Quant::Every | Quant::No => pos,
+                Quant::Some | Quant::ExistsOne => !pos,
+            };
+            let body_pos = if matches!(q, Quant::No) { !pos } else { pos };
+            if universal {
                 let mut u = univ.to_vec();
                 if let Some(t) = ty {
                     u.push(t.clone());
                 }
-                qag_quant_edges(body, &u, edges);
-            }
-            Quant::Some | Quant::ExistsOne => {
+                qag_quant_edges(body, &u, body_pos, edges);
+            } else {
                 if let Some(t) = ty {
                     for s in univ {
                         edges.insert((s.clone(), t.clone()));
                     }
                 }
-                qag_quant_edges(body, univ, edges);
+                qag_quant_edges(body, univ, body_pos, edges);
             }
-        },
+        }
         Expr::Sum { ty, body, .. } => {
             let mut u = univ.to_vec();
             if let Some(t) = ty {
                 u.push(t.clone());
             }
-            qag_quant_edges(body, &u, edges);
+            qag_quant_edges(body, &u, pos, edges);
+        }
+        Expr::Unary { op: UnOp::Not, e } => qag_quant_edges(e, univ, !pos, edges),
+        Expr::Binary { op: BinOp::Implies, lhs, rhs } => {
+            qag_quant_edges(lhs, univ, !pos, edges); // antecedent is negated
+            qag_quant_edges(rhs, univ, pos, edges);
         }
         Expr::Binary { lhs, rhs, .. } => {
-            qag_quant_edges(lhs, univ, edges);
-            qag_quant_edges(rhs, univ, edges);
+            qag_quant_edges(lhs, univ, pos, edges);
+            qag_quant_edges(rhs, univ, pos, edges);
         }
-        Expr::Unary { e, .. } => qag_quant_edges(e, univ, edges),
+        Expr::Unary { e, .. } => qag_quant_edges(e, univ, pos, edges),
         Expr::Cond { cond, then_, els } => {
-            qag_quant_edges(cond, univ, edges);
-            qag_quant_edges(then_, univ, edges);
-            qag_quant_edges(els, univ, edges);
+            // a condition sits in both polarities; be conservative and walk it both ways
+            qag_quant_edges(cond, univ, pos, edges);
+            qag_quant_edges(cond, univ, !pos, edges);
+            qag_quant_edges(then_, univ, pos, edges);
+            qag_quant_edges(els, univ, pos, edges);
         }
         Expr::App { head, args } => {
-            qag_quant_edges(head, univ, edges);
-            args.iter().for_each(|a| qag_quant_edges(a, univ, edges));
+            qag_quant_edges(head, univ, pos, edges);
+            args.iter().for_each(|a| qag_quant_edges(a, univ, pos, edges));
         }
-        Expr::Field { base, .. } => qag_quant_edges(base, univ, edges),
+        Expr::Field { base, .. } => qag_quant_edges(base, univ, pos, edges),
         _ => {}
     }
 }
@@ -1051,8 +1065,11 @@ fn qag_find_cycle(edges: &HashSet<(String, String)>) -> Option<Vec<String>> {
 fn qag_cycle(obs: &HashMap<String, Obs>, formulas: &[&Expr]) -> Option<Vec<String>> {
     let mut edges = HashSet::new();
     qag_function_edges(obs, &mut edges);
+    // Each theory formula appears in the VC both as a positive hypothesis and (for the fault and each
+    // invariant, via the negated goal) at negative polarity. Walk both so no alternation edge is missed.
     for f in formulas {
-        qag_quant_edges(f, &[], &mut edges);
+        qag_quant_edges(f, &[], true, &mut edges);
+        qag_quant_edges(f, &[], false, &mut edges);
     }
     qag_find_cycle(&edges)
 }
@@ -1364,6 +1381,27 @@ end
             .map(|s| s.to_string())
             .collect();
         assert!(matches!(prevent_inductive(&m, src, "two_leaders", &cited), Verdict::Refuted(_)));
+    }
+
+    #[test]
+    fn qag_polarity_catches_negated_alternation() {
+        // f : B -> A gives edge B->A. The hypothesis `not (some x:A :: every y:B :: rel(x,y))` is, at its
+        // asserted (positive) polarity, a negation: x:A becomes universal and y:B existential, drawing A->B.
+        // Together that is a cycle A->B->A which a surface-only (polarity-blind) walk would miss.
+        let mut obs: HashMap<String, Obs> = HashMap::new();
+        obs.insert("f".into(), Obs { domain: vec!["B".into()], range: "A".into() });
+        let (e, _) = crate::expr::parse_predicate("not (some x : A :: every y : B :: rel(x, y))");
+        assert!(qag_cycle(&obs, &[&e]).is_some(), "polarity-aware QAG should find the A->B->A cycle");
+    }
+
+    #[test]
+    fn qag_acyclic_positive_not_flagged() {
+        // a plain positive `∀∀∃` over relations draws only Group->Node — acyclic
+        let obs: HashMap<String, Obs> = HashMap::new();
+        let (e, _) = crate::expr::parse_predicate(
+            "every q1 : Group :: every q2 : Group :: some n : Node :: member(n, q1)",
+        );
+        assert!(qag_cycle(&obs, &[&e]).is_none());
     }
 
     #[test]
