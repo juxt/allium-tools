@@ -804,7 +804,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }
 
     let mut any_action_writes_fault = false;
-    let mut not_inductive: Option<(String, String)> = None; // (invariant name, breaking action)
+    let mut not_inductive: Option<(String, String, String)> = None; // (invariant, breaking action, witness)
 
     for act in &actions {
         let Some(ens) = act.ensures_expr(src) else { continue };
@@ -866,63 +866,80 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             solver.assert(&z3::ast::forall_const(&ctx, &refs, &[], &body.not()));
         }
 
-        // goal 1 — can this action reach the fault? (∃ fault-params. fault_post)
+        // goal 1 — can this action reach the fault? Bind the fault params as named consts (∃ elided: they
+        // are fresh) so a SAT model yields a concrete witness.
         if touches_fault {
             any_action_writes_fault = true;
             solver.push();
-            {
-                let mut genv = Env::new();
-                let cs = match bind_params(&enc, &mut genv, fault_it) {
-                    Ok(c) => c,
-                    Err(u) => return Verdict::Unsupported(u),
-                };
-                let body = match enc.tbool(&fault_body, &genv, Mode::Post) {
-                    Ok(b) => b,
-                    Err(u) => return Verdict::Unsupported(format!("fault post: {u}")),
-                };
-                let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
-                solver.assert(&z3::ast::exists_const(&ctx, &refs, &[], &body));
-            }
+            let mut genv = Env::new();
+            let cs = match bind_params(&enc, &mut genv, fault_it) {
+                Ok(c) => c,
+                Err(u) => return Verdict::Unsupported(u),
+            };
+            let body = match enc.tbool(&fault_body, &genv, Mode::Post) {
+                Ok(b) => b,
+                Err(u) => return Verdict::Unsupported(format!("fault post: {u}")),
+            };
+            solver.assert(&body);
             let r = solver.check();
-            solver.pop(1);
-            match r {
-                SatResult::Unsat => {}
-                SatResult::Unknown => return Verdict::Unknown,
+            let refuted = match r {
+                SatResult::Unsat => None,
+                SatResult::Unknown => Some(Verdict::Unknown),
                 SatResult::Sat => {
-                    return Verdict::Refuted(format!(
-                        "action `{act_name}` can reach fault `{fault_name}` even under {}",
+                    let binds: Vec<(String, Dynamic)> =
+                        fault_it.params.iter().cloned().zip(cs.iter().cloned()).collect();
+                    let cti = cti_witness(&solver, &binds);
+                    Some(Verdict::Refuted(format!(
+                        "action `{act_name}` can reach fault `{fault_name}` even under {} — {cti}",
                         if cited.is_empty() { "the stated invariants".into() } else { cited.join(", ") }
-                    ));
+                    )))
                 }
+            };
+            solver.pop(1);
+            if let Some(v) = refuted {
+                return v;
             }
         }
 
-        // goal 2.. — is each cited invariant preserved by this action? (¬ inv_post UNSAT)
+        // goal 2.. — is each cited invariant preserved by this action? Peel its ∀-prefix into named consts
+        // and assert the negated body, so a SAT model names the binding that breaks it.
         for (name, inv) in &cited_invs {
             solver.push();
-            let post = match enc.tbool(inv, &empty, Mode::Post) {
+            let (qvars, body_e) = peel_forall(inv);
+            let mut ienv = Env::new();
+            let mut binds: Vec<(String, Dynamic)> = Vec::new();
+            for (v, t) in &qvars {
+                let c = enc.fresh(v, t);
+                ienv.bind(v, c.clone(), t);
+                binds.push((v.clone(), c));
+            }
+            let body = match enc.tbool(body_e, &ienv, Mode::Post) {
                 Ok(b) => b,
                 Err(u) => return Verdict::Unsupported(format!("invariant post: {u}")),
             };
-            solver.assert(&post.not());
+            solver.assert(&body.not());
             let r = solver.check();
-            solver.pop(1);
             match r {
                 SatResult::Unsat => {}
-                SatResult::Unknown => return Verdict::Unknown,
+                SatResult::Unknown => {
+                    solver.pop(1);
+                    return Verdict::Unknown;
+                }
                 SatResult::Sat => {
-                    not_inductive.get_or_insert((name.clone(), act_name.clone()));
+                    let cti = cti_witness(&solver, &binds);
+                    not_inductive.get_or_insert((name.clone(), act_name.clone(), cti));
                 }
             }
+            solver.pop(1);
         }
     }
 
     if !any_action_writes_fault {
         return Verdict::Unsupported("no fault-writing action (fall back to per-action report)".into());
     }
-    if let Some((inv, act)) = not_inductive {
+    if let Some((inv, act, cti)) = not_inductive {
         return Verdict::Refuted(format!(
-            "the cited invariant `{inv}` is not itself inductive: action `{act}` can break it, so the citation is not a standing hypothesis"
+            "the cited invariant `{inv}` is not itself inductive: action `{act}` can break it ({cti}), so the citation is not a standing hypothesis"
         ));
     }
     Verdict::Proved
@@ -1038,6 +1055,37 @@ fn qag_cycle(obs: &HashMap<String, Obs>, formulas: &[&Expr]) -> Option<Vec<Strin
         qag_quant_edges(f, &[], &mut edges);
     }
     qag_find_cycle(&edges)
+}
+
+/// Peel the leading universal binders off an invariant, returning the (var, type) pairs and the inner body.
+/// `every n0, n1 : Node :: P` yields ([(n0,Node),(n1,Node)], P). A non-universal invariant yields ([], self).
+fn peel_forall(e: &Expr) -> (Vec<(String, String)>, &Expr) {
+    let mut vars = Vec::new();
+    let mut cur = e;
+    while let Expr::Quant { q: Quant::Every, vars: vs, ty: Some(t), body } = cur {
+        for v in vs {
+            vars.push((v.clone(), t.clone()));
+        }
+        cur = body;
+    }
+    (vars, cur)
+}
+
+/// Read a counterexample binding out of the solver's model: `n0=Node!0, n1=Node!1, …`.
+fn cti_witness<'c>(solver: &Solver<'c>, binds: &[(String, Dynamic<'c>)]) -> String {
+    let Some(m) = solver.get_model() else { return "witness unavailable".into() };
+    let parts: Vec<String> = binds
+        .iter()
+        .map(|(n, c)| match m.eval(c, true) {
+            Some(v) => format!("{n}={v}"),
+            None => format!("{n}=?"),
+        })
+        .collect();
+    if parts.is_empty() {
+        "counterexample state exists".into()
+    } else {
+        format!("counterexample {}", parts.join(", "))
+    }
 }
 
 /// Does the fault body read observable `obs`?
