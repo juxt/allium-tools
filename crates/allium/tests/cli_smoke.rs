@@ -282,6 +282,28 @@ fn every_warning_carries_a_code() {
     }
 }
 
+// Two 3-entity relational invariants an action disturbs: each should be flagged at ITS OWN line, not all
+// stacked on the component's line (which made distinct warnings look like duplicates).
+const MULTI_REL: &str = "-- allium: 4\n\
+    component M\n  entity A\n  entity B\n\
+    observable state r(A, B) : bool\n  observable state s(A, B) : bool\n\
+    invariant i1 means every x : A :: every y : A :: every z : B :: (r(x, z) and r(y, z)) implies x = y\n\
+    invariant i2 means every x : A :: every y : A :: every z : B :: (s(x, z) and s(y, z)) implies x = y\n\
+    action act(a : A, b : B) ensures r(a, b) and s(a, b)\nend\n";
+
+#[test]
+fn same_kind_warnings_get_distinct_locations() {
+    let ds = diags_of("analyse", "multi-rel", MULTI_REL);
+    let locs: Vec<&str> = ds
+        .iter()
+        .filter(|d| d["code"] == "unchecked-relational")
+        .map(|d| d["location"].as_str().unwrap())
+        .collect();
+    assert!(locs.len() >= 2, "expected two unchecked-relational warnings: {ds:?}");
+    let distinct: std::collections::HashSet<_> = locs.iter().collect();
+    assert_eq!(distinct.len(), locs.len(), "each invariant's warning must point at its own line, not the component's: {locs:?}");
+}
+
 #[test]
 fn location_is_a_file_line_col_string_everywhere() {
     for (name, src, cmd) in [("loc-undecl", V4_UNDECLARED, "check"), ("loc-contra", V4_CONTRADICTION, "analyse")] {

@@ -3103,8 +3103,9 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
         }
         // Two-entity universal invariants, each as its two ordered instances (pre and unprimed).
         let mut invs: Vec<(String, Expr, Expr)> = Vec::new(); // (name, inst_ef, inst_fe)
-        let mut unchecked: Vec<String> = Vec::new(); // 2-entity invariants beyond the boolean fragment
-        let mut unchecked_multi: Vec<(String, usize)> = Vec::new(); // 3+-entity invariants an action can disturb
+        // each carries its own invariant's span, so the warning points at that invariant, not the component
+        let mut unchecked: Vec<(String, crate::span::Span)> = Vec::new(); // 2-entity, beyond the boolean fragment
+        let mut unchecked_multi: Vec<(String, usize, crate::span::Span)> = Vec::new(); // 3+-entity, an action can disturb
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Invariant) {
             let (name, body) = match (&it.name, it.body) {
                 (Some(n), Some(b)) => (n.clone(), parse_predicate(b.slice(src)).0),
@@ -3119,7 +3120,7 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                 // can disturb the state it mentions) so its preservation is reported unchecked, not silently
                 // assumed — the >2-entity EPR discharge is a frontier, and a silent green here would mislead.
                 if mentions_any(&qf, &written) {
-                    unchecked_multi.push((name.clone(), vars.len()));
+                    unchecked_multi.push((name.clone(), vars.len(), it.span));
                 }
                 continue;
             }
@@ -3130,7 +3131,7 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                 // A two-entity invariant over a numeric key (uniqueness/ordering) is beyond the boolean
                 // relational fragment, and nothing else checks it (arith preservation is single-entity).
                 // Record it so its preservation is reported as unchecked rather than silently assumed.
-                unchecked.push(name);
+                unchecked.push((name, it.span));
                 continue;
             }
             let map_ef: HashMap<String, String> = [(vars[0].clone(), ENT.into()), (vars[1].clone(), ENT2.into())].into();
@@ -3143,15 +3144,15 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
         // not over-claim. Only meaningful when an action exists that could disturb it.
         let has_action = d.items.iter().any(|it| it.kind == ItemKind::Action);
         if has_action {
-            for name in &unchecked {
+            for (name, span) in &unchecked {
                 out.push(Diagnostic::warning(
-                    d.span,
+                    *span,
                     format!("relational invariant `{name}` in `{}` is NOT preservation-checked: a two-entity property over a numeric key is beyond the boolean relational fragment, and the arithmetic tier is single-entity. No action is verified to preserve it, so a rule that duplicates the key would pass unflagged. Do not read a clean result as assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
                 ).with_code("unchecked-relational"));
             }
-            for (name, nvars) in &unchecked_multi {
+            for (name, nvars, span) in &unchecked_multi {
                 out.push(Diagnostic::warning(
-                    d.span,
+                    *span,
                     format!("relational invariant `{name}` in `{}` is NOT preservation-checked: it relates {nvars} entities, beyond the two-entity relational fragment the checker discharges (the >2-entity EPR discharge is not yet built). No action is verified to preserve it, so a clean result is not assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
                 ).with_code("unchecked-relational"));
             }
