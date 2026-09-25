@@ -4521,6 +4521,15 @@ mod tests {
     }
 
     #[test]
+    fn recursive_means_does_not_overflow_the_stack() {
+        // A recursive `means` (the least-fixpoint over relations — zen's `descendant`, a reachability
+        // relation) used to inline into itself forever and overflow the stack (SIGABRT). The guarded
+        // inliner leaves a self-reference opaque, so analyse returns normally rather than aborting.
+        let src = "-- allium: 4\ncomponent G\n  entity N\n  observable state edge(N, N) : bool\n  given reaches(a : N, b : N) means edge(a, b) or (some z : N :: edge(a, z) and reaches(z, b))\n  invariant i means every a : N :: every b : N :: reaches(a, b) implies reaches(a, b)\nend\n";
+        let _ = msgs(src); // before the fix this aborted the test process; now it returns
+    }
+
+    #[test]
     fn namespaced_sort_in_state_domain_is_one_param() {
         // Resolver gap from the v3->v4 sweep (toy-consensus, paxos): `state vote(Q/Node, Value)` split the
         // namespaced sort `Q/Node` into two params (Q, Node) so the domain resolved to `Q` and was reported

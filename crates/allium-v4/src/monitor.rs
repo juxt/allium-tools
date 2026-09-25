@@ -819,28 +819,50 @@ fn substitute(e: &Expr, map: &HashMap<String, Expr>) -> Expr {
 /// substituting arguments into the body. Lets invariants use reference-oracle definitions; nested
 /// definition calls resolve by re-inlining the substituted body.
 pub(crate) fn inline_defs(e: &Expr, defs: &HashMap<String, (Vec<String>, Expr)>) -> Expr {
+    inline_defs_guarded(e, defs, &mut std::collections::HashSet::new())
+}
+
+/// Inline definitions, guarding against RECURSIVE ones. `active` holds the definitions currently being
+/// expanded on this path; a reference to one already active (a recursive `means`, e.g. `reaches` inside
+/// its own body — the least-fixpoint over relations) is left opaque rather than expanded forever, which
+/// previously overflowed the stack. Leaving it opaque is sound: the fixpoint satisfies its own defining
+/// equation, so the one-level expansion is a true fact, and any deeper self-reference stays an
+/// uninterpreted relation (an over-approximation the safety passes handle).
+fn inline_defs_guarded(
+    e: &Expr,
+    defs: &HashMap<String, (Vec<String>, Expr)>,
+    active: &mut std::collections::HashSet<String>,
+) -> Expr {
     match e {
         Expr::App { head, args } => {
-            let iargs: Vec<Expr> = args.iter().map(|a| inline_defs(a, defs)).collect();
+            let iargs: Vec<Expr> = args.iter().map(|a| inline_defs_guarded(a, defs, active)).collect();
             if let Expr::Name(f) = head.as_ref() {
                 if let Some((params, body)) = defs.get(f) {
-                    if params.len() == iargs.len() {
+                    if params.len() == iargs.len() && !active.contains(f) {
                         let map: HashMap<String, Expr> = params.iter().cloned().zip(iargs).collect();
-                        return inline_defs(&substitute(body, &map), defs);
+                        active.insert(f.clone());
+                        let out = inline_defs_guarded(&substitute(body, &map), defs, active);
+                        active.remove(f);
+                        return out;
                     }
                 }
             }
-            Expr::App { head: Box::new(inline_defs(head, defs)), args: iargs }
+            Expr::App { head: Box::new(inline_defs_guarded(head, defs, active)), args: iargs }
         }
-        Expr::Quant { q, vars, ty, body } => Expr::Quant { q: q.clone(), vars: vars.clone(), ty: ty.clone(), body: Box::new(inline_defs(body, defs)) },
-        Expr::Sum { vars, ty, body } => Expr::Sum { vars: vars.clone(), ty: ty.clone(), body: Box::new(inline_defs(body, defs)) },
-        Expr::Binary { op, lhs, rhs } => Expr::Binary { op: op.clone(), lhs: Box::new(inline_defs(lhs, defs)), rhs: Box::new(inline_defs(rhs, defs)) },
-        Expr::Unary { op, e } => Expr::Unary { op: op.clone(), e: Box::new(inline_defs(e, defs)) },
-        Expr::Field { base, name } => Expr::Field { base: Box::new(inline_defs(base, defs)), name: name.clone() },
-        Expr::Cond { cond, then_, els } => Expr::Cond { cond: Box::new(inline_defs(cond, defs)), then_: Box::new(inline_defs(then_, defs)), els: Box::new(inline_defs(els, defs)) },
+        Expr::Quant { q, vars, ty, body } => Expr::Quant { q: q.clone(), vars: vars.clone(), ty: ty.clone(), body: Box::new(inline_defs_guarded(body, defs, active)) },
+        Expr::Sum { vars, ty, body } => Expr::Sum { vars: vars.clone(), ty: ty.clone(), body: Box::new(inline_defs_guarded(body, defs, active)) },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary { op: op.clone(), lhs: Box::new(inline_defs_guarded(lhs, defs, active)), rhs: Box::new(inline_defs_guarded(rhs, defs, active)) },
+        Expr::Unary { op, e } => Expr::Unary { op: op.clone(), e: Box::new(inline_defs_guarded(e, defs, active)) },
+        Expr::Field { base, name } => Expr::Field { base: Box::new(inline_defs_guarded(base, defs, active)), name: name.clone() },
+        Expr::Cond { cond, then_, els } => Expr::Cond { cond: Box::new(inline_defs_guarded(cond, defs, active)), then_: Box::new(inline_defs_guarded(then_, defs, active)), els: Box::new(inline_defs_guarded(els, defs, active)) },
         // A bare name referring to a 0-ary defined constant (`given k means <expr>`) inlines to its body.
         Expr::Name(n) => match defs.get(n) {
-            Some((params, body)) if params.is_empty() => inline_defs(body, defs),
+            Some((params, body)) if params.is_empty() && !active.contains(n) => {
+                active.insert(n.clone());
+                let out = inline_defs_guarded(body, defs, active);
+                active.remove(n);
+                out
+            }
             _ => e.clone(),
         },
         other => other.clone(),
