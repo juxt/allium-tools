@@ -3032,9 +3032,18 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
             bnames.insert(format!("{n}'"));
         }
 
+        // Observables any action writes — so we only flag an unchecked invariant an action can actually
+        // disturb (a 3+-entity invariant over pure inputs is an assumption, not a preservation risk).
+        let mut written: HashSet<String> = HashSet::new();
+        for it in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
+            if let Some(e) = it.ensures_expr(src) {
+                collect_writes(&e, false, &state_names, &mut written);
+            }
+        }
         // Two-entity universal invariants, each as its two ordered instances (pre and unprimed).
         let mut invs: Vec<(String, Expr, Expr)> = Vec::new(); // (name, inst_ef, inst_fe)
         let mut unchecked: Vec<String> = Vec::new(); // 2-entity invariants beyond the boolean fragment
+        let mut unchecked_multi: Vec<(String, usize)> = Vec::new(); // 3+-entity invariants an action can disturb
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Invariant) {
             let (name, body) = match (&it.name, it.body) {
                 (Some(n), Some(b)) => (n.clone(), parse_predicate(b.slice(src)).0),
@@ -3044,8 +3053,17 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                 Some(x) => x,
                 None => continue,
             };
+            if vars.len() >= 3 {
+                // Beyond the two-entity relational fragment the checker discharges. Record it (if an action
+                // can disturb the state it mentions) so its preservation is reported unchecked, not silently
+                // assumed — the >2-entity EPR discharge is a frontier, and a silent green here would mislead.
+                if mentions_any(&qf, &written) {
+                    unchecked_multi.push((name.clone(), vars.len()));
+                }
+                continue;
+            }
             if vars.len() != 2 {
-                continue; // single-entity handled elsewhere; 3+ out of scope
+                continue; // single-entity handled elsewhere
             }
             if !boolean_fragment_rel(&qf, &bool_base, &all_obs) {
                 // A two-entity invariant over a numeric key (uniqueness/ordering) is beyond the boolean
@@ -3068,6 +3086,12 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                 out.push(Diagnostic::warning(
                     d.span,
                     format!("relational invariant `{name}` in `{}` is NOT preservation-checked: a two-entity property over a numeric key is beyond the boolean relational fragment, and the arithmetic tier is single-entity. No action is verified to preserve it, so a rule that duplicates the key would pass unflagged. Do not read a clean result as assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
+                ));
+            }
+            for (name, nvars) in &unchecked_multi {
+                out.push(Diagnostic::warning(
+                    d.span,
+                    format!("relational invariant `{name}` in `{}` is NOT preservation-checked: it relates {nvars} entities, beyond the two-entity relational fragment the checker discharges (the >2-entity EPR discharge is not yet built). No action is verified to preserve it, so a clean result is not assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
                 ));
             }
         }
@@ -4642,6 +4666,18 @@ mod tests {
         // And in an invariant directly.
         let inv = "-- allium: 4\ncomponent T\n  entity Node\n  observable state up(Node) : bool\n  invariant q means count(x : Node :: up(x)) >= 1\nend\n";
         assert!(!errs(inv).iter().any(|m| m.contains("does not parse")), "count in an invariant must parse: {:?}", errs(inv));
+    }
+
+    #[test]
+    fn three_entity_relational_is_flagged_not_silent() {
+        // A 3+-entity relational invariant is beyond the two-entity fragment the checker discharges. It must
+        // be reported NOT-preservation-checked (not a silent green) when an action can disturb the state it
+        // mentions — otherwise a clean result would be illusory assurance.
+        let disturbed = "-- allium: 4\ncomponent T\n  entity N\n  observable state r(N, N) : bool\n  invariant transitive means every a : N :: every b : N :: every c : N :: (r(a,b) and r(b,c)) implies r(a,c)\n  action link(a : N, b : N) ensures r(a, b)\nend\n";
+        assert!(any(disturbed, "relational invariant `transitive` in `T` is NOT preservation-checked"), "a 3-entity invariant an action disturbs must be flagged unchecked: {:?}", msgs(disturbed));
+        // But a 3+-entity invariant over inputs no action writes is an assumption, not a preservation risk: quiet.
+        let inputs = "-- allium: 4\ncomponent T\n  entity N\n  observable state r(N, N) : bool\n  observable state x(N) : bool\n  invariant transitive means every a : N :: every b : N :: every c : N :: (r(a,b) and r(b,c)) implies r(a,c)\n  action flip(n : N) ensures x(n)\nend\n";
+        assert!(!any(inputs, "`transitive` in `T` is NOT preservation-checked"), "an input-only 3-entity invariant should not be flagged: {:?}", msgs(inputs));
     }
 
     #[test]
