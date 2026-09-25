@@ -1,0 +1,108 @@
+-- allium: 4
+-- Single-decree Paxos, made EPR (Padon et al., OOPSLA'17) — the FAITHFUL, discharging rendering. The
+-- difference from m5-paxos.allium (the illustrative not-in-epr version) is the modelling discipline the
+-- paper's whole contribution is about:
+--   * one_b / left_rnd / one_a are FIRST-CLASS STATE, maintained by the bookkeeping actions send_1a and
+--     join_round, NOT existentially-derived macros. That removes the same-sort exists-under-forall that
+--     pushes the derived form out of the fragment.
+--   * the inductive invariant refers to the STORED maximum vote (one_b_max_vote's round/value arguments)
+--     with universal maximality conditions, instead of re-deriving the max existentially.
+--   * decision_chosen uses an EXISTENTIAL antecedent `some n :: decision(n,r,v)` rather than a universal n,
+--     which is logically equivalent but keeps decision's node argument from drawing a Node->Quorum arc that
+--     would cycle with Quorum->Node. The quantifier alternation graph is then {Round,Value}->Quorum->Node,
+--     acyclic, and the discharge goes through.
+
+contract Order
+  entity Element
+  given le(Element, Element)
+  given none : Element
+  axiom total  means every x : Element :: every y : Element :: le(x, y) or le(y, x)
+  axiom trans  means every x : Element :: every y : Element :: every z : Element :: (le(x, y) and le(y, z)) implies le(x, z)
+  axiom anti   means every x : Element :: every y : Element :: (le(x, y) and le(y, x)) implies x = y
+  axiom bottom means every x : Element :: le(none, x)
+end
+
+contract Quorums
+  entity Node
+  entity Quorum
+  given member(Node, Quorum)
+  axiom intersect means every q1 : Quorum :: every q2 : Quorum :: some n : Node :: member(n, q1) and member(n, q2)
+end
+
+component Paxos (R : Order, Q : Quorums)
+  entity Value
+
+  observable state one_a(R/Element) : bool
+  observable state one_b(Q/Node, R/Element) : bool
+  observable state left_rnd(Q/Node, R/Element) : bool
+  observable state one_b_max_vote(Q/Node, R/Element, R/Element, Value) : bool
+  observable state proposal(R/Element, Value) : bool
+  observable state vote(Q/Node, R/Element, Value) : bool
+  observable state decision(Q/Node, R/Element, Value) : bool
+
+  -- derived relations used ONLY in action guards (r, v are constants there, so their existentials draw no arcs)
+  given chosen_at(r, v) means some q : Q/Quorum :: every n : Q/Node :: Q/member(n, q) implies vote(n, r, v)
+  given shows_safe_at(q, r, v) means
+    (every n : Q/Node :: Q/member(n, q) implies one_b(n, r))
+    and (
+      (every n : Q/Node :: every maxr : R/Element :: every w : Value :: not (Q/member(n, q) and (not R/le(r, maxr)) and vote(n, maxr, w)))
+      or (some maxr : R/Element ::
+            (some n : Q/Node :: Q/member(n, q) and (not R/le(r, maxr)) and vote(n, maxr, v))
+            and (every n : Q/Node :: every mr2 : R/Element :: every w : Value :: (Q/member(n, q) and (not R/le(r, mr2)) and vote(n, mr2, w)) implies R/le(mr2, maxr)))
+    )
+  given is_safe_at(r, v) means some q : Q/Quorum :: shows_safe_at(q, r, v)
+
+  init (every r : R/Element :: not one_a(r))
+   and (every n : Q/Node :: every r : R/Element :: not one_b(n, r))
+   and (every n : Q/Node :: every r : R/Element :: not left_rnd(n, r))
+   and (every n : Q/Node :: every r : R/Element :: every rm : R/Element :: every v : Value :: not one_b_max_vote(n, r, rm, v))
+   and (every r : R/Element :: every v : Value :: not proposal(r, v))
+   and (every n : Q/Node :: every r : R/Element :: every v : Value :: not vote(n, r, v))
+   and (every n : Q/Node :: every r : R/Element :: every v : Value :: not decision(n, r, v))
+
+  action send_1a(r : R/Element)
+    requires not (r = R/none)
+    ensures  one_a(r)
+
+  -- receive 1a, answer 1b: record the maximal round this node has voted in below r (maxr, v), join r, and
+  -- leave every round below r (the bulk update).
+  action join_round(n : Q/Node, r : R/Element, maxr : R/Element, v : Value)
+    requires (not (r = R/none)) and one_a(r) and (not left_rnd(n, r))
+         and ( ((maxr = R/none) and (every mr : R/Element :: every w : Value :: not ((not R/le(r, mr)) and vote(n, mr, w))))
+               or ((not (maxr = R/none)) and (not R/le(r, maxr)) and vote(n, maxr, v)
+                   and (every mr : R/Element :: every w : Value :: ((not R/le(r, mr)) and vote(n, mr, w)) implies R/le(mr, maxr))) )
+    ensures  one_b_max_vote(n, r, maxr, v) and one_b(n, r)
+         and (every rr : R/Element :: left_rnd(n, rr) = (old(left_rnd(n, rr)) or (not R/le(r, rr))))
+
+  action propose(r : R/Element, v : Value)
+    requires (not (r = R/none)) and (not (some w : Value :: proposal(r, w))) and is_safe_at(r, v)
+    ensures  proposal(r, v)
+
+  action cast_vote(n : Q/Node, r : R/Element, v : Value)
+    requires (not (r = R/none)) and (not left_rnd(n, r)) and proposal(r, v)
+    ensures  vote(n, r, v)
+
+  action decide(n : Q/Node, r : R/Element, v : Value)
+    requires (not (r = R/none)) and chosen_at(r, v)
+    ensures  decision(n, r, v)
+
+  fault split_decision(v1 : Value, v2 : Value) means
+    (some n1 : Q/Node :: some r1 : R/Element :: decision(n1, r1, v1))
+    and (some n2 : Q/Node :: some r2 : R/Element :: decision(n2, r2, v2))
+    and (not (v1 = v2))
+
+  invariant proposals_unique means every r : R/Element :: every v : Value :: every w : Value :: (proposal(r, v) and proposal(r, w)) implies v = w
+  invariant vote_has_proposal means every n : Q/Node :: every r : R/Element :: every v : Value :: vote(n, r, v) implies proposal(r, v)
+  invariant decision_chosen means every r : R/Element :: every v : Value :: (some n : Q/Node :: decision(n, r, v)) implies chosen_at(r, v)
+  invariant no_vote_none means every n : Q/Node :: every v : Value :: not vote(n, R/none, v)
+  invariant obmv_one_b means every n : Q/Node :: every r : R/Element :: every rmax : R/Element :: every v : Value :: one_b_max_vote(n, r, rmax, v) implies one_b(n, r)
+  invariant one_b_left means every n : Q/Node :: every r2 : R/Element :: every r1 : R/Element :: (one_b(n, r2) and (not R/le(r2, r1))) implies left_rnd(n, r1)
+  invariant obmv_none_novote means every n : Q/Node :: every r2 : R/Element :: every v1 : Value :: every r1 : R/Element :: every v2 : Value :: (one_b_max_vote(n, r2, R/none, v1) and (not R/le(r2, r1))) implies (not vote(n, r1, v2))
+  invariant obmv_max_voted means every n : Q/Node :: every r : R/Element :: every rmax : R/Element :: every v : Value :: (one_b_max_vote(n, r, rmax, v) and (not (rmax = R/none))) implies ((not R/le(r, rmax)) and vote(n, rmax, v))
+  invariant obmv_max_is_max means every n : Q/Node :: every r : R/Element :: every rmax : R/Element :: every v : Value :: every rother : R/Element :: every vother : Value :: (one_b_max_vote(n, r, rmax, v) and (not R/le(r, rother)) and (not R/le(rother, rmax))) implies (not vote(n, rother, vother))
+  invariant safe_proposal means every r1 : R/Element :: every r2 : R/Element :: every v1 : Value :: every v2 : Value :: every q : Q/Quorum :: ((not R/le(r2, r1)) and proposal(r2, v2) and (not (v1 = v2))) implies (some n : Q/Node :: Q/member(n, q) and left_rnd(n, r1) and (not vote(n, r1, v1)))
+
+  prevent split_decision by
+    proposals_unique, vote_has_proposal, decision_chosen, no_vote_none,
+    obmv_one_b, one_b_left, obmv_none_novote, obmv_max_voted, obmv_max_is_max, safe_proposal
+end

@@ -278,11 +278,32 @@ impl<'c> Enc<'c> {
     }
 }
 
-/// One `ensures` write: observable `obs` at argument tuple `args` gets value `rhs`.
+/// One `ensures` write: observable `obs` at argument tuple `args` gets value `rhs`. `bound` holds the
+/// universally-quantified variables of a BULK update (`ensures every R :: left_rnd(n, R) = …`), which appear
+/// as arguments in `args`; for a plain point write it is empty.
 struct Write {
     obs: String,
     args: Vec<Expr>,
     rhs: Expr,
+    bound: Vec<(String, String)>,
+}
+
+/// Match a conjunct as a point write `obs(args) = rhs`, a bare relation (→ true), or a negated one (→ false).
+fn match_point_write(c: &Expr, tru: &Expr, fal: &Expr) -> Option<(String, Vec<Expr>, Expr)> {
+    if let Expr::Binary { op: BinOp::Eq, lhs, rhs } = c {
+        if let Some((f, args)) = Enc::head_name(lhs) {
+            return Some((f.into(), args.into_iter().cloned().collect(), (**rhs).clone()));
+        }
+    }
+    if let Expr::Unary { op: UnOp::Not, e } = c {
+        if let Some((f, args)) = Enc::head_name(e) {
+            return Some((f.into(), args.into_iter().cloned().collect(), fal.clone()));
+        }
+    }
+    if let Some((f, args)) = Enc::head_name(c) {
+        return Some((f.into(), args.into_iter().cloned().collect(), tru.clone()));
+    }
+    None
 }
 
 fn effect_writes(e: &Expr) -> Vec<Write> {
@@ -300,23 +321,10 @@ fn effect_writes(e: &Expr) -> Vec<Write> {
     let fal = Expr::Name("false".into());
     let mut out = Vec::new();
     for c in cs {
-        // explicit `obs(args) = rhs`
-        if let Expr::Binary { op: BinOp::Eq, lhs, rhs } = c {
-            if let Some((f, args)) = Enc::head_name(lhs) {
-                out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: (**rhs).clone() });
-                continue;
-            }
-        }
-        // negated bare relation `not obs(args)` → false
-        if let Expr::Unary { op: UnOp::Not, e } = c {
-            if let Some((f, args)) = Enc::head_name(e) {
-                out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: fal.clone() });
-                continue;
-            }
-        }
-        // bare relation `obs(args)` → true
-        if let Some((f, args)) = Enc::head_name(c) {
-            out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: tru.clone() });
+        // peel any leading `every v : T ::` binders — a bulk update over those variables
+        let (bound, inner) = peel_forall(c);
+        if let Some((obs, args, rhs)) = match_point_write(inner, &tru, &fal) {
+            out.push(Write { obs, args, rhs, bound });
         }
     }
     out
@@ -599,39 +607,42 @@ fn assert_effect_frame<'c>(
             let refs: Vec<&dyn Ast> = xs.iter().map(|d| d as &dyn Ast).collect();
             enc.post[name].apply(&refs)
         };
+        // per write: hit condition (over fixed argument positions only) and an env binding the bulk-update's
+        // quantified variables to the free argument positions, so the rhs reads in terms of them.
+        let write_hit_env = |enc: &Enc<'c>, w: &Write| -> Result<(Bool<'c>, Env<'c>), String> {
+            let mut wenv = aenv.child();
+            let mut hits: Vec<Bool<'c>> = Vec::new();
+            for (j, arg) in w.args.iter().enumerate() {
+                if let Expr::Name(v) = arg {
+                    if let Some((bn, bt)) = w.bound.iter().find(|(n, _)| n == v) {
+                        wenv.bind(bn, xs[j].clone(), bt);
+                        continue; // a bulk-update position ranges freely — no equality
+                    }
+                }
+                let tgt = enc.tdyn(arg, aenv, Mode::Pre)?;
+                hits.push(xs[j]._eq(&tgt));
+            }
+            let hit_refs: Vec<&Bool<'c>> = hits.iter().collect();
+            let hit = if hit_refs.is_empty() {
+                Bool::from_bool(enc.ctx, true)
+            } else {
+                Bool::and(enc.ctx, &hit_refs)
+            };
+            Ok((hit, wenv))
+        };
         let frame_eq = if is_bool_obs {
             let mut val = pre_app.as_bool().ok_or("pre not bool")?;
             for w in wl {
-                let mut hits: Vec<Bool<'c>> = Vec::new();
-                for (j, arg) in w.args.iter().enumerate() {
-                    let tgt = enc.tdyn(arg, aenv, Mode::Pre)?;
-                    hits.push(xs[j]._eq(&tgt));
-                }
-                let hit_refs: Vec<&Bool<'c>> = hits.iter().collect();
-                let hit = if hit_refs.is_empty() {
-                    Bool::from_bool(enc.ctx, true)
-                } else {
-                    Bool::and(enc.ctx, &hit_refs)
-                };
-                let rhs = enc.tbool(&w.rhs, aenv, Mode::Pre)?;
+                let (hit, wenv) = write_hit_env(enc, w)?;
+                let rhs = enc.tbool(&w.rhs, &wenv, Mode::Pre)?;
                 val = hit.ite(&rhs, &val);
             }
             post_app.as_bool().ok_or("post not bool")?._eq(&val)
         } else {
             let mut val = pre_app.as_int().ok_or("pre not int")?;
             for w in wl {
-                let mut hits: Vec<Bool<'c>> = Vec::new();
-                for (j, arg) in w.args.iter().enumerate() {
-                    let tgt = enc.tdyn(arg, aenv, Mode::Pre)?;
-                    hits.push(xs[j]._eq(&tgt));
-                }
-                let hit_refs: Vec<&Bool<'c>> = hits.iter().collect();
-                let hit = if hit_refs.is_empty() {
-                    Bool::from_bool(enc.ctx, true)
-                } else {
-                    Bool::and(enc.ctx, &hit_refs)
-                };
-                let rhs = enc.tint(&w.rhs, aenv, Mode::Pre)?;
+                let (hit, wenv) = write_hit_env(enc, w)?;
+                let rhs = enc.tint(&w.rhs, &wenv, Mode::Pre)?;
                 val = hit.ite(&rhs, &val);
             }
             post_app.as_int().ok_or("post not int")?._eq(&val)
@@ -1440,6 +1451,43 @@ end
             }
             other => panic!("expected not-in-epr for Paxos under the per-sort guard, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn paxos_made_epr_discharges() {
+        // the FAITHFUL rendering: one_b/left_rnd as state, stored-max invariant, existential-antecedent
+        // decision_chosen. QAG is {Round,Value}->Quorum->Node, acyclic, and it proves (fast, genuinely EPR).
+        let src = include_str!("../tests/fixtures/PaxosEPR.allium");
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> = [
+            "proposals_unique", "vote_has_proposal", "decision_chosen", "no_vote_none", "obmv_one_b",
+            "one_b_left", "obmv_none_novote", "obmv_max_voted", "obmv_max_is_max", "safe_proposal",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(prevent_inductive(&m, src, "split_decision", &cited), Verdict::Proved);
+    }
+
+    #[test]
+    fn bulk_update_preserves_invariant() {
+        // a quantified `ensures every a :: frozen(a) = old(frozen(a)) or owns(c, a)` (freeze all of a
+        // sanctioned client's accounts) is encoded as a bulk frame update and discharges.
+        let src = include_str!("../tests/fixtures/SanctionsFreeze.allium");
+        let m = crate::analyse::analyse(src).module;
+        assert_eq!(prevent_inductive(&m, src, "sanctioned_unfrozen", &["sanctioned_all_frozen".into()]), Verdict::Proved);
+    }
+
+    #[test]
+    fn bulk_update_refuted_without_the_bulk() {
+        // freezing without the bulk update leaves the invariant broken
+        let src = include_str!("../tests/fixtures/SanctionsFreeze.allium");
+        let weak = src.replace(
+            "ensures  sanctioned(c) and (every a : Account :: frozen(a) = (old(frozen(a)) or owns(c, a)))",
+            "ensures  sanctioned(c)",
+        );
+        let m = crate::analyse::analyse(&weak).module;
+        assert!(matches!(prevent_inductive(&m, &weak, "sanctioned_unfrozen", &["sanctioned_all_frozen".into()]), Verdict::Refuted(_)));
     }
 
     #[test]

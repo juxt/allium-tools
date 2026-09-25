@@ -1,0 +1,15 @@
+-- allium: 4
+component Sanctions
+  entity Client
+  entity Account
+  observable state owns(Client, Account) : bool
+  observable state sanctioned(Client) : bool
+  observable state frozen(Account) : bool
+  fault sanctioned_unfrozen(c : Client, a : Account) means sanctioned(c) and owns(c, a) and (not frozen(a))
+  invariant sanctioned_all_frozen means every c : Client :: every a : Account :: (sanctioned(c) and owns(c, a)) implies frozen(a)
+  init (every c : Client :: not sanctioned(c)) and (every a : Account :: not frozen(a))
+  action sanction(c : Client)
+    requires not sanctioned(c)
+    ensures  sanctioned(c) and (every a : Account :: frozen(a) = (old(frozen(a)) or owns(c, a)))
+  prevent sanctioned_unfrozen by sanctioned_all_frozen
+end
