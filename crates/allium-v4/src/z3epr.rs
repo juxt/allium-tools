@@ -232,21 +232,30 @@ impl<'c> Enc<'c> {
                 _ => Err(format!("unsupported bool op {op:?}")),
             },
             Expr::Quant { q, vars, ty, body } => {
-                if vars.len() != 1 {
-                    return Err("only single-variable quantifiers supported (use nested binders)".into());
+                if vars.is_empty() {
+                    return Err("quantifier has no variables".into());
                 }
+                // a comma binder `every m n : Node ::` binds several variables of ONE type
                 let tyname = ty.clone().ok_or("quantifier needs an entity type")?;
-                let c = self.fresh(&format!("q_{}", vars[0]), &tyname);
                 let mut qenv = env.child();
-                qenv.bind(&vars[0], c.clone(), &tyname);
+                let mut consts: Vec<Dynamic<'c>> = Vec::new();
+                for v in vars {
+                    let c = self.fresh(&format!("q_{v}"), &tyname);
+                    qenv.bind(v, c.clone(), &tyname);
+                    consts.push(c);
+                }
                 let inner = self.tbool(body, &qenv, mode)?;
-                let cref: &dyn Ast = &c;
+                let refs: Vec<&dyn Ast> = consts.iter().map(|c| c as &dyn Ast).collect();
                 match q {
-                    Quant::Every => Ok(z3::ast::forall_const(self.ctx, &[cref], &[], &inner)),
-                    Quant::No => Ok(z3::ast::forall_const(self.ctx, &[cref], &[], &inner.not())),
-                    Quant::Some => Ok(z3::ast::exists_const(self.ctx, &[cref], &[], &inner)),
+                    Quant::Every => Ok(z3::ast::forall_const(self.ctx, &refs, &[], &inner)),
+                    Quant::No => Ok(z3::ast::forall_const(self.ctx, &refs, &[], &inner.not())),
+                    Quant::Some => Ok(z3::ast::exists_const(self.ctx, &refs, &[], &inner)),
                     Quant::ExistsOne => Err("`exists` unique unsupported".into()),
                 }
+            }
+            // a boolean-valued bound name (an action's `still_pending : bool` parameter, say)
+            Expr::Name(n) if env.vals.contains_key(n) => {
+                env.vals[n].as_bool().ok_or_else(|| format!("`{n}` is not boolean"))
             }
             _ => {
                 let (name, args) = Self::head_name(e).ok_or("unsupported bool expr")?;
@@ -1131,6 +1140,24 @@ component Consensus (Q : Quorum)
   prevent split_decision by single_vote, decision_backed, Q/intersect
 end
 "#;
+
+    #[test]
+    fn multivar_binder_and_bool_action_param() {
+        // `every x, y : Node ::` (one comma binder, two vars) and a bool action parameter both encode
+        let src = r#"-- allium: 4
+component MV
+  entity Node
+  observable state leader(Node) : bool
+  observable state flag(Node) : bool
+  fault two_leaders(x : Node, y : Node) means leader(x) and leader(y) and (not (x = y))
+  invariant at_most_one means every x, y : Node :: (leader(x) and leader(y)) implies x = y
+  action elect(x : Node, ok : bool) requires (every y : Node :: not leader(y)) ensures leader(x) and flag(x) = ok
+  prevent two_leaders by at_most_one
+end
+"#;
+        let m = crate::analyse::analyse(src).module;
+        assert_eq!(prevent_inductive(&m, src, "two_leaders", &["at_most_one".into()]), Verdict::Proved);
+    }
 
     #[test]
     fn functor_consensus_proved_with_imported_axiom() {
