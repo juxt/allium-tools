@@ -171,7 +171,7 @@ impl<'s> ExprParser<'s> {
             if let Some(q) = quant {
                 return self.quantifier(q);
             }
-            if (k == "sum" || k == "total") && self.binder_follows() {
+            if (k == "sum" || k == "total" || k == "count") && self.binder_follows() {
                 return self.aggregate();
             }
             if k == "not" {
@@ -287,7 +287,12 @@ impl<'s> ExprParser<'s> {
     /// arithmetic precedence (bp 5), so it stops before a comparison: `sum p :: f(p) = k` is
     /// `(sum p :: f(p)) = k`.
     fn aggregate(&mut self) -> Expr {
-        self.adv(); // 'sum' / 'total'
+        // `count(x :: pred)` counts the binder values where a BOOLEAN body holds; it desugars to a
+        // `sum` of a 0/1 indicator, reusing all of the sum machinery downstream. `sum`/`total` take a
+        // numeric body at arithmetic precedence; `count`'s body is a full predicate (it must include
+        // `and`/`or`/comparisons), so it parses at the lowest precedence and is wrapped below.
+        let is_count = matches!(&self.cur().tok, Tok::Ident(k) if k == "count");
+        self.adv(); // 'sum' / 'total' / 'count'
         let paren = matches!(self.cur().tok, Tok::LParen);
         if paren {
             self.adv(); // consume '('
@@ -318,10 +323,16 @@ impl<'s> ExprParser<'s> {
         if matches!(self.cur().tok, Tok::ColonColon | Tok::Colon) {
             self.adv();
         }
-        let body = self.expr(5);
+        let body = if is_count { self.expr(0) } else { self.expr(5) };
         if paren && matches!(self.cur().tok, Tok::RParen) {
             self.adv(); // consume the matching ')'
         }
+        let body = if is_count {
+            // count where-true = sum of a 0/1 indicator
+            Expr::Cond { cond: Box::new(body), then_: Box::new(Expr::Int(1)), els: Box::new(Expr::Int(0)) }
+        } else {
+            body
+        };
         Expr::Sum { vars, ty, body: Box::new(body) }
     }
 

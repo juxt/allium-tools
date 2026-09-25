@@ -4509,6 +4509,18 @@ mod tests {
     }
 
     #[test]
+    fn count_aggregate_binder_parses() {
+        // Grammar gap from the v3->v4 sweep: `count(x : T :: pred)` was a reserved keyword but only
+        // sum/total were dispatched, so a quorum-via-count (zen) failed to parse. It now parses (desugared
+        // to a 0/1 indicator sum), in the real zen quorum shape comparing two counts.
+        let src = "-- allium: 4\ncomponent T\n  entity Node\n  observable state votes(Node) : bool\n  observable state config(Node) : bool\n  given has_quorum means count(x : Node :: votes(x) and config(x)) * 2 > count(x : Node :: config(x))\n  invariant q means has_quorum\nend\n";
+        assert!(!errs(src).iter().any(|m| m.contains("does not parse") || m.contains("count")), "count aggregate must parse: {:?}", errs(src));
+        // And in an invariant directly.
+        let inv = "-- allium: 4\ncomponent T\n  entity Node\n  observable state up(Node) : bool\n  invariant q means count(x : Node :: up(x)) >= 1\nend\n";
+        assert!(!errs(inv).iter().any(|m| m.contains("does not parse")), "count in an invariant must parse: {:?}", errs(inv));
+    }
+
+    #[test]
     fn prevent_by_citation_parses_and_is_recorded() {
         // Grammar gap from the v3->v4 sweep: `prevent <fault> by <invariant-list>` used to error `found by`.
         // It must now parse, and the cited invariants ride in the Prevent item's `cited` field (the fault
