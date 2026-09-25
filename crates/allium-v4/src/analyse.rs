@@ -4521,6 +4521,21 @@ mod tests {
     }
 
     #[test]
+    fn when_clause_least_fixpoint_desugars_to_or() {
+        // Grammar gap from the v3->v4 sweep (zen descendant, mst reaches): the ratified P2 least-fixpoint
+        // rule form `means when <r1> when <r2>` errored `malformed-given`. It now parses as the disjunction
+        // of its rules — byte-identical analysis to the plain `means r1 or r2` form.
+        let when_form = "-- allium: 4\ncomponent G\n  entity N\n  observable state edge(N, N) : bool\n  given reaches(a : N, b : N) means\n      when edge(a, b)\n      when some z : N :: edge(a, z) and reaches(z, b)\n  invariant i means every a : N :: every b : N :: reaches(a, b) implies reaches(a, b)\nend\n";
+        let or_form = "-- allium: 4\ncomponent G\n  entity N\n  observable state edge(N, N) : bool\n  given reaches(a : N, b : N) means edge(a, b) or (some z : N :: edge(a, z) and reaches(z, b))\n  invariant i means every a : N :: every b : N :: reaches(a, b) implies reaches(a, b)\nend\n";
+        assert!(errs(when_form).is_empty(), "when-clause form must parse clean: {:?}", errs(when_form));
+        let mut w = msgs(when_form);
+        let mut o = msgs(or_form);
+        w.sort();
+        o.sort();
+        assert_eq!(w, o, "when-clause form must analyse identically to the `or` form");
+    }
+
+    #[test]
     fn recursive_means_does_not_overflow_the_stack() {
         // A recursive `means` (the least-fixpoint over relations — zen's `descendant`, a reachability
         // relation) used to inline into itself forever and overflow the stack (SIGABRT). The guarded

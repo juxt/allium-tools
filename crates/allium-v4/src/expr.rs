@@ -195,6 +195,20 @@ impl<'s> ExprParser<'s> {
                 let els = self.expr(1);
                 return Expr::Cond { cond: Box::new(cond), then_: Box::new(then_), els: Box::new(els) };
             }
+            // Least-fixpoint rule form (P2): `means when <rule1> when <rule2> …` is the DISJUNCTION of its
+            // rules (each `when` clause is one way the relation holds). `when` is not an infix operator, so
+            // each clause parses to the next `when`. Desugars to `rule1 or rule2 or …`, the same relation
+            // the plain `means A or B` form denotes.
+            if k == "when" {
+                self.adv();
+                let mut acc = self.expr(1);
+                while self.is_kw("when") {
+                    self.adv();
+                    let clause = self.expr(1);
+                    acc = Expr::Binary { op: BinOp::Or, lhs: Box::new(acc), rhs: Box::new(clause) };
+                }
+                return acc;
+            }
         }
         // Unary minus: `-1000`, `-x`. Desugar to `0 - operand` so it reuses subtraction everywhere
         // (types/arith/monitor) with no new node. The operand binds at multiplication level, so
