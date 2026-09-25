@@ -117,6 +117,11 @@ pub struct Item {
     /// `prevent <fault> by inv1, inv2` — the invariants cited as the reason the fault is unreachable
     /// (the discharge citation). Distinct from `witnesses`, which for a `prevent` holds the cited fault.
     pub cited: Vec<String>,
+    /// `establish <goal> assuming <pred>` — the rely condition the establishment is conditional on (P4).
+    pub assuming: Option<Span>,
+    /// `establish <goal> except when <pred>` — the residual: the condition under which the goal is not
+    /// established (the obligation lapses to live-while-this-holds) (P4).
+    pub residual: Option<Span>,
     /// A `where <pred>` refinement clause on a typed declaration (`state balance : Money where balance >= 0`):
     /// the value is constrained by the predicate. Desugars to an invariant over the observable.
     pub where_pred: Option<Span>,
@@ -136,6 +141,8 @@ impl Item {
             ensures: Vec::new(),
             witnesses: Vec::new(),
             cited: Vec::new(),
+            assuming: None,
+            residual: None,
             where_pred: None,
         }
     }

@@ -4521,6 +4521,20 @@ mod tests {
     }
 
     #[test]
+    fn establish_assuming_except_when_clauses_parse() {
+        // Grammar gap from the v3->v4 sweep (kafka durability): `establish` only had `by <witness>`; the
+        // ratified P4 `assuming <rely>` and `except when <residual>` clauses were rejected. They now parse
+        // (in any order) and are captured on the item; a bare `establish … by …` still parses.
+        let src = "-- allium: 4\ncomponent R\n  entity B\n  observable state isr(B) : bool\n  observable state caught_up(B) : bool\n  given ready means some b : B :: isr(b) and caught_up(b)\n  guarantee no_loss means ready\n  establish no_loss\n    assuming some b : B :: isr(b)\n    by ready\n    except when no b : B :: isr(b) and caught_up(b)\nend\n";
+        assert!(errs(src).is_empty(), "establish with assuming/by/except must parse clean: {:?}", errs(src));
+        let m = crate::parse(src).module;
+        let est = m.decls[0].items.iter().find(|it| it.kind == crate::ast::ItemKind::Establish).expect("an establish item");
+        assert!(est.assuming.is_some(), "the assuming clause is captured");
+        assert!(est.residual.is_some(), "the except-when residual is captured");
+        assert_eq!(est.witnesses, vec!["ready".to_string()], "the by-witness is captured");
+    }
+
+    #[test]
     fn count_aggregate_binder_parses() {
         // Grammar gap from the v3->v4 sweep: `count(x : T :: pred)` was a reserved keyword but only
         // sum/total were dispatched, so a quorum-via-count (zen) failed to parse. It now parses (desugared

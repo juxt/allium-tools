@@ -556,20 +556,31 @@ impl<'s> Parser<'s> {
         it
     }
 
-    /// `<pred> [by a, b, ...]`.
+    /// `<goal> [assuming <pred>] [by a, b, ...] [except when <pred>]` (P4). The goal may be a qualified
+    /// promise (`nal.no_acked_loss`). The three clauses may appear in any order after the goal.
     fn parse_establish(&mut self, start: Span) -> Item {
         let mut it = Item::new(ItemKind::Establish, start);
-        it.body = self.read_raw(ITEM_STARTERS_PLUS_BY, false);
-        if self.eat_ident("by") {
-            while let Some(n) = self.cur_ident() {
-                if is_starter(&n) {
-                    break;
+        it.body = self.read_raw(ESTABLISH_STOPS, false);
+        loop {
+            if self.eat_ident("assuming") {
+                it.assuming = self.read_raw(ESTABLISH_STOPS, false);
+            } else if self.eat_ident("except") {
+                self.eat_ident("when"); // `except when <pred>`; tolerate a bare `except`
+                it.residual = self.read_raw(ESTABLISH_STOPS, false);
+            } else if self.eat_ident("by") {
+                while let Some(n) = self.cur_ident() {
+                    // Stop at an item starter or at another establish clause, so `by` never swallows one.
+                    if is_starter(&n) || matches!(n.as_str(), "assuming" | "except" | "by") {
+                        break;
+                    }
+                    it.witnesses.push(n);
+                    self.advance();
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
                 }
-                it.witnesses.push(n);
-                self.advance();
-                if !self.eat(Tok::Comma) {
-                    break;
-                }
+            } else {
+                break;
             }
         }
         it
@@ -747,6 +758,15 @@ const ITEM_STARTERS_PLUS_BY: &[&str] = &[
     "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
     "pub", "abstract", "readable", "contract", "component", "use", "end",
     "satisfies", "by",
+];
+
+/// Stops for an `establish`'s goal/assuming/residual bodies: every item starter plus the three establish
+/// clause words, so each clause body ends where the next clause (or the next item) begins.
+const ESTABLISH_STOPS: &[&str] = &[
+    "entity", "observable", "state", "given", "let", "action", "init", "invariant",
+    "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",
+    "pub", "abstract", "readable", "contract", "component", "use", "end",
+    "satisfies", "by", "assuming", "except",
 ];
 
 /// Maps a role keyword to its item kind (CONSTRUCTS.md P2 roles). `None` if the
