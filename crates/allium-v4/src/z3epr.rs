@@ -1405,6 +1405,25 @@ end
     }
 
     #[test]
+    fn paxos_exceeds_the_per_sort_guard() {
+        // Paxos-made-EPR is decidable under Ivy's precise per-argument-position stratification, but our
+        // per-sort approximation collapses distinct positions and sees an alternation cycle (and, with the
+        // guard bypassed, MBQI times out rather than proving it). The honest outcome is `not-in-epr`, not a
+        // spurious proof. This test pins that boundary; lifting it needs the precise stratification.
+        let src = include_str!("../tests/fixtures/Paxos.allium");
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> =
+            ["proposals_unique", "vote_has_proposal", "decision_chosen", "proposal_is_safe"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        match prevent_inductive(&m, src, "split_decision", &cited) {
+            Verdict::Unsupported(u) => assert!(u.starts_with("not-in-epr:"), "expected not-in-epr, got: {u}"),
+            other => panic!("expected not-in-epr for Paxos under the per-sort guard, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn cyclic_qag_is_refused_not_in_epr() {
         // add `every node in some quorum` (Node -> Group), closing a cycle with intersect (Group -> Node)
         let cyclic = BASE.replace(

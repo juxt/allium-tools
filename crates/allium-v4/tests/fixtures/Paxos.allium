@@ -1,0 +1,69 @@
+-- allium: 4
+-- Single-decree Paxos, made-EPR (Padon et al., OOPSLA'17), v4 rendering. Parameterised by a total order on
+-- rounds (R : Order) and a quorum system (Q : Quorums). Safety: no two different values are ever decided.
+-- The derived relations (one_b, left_rnd, chosen_at, shows_safe_at, is_safe_at) are unfold-at-use given
+-- definitions, as in the paper. Transcribed from examples/paxos with explicit per-variable types.
+
+contract Order
+  entity Element
+  given le(Element, Element)
+  given none : Element
+  axiom total  means every x : Element :: every y : Element :: le(x, y) or le(y, x)
+  axiom trans  means every x : Element :: every y : Element :: every z : Element :: (le(x, y) and le(y, z)) implies le(x, z)
+  axiom anti   means every x : Element :: every y : Element :: (le(x, y) and le(y, x)) implies x = y
+  axiom bottom means every x : Element :: le(none, x)
+end
+
+contract Quorums
+  entity Node
+  entity Quorum
+  given member(Node, Quorum)
+  axiom intersect means every q1 : Quorum :: every q2 : Quorum :: some n : Node :: member(n, q1) and member(n, q2)
+end
+
+component Paxos (R : Order, Q : Quorums)
+  entity Value
+
+  observable state one_b_max_vote(Q/Node, R/Element, R/Element, Value) : bool
+  observable state proposal(R/Element, Value) : bool
+  observable state vote(Q/Node, R/Element, Value) : bool
+  observable state decision(Q/Node, R/Element, Value) : bool
+
+  given one_b(n, r) means some rm : R/Element :: some v : Value :: one_b_max_vote(n, r, rm, v)
+  given left_rnd(n, r) means some r2 : R/Element :: some rm : R/Element :: some v : Value :: one_b_max_vote(n, r2, rm, v) and (not R/le(r2, r))
+  given chosen_at(r, v) means some q : Q/Quorum :: every n : Q/Node :: Q/member(n, q) implies vote(n, r, v)
+  given shows_safe_at(q, r, v) means
+    (every n : Q/Node :: Q/member(n, q) implies one_b(n, r))
+    and ( (not (some n : Q/Node :: some mr : R/Element :: some w : Value :: Q/member(n, q) and (not R/le(r, mr)) and vote(n, mr, w)))
+          or (some mr : R/Element ::
+                (some n : Q/Node :: Q/member(n, q) and (not R/le(r, mr)) and vote(n, mr, v))
+                and (every n : Q/Node :: every mrr : R/Element :: every w : Value :: (Q/member(n, q) and (not R/le(r, mrr)) and vote(n, mrr, w)) implies R/le(mrr, mr)) ) )
+  given is_safe_at(r, v) means some q : Q/Quorum :: shows_safe_at(q, r, v)
+
+  init (every n : Q/Node :: every r : R/Element :: every rm : R/Element :: every v : Value :: not one_b_max_vote(n, r, rm, v))
+   and (every r : R/Element :: every v : Value :: not proposal(r, v))
+   and (every n : Q/Node :: every r : R/Element :: every v : Value :: not vote(n, r, v))
+   and (every n : Q/Node :: every r : R/Element :: every v : Value :: not decision(n, r, v))
+
+  action propose(r : R/Element, v : Value)
+    requires (not (r = R/none)) and (not (some w : Value :: proposal(r, w))) and is_safe_at(r, v)
+    ensures  proposal(r, v)
+  action cast_vote(n : Q/Node, r : R/Element, v : Value)
+    requires (not (r = R/none)) and proposal(r, v) and (not left_rnd(n, r))
+    ensures  vote(n, r, v)
+  action decide(n : Q/Node, r : R/Element, v : Value)
+    requires (not (r = R/none)) and chosen_at(r, v)
+    ensures  decision(n, r, v)
+
+  fault split_decision(v1 : Value, v2 : Value) means
+    (some n1 : Q/Node :: some r1 : R/Element :: decision(n1, r1, v1))
+    and (some n2 : Q/Node :: some r2 : R/Element :: decision(n2, r2, v2))
+    and (not (v1 = v2))
+
+  invariant proposals_unique  means every r : R/Element :: every v : Value :: every w : Value :: (proposal(r, v) and proposal(r, w)) implies v = w
+  invariant vote_has_proposal means every n : Q/Node :: every r : R/Element :: every v : Value :: vote(n, r, v) implies proposal(r, v)
+  invariant decision_chosen   means every n : Q/Node :: every r : R/Element :: every v : Value :: decision(n, r, v) implies chosen_at(r, v)
+  invariant proposal_is_safe  means every r : R/Element :: every v : Value :: proposal(r, v) implies is_safe_at(r, v)
+
+  prevent split_decision by proposals_unique, vote_has_proposal, decision_chosen, proposal_is_safe
+end
