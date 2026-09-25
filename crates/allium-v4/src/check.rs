@@ -216,7 +216,15 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
         for it in &d.items {
             if it.kind == ItemKind::State {
                 for sort in &it.params {
-                    if !local_entities.contains(sort) && !imported.contains(sort) {
+                    // A namespaced sort `alias/Sort` names an imported module's entity; accept it when its
+                    // final segment is a declared or imported entity (the alias binding is resolved fully by
+                    // `analyse`'s cross-module layer, not this structural check).
+                    let base = sort.rsplit('/').next().unwrap_or(sort);
+                    let namespaced = sort.contains('/');
+                    let known = local_entities.contains(sort)
+                        || imported.contains(sort)
+                        || (namespaced && (local_entities.contains(base) || imported.contains(base)));
+                    if !known {
                         out.push(
                             Diagnostic::warning(
                                 it.span,

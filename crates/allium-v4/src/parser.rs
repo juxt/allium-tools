@@ -302,8 +302,22 @@ impl<'s> Parser<'s> {
         self.advance(); // (
         while !matches!(self.cur().tok, Tok::RParen | Tok::Eof) {
             if let Tok::Ident(n) = &self.cur().tok {
-                names.push(n.clone());
+                let mut name = n.clone();
                 self.advance();
+                // A namespaced sort in a NAME position (a state domain `vote(Q/Node, …)`): keep `Q/Node` as
+                // one param rather than splitting on `/` into two. (In a TYPE position, after `:`, the type
+                // reader below already keeps the `/`.)
+                while matches!(self.cur().tok, Tok::Slash) {
+                    if let Some(Tok::Ident(seg)) = self.tokens.get(self.pos + 1).map(|t| t.tok.clone()) {
+                        self.advance(); // '/'
+                        self.advance(); // segment
+                        name.push('/');
+                        name.push_str(&seg);
+                    } else {
+                        break;
+                    }
+                }
+                names.push(name);
             } else {
                 self.advance();
                 continue;

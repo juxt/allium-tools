@@ -4521,6 +4521,21 @@ mod tests {
     }
 
     #[test]
+    fn namespaced_sort_in_state_domain_is_one_param() {
+        // Resolver gap from the v3->v4 sweep (toy-consensus, paxos): `state vote(Q/Node, Value)` split the
+        // namespaced sort `Q/Node` into two params (Q, Node) so the domain resolved to `Q` and was reported
+        // undeclared. It must be captured as ONE namespaced sort.
+        let src = "-- allium: 4\ncomponent C\n  entity Value\n  observable state vote(Q/Node, Value) : bool\nend\n";
+        let m = crate::parse(src).module;
+        let st = m.decls[0]
+            .items
+            .iter()
+            .find(|it| it.kind == crate::ast::ItemKind::State && it.name.as_deref() == Some("vote"))
+            .expect("vote state");
+        assert_eq!(st.params, vec!["Q/Node".to_string(), "Value".to_string()], "the namespaced sort stays one param");
+    }
+
+    #[test]
     fn establish_assuming_except_when_clauses_parse() {
         // Grammar gap from the v3->v4 sweep (kafka durability): `establish` only had `by <witness>`; the
         // ratified P4 `assuming <rely>` and `except when <residual>` clauses were rejected. They now parse
