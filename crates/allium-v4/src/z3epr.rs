@@ -20,7 +20,7 @@
 //! invariants' own inductiveness is a separate obligation (`inductive_report`, added alongside).
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Config, Context, FuncDecl, SatResult, Solver, Sort, Symbol};
@@ -968,7 +968,11 @@ type Edges = HashMap<(String, String), String>;
 /// Function/relation symbol edges: a function (entity range) draws domain-sort → range-sort; a relation
 /// (bool range) or numeric attribute draws nothing.
 fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut Edges) {
-    for (name, o) in obs {
+    // iterate in sorted name order so the recorded edge provenance is deterministic (HashMap order is not)
+    let mut names: Vec<&String> = obs.keys().collect();
+    names.sort();
+    for name in names {
+        let o = &obs[name];
         if o.domain.is_empty() || is_prim(&o.range) {
             continue;
         }
@@ -1046,21 +1050,35 @@ fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, label: &str, edges: &mu
 }
 
 /// Return a cycle in the edge set as a readable node path (`A -> B -> A`), or None if acyclic.
+/// DETERMINISTIC: nodes and adjacency are held in sorted (BTree) order so the same spec always reports the
+/// same cycle (HashMap iteration order is randomised per run, which made this stochastic). A self-loop is
+/// preferred — it is the shortest, clearest cycle and the common case (e.g. `∃x:T` under `∀x:T`).
 fn qag_find_cycle(edges: &Edges) -> Option<Vec<String>> {
-    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (a, b) in edges.keys() {
         adj.entry(a).or_default().push(b);
     }
-    // iterative DFS carrying the path, so we can report the actual cycle
-    let nodes: Vec<&str> = adj.keys().copied().collect();
-    for start in nodes {
+    for succ in adj.values_mut() {
+        succ.sort_unstable();
+        succ.dedup();
+    }
+    // prefer a self-loop (A -> A), scanning nodes in sorted order
+    for (&n, succ) in &adj {
+        if succ.contains(&n) {
+            return Some(vec![n.to_string(), n.to_string()]);
+        }
+    }
+    // otherwise a deterministic DFS (sorted start nodes, sorted neighbours) yields a stable cycle
+    let starts: Vec<&str> = adj.keys().copied().collect(); // BTreeMap keys are already sorted
+    for start in starts {
         let mut stack: Vec<(&str, Vec<String>)> = vec![(start, vec![start.to_string()])];
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         while let Some((node, path)) = stack.pop() {
             if !seen.insert(node) {
                 continue;
             }
-            for &next in adj.get(node).into_iter().flatten() {
+            // push in reverse so the smallest neighbour is explored first (LIFO), for a stable, tidy path
+            for &next in adj.get(node).into_iter().flatten().rev() {
                 if let Some(pos) = path.iter().position(|p| p == next) {
                     let mut cyc = path[pos..].to_vec();
                     cyc.push(next.to_string());
@@ -1451,6 +1469,26 @@ end
             }
             other => panic!("expected not-in-epr for Paxos under the per-sort guard, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn not_in_epr_message_is_deterministic() {
+        // Paxos has several alternation cycles; the reported one must be STABLE across runs (the cycle
+        // finder was non-deterministic because it iterated HashMaps whose order is randomised per run).
+        let src = include_str!("../tests/fixtures/Paxos.allium");
+        let cited: Vec<String> =
+            ["proposals_unique", "vote_has_proposal", "decision_chosen", "proposal_is_safe"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        let mut msgs = std::collections::HashSet::new();
+        for _ in 0..30 {
+            let m = crate::analyse::analyse(src).module; // fresh HashMaps (random seed) each run
+            if let Verdict::Unsupported(u) = prevent_inductive(&m, src, "split_decision", &cited) {
+                msgs.insert(u);
+            }
+        }
+        assert_eq!(msgs.len(), 1, "not-in-epr message must be identical every run: {msgs:?}");
     }
 
     #[test]
