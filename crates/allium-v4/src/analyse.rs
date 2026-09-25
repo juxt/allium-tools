@@ -672,6 +672,17 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
                         );
                         continue;
                     }
+                    Verdict::Unsupported(u) if u.starts_with("not-in-epr:") => {
+                        let cycle = u.trim_start_matches("not-in-epr:").trim();
+                        diags.push(
+                            Diagnostic::warning(
+                                it.span,
+                                format!("prevent {fault}: outside the decidable fragment. The verification condition has a quantifier-alternation cycle ({cycle}), so a solver result would not be reliable — this is NOT a clean discharge. Break the cycle to bring it into EPR: relationalise the offending function, or drop an invariant of the shape that closes the loop (e.g. a `∀ x :: some y :: …` that reverses an existing arc)."),
+                            )
+                            .with_code("not-in-epr"),
+                        );
+                        continue;
+                    }
                     Verdict::Unknown | Verdict::Unsupported(_) => {}
                 }
             }

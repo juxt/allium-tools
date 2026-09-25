@@ -20,7 +20,7 @@
 //! invariants' own inductiveness is a separate obligation (`inductive_report`, added alongside).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Config, Context, FuncDecl, SatResult, Solver, Sort, Symbol};
@@ -527,7 +527,9 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }) else {
         return Verdict::Unsupported(format!("no component declares fault `{fault_name}`"));
     };
-    let cfg = Config::new();
+    let mut cfg = Config::new();
+    // hang backstop: even if the QAG guard misjudges the fragment, Z3 returns `unknown` rather than diverge
+    cfg.set_param_value("timeout", "10000");
     let ctx = Context::new(&cfg);
     let mut enc = match build_enc(&ctx, d, src) {
         Ok(e) => e,
@@ -570,6 +572,17 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             // rigid axiom, already in `axioms`; nothing to add
         } else {
             return Verdict::Unsupported(format!("cited `{name}` is neither an invariant nor an axiom"));
+        }
+    }
+
+    // EPR fragment guard: if the VC's quantifier-alternation graph has a cycle, Z3 can't be trusted to
+    // decide it — refuse with the inducing cycle rather than rely on an MBQI fluke.
+    {
+        let mut formulas: Vec<&Expr> = vec![&fault_body];
+        formulas.extend(axioms.iter());
+        formulas.extend(cited_invs.iter().map(|(_, e)| e));
+        if let Some(cycle) = qag_cycle(&enc.obs, &formulas) {
+            return Verdict::Unsupported(format!("not-in-epr: {}", cycle.join(" -> ")));
         }
     }
 
@@ -701,6 +714,118 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         ));
     }
     Verdict::Proved
+}
+
+// ---------------------------------------------------------------------------
+// QAG stratification guard (the EPR fragment check).
+//
+// A VC is in the decidable EPR fragment iff its quantifier-alternation graph is acyclic (Padon et al.,
+// POPL'16; Ivy's decidability doc). We build a per-sort approximation of that graph and refuse a cyclic
+// one rather than hand Z3 something it can only answer with `unknown`/divergence. Edges come from two
+// sources: FUNCTION symbols f : A → B draw A → B (relations, with bool range, draw none), and an
+// existential `some y : B` nested under universals of sorts A₁… draws Aᵢ → B (Skolem function Aᵢ → B).
+
+/// Function/relation symbol edges: a function (entity range) draws domain-sort → range-sort; a relation
+/// (bool range) or numeric attribute draws nothing.
+fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut HashSet<(String, String)>) {
+    for o in obs.values() {
+        if o.domain.is_empty() || is_prim(&o.range) {
+            continue;
+        }
+        for a in &o.domain {
+            if !is_prim(a) {
+                edges.insert((a.clone(), o.range.clone()));
+            }
+        }
+    }
+}
+
+/// Existential-under-universal edges, walking a formula at surface quantifier form. `no`/`lone` are
+/// universal after negation, so they extend the enclosing-universal set like `every`.
+fn qag_quant_edges(e: &Expr, univ: &[String], edges: &mut HashSet<(String, String)>) {
+    match e {
+        Expr::Quant { q, ty, body, .. } => match q {
+            Quant::Every | Quant::No => {
+                let mut u = univ.to_vec();
+                if let Some(t) = ty {
+                    u.push(t.clone());
+                }
+                qag_quant_edges(body, &u, edges);
+            }
+            Quant::Some | Quant::ExistsOne => {
+                if let Some(t) = ty {
+                    for s in univ {
+                        edges.insert((s.clone(), t.clone()));
+                    }
+                }
+                qag_quant_edges(body, univ, edges);
+            }
+        },
+        Expr::Sum { ty, body, .. } => {
+            let mut u = univ.to_vec();
+            if let Some(t) = ty {
+                u.push(t.clone());
+            }
+            qag_quant_edges(body, &u, edges);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            qag_quant_edges(lhs, univ, edges);
+            qag_quant_edges(rhs, univ, edges);
+        }
+        Expr::Unary { e, .. } => qag_quant_edges(e, univ, edges),
+        Expr::Cond { cond, then_, els } => {
+            qag_quant_edges(cond, univ, edges);
+            qag_quant_edges(then_, univ, edges);
+            qag_quant_edges(els, univ, edges);
+        }
+        Expr::App { head, args } => {
+            qag_quant_edges(head, univ, edges);
+            args.iter().for_each(|a| qag_quant_edges(a, univ, edges));
+        }
+        Expr::Field { base, .. } => qag_quant_edges(base, univ, edges),
+        _ => {}
+    }
+}
+
+/// Return a cycle in the edge set as a readable node path (`A -> B -> A`), or None if acyclic.
+fn qag_find_cycle(edges: &HashSet<(String, String)>) -> Option<Vec<String>> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (a, b) in edges {
+        adj.entry(a).or_default().push(b);
+    }
+    // iterative DFS carrying the path, so we can report the actual cycle
+    let nodes: Vec<&str> = adj.keys().copied().collect();
+    for start in nodes {
+        let mut stack: Vec<(&str, Vec<String>)> = vec![(start, vec![start.to_string()])];
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some((node, path)) = stack.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            for &next in adj.get(node).into_iter().flatten() {
+                if let Some(pos) = path.iter().position(|p| p == next) {
+                    let mut cyc = path[pos..].to_vec();
+                    cyc.push(next.to_string());
+                    return Some(cyc);
+                }
+                let mut np = path.clone();
+                np.push(next.to_string());
+                stack.push((next, np));
+            }
+        }
+    }
+    None
+}
+
+/// Build the QAG from the fault body, cited invariants, and axioms plus the function symbols, and return a
+/// cycle if the VC is outside EPR.
+fn qag_cycle(obs: &HashMap<String, Obs>, formulas: &[&Expr]) -> Option<Vec<String>> {
+    let mut edges = HashSet::new();
+    qag_function_edges(obs, &mut edges);
+    for f in formulas {
+        qag_quant_edges(f, &[], &mut edges);
+    }
+    qag_find_cycle(&edges)
 }
 
 /// Does the fault body read observable `obs`?
@@ -841,5 +966,29 @@ end
         let m = crate::analyse::analyse(src).module;
         let cited: Vec<String> = cited.iter().map(|s| s.to_string()).collect();
         prevent_inductive(&m, src, "two_leaders", &cited)
+    }
+
+    #[test]
+    fn consensus_is_in_epr() {
+        // the toy-consensus QAG is Value -> Group -> Node, acyclic
+        let m = crate::analyse::analyse(BASE).module;
+        assert_eq!(discharge(BASE, &["single_vote", "decision_backed"]), Verdict::Proved);
+        let _ = m;
+    }
+
+    #[test]
+    fn cyclic_qag_is_refused_not_in_epr() {
+        // add `every node in some quorum` (Node -> Group), closing a cycle with intersect (Group -> Node)
+        let cyclic = BASE.replace(
+            "invariant single_vote",
+            "invariant every_node_quorumed means every n : Node :: some g : Group :: member(n, g)\n  invariant single_vote",
+        );
+        match discharge(&cyclic, &["single_vote", "decision_backed", "every_node_quorumed"]) {
+            Verdict::Unsupported(u) => {
+                assert!(u.starts_with("not-in-epr:"), "expected not-in-epr, got: {u}");
+                assert!(u.contains("Node") && u.contains("Group"), "cycle should name the sorts: {u}");
+            }
+            other => panic!("expected Unsupported(not-in-epr), got {other:?}"),
+        }
     }
 }
