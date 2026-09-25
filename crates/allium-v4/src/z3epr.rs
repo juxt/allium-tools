@@ -300,6 +300,45 @@ fn effect_writes(e: &Expr) -> Vec<Write> {
     out
 }
 
+/// If `it` is a FIXED function/relation symbol (`given idn(Node) : Id`, `given le(Id, Id)`, `given head : Node`)
+/// rather than a `means` definition, return its (domain sorts, range). A symbol has untyped domain params
+/// (sorts ride in `params`, like State) and either no body (a relation, range bool) or a single type-name
+/// body (a function). A `means` definition has typed params or a compound body, so it stays inlinable.
+fn symbol_given(it: &Item, src: &str) -> Option<(Vec<String>, String)> {
+    if it.kind != ItemKind::Given || it.name.is_none() {
+        return None;
+    }
+    // typed params => it binds variables => it's a definition, not a symbol
+    if it.param_types.iter().any(|t| !t.is_empty()) {
+        return None;
+    }
+    let domain: Vec<String> = it.params.iter().filter(|s| !s.is_empty()).cloned().collect();
+    match it.body {
+        None => {
+            // bodyless with a domain: a fixed relation (range bool). A bare `given foo` is nothing.
+            if domain.is_empty() {
+                None
+            } else {
+                Some((domain, "bool".into()))
+            }
+        }
+        Some(bsp) => {
+            let range = bsp.slice(src).trim().to_string();
+            // a symbol's range is a single type token (primitive or Capitalised sort); anything with
+            // whitespace/operators, or a lowercase/numeric token, is a `means` definition body.
+            let is_type = !range.is_empty()
+                && !range.contains(char::is_whitespace)
+                && range.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '/')
+                && (is_prim(&range) || range.chars().next().is_some_and(|c| c.is_uppercase()));
+            if is_type {
+                Some((domain, range))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Collect the component that declares `fault_name`, its observables, entity sorts, and defs.
 fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, String> {
     let mut obs: HashMap<String, Obs> = HashMap::new();
@@ -310,6 +349,14 @@ fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, Strin
         let domain: Vec<String> = it.params.iter().filter(|s| !s.is_empty()).cloned().collect();
         if obs.insert(name.clone(), Obs { domain, range }).is_some() {
             return Err(format!("observable `{name}` declared twice (n-ary EPR path keys relations by name)"));
+        }
+    }
+    // fixed function/relation symbols declared as typed givens (idn, le, next, head, …). No action writes
+    // them, so they get a pre funcdecl and no post — the frame leaves them unchanged across the transition.
+    for it in d.items.iter() {
+        if let Some((domain, range)) = symbol_given(it, src) {
+            let name = it.name.clone().unwrap();
+            obs.entry(name).or_insert(Obs { domain, range });
         }
     }
     if obs.is_empty() {
@@ -352,10 +399,15 @@ fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, Strin
     Ok(enc)
 }
 
-/// Inline the component's `given` defs into an expression.
+/// Inline the component's `given` DEFINITIONS into an expression. Fixed function/relation symbols
+/// (`given idn(Node) : Id`) are NOT definitions — they become funcdecls in `build_enc`, so exclude them
+/// here or they would be wrongly substituted away.
 fn defs_of(d: &Decl, src: &str) -> HashMap<String, (Vec<String>, Expr)> {
     let mut defs = HashMap::new();
     for it in d.items.iter().filter(|it| it.kind == ItemKind::Given && it.body.is_some()) {
+        if symbol_given(it, src).is_some() {
+            continue;
+        }
         if let Some(name) = &it.name {
             let body = crate::expr::parse_predicate(it.body.unwrap().slice(src).trim()).0;
             defs.insert(name.clone(), (it.params.clone(), body));
@@ -500,16 +552,25 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
         .map(|it| parse_body(it.body.unwrap(), src, &defs))
         .collect();
-    let mut invariants: Vec<Expr> = Vec::new();
+    // A cited name is either an INVARIANT (assumed pre, and proved inductive) or an AXIOM (rigid — already
+    // asserted globally, so a citation of it is redundant-but-legal, exactly as the research specs write
+    // `… by …, Q.intersect`). Anything else is an error.
+    let mut cited_invs: Vec<(String, Expr)> = Vec::new();
     for name in cited {
-        let Some(it) = d.items.iter().find(|it| it.kind == ItemKind::Invariant && it.name.as_deref() == Some(name.as_str()))
-        else {
-            return Verdict::Unsupported(format!("cited invariant `{name}` not found"));
-        };
-        let Some(b) = it.body else {
-            return Verdict::Unsupported(format!("cited invariant `{name}` has no body"));
-        };
-        invariants.push(parse_body(b, src, &defs));
+        if let Some(it) = d
+            .items
+            .iter()
+            .find(|it| it.kind == ItemKind::Invariant && it.name.as_deref() == Some(name.as_str()))
+        {
+            let Some(b) = it.body else {
+                return Verdict::Unsupported(format!("cited invariant `{name}` has no body"));
+            };
+            cited_invs.push((name.clone(), parse_body(b, src, &defs)));
+        } else if d.items.iter().any(|it| it.kind == ItemKind::Axiom && it.name.as_deref() == Some(name.as_str())) {
+            // rigid axiom, already in `axioms`; nothing to add
+        } else {
+            return Verdict::Unsupported(format!("cited `{name}` is neither an invariant nor an axiom"));
+        }
     }
 
     let actions: Vec<&Item> = d.items.iter().filter(|it| it.kind == ItemKind::Action).collect();
@@ -527,7 +588,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         let act_name = act.name.clone().unwrap_or_default();
         // does this action write an observable the fault reads? any cited invariant reads?
         let touches_fault = writes.iter().any(|w| fault_reads(&fault_body, &w.obs));
-        let touches_inv = invariants.iter().any(|inv| writes.iter().any(|w| fault_reads(inv, &w.obs)));
+        let touches_inv = cited_invs.iter().any(|(_, inv)| writes.iter().any(|w| fault_reads(inv, &w.obs)));
         if !touches_fault && !touches_inv {
             continue; // irrelevant to this obligation
         }
@@ -560,7 +621,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
                 Err(u) => return Verdict::Unsupported(format!("axiom: {u}")),
             }
         }
-        for inv in &invariants {
+        for (_, inv) in &cited_invs {
             match enc.tbool(inv, &empty, Mode::Pre) {
                 Ok(b) => solver.assert(&b),
                 Err(u) => return Verdict::Unsupported(format!("invariant: {u}")),
@@ -612,7 +673,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         }
 
         // goal 2.. — is each cited invariant preserved by this action? (¬ inv_post UNSAT)
-        for (name, inv) in cited.iter().zip(invariants.iter()) {
+        for (name, inv) in &cited_invs {
             solver.push();
             let post = match enc.tbool(inv, &empty, Mode::Post) {
                 Ok(b) => b,
@@ -726,5 +787,59 @@ end
             Verdict::Refuted(w) => assert!(w.contains("single_vote") && w.contains("inductive"), "got: {w}"),
             other => panic!("expected Refuted (single_vote not inductive), got {other:?}"),
         }
+    }
+
+    // Single-module leader election: exercises a FUNCTION symbol (idn : Node -> Id, injective) and a fixed
+    // total order (le), with a cited axiom in the `by` list. See milestone 2 in the design doc.
+    const ELECTION: &str = r#"-- allium: 4
+component Election
+  entity Node
+  entity Id
+  given idn(Node) : Id
+  given le(Id, Id) : bool
+  axiom le_refl  means every x : Id :: le(x, x)
+  axiom le_trans means every x : Id :: every y : Id :: every z : Id :: (le(x, y) and le(y, z)) implies le(x, z)
+  axiom le_anti  means every x : Id :: every y : Id :: (le(x, y) and le(y, x)) implies x = y
+  axiom le_total means every x : Id :: every y : Id :: le(x, y) or le(y, x)
+  axiom idn_inj  means every m : Node :: every n : Node :: idn(m) = idn(n) implies m = n
+  observable state leader(Node) : bool
+  fault two_leaders(x : Node, y : Node) means leader(x) and leader(y) and (not (x = y))
+  invariant leader_has_max means every x : Node :: every y : Node :: leader(x) implies le(idn(y), idn(x))
+  action elect(x : Node) requires every y : Node :: le(idn(y), idn(x)) ensures leader(x)
+  prevent two_leaders by leader_has_max, idn_inj
+end
+"#;
+
+    fn discharge_election(src: &str) -> Verdict {
+        let m = crate::analyse::analyse(src).module;
+        prevent_inductive(&m, src, "two_leaders", &["leader_has_max".into(), "idn_inj".into()])
+    }
+
+    #[test]
+    fn election_proved_with_function_symbol_and_cited_axiom() {
+        // a function symbol (idn) and a cited axiom (idn_inj) both go through
+        assert_eq!(discharge_election(ELECTION), Verdict::Proved);
+    }
+
+    #[test]
+    fn election_refuted_without_injectivity() {
+        let no_inj: String =
+            ELECTION.lines().filter(|l| !l.contains("axiom idn_inj")).collect::<Vec<_>>().join("\n");
+        // idn_inj is still cited but no longer an axiom nor invariant -> unsupported citation; drop it too
+        let no_inj = no_inj.replace("by leader_has_max, idn_inj", "by leader_has_max");
+        assert!(matches!(discharge_election_cited(&no_inj, &["leader_has_max"]), Verdict::Refuted(_)));
+    }
+
+    #[test]
+    fn election_refuted_without_antisymmetry() {
+        let no_anti: String =
+            ELECTION.lines().filter(|l| !l.contains("axiom le_anti")).collect::<Vec<_>>().join("\n");
+        assert!(matches!(discharge_election(&no_anti), Verdict::Refuted(_)));
+    }
+
+    fn discharge_election_cited(src: &str, cited: &[&str]) -> Verdict {
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> = cited.iter().map(|s| s.to_string()).collect();
+        prevent_inductive(&m, src, "two_leaders", &cited)
     }
 }
