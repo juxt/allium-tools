@@ -548,6 +548,7 @@ pub fn analyse_with_imports(source: &str, imports: &crate::arith::Imports) -> Pa
     r.diagnostics.append(&mut objective_report(&r.module, source));
     r.diagnostics.append(&mut crate::arith::objective_progress(&r.module, source, imports));
     r.diagnostics.append(&mut crate::arith::objective_discharge(&r.module, source, imports));
+    r.diagnostics.append(&mut free_input_notes(&r.module, source));
     // The boolean consistency check treats arithmetic as opaque, so it can report a component
     // "jointly satisfiable" while the (stronger) arithmetic tier reports it CONTRADICTORY or
     // VACUOUSLY. That dual message is misleading and the elicit gate reads it. The arithmetic
@@ -3914,6 +3915,64 @@ pub(crate) fn has_quant(e: &Expr) -> bool {
 /// (X is the target; the right-hand side is a READ, not a write). This distinction matters for arithmetic
 /// effects like `balance(a) = old(balance(a)) - amount(a)`, where `amount` on the RHS is read, not written.
 /// The `in_old` parameter is retained for signature compatibility and ignored (writes are top-level).
+/// Debug-level notes: an observable that no action writes and `init` does not constrain is treated as a
+/// free environmental input (the checker lets its value be anything the environment supplies). Verbose by
+/// nature — many specs legitimately read inputs — so emitted at `debug` severity, hidden unless
+/// `--min-severity debug`. It helps a reader see what the checker is assuming comes from outside, the exact
+/// thing that made a required-but-unwritten observable read as "always potentially enabled".
+fn free_input_notes(module: &Module, src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for d in module.decls.iter() {
+        let states: Vec<(String, crate::span::Span)> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::State)
+            .filter_map(|it| Some((it.name.clone()?, it.span)))
+            .collect();
+        if states.is_empty() {
+            continue;
+        }
+        let state_names: HashSet<String> = states.iter().map(|(n, _)| n.clone()).collect();
+        // Observables any action writes (appears on the left of an `ensures` effect).
+        let mut written: HashSet<String> = HashSet::new();
+        for it in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
+            if let Some(e) = it.ensures_expr(src) {
+                collect_writes(&e, false, &state_names, &mut written);
+            }
+        }
+        // Observables `init` constrains (mentions at all).
+        let init_expr = d
+            .items
+            .iter()
+            .find(|it| it.kind == ItemKind::Init)
+            .and_then(|it| it.body)
+            .map(|sp| {
+                let t = sp.slice(src);
+                parse_predicate(t.trim().strip_prefix("means").unwrap_or(t)).0
+            });
+        for (name, span) in &states {
+            if written.contains(name) {
+                continue;
+            }
+            let one: HashSet<String> = std::iter::once(name.clone()).collect();
+            let constrained_by_init = init_expr.as_ref().map_or(false, |e| mentions_any(e, &one));
+            if !constrained_by_init {
+                out.push(
+                    Diagnostic::debug(
+                        *span,
+                        format!(
+                            "observable `{name}` in `{}` is never written by an action and not constrained by `init`, so it is treated as a free environmental input (its value may be anything the environment supplies at each step). If it is meant to be this component's own state, set it in an action or pin it in `init`.",
+                            d.name
+                        ),
+                    )
+                    .with_code("free-input"),
+                );
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn collect_writes(e: &Expr, _in_old: bool, state: &HashSet<String>, out: &mut HashSet<String>) {
     let head_name = |x: &Expr| -> Option<String> {
         match x {
@@ -4583,6 +4642,20 @@ mod tests {
         // And in an invariant directly.
         let inv = "-- allium: 4\ncomponent T\n  entity Node\n  observable state up(Node) : bool\n  invariant q means count(x : Node :: up(x)) >= 1\nend\n";
         assert!(!errs(inv).iter().any(|m| m.contains("does not parse")), "count in an invariant must parse: {:?}", errs(inv));
+    }
+
+    #[test]
+    fn free_input_note_is_debug_and_scoped() {
+        // An observable no action writes and `init` doesn't constrain is a free environmental input — noted
+        // at DEBUG severity (hidden by default at the CLI; shown with --min-severity debug), and never a
+        // problem (it can't gate). A written observable gets no such note.
+        let src = "-- allium: 4\ncomponent C\n  entity B\n  observable state settles(B) : bool\n  observable state paid(B) : bool\n  invariant i means settles(b) implies paid(b)\n  action settle(b : B) requires paid(b) ensures settles(b)\nend\n";
+        let ds = analyse(src).diagnostics;
+        let fi: Vec<_> = ds.iter().filter(|d| d.code == Some("free-input")).collect();
+        assert!(fi.iter().any(|d| d.message.contains("`paid`")), "paid is a free input: {:?}", msgs(src));
+        assert!(!fi.iter().any(|d| d.message.contains("`settles`")), "settles is written by `settle`, not a free input");
+        assert!(fi.iter().all(|d| matches!(d.severity, crate::diagnostic::Severity::Debug)), "free-input notes must be debug severity");
+        assert!(fi.iter().all(|d| !d.is_problem()), "debug notes never gate the exit code");
     }
 
     #[test]

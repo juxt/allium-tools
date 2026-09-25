@@ -45,9 +45,10 @@ containing structural errors and warnings, each with a code and location.
 Severities: `error` blocks, `warning` is a problem to fix, `info` is an
 advisory. Advisories never fail the run.
 
-`--min-severity <info|warning|error>` shows only diagnostics at that
-severity or more severe; `-q` (`--quiet`) is shorthand for `warning`. The
-filter is display-only and never changes the exit code.
+`--min-severity <debug|info|warning|error>` shows only diagnostics at that
+severity or more severe (default `info`; `debug` reveals verbose detail);
+`-q` (`--quiet`) is shorthand for `warning`. The filter is display-only and
+never changes the exit code.
 
 Exit codes:
   0  No errors or warnings (advisories are allowed)
@@ -74,8 +75,10 @@ behaviours.
 Severities: `error` blocks, `warning` is a problem to fix, `info` is an
 advisory or a positive result. Advisories and coverage never fail the run.
 
-With `--min-severity <info|warning|error>`, show only diagnostics at that
-severity or more severe: `warning` hides advisories, `error` shows only
+With `--min-severity <debug|info|warning|error>`, show only diagnostics at
+that severity or more severe. The default is `info`; `debug` additionally
+reveals verbose diagnostic detail (e.g. observables treated as free inputs)
+that is hidden by default. `warning` hides advisories, `error` shows only
 errors. `-q` (`--quiet`) is shorthand for `--min-severity warning`. Above
 `info` this also empties the `coverage` array, which is advisory metadata.
 The filter is display-only, so it never changes the exit code: a spec with
@@ -444,11 +447,11 @@ fn run_multi_file(
     // guarantee weakening (v4 `analyse` only). Strip the flag and its value before resolving spec files
     // so the baseline path is not itself treated as a spec to analyse.
     let mut baseline_path: Option<PathBuf> = None;
-    // Minimum severity to DISPLAY. `info` (rank 0) shows everything, the default and today's behaviour;
-    // `warning` (1) hides advisories; `error` (2) shows only errors. Filtering is DISPLAY-ONLY: the exit
-    // code is always computed over every diagnostic below, so hiding warnings cannot launder a failing
-    // spec into a green-looking success.
-    let mut min_severity: u8 = 0;
+    // Minimum severity to DISPLAY. Default is `info` (rank 1): shows info/warning/error, hides the
+    // verbose `debug` tier (rank 0) unless `--min-severity debug` asks for it. `warning` (2) also hides
+    // advisories; `error` (3) shows only errors. Filtering is DISPLAY-ONLY: the exit code is always
+    // computed over every diagnostic below, so hiding warnings cannot launder a failing spec into success.
+    let mut min_severity: u8 = 1;
     let mut file_args: Vec<String> = Vec::new();
     {
         let mut it = args.iter();
@@ -464,13 +467,13 @@ fn run_multi_file(
             } else if a == "--min-severity" {
                 match it.next() {
                     None => {
-                        eprintln!("{command}: --min-severity needs a value (info|warning|error)");
+                        eprintln!("{command}: --min-severity needs a value (debug|info|warning|error)");
                         return ExitCode::from(2);
                     }
                     Some(v) => match parse_min_severity(v) {
                         Some(r) => min_severity = r,
                         None => {
-                            eprintln!("{command}: unknown --min-severity `{v}` (expected info|warning|error)");
+                            eprintln!("{command}: unknown --min-severity `{v}` (expected debug|info|warning|error)");
                             return ExitCode::from(2);
                         }
                     },
@@ -479,7 +482,7 @@ fn run_multi_file(
                 match parse_min_severity(v) {
                     Some(r) => min_severity = r,
                     None => {
-                        eprintln!("{command}: unknown --min-severity `{v}` (expected info|warning|error)");
+                        eprintln!("{command}: unknown --min-severity `{v}` (expected debug|info|warning|error)");
                         return ExitCode::from(2);
                     }
                 }
@@ -1236,11 +1239,13 @@ fn cmd_model(args: &[String]) -> ExitCode {
 /// v4 `Diagnostic` (which leaked byte offsets and a capitalised severity) so `check` and `analyse`
 /// speak one schema to their LLM consumers.
 /// Rank a lowercased severity string for threshold comparison: higher is more severe.
+/// `debug` sorts below `info` — it is verbose detail, shown only when explicitly asked for.
 fn severity_rank(s: &str) -> u8 {
     match s {
-        "error" => 2,
-        "warning" => 1,
-        _ => 0, // info, and anything unrecognised, sorts lowest
+        "error" => 3,
+        "warning" => 2,
+        "info" => 1,
+        _ => 0, // debug, and anything unrecognised, sorts lowest
     }
 }
 
@@ -1248,9 +1253,10 @@ fn severity_rank(s: &str) -> u8 {
 /// matching the `--log-level` convention; the canonical spelling mirrors the JSON `severity` field.
 fn parse_min_severity(v: &str) -> Option<u8> {
     match v {
-        "info" => Some(0),
-        "warning" | "warn" => Some(1),
-        "error" => Some(2),
+        "debug" => Some(0),
+        "info" => Some(1),
+        "warning" | "warn" => Some(2),
+        "error" => Some(3),
         _ => None,
     }
 }
@@ -1277,6 +1283,7 @@ fn v4_diagnostic_to_json(
         allium_v4::diagnostic::Severity::Error => "error",
         allium_v4::diagnostic::Severity::Warning => "warning",
         allium_v4::diagnostic::Severity::Info => "info",
+        allium_v4::diagnostic::Severity::Debug => "debug",
     };
     let mut obj = serde_json::json!({
         "code": d.code,
@@ -1354,18 +1361,21 @@ mod tests {
 
     #[test]
     fn severity_threshold_parsing_and_ordering() {
-        assert_eq!(parse_min_severity("info"), Some(0));
-        assert_eq!(parse_min_severity("warning"), Some(1));
-        assert_eq!(parse_min_severity("warn"), Some(1)); // convenience alias
-        assert_eq!(parse_min_severity("error"), Some(2));
+        assert_eq!(parse_min_severity("debug"), Some(0));
+        assert_eq!(parse_min_severity("info"), Some(1));
+        assert_eq!(parse_min_severity("warning"), Some(2));
+        assert_eq!(parse_min_severity("warn"), Some(2)); // convenience alias
+        assert_eq!(parse_min_severity("error"), Some(3));
         assert_eq!(parse_min_severity("loud"), None);
         assert!(severity_rank("error") > severity_rank("warning"));
         assert!(severity_rank("warning") > severity_rank("info"));
-        assert_eq!(severity_rank("nonsense"), 0); // unknown sorts lowest, never hides a real problem
+        assert!(severity_rank("info") > severity_rank("debug")); // debug sorts below info
+        assert_eq!(severity_rank("nonsense"), 0); // unknown sorts lowest (with debug), never hides a real problem
     }
 
     fn diags() -> Vec<serde_json::Value> {
         vec![
+            serde_json::json!({"severity": "debug", "message": "d"}),
             serde_json::json!({"severity": "info", "message": "a"}),
             serde_json::json!({"severity": "warning", "message": "b"}),
             serde_json::json!({"severity": "error", "message": "c"}),
@@ -1378,27 +1388,31 @@ mod tests {
     #[test]
     fn filter_is_a_threshold_at_or_above() {
         let mut d = diags();
-        filter_by_severity(&mut d, 0); // info: unchanged, today's default
+        filter_by_severity(&mut d, 0); // debug: everything
+        assert_eq!(sevs(&d), ["debug", "info", "warning", "error"]);
+
+        let mut d = diags();
+        filter_by_severity(&mut d, 1); // info (the default): hide debug, keep the rest
         assert_eq!(sevs(&d), ["info", "warning", "error"]);
 
         let mut d = diags();
-        filter_by_severity(&mut d, 1); // warning (== -q): drop info, keep warning+error
+        filter_by_severity(&mut d, 2); // warning (== -q): drop debug + info
         assert_eq!(sevs(&d), ["warning", "error"]);
 
         let mut d = diags();
-        filter_by_severity(&mut d, 2); // error: only errors survive
+        filter_by_severity(&mut d, 3); // error: only errors survive
         assert_eq!(sevs(&d), ["error"]);
     }
 
     #[test]
     fn filter_defaults_unknown_severity_to_visible() {
-        // A diagnostic missing or with an unrecognised severity must never be silently dropped by the
-        // filter — it sorts as info (rank 0) and only disappears when info itself is filtered out.
+        // A diagnostic missing or with an unrecognised severity sorts lowest (debug-rank), so it shows at
+        // the default (info) only if... it is debug-rank, so it is hidden by default and by warning.
         let mut d = vec![serde_json::json!({"message": "no severity field"})];
-        filter_by_severity(&mut d, 1);
-        assert!(d.is_empty(), "an info-rank diagnostic is hidden at min-severity warning");
+        filter_by_severity(&mut d, 2); // warning threshold hides a debug-rank item
+        assert!(d.is_empty(), "a debug-rank diagnostic is hidden at min-severity warning");
         let mut d = vec![serde_json::json!({"severity": "error", "message": "x"})];
-        filter_by_severity(&mut d, 2);
+        filter_by_severity(&mut d, 3);
         assert_eq!(d.len(), 1, "an error always survives");
     }
 }
