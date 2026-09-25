@@ -444,6 +444,21 @@ impl<'s> Parser<'s> {
                 if let Some(n) = self.take_name() {
                     it.witnesses.push(n);
                 }
+                // Optional discharge citation: `prevent <fault> by inv1, inv2` — the invariants cited as
+                // the reason the fault is unreachable. Mirrors `establish … by …`; the cited names ride in
+                // `cited` (the fault stays in `witnesses`).
+                if self.eat_ident("by") {
+                    while let Some(n) = self.cur_ident() {
+                        if is_starter(&n) {
+                            break;
+                        }
+                        it.cited.push(n);
+                        self.advance();
+                        if !self.eat(Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
                 it
             }
             Some(_) => {

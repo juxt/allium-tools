@@ -114,6 +114,9 @@ pub struct Item {
     pub ensures: Vec<Span>,
     /// `establish … by a, b` witnesses.
     pub witnesses: Vec<String>,
+    /// `prevent <fault> by inv1, inv2` — the invariants cited as the reason the fault is unreachable
+    /// (the discharge citation). Distinct from `witnesses`, which for a `prevent` holds the cited fault.
+    pub cited: Vec<String>,
     /// A `where <pred>` refinement clause on a typed declaration (`state balance : Money where balance >= 0`):
     /// the value is constrained by the predicate. Desugars to an invariant over the observable.
     pub where_pred: Option<Span>,
@@ -132,6 +135,7 @@ impl Item {
             requires: None,
             ensures: Vec::new(),
             witnesses: Vec::new(),
+            cited: Vec::new(),
             where_pred: None,
         }
     }

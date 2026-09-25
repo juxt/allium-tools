@@ -638,6 +638,15 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Prevent) {
             let Some(fault) = it.witnesses.first() else { continue };
             let report = prevent_fault_report(&r.module, src, fault);
+            // A discharge citation (`prevent <fault> by inv1, inv2`) names the invariants the author says
+            // rule the fault out. We record it and stay honest: the cited invariants' own preservation is
+            // reported by the invariant passes, and a >2-entity relational citation is not yet machine-
+            // discharged here (task: the EPR frontier), so we never upgrade a verdict on the citation alone.
+            let cite = if it.cited.is_empty() {
+                String::new()
+            } else {
+                format!(" Author cites {} as the discharge; verified there as invariants, not re-proved here.", it.cited.join(", "))
+            };
             let mut proved: Vec<String> = Vec::new();
             let mut refuted: Option<(String, String)> = None;
             let mut undecided: Vec<String> = Vec::new();
@@ -653,25 +662,25 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
                 }
             }
             let diag = if let Some((act, witness)) = refuted {
-                Diagnostic::error(it.span, format!("prevent `{fault}` FAILS: the fault is reachable. Action `{act}` drives the system into the fault's region (e.g. {witness}), so the `prevent` obligation does not hold. Guard `{act}` so it cannot enter that region, or strengthen an invariant that rules the region out."))
+                Diagnostic::error(it.span, format!("prevent `{fault}` FAILS: the fault is reachable. Action `{act}` drives the system into the fault's region (e.g. {witness}), so the `prevent` obligation does not hold. Guard `{act}` so it cannot enter that region, or strengthen an invariant that rules the region out.{cite}"))
                     .with_code("prevent-refuted")
             } else if proved.is_empty() && undecided.is_empty() {
                 Diagnostic::info(
                     it.span,
-                    format!("prevent {fault}: no fault-writing action found (vacuously preserved)"),
+                    format!("prevent {fault}: no fault-writing action found (vacuously preserved){cite}"),
                 )
                 .with_code("prevent-proved")
             } else if undecided.is_empty() {
                 Diagnostic::info(
                     it.span,
-                    format!("prevent {fault}: proved unreachable across {}", proved.join(", ")),
+                    format!("prevent {fault}: proved unreachable across {}{cite}", proved.join(", ")),
                 )
                 .with_code("prevent-proved")
             } else {
                 Diagnostic::info(
                     it.span,
                     format!(
-                        "prevent {fault}: proved across [{}]; not decided for [{}]",
+                        "prevent {fault}: proved across [{}]; not decided for [{}]{cite}",
                         proved.join(", "),
                         undecided.join(", ")
                     ),
@@ -4497,6 +4506,24 @@ mod tests {
             let dupes = dup_counts(src);
             assert!(dupes.is_empty(), "analyse returned duplicate diagnostics: {dupes:?}");
         }
+    }
+
+    #[test]
+    fn prevent_by_citation_parses_and_is_recorded() {
+        // Grammar gap from the v3->v4 sweep: `prevent <fault> by <invariant-list>` used to error `found by`.
+        // It must now parse, and the cited invariants ride in the Prevent item's `cited` field (the fault
+        // stays in `witnesses`), without over-claiming a discharge.
+        let src = "-- allium: 4\ncomponent T\n  entity P\n  observable state loc(P) : { ncs | cs }\n  invariant mutex means every i : P :: every j : P :: (loc(i) = cs and loc(j) = cs) implies i = j\n  fault both_in_cs(i : P, j : P) means loc(i) = cs and loc(j) = cs\n  prevent both_in_cs by mutex\nend\n";
+        assert!(!errs(src).iter().any(|m| m.contains("found `by`")), "prevent-by must parse (no `found by` error): {:?}", errs(src));
+        let m = crate::parse(src).module;
+        let prev = m.decls[0].items.iter().find(|it| it.kind == crate::ast::ItemKind::Prevent).expect("a prevent item");
+        assert_eq!(prev.witnesses, vec!["both_in_cs".to_string()], "the fault stays in witnesses");
+        assert_eq!(prev.cited, vec!["mutex".to_string()], "the cited invariant is recorded");
+        // A bare `prevent` (no `by`) still parses and leaves `cited` empty.
+        let bare = "-- allium: 4\ncomponent T\n  entity P\n  observable state loc(P) : { ncs | cs }\n  fault both_in_cs(i : P, j : P) means loc(i) = cs and loc(j) = cs\n  prevent both_in_cs\nend\n";
+        let mb = crate::parse(bare).module;
+        let pb = mb.decls[0].items.iter().find(|it| it.kind == crate::ast::ItemKind::Prevent).expect("a prevent item");
+        assert!(pb.cited.is_empty(), "bare prevent has no citation");
     }
 
     #[test]
