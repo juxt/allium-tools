@@ -336,7 +336,7 @@ pub(crate) fn fault_restatement(module: &Module, src: &str) -> Vec<Diagnostic> {
                         format!(
                             "fault `{fname}` restates invariant `{iname}`: its region is exactly the complement of the invariant, so it says nothing new. State the property once, as a fault or an invariant, not both."
                         ),
-                    ));
+                    ).with_code("fault-restates-invariant"));
                     break;
                 }
             }
@@ -1276,7 +1276,7 @@ pub fn preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                     out.push(Diagnostic::warning(
                         d.span,
                         format!("`init` in `{}` does not establish invariant `{iname}`: the initial state can violate it (e.g. {}). Strengthen `init` so it rules out that state, or weaken the invariant to one `init` establishes.", d.name, pretty(&w.join(", "))),
-                    ));
+                    ).with_code("init-unsafe"));
                 }
             }
         }
@@ -1354,7 +1354,7 @@ pub fn preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                             pre.join(", "),
                             fix
                         )),
-                    ));
+                    ).with_code("invariant-unsafe"));
                 }
             }
         }
@@ -1875,7 +1875,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                         Some(q) => format!("{kw} `{}` references imported contract `{cname}` unqualified; name it by its import as `{q}`.", d.name),
                         None => format!("{kw} `{}` claims to satisfy `{}`, but no such contract is declared.", d.name, cname),
                     };
-                    out.push(Diagnostic::warning(d.span, msg));
+                    out.push(Diagnostic::warning(d.span, msg).with_code("unresolved-contract"));
                     continue;
                 }
             };
@@ -2049,7 +2049,7 @@ pub fn refinement(module: &Module, src: &str, imports: &crate::arith::Imports) -
                     out.push(Diagnostic::info(d.span, format!("{kw} `{}` vs contract `{}`: entailed {}.", d.name, cname, entailed.join(", "))).with_code("contract-entailed"));
                 }
                 for s in &skipped {
-                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))));
+                    out.push(Diagnostic::warning(d.span, format!("{kw} `{}` vs contract `{}`: promise `{}` not statically checked (outside the boolean fragment).{} It is relational or two-state; enforce it by construction with an action guard or postcondition, and monitor it at runtime.", d.name, cname, s, reveal(s))).with_code("promise-unchecked"));
                 }
             }
         }
@@ -2490,7 +2490,7 @@ pub fn rely_discharge(module: &Module, src: &str, imports: &crate::arith::Import
                 out.push(Diagnostic::warning(
                     d.span,
                     format!("rely `{rname}` in `{}` is NOT discharged by any library guarantee in scope, the component depends on a property no library it uses provides. This is an unbacked assumption about the environment: depend on a library that guarantees it, or have whoever owns the deployment confirm the assumption genuinely holds — do not treat it as satisfied without that.", d.name),
-                ));
+                ).with_code("rely-undischarged"));
             }
         }
     }
@@ -3147,13 +3147,13 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                 out.push(Diagnostic::warning(
                     d.span,
                     format!("relational invariant `{name}` in `{}` is NOT preservation-checked: a two-entity property over a numeric key is beyond the boolean relational fragment, and the arithmetic tier is single-entity. No action is verified to preserve it, so a rule that duplicates the key would pass unflagged. Do not read a clean result as assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
-                ));
+                ).with_code("unchecked-relational"));
             }
             for (name, nvars) in &unchecked_multi {
                 out.push(Diagnostic::warning(
                     d.span,
                     format!("relational invariant `{name}` in `{}` is NOT preservation-checked: it relates {nvars} entities, beyond the two-entity relational fragment the checker discharges (the >2-entity EPR discharge is not yet built). No action is verified to preserve it, so a clean result is not assurance for this invariant: cover it with a `monitor` run over real traces, and have the invariant's owner confirm the gap is acceptable rather than assuming it.", d.name),
-                ));
+                ).with_code("unchecked-relational"));
             }
         }
         if invs.is_empty() {
@@ -3209,7 +3209,7 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
                     out.push(Diagnostic::warning(
                         it.span,
                         format!("action `{aname}` in `{}` can break relational invariant `{iname}`: acting on one entity can violate it against another entity. Guard the action so the relation is preserved.", d.name),
-                    ));
+                    ).with_code("relational-unsafe"));
                 }
             }
         }
@@ -3410,7 +3410,7 @@ pub fn bmc(module: &Module, src: &str) -> Vec<Diagnostic> {
                             d.name,
                             trace.join(" -> ")
                         ),
-                    ));
+                    ).with_code("reachably-violated"));
                     counterexample = true;
                     break 'depth;
                 }
@@ -3737,7 +3737,7 @@ pub fn bmc_enum(module: &Module, src: &str) -> Vec<Diagnostic> {
                                     trace,
                                     render(st)
                                 ),
-                            ));
+                            ).with_code("reachably-violated"));
                             reported.insert(iname.clone());
                         }
                         None => {
@@ -4433,7 +4433,7 @@ pub fn feasibility(module: &Module, src: &str) -> Vec<Diagnostic> {
                     out.push(Diagnostic::warning(
                         d.span,
                         format!("requirement `{}` in `{}` is INFEASIBLE under the contract: no acceptable report satisfies it, so the integration would emit reports the contract rejects. Blocked by: {}. Change the requirement to a report the contract accepts, or reconcile the blocking axiom(s) with the contract's owner.", rname, d.name, core.join(", ")),
-                    ));
+                    ).with_code("requirement-infeasible"));
                 }
             }
         }
@@ -4500,7 +4500,7 @@ pub fn coverage(module: &Module, src: &str) -> Vec<Diagnostic> {
             out.push(Diagnostic::warning(
                 d.span,
                 format!("case-split in `{}` not checked: {n} atoms (bounded coverage needs 1..={MAX_ATOMS})", d.name),
-            ));
+            ).with_code("case-split-unchecked"));
             continue;
         }
 
@@ -4570,7 +4570,7 @@ pub fn coverage(module: &Module, src: &str) -> Vec<Diagnostic> {
             out.push(Diagnostic::warning(
                 d.span,
                 format!("case-split in `{}` is exhaustive over the bounded atom space (every combination matches an action).", d.name),
-            ));
+            ).with_code("case-split-exhaustive"));
         }
     }
     out

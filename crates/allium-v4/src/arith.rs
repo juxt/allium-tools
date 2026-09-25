@@ -266,7 +266,7 @@ pub fn objective_progress(module: &Module, src: &str, imports: &Imports) -> Vec<
                             d.name,
                             schedule(&wm, &st2)
                         )),
-                    ));
+                    ).with_code("objective-regress"));
                 }
             }
         }
@@ -542,7 +542,7 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                 out.push(Diagnostic::warning(
                     d.span,
                     format!("rely `{name}` in `{}` is unsatisfiable (contradictory), it can never hold, so every guarantee proved under it would be vacuous. Fix or remove it.", d.name),
-                ));
+                ).with_code("rely-unsatisfiable"));
                 continue;
             }
             all_pre.extend(cons);
@@ -588,7 +588,7 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                         out.push(Diagnostic::warning(
                             d.span,
                             format!("`init` in `{}` does not establish arithmetic invariant `{iname}`: the initial state can violate the bound. Set `init` so the bound holds from the start, or weaken the invariant to one `init` establishes.", d.name),
-                        ));
+                        ).with_code("init-unsafe"));
                     }
                 }
             }
@@ -729,7 +729,7 @@ pub fn arith_preservation(module: &Module, src: &str, imports: &Imports) -> Vec<
                             "action `{aname}` in `{}` can break arithmetic invariant `{iname}`: from a state satisfying it (e.g. {}), the action reaches a state that violates it.{}",
                             d.name, w, fix
                         )),
-                    ));
+                    ).with_code("arithmetic-unsafe"));
                 }
             }
         }
@@ -1205,7 +1205,7 @@ pub fn enum_guarded_preservation(module: &Module, src: &str, imports: &Imports) 
                         out.push(Diagnostic::warning(
                             d.span,
                             format!("`init` in `{}` does not establish state-guarded invariant `{iname}`: the initial state has `{guard_desc}` but can violate the arithmetic bound.{hint}", d.name),
-                        ));
+                        ).with_code("init-unsafe"));
                     } else {
                         established.insert(iname.clone());
                     }
@@ -1414,7 +1414,7 @@ pub fn enum_guarded_preservation(module: &Module, src: &str, imports: &Imports) 
                             "action `{aname}` in `{}` can break state-guarded invariant `{iname}`: with `{guard_desc}` holding afterwards, the arithmetic bound is violated (e.g. {w}).{fix}",
                             d.name
                         )),
-                    ));
+                    ).with_code("invariant-unsafe"));
                 }
             }
         }
@@ -1617,7 +1617,7 @@ pub fn transition_arith_legality(module: &Module, src: &str, imports: &Imports) 
                             crate::analyse::canon(&e.cmp),
                             crate::analyse::canon(&e.cmp),
                         )),
-                    ));
+                    ).with_code("invariant-unsafe"));
                 }
             }
         }
@@ -1893,7 +1893,7 @@ pub fn aggregate_preservation(module: &Module, src: &str, imports: &Imports) -> 
                     out.push(Diagnostic::warning(
                         it.span,
                         format!("action `{aname}` in `{}` can break conservation invariant `{}`: it changes the summed quantity without an equal change to the total, so the aggregate no longer balances. Adjust the total (or offset with a matching change).", d.name, c.name),
-                    ));
+                    ).with_code("arithmetic-unsafe"));
                 }
             }
         }
@@ -2278,7 +2278,7 @@ pub fn relational_arith_preservation(module: &Module, src: &str) -> (Vec<Diagnos
                     out.push(Diagnostic::warning(
                         it.span,
                         format!("action `{aname}` in `{}` can break relational invariant `{}`: acting on one entity can drive its key past another's without preserving the ordering. Guard the action so the relation is maintained.", d.name, t.name),
-                    ));
+                    ).with_code("relational-unsafe"));
                 }
             }
         }
@@ -2698,7 +2698,7 @@ fn requirement_probe(
                     "requirement `{name}` in `{comp}` is INFEASIBLE against the invariants (arithmetic): no model has it hold together with them (core: {}), so the invariants are satisfiable only by this scenario never occurring. Reconcile the requirement with the conflicting invariant(s) in the core, or drop whichever one does not belong.",
                     core.join(", ")
                 ),
-            ));
+            ).with_code("requirement-infeasible"));
         }
     }
 }
@@ -2752,7 +2752,7 @@ pub fn reachability(module: &Module, src: &str) -> Vec<Diagnostic> {
                         "invariants in `{}` hold only VACUOUSLY: when `{}` is true, no value satisfies them (conflicting core: {}). A guarded constraint that can never be active is a hidden conflict or dead scenario, so a clean result here proves nothing. Reconcile the conflicting invariant(s) in the core so the guarded case can actually hold.",
                         d.name, g, core.join(", ")
                     ),
-                ));
+                ).with_code("vacuous-invariants"));
             }
         }
     }

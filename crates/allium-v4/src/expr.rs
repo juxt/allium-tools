@@ -77,7 +77,7 @@ pub fn parse_predicate(text: &str) -> (Expr, Vec<Diagnostic>) {
     let e = p.expr(0);
     if !matches!(p.cur().tok, Tok::Eof) {
         let sp = p.cur().span;
-        p.diags.push(Diagnostic::warning(sp, format!("unexpected trailing tokens in predicate")));
+        p.diags.push(Diagnostic::warning(sp, format!("unexpected trailing tokens in predicate")).with_code("malformed-predicate"));
     }
     (e, p.diags)
 }
@@ -485,7 +485,7 @@ impl<'s> ExprParser<'s> {
             }
             _ => {
                 let sp = self.cur().span;
-                self.diags.push(Diagnostic::warning(sp, "expected a term in predicate".to_string()));
+                self.diags.push(Diagnostic::warning(sp, "expected a term in predicate".to_string()).with_code("malformed-predicate"));
                 self.adv();
                 Expr::Error
             }

@@ -317,10 +317,13 @@ impl<'s> Parser<'s> {
 
         match version {
             None => {
-                self.diagnostics.push(Diagnostic::warning(
-                    start,
-                    "missing version marker; expected '-- allium: 1' as the first line",
-                ));
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        start,
+                        "missing version marker; expected '-- allium: 1' as the first line",
+                    )
+                    .with_code("missing-version-marker"),
+                );
             }
             Some(1) | Some(2) | Some(3) => {}
             // v4 has a parallel pipeline (see `crate::v4`). During phase 4a the v4
