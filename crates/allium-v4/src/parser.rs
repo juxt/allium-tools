@@ -553,6 +553,12 @@ impl<'s> Parser<'s> {
         let mut it = Item::new(kind, start);
         it.name = self.take_name();
         (it.params, it.param_types) = self.capture_params(); // parameterised role predicate, e.g. `fault f(i, j) means …`
+        // Rely-conditioned invariant (#37): `invariant X assuming Y means B` — the effective invariant is
+        // `Y implies B` (B holds whenever the rely Y holds). `assuming` reuses the assume-guarantee rely
+        // keyword; the clause runs up to `means`.
+        if self.eat_ident("assuming") {
+            it.assuming = self.read_raw(ASSUMING_STOPS, false);
+        }
         if self.eat_ident("means") {
             it.body = self.read_raw(ITEM_STARTERS, false);
         }
@@ -771,6 +777,13 @@ impl<'s> Parser<'s> {
     }
 }
 
+/// Stops for a rely-conditioned invariant's `assuming` clause: it runs up to `means` (or, defensively, the
+/// next item) so `invariant X assuming Y means B` splits into Y and B.
+const ASSUMING_STOPS: &[&str] = &[
+    "means", "entity", "observable", "state", "given", "let", "action", "init", "invariant", "guarantee",
+    "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget",
+    "terminal", "transitions", "prevent", "monitored", "contract", "component", "use", "end",
+];
 const ITEM_STARTERS_PLUS_ENSURES: &[&str] = &[
     "entity", "observable", "state", "given", "let", "action", "init", "invariant",
     "guarantee", "expects", "fault", "requirement", "axiom", "rely", "relies", "establish", "objective", "budget", "terminal",

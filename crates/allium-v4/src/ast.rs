@@ -158,4 +158,15 @@ impl Item {
             rhs: Box::new(e),
         }))
     }
+
+    /// The effective predicate text of an invariant. For a rely-conditioned invariant (#37,
+    /// `invariant X assuming Y means B`) this is `(Y) implies (B)` — B is required only where the rely Y
+    /// holds. For a plain invariant it is just the `means` body. `None` if there is no body.
+    pub fn effective_body_src(&self, src: &str) -> Option<String> {
+        let b = self.body?;
+        Some(match self.assuming {
+            Some(y) => format!("({}) implies ({})", y.slice(src), b.slice(src)),
+            None => b.slice(src).to_string(),
+        })
+    }
 }

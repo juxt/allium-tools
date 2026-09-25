@@ -49,11 +49,11 @@ pub fn arithmetic(module: &Module, src: &str, imports: &Imports) -> Vec<Diagnost
             if it.kind != ItemKind::Invariant {
                 continue;
             }
-            let (name, body) = match (&it.name, it.body) {
-                (Some(n), Some(b)) => (n.clone(), b),
+            let (name, body_src) = match (&it.name, it.effective_body_src(src)) {
+                (Some(n), Some(bs)) => (n.clone(), bs), // rely-conditioned: (Y) implies (B)
                 _ => continue,
             };
-            let e = crate::monitor::inline_defs(&parse_predicate(body.slice(src)).0, &defs);
+            let e = crate::monitor::inline_defs(&parse_predicate(&body_src).0, &defs);
             rate_typed_products(&e, &st, &mut rate_obs);
             // A transition invariant (`watermark >= old(watermark)`) is a two-state property. These
             // single-state probes strip `old`, collapsing it to a tautology and misreporting it as

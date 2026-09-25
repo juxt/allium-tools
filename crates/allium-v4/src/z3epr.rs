@@ -724,10 +724,12 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             .iter()
             .find(|it| it.kind == ItemKind::Invariant && it.name.as_deref() == Some(name.as_str()))
         {
-            let Some(b) = it.body else {
+            let Some(body_src) = it.effective_body_src(src) else {
                 return Verdict::Unsupported(format!("cited invariant `{name}` has no body"));
             };
-            cited_invs.push((name.clone(), parse_body(b, src, &defs)));
+            // rely-conditioned invariant desugars to `(Y) implies (B)` before inlining defs
+            let body = crate::monitor::inline_defs(&crate::expr::parse_predicate(&body_src).0, &defs);
+            cited_invs.push((name.clone(), body));
         } else if axiom_names.contains(name) {
             // rigid axiom (component or imported), already in `axioms`; nothing to add
         } else {

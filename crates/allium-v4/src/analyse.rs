@@ -1186,8 +1186,7 @@ pub fn preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
             .iter()
             .filter(|it| it.kind == ItemKind::Invariant)
             .filter_map(|it| {
-                let sp = it.body?;
-                let inv = parse_predicate(sp.slice(src)).0;
+                let inv = parse_predicate(&it.effective_body_src(src)?).0; // rely-conditioned: (Y) implies (B)
                 checkable_invariant_e(&inv, &bool_base, &all_obs, &enum_names)
                     .map(|e| (it.name.clone().unwrap_or_else(|| "<anon>".into()), e))
             })
@@ -1574,7 +1573,28 @@ fn simplify(e: &Expr) -> Expr {
 
 /// Present the canonical entity `_e` as a readable `e` in a diagnostic (cosmetic only; matching uses `_e`).
 pub(crate) fn pretty(s: &str) -> String {
-    s.replace(ENT, "e")
+    // Show the internal representative-entity placeholders (`_e`, `_f`) as `e`/`f`, but ONLY as whole tokens.
+    // A naive substring replace corrupted real identifiers that happen to contain them, e.g. `safe_entry` ->
+    // `safeentry`, `is_empty` -> `ismpty`.
+    replace_token(&replace_token(s, ENT, "e"), ENT2, "f")
+}
+
+/// Replace `tok` with `to` only where `tok` stands alone (not embedded in a larger identifier).
+fn replace_token(s: &str, tok: &str, to: &str) -> String {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find(tok) {
+        let before = &rest[..pos];
+        let after = &rest[pos + tok.len()..];
+        out.push_str(before);
+        let embedded = before.chars().next_back().is_some_and(is_ident)
+            || after.chars().next().is_some_and(is_ident);
+        out.push_str(if embedded { tok } else { to });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Longest counterexample trace bounded model checking will search for.
@@ -3107,8 +3127,8 @@ pub fn relational_preservation(module: &Module, src: &str) -> Vec<Diagnostic> {
         let mut unchecked: Vec<(String, crate::span::Span)> = Vec::new(); // 2-entity, beyond the boolean fragment
         let mut unchecked_multi: Vec<(String, usize, crate::span::Span)> = Vec::new(); // 3+-entity, an action can disturb
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Invariant) {
-            let (name, body) = match (&it.name, it.body) {
-                (Some(n), Some(b)) => (n.clone(), parse_predicate(b.slice(src)).0),
+            let (name, body) = match (&it.name, it.effective_body_src(src)) {
+                (Some(n), Some(bs)) => (n.clone(), parse_predicate(&bs).0), // rely-conditioned: (Y) implies (B)
                 _ => continue,
             };
             let (vars, qf) = match universal_body(&body) {
@@ -4590,6 +4610,45 @@ mod tests {
     /// Error-severity messages only — for asserting a problem is LOUD (gates), not a soft warning.
     fn errs(src: &str) -> Vec<String> {
         analyse(src).diagnostics.into_iter().filter(|d| d.is_error()).map(|d| d.message).collect()
+    }
+
+    // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
+    // B is required only where the rely Y holds. It holds where the unconditional B does not.
+    const RELY_BASE: &str = "-- allium: 4\n\
+        component Recodable\n  entity Room\n\
+        observable state entered(Room) : bool\n  observable state authorised(Room) : bool\n\
+        observable state no_intervening : bool\n\
+        invariant safe_entry {COND}means every r : Room :: entered(r) implies authorised(r)\n\
+        init every r : Room :: not entered(r)\n\
+        action enter(r : Room) requires no_intervening ensures entered(r) and authorised(r)\n\
+        action rekey ensures not no_intervening\n\
+        action enter_stale(r : Room) requires not no_intervening ensures entered(r)\nend\n";
+
+    #[test]
+    fn pretty_replaces_placeholder_only_as_a_whole_token() {
+        use super::pretty;
+        // standalone representative -> e/f
+        assert_eq!(pretty("status(_e) and rank(_f)"), "status(e) and rank(f)");
+        assert_eq!(pretty("_e=T, _f=F"), "e=T, f=F");
+        // never a substring of a real identifier
+        assert_eq!(pretty("can break invariant `safe_entry`"), "can break invariant `safe_entry`");
+        assert_eq!(pretty("is_empty and no_error"), "is_empty and no_error");
+    }
+
+    #[test]
+    fn rely_conditioned_invariant_holds_under_its_rely() {
+        let fixed = RELY_BASE.replace("{COND}", "assuming no_intervening ");
+        assert!(!any(&fixed, "can break invariant"), "the rely-conditioned invariant holds: {:?}", msgs(&fixed));
+    }
+
+    #[test]
+    fn unconditional_version_of_the_same_invariant_breaks() {
+        let bug = RELY_BASE.replace("{COND}", "");
+        assert!(
+            any(&bug, "`enter_stale`") && any(&bug, "can break invariant `safe_entry`"),
+            "without the rely, enter_stale breaks it: {:?}",
+            msgs(&bug)
+        );
     }
 
     #[test]
