@@ -740,6 +740,64 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         }
     }
 
+    // Base case: an `init` must establish the cited invariants and exclude the fault. Without one, we prove
+    // only the inductive step (the diagnostic says so). With one, a green result is a full safety proof.
+    if let Some(init_it) = d.items.iter().find(|it| it.kind == ItemKind::Init) {
+        if let Some(isp) = init_it.body {
+            let init = parse_body(isp, src, &defs);
+            let base_env = Env::new();
+            let solver = Solver::new(&ctx);
+            for ax in &axioms {
+                match enc.tbool(ax, &base_env, Mode::Pre) {
+                    Ok(b) => solver.assert(&b),
+                    Err(u) => return Verdict::Unsupported(format!("axiom: {u}")),
+                }
+            }
+            match enc.tbool(&init, &base_env, Mode::Pre) {
+                Ok(b) => solver.assert(&b),
+                Err(u) => return Verdict::Unsupported(format!("init: {u}")),
+            }
+            for (name, inv) in &cited_invs {
+                solver.push();
+                let inv_b = match enc.tbool(inv, &base_env, Mode::Pre) {
+                    Ok(b) => b,
+                    Err(u) => return Verdict::Unsupported(format!("init invariant: {u}")),
+                };
+                solver.assert(&inv_b.not());
+                let r = solver.check();
+                solver.pop(1);
+                match r {
+                    SatResult::Unsat => {}
+                    SatResult::Unknown => return Verdict::Unknown,
+                    SatResult::Sat => {
+                        return Verdict::Refuted(format!("the initial state does not establish cited invariant `{name}`"));
+                    }
+                }
+            }
+            solver.push();
+            let mut fenv = Env::new();
+            let cs = match bind_params(&enc, &mut fenv, fault_it) {
+                Ok(c) => c,
+                Err(u) => return Verdict::Unsupported(u),
+            };
+            let body = match enc.tbool(&fault_body, &fenv, Mode::Pre) {
+                Ok(b) => b,
+                Err(u) => return Verdict::Unsupported(format!("init fault: {u}")),
+            };
+            let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
+            solver.assert(&z3::ast::exists_const(&ctx, &refs, &[], &body));
+            let r = solver.check();
+            solver.pop(1);
+            match r {
+                SatResult::Unsat => {}
+                SatResult::Unknown => return Verdict::Unknown,
+                SatResult::Sat => {
+                    return Verdict::Refuted(format!("the initial state already admits fault `{fault_name}`"));
+                }
+            }
+        }
+    }
+
     let actions: Vec<&Item> = d.items.iter().filter(|it| it.kind == ItemKind::Action).collect();
     if actions.is_empty() {
         return Verdict::Unsupported("no actions".into());
@@ -1035,6 +1093,45 @@ end
     #[test]
     fn agreement_proved_with_all_hypotheses() {
         assert_eq!(discharge(BASE, &["single_vote", "decision_backed"]), Verdict::Proved);
+    }
+
+    const BASE_WITH_INIT: &str = r#"-- allium: 4
+component Consensus
+  entity Node
+  entity Group
+  entity Value
+  observable state member(Node, Group) : bool
+  observable state vote(Node, Value) : bool
+  observable state decision(Value) : bool
+  axiom intersect means every q1 : Group :: every q2 : Group :: some n : Node :: member(n, q1) and member(n, q2)
+  given chosen_at(g : Group, v : Value) means every n : Node :: member(n, g) implies vote(n, v)
+  fault split_decision(v1 : Value, v2 : Value) means decision(v1) and decision(v2) and (not (v1 = v2))
+  invariant single_vote means every n : Node :: every v : Value :: every w : Value :: (vote(n, v) and vote(n, w)) implies v = w
+  invariant decision_backed means every v : Value :: decision(v) implies some g : Group :: chosen_at(g, v)
+  init (every n : Node :: every v : Value :: not vote(n, v)) and (every v : Value :: not decision(v))
+  action cast_vote(n : Node, v : Value) requires not (some w : Value :: vote(n, w)) ensures vote(n, v)
+  action decide(v : Value, g : Group) requires chosen_at(g, v) ensures decision(v)
+  prevent split_decision by single_vote, decision_backed
+end
+"#;
+
+    #[test]
+    fn base_case_verified_with_init() {
+        // the empty initial state establishes both invariants and excludes the fault
+        assert_eq!(discharge(BASE_WITH_INIT, &["single_vote", "decision_backed"]), Verdict::Proved);
+    }
+
+    #[test]
+    fn base_case_refuted_when_init_admits_fault_region() {
+        // an init that decides a value without establishing the invariants fails the base case
+        let bad = BASE_WITH_INIT.replace(
+            "init (every n : Node :: every v : Value :: not vote(n, v)) and (every v : Value :: not decision(v))",
+            "init some v : Value :: decision(v)",
+        );
+        match discharge(&bad, &["single_vote", "decision_backed"]) {
+            Verdict::Refuted(w) => assert!(w.contains("initial state"), "expected an init failure, got: {w}"),
+            other => panic!("expected Refuted (base case), got {other:?}"),
+        }
     }
 
     #[test]

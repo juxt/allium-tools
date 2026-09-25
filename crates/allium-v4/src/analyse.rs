@@ -649,11 +649,19 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
             if !it.cited.is_empty() {
                 match crate::z3epr::prevent_inductive(&r.module, src, fault, &it.cited) {
                     Verdict::Proved => {
+                        // If the component has an `init`, the discharge verified the base case too, so this is
+                        // a full safety proof; otherwise only the inductive step, and we say the base is assumed.
+                        let has_init = d.items.iter().any(|x| x.kind == ItemKind::Init);
+                        let scope = if has_init {
+                            "the initial state establishes them and every action preserves them, so the fault is unreachable in every reachable state (base case + inductive step)."
+                        } else {
+                            "every action keeps the cited invariants and stays out of the fault's region (inductive step; base case assumed — add an `init` to have it verified)."
+                        };
                         diags.push(
                             Diagnostic::info(
                                 it.span,
                                 format!(
-                                    "prevent {fault}: discharged inductively — with {} and this component's axioms as hypotheses, every action keeps the cited invariants and stays out of the fault's region (inductive step; assumes an initial state establishing them).",
+                                    "prevent {fault}: discharged inductively — with {} and this component's axioms as hypotheses, {scope}",
                                     it.cited.join(", ")
                                 ),
                             )
