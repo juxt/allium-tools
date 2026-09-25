@@ -1,0 +1,636 @@
+//! z3epr.rs (behind `z3-solver`): n-ary relational (EPR) inductive discharge of
+//! `prevent <fault> by <invariant-list>`.
+//!
+//! Distinct from `z3check.rs`, which handles UNARY attribute observables (`balance(Account)`) for the
+//! arithmetic prevent path. This module handles n-ary RELATIONS — `member(Node, Group)`,
+//! `vote(Node, Value)` — a multi-parameter fault (`split_decision(v1, v2)`), and asserts the cited
+//! invariants and the component's `axiom`s as inductive hypotheses. This is the machinery consensus
+//! agreement needs (task #35, milestone 1: toy-consensus).
+//!
+//! Per action a, for `prevent F by I1..In` with axioms Ax, it checks the preservation VC
+//!     Ax ∧ I1_pre ∧ … ∧ In_pre ∧ (∀p. ¬F_pre(p)) ∧ guard_a ∧ effect_a ∧ frame_a ∧ (∃p. F_post(p))
+//! for UNSAT (fault stays out of reach → preserved) or SAT (a counterexample-to-induction → refuted).
+//! `Number`/`bool` observables become `Int`/`Bool`; every entity sort is uninterpreted; each relation
+//! is a `FuncDecl` in pre- and (if written) post-state; the frame is the usual ∀x. post = ite(hit, rhs,
+//! pre). Quantifiers use `forall_const`/`exists_const` (MBQI) with no triggers; for the EPR-decidable
+//! toy-consensus VC this terminates. The QAG stratification guard that makes that reliable in general is
+//! the next build (see frontier/epr-discharge-design.md).
+//!
+//! Scope caveat: this discharges the FAULT's preservation given the cited invariants. The cited
+//! invariants' own inductiveness is a separate obligation (`inductive_report`, added alongside).
+
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use z3::ast::{Ast, Bool, Dynamic, Int};
+use z3::{Config, Context, FuncDecl, SatResult, Solver, Sort, Symbol};
+
+use crate::ast::{Decl, Item, ItemKind, Module};
+use crate::expr::{BinOp, Expr, Quant, UnOp};
+use crate::z3check::Verdict;
+
+// ---------------------------------------------------------------------------
+// primitive-type predicates (kept local; mirror z3check)
+
+fn is_int(t: &str) -> bool {
+    matches!(t.trim(), "Int" | "Nat" | "Number" | "Money" | "Integer")
+}
+fn is_bool(t: &str) -> bool {
+    matches!(t.trim().to_ascii_lowercase().as_str(), "bool" | "boolean")
+}
+fn is_prim(t: &str) -> bool {
+    is_int(t) || is_bool(t)
+}
+
+/// The signature of one observable relation/attribute.
+struct Obs {
+    domain: Vec<String>, // sort names of the arguments, in order
+    range: String,       // "bool" | numeric | entity sort
+}
+
+/// Which state a funcdecl reference reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Pre,
+    Post,
+}
+
+/// The value-kind of an expression, to pick the right equality/translation.
+enum K {
+    Bool,
+    Int,
+    Ent,
+}
+
+struct Env<'c> {
+    vals: HashMap<String, Dynamic<'c>>,
+    tys: HashMap<String, String>,
+}
+impl<'c> Env<'c> {
+    fn new() -> Self {
+        Self { vals: HashMap::new(), tys: HashMap::new() }
+    }
+    fn child(&self) -> Self {
+        Self { vals: self.vals.clone(), tys: self.tys.clone() }
+    }
+    fn bind(&mut self, name: &str, v: Dynamic<'c>, ty: &str) {
+        self.vals.insert(name.to_string(), v);
+        self.tys.insert(name.to_string(), ty.to_string());
+    }
+}
+
+struct Enc<'c> {
+    ctx: &'c Context,
+    ent: HashMap<String, Sort<'c>>,
+    int_sort: Sort<'c>,
+    bool_sort: Sort<'c>,
+    obs: HashMap<String, Obs>,
+    pre: HashMap<String, FuncDecl<'c>>,
+    post: HashMap<String, FuncDecl<'c>>,
+    fresh: Cell<u32>,
+}
+
+impl<'c> Enc<'c> {
+    fn sort(&self, ty: &str) -> Sort<'c> {
+        if is_int(ty) {
+            self.int_sort.clone()
+        } else if is_bool(ty) {
+            self.bool_sort.clone()
+        } else {
+            self.ent.get(ty.trim()).cloned().unwrap_or_else(|| self.int_sort.clone())
+        }
+    }
+
+    /// A fresh constant of a given sort, as a Dynamic.
+    fn fresh(&self, base: &str, ty: &str) -> Dynamic<'c> {
+        let n = self.fresh.get();
+        self.fresh.set(n + 1);
+        FuncDecl::new(self.ctx, format!("{base}_{n}").as_str(), &[], &self.sort(ty)).apply(&[])
+    }
+
+    fn fd(&self, name: &str, mode: Mode) -> Option<&FuncDecl<'c>> {
+        if mode == Mode::Post {
+            if let Some(f) = self.post.get(name) {
+                return Some(f);
+            }
+        }
+        self.pre.get(name)
+    }
+
+    /// The head observable name of an application/field expression.
+    fn head_name<'e>(e: &'e Expr) -> Option<(&'e str, Vec<&'e Expr>)> {
+        match e {
+            Expr::App { head, args } => match head.as_ref() {
+                Expr::Name(f) => Some((f.as_str(), args.iter().collect())),
+                _ => None,
+            },
+            Expr::Field { base, name } => Some((name.as_str(), vec![base.as_ref()])),
+            _ => None,
+        }
+    }
+
+    fn kind_of(&self, e: &Expr, env: &Env<'c>) -> Option<K> {
+        match e {
+            Expr::Int(_) | Expr::Dec(..) => Some(K::Int),
+            Expr::Name(n) if n == "true" || n == "false" => Some(K::Bool),
+            Expr::Name(n) => env.tys.get(n).map(|t| {
+                if is_int(t) {
+                    K::Int
+                } else if is_bool(t) {
+                    K::Bool
+                } else {
+                    K::Ent
+                }
+            }),
+            Expr::Unary { op: UnOp::Old, e } => self.kind_of(e, env),
+            Expr::Binary { op, .. } => Some(match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => K::Int,
+                _ => K::Bool,
+            }),
+            _ => {
+                let (name, _) = Self::head_name(e)?;
+                let range = &self.obs.get(name)?.range;
+                Some(if is_int(range) {
+                    K::Int
+                } else if is_bool(range) {
+                    K::Bool
+                } else {
+                    K::Ent
+                })
+            }
+        }
+    }
+
+    /// Apply an observable to its (translated) arguments, returning a Dynamic.
+    fn apply_obs(&self, name: &str, args: &[&Expr], env: &Env<'c>, mode: Mode) -> Result<Dynamic<'c>, String> {
+        let mut av: Vec<Dynamic<'c>> = Vec::new();
+        for a in args {
+            av.push(self.tdyn(a, env, mode)?);
+        }
+        let refs: Vec<&dyn Ast> = av.iter().map(|d| d as &dyn Ast).collect();
+        let fd = self.fd(name, mode).ok_or_else(|| format!("unknown observable `{name}`"))?;
+        Ok(fd.apply(&refs))
+    }
+
+    /// Translate an entity-/value-position expression to a Dynamic.
+    fn tdyn(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Dynamic<'c>, String> {
+        match e {
+            Expr::Name(n) => env.vals.get(n).cloned().ok_or_else(|| format!("unbound `{n}`")),
+            Expr::Int(v) => Ok(Dynamic::from_ast(&Int::from_i64(self.ctx, *v))),
+            Expr::Unary { op: UnOp::Old, e } => self.tdyn(e, env, Mode::Pre),
+            _ => {
+                let (name, args) = Self::head_name(e).ok_or("unsupported value expr")?;
+                self.apply_obs(name, &args, env, mode)
+            }
+        }
+    }
+
+    fn tint(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Int<'c>, String> {
+        match e {
+            Expr::Int(n) => Ok(Int::from_i64(self.ctx, *n)),
+            Expr::Dec(n, _d) => Ok(Int::from_i64(self.ctx, *n)),
+            Expr::Unary { op: UnOp::Old, e } => self.tint(e, env, Mode::Pre),
+            Expr::Binary { op, lhs, rhs } => {
+                let l = self.tint(lhs, env, mode)?;
+                let r = self.tint(rhs, env, mode)?;
+                Ok(match op {
+                    BinOp::Add => l + r,
+                    BinOp::Sub => l - r,
+                    BinOp::Mul => l * r,
+                    _ => return Err(format!("unsupported int op {op:?}")),
+                })
+            }
+            _ => {
+                let (name, args) = Self::head_name(e).ok_or("unsupported int expr")?;
+                Ok(self.apply_obs(name, &args, env, mode)?.as_int().ok_or("not an int observable")?)
+            }
+        }
+    }
+
+    fn tbool(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Bool<'c>, String> {
+        match e {
+            Expr::Name(n) if n == "true" => Ok(Bool::from_bool(self.ctx, true)),
+            Expr::Name(n) if n == "false" => Ok(Bool::from_bool(self.ctx, false)),
+            Expr::Unary { op: UnOp::Not, e } => Ok(self.tbool(e, env, mode)?.not()),
+            Expr::Unary { op: UnOp::Old, e } => self.tbool(e, env, Mode::Pre),
+            Expr::Binary { op, lhs, rhs } => match op {
+                BinOp::And => Ok(Bool::and(self.ctx, &[&self.tbool(lhs, env, mode)?, &self.tbool(rhs, env, mode)?])),
+                BinOp::Or => Ok(Bool::or(self.ctx, &[&self.tbool(lhs, env, mode)?, &self.tbool(rhs, env, mode)?])),
+                BinOp::Implies => Ok(self.tbool(lhs, env, mode)?.implies(&self.tbool(rhs, env, mode)?)),
+                BinOp::Lt => Ok(self.tint(lhs, env, mode)?.lt(&self.tint(rhs, env, mode)?)),
+                BinOp::Gt => Ok(self.tint(lhs, env, mode)?.gt(&self.tint(rhs, env, mode)?)),
+                BinOp::Le => Ok(self.tint(lhs, env, mode)?.le(&self.tint(rhs, env, mode)?)),
+                BinOp::Ge => Ok(self.tint(lhs, env, mode)?.ge(&self.tint(rhs, env, mode)?)),
+                BinOp::Eq | BinOp::Ne => {
+                    let b = match self.kind_of(lhs, env).or_else(|| self.kind_of(rhs, env)) {
+                        Some(K::Bool) => self.tbool(lhs, env, mode)?._eq(&self.tbool(rhs, env, mode)?),
+                        Some(K::Int) => self.tint(lhs, env, mode)?._eq(&self.tint(rhs, env, mode)?),
+                        _ => self.tdyn(lhs, env, mode)?._eq(&self.tdyn(rhs, env, mode)?),
+                    };
+                    Ok(if *op == BinOp::Ne { b.not() } else { b })
+                }
+                _ => Err(format!("unsupported bool op {op:?}")),
+            },
+            Expr::Quant { q, vars, ty, body } => {
+                if vars.len() != 1 {
+                    return Err("only single-variable quantifiers supported (use nested binders)".into());
+                }
+                let tyname = ty.clone().ok_or("quantifier needs an entity type")?;
+                let c = self.fresh(&format!("q_{}", vars[0]), &tyname);
+                let mut qenv = env.child();
+                qenv.bind(&vars[0], c.clone(), &tyname);
+                let inner = self.tbool(body, &qenv, mode)?;
+                let cref: &dyn Ast = &c;
+                match q {
+                    Quant::Every => Ok(z3::ast::forall_const(self.ctx, &[cref], &[], &inner)),
+                    Quant::No => Ok(z3::ast::forall_const(self.ctx, &[cref], &[], &inner.not())),
+                    Quant::Some => Ok(z3::ast::exists_const(self.ctx, &[cref], &[], &inner)),
+                    Quant::ExistsOne => Err("`exists` unique unsupported".into()),
+                }
+            }
+            _ => {
+                let (name, args) = Self::head_name(e).ok_or("unsupported bool expr")?;
+                Ok(self.apply_obs(name, &args, env, mode)?.as_bool().ok_or("not a bool observable")?)
+            }
+        }
+    }
+}
+
+/// One `ensures` write: observable `obs` at argument tuple `args` gets value `rhs`.
+struct Write {
+    obs: String,
+    args: Vec<Expr>,
+    rhs: Expr,
+}
+
+fn effect_writes(e: &Expr) -> Vec<Write> {
+    fn conj<'a>(e: &'a Expr, acc: &mut Vec<&'a Expr>) {
+        if let Expr::Binary { op: BinOp::And, lhs, rhs } = e {
+            conj(lhs, acc);
+            conj(rhs, acc);
+        } else {
+            acc.push(e);
+        }
+    }
+    let mut cs = Vec::new();
+    conj(e, &mut cs);
+    let tru = Expr::Name("true".into());
+    let fal = Expr::Name("false".into());
+    let mut out = Vec::new();
+    for c in cs {
+        // explicit `obs(args) = rhs`
+        if let Expr::Binary { op: BinOp::Eq, lhs, rhs } = c {
+            if let Some((f, args)) = Enc::head_name(lhs) {
+                out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: (**rhs).clone() });
+                continue;
+            }
+        }
+        // negated bare relation `not obs(args)` → false
+        if let Expr::Unary { op: UnOp::Not, e } = c {
+            if let Some((f, args)) = Enc::head_name(e) {
+                out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: fal.clone() });
+                continue;
+            }
+        }
+        // bare relation `obs(args)` → true
+        if let Some((f, args)) = Enc::head_name(c) {
+            out.push(Write { obs: f.into(), args: args.into_iter().cloned().collect(), rhs: tru.clone() });
+        }
+    }
+    out
+}
+
+/// Collect the component that declares `fault_name`, its observables, entity sorts, and defs.
+fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, String> {
+    let mut obs: HashMap<String, Obs> = HashMap::new();
+    for it in d.items.iter().filter(|it| it.kind == ItemKind::State) {
+        let (Some(name), Some(bsp)) = (&it.name, it.body) else { continue };
+        let range = bsp.slice(src).trim().to_string();
+        // observable domain sorts ride in `params` (name-position sorts), e.g. member(Node, Group)
+        let domain: Vec<String> = it.params.iter().filter(|s| !s.is_empty()).cloned().collect();
+        if obs.insert(name.clone(), Obs { domain, range }).is_some() {
+            return Err(format!("observable `{name}` declared twice (n-ary EPR path keys relations by name)"));
+        }
+    }
+    if obs.is_empty() {
+        return Err("no observables found".into());
+    }
+
+    // every non-primitive sort mentioned as a domain or range is an uninterpreted entity sort
+    let mut ent_names: Vec<String> = Vec::new();
+    for o in obs.values() {
+        for s in o.domain.iter().chain(std::iter::once(&o.range)) {
+            if !s.is_empty() && !is_prim(s) && !ent_names.contains(s) {
+                ent_names.push(s.clone());
+            }
+        }
+    }
+    let ent: HashMap<String, Sort<'c>> =
+        ent_names.iter().map(|n| (n.clone(), Sort::uninterpreted(ctx, Symbol::String(n.clone())))).collect();
+    let int_sort = Sort::int(ctx);
+    let bool_sort = Sort::bool(ctx);
+
+    let mut enc = Enc {
+        ctx,
+        ent,
+        int_sort,
+        bool_sort,
+        obs,
+        pre: HashMap::new(),
+        post: HashMap::new(),
+        fresh: Cell::new(0),
+    };
+    // pre funcdecl per observable
+    let keys: Vec<(String, Vec<String>, String)> =
+        enc.obs.iter().map(|(n, o)| (n.clone(), o.domain.clone(), o.range.clone())).collect();
+    for (name, domain, range) in &keys {
+        let dsorts: Vec<Sort<'c>> = domain.iter().map(|s| enc.sort(s)).collect();
+        let drefs: Vec<&Sort<'c>> = dsorts.iter().collect();
+        let fd = FuncDecl::new(ctx, name.as_str(), &drefs, &enc.sort(range));
+        enc.pre.insert(name.clone(), fd);
+    }
+    Ok(enc)
+}
+
+/// Inline the component's `given` defs into an expression.
+fn defs_of(d: &Decl, src: &str) -> HashMap<String, (Vec<String>, Expr)> {
+    let mut defs = HashMap::new();
+    for it in d.items.iter().filter(|it| it.kind == ItemKind::Given && it.body.is_some()) {
+        if let Some(name) = &it.name {
+            let body = crate::expr::parse_predicate(it.body.unwrap().slice(src).trim()).0;
+            defs.insert(name.clone(), (it.params.clone(), body));
+        }
+    }
+    defs
+}
+
+fn parse_body(sp: crate::span::Span, src: &str, defs: &HashMap<String, (Vec<String>, Expr)>) -> Expr {
+    crate::monitor::inline_defs(&crate::expr::parse_predicate(sp.slice(src).trim()).0, defs)
+}
+
+/// Assert the frame + effect for one action into `solver`, given the action's params bound in `aenv`.
+/// Returns the set of written observable names (so callers know a post-vocabulary exists).
+fn assert_effect_frame<'c>(
+    enc: &mut Enc<'c>,
+    solver: &Solver<'c>,
+    ens: &Expr,
+    aenv: &Env<'c>,
+) -> Result<Vec<String>, String> {
+    let writes = effect_writes(ens);
+    // group writes by observable
+    let mut by_obs: HashMap<String, Vec<&Write>> = HashMap::new();
+    for w in &writes {
+        if enc.obs.contains_key(&w.obs) {
+            by_obs.entry(w.obs.clone()).or_default().push(w);
+        }
+    }
+    // post funcdecls
+    for name in by_obs.keys() {
+        let o = &enc.obs[name];
+        let dsorts: Vec<Sort<'c>> = o.domain.iter().map(|s| enc.sort(s)).collect();
+        let drefs: Vec<&Sort<'c>> = dsorts.iter().collect();
+        let range = enc.sort(&o.range);
+        let fd = FuncDecl::new(enc.ctx, format!("{name}__post").as_str(), &drefs, &range);
+        enc.post.insert(name.clone(), fd);
+    }
+    for (name, wl) in &by_obs {
+        let o = &enc.obs[name];
+        let is_bool_obs = is_bool(&o.range);
+        // fresh universally-quantified argument tuple
+        let xs: Vec<Dynamic<'c>> =
+            o.domain.iter().enumerate().map(|(i, s)| enc.fresh(&format!("fx{i}_{name}"), s)).collect();
+        let x_exprs: Vec<Expr> = Vec::new(); // placeholder, xs are already Dynamics
+        let _ = x_exprs;
+        let pre_app = {
+            let refs: Vec<&dyn Ast> = xs.iter().map(|d| d as &dyn Ast).collect();
+            enc.pre[name].apply(&refs)
+        };
+        let post_app = {
+            let refs: Vec<&dyn Ast> = xs.iter().map(|d| d as &dyn Ast).collect();
+            enc.post[name].apply(&refs)
+        };
+        let frame_eq = if is_bool_obs {
+            let mut val = pre_app.as_bool().ok_or("pre not bool")?;
+            for w in wl {
+                let mut hits: Vec<Bool<'c>> = Vec::new();
+                for (j, arg) in w.args.iter().enumerate() {
+                    let tgt = enc.tdyn(arg, aenv, Mode::Pre)?;
+                    hits.push(xs[j]._eq(&tgt));
+                }
+                let hit_refs: Vec<&Bool<'c>> = hits.iter().collect();
+                let hit = if hit_refs.is_empty() {
+                    Bool::from_bool(enc.ctx, true)
+                } else {
+                    Bool::and(enc.ctx, &hit_refs)
+                };
+                let rhs = enc.tbool(&w.rhs, aenv, Mode::Pre)?;
+                val = hit.ite(&rhs, &val);
+            }
+            post_app.as_bool().ok_or("post not bool")?._eq(&val)
+        } else {
+            let mut val = pre_app.as_int().ok_or("pre not int")?;
+            for w in wl {
+                let mut hits: Vec<Bool<'c>> = Vec::new();
+                for (j, arg) in w.args.iter().enumerate() {
+                    let tgt = enc.tdyn(arg, aenv, Mode::Pre)?;
+                    hits.push(xs[j]._eq(&tgt));
+                }
+                let hit_refs: Vec<&Bool<'c>> = hits.iter().collect();
+                let hit = if hit_refs.is_empty() {
+                    Bool::from_bool(enc.ctx, true)
+                } else {
+                    Bool::and(enc.ctx, &hit_refs)
+                };
+                let rhs = enc.tint(&w.rhs, aenv, Mode::Pre)?;
+                val = hit.ite(&rhs, &val);
+            }
+            post_app.as_int().ok_or("post not int")?._eq(&val)
+        };
+        let xrefs: Vec<&dyn Ast> = xs.iter().map(|d| d as &dyn Ast).collect();
+        solver.assert(&z3::ast::forall_const(enc.ctx, &xrefs, &[], &frame_eq));
+    }
+    Ok(by_obs.keys().cloned().collect())
+}
+
+/// Bind an item's parameters (fault or action) to fresh consts of their declared types.
+fn bind_params<'c>(enc: &Enc<'c>, env: &mut Env<'c>, it: &Item) -> Result<Vec<Dynamic<'c>>, String> {
+    let mut cs = Vec::new();
+    for (i, name) in it.params.iter().enumerate() {
+        let ty = it.param_types.get(i).filter(|s| !s.is_empty()).cloned();
+        let Some(ty) = ty else {
+            return Err(format!("parameter `{name}` has no declared type"));
+        };
+        let c = enc.fresh(name, &ty);
+        env.bind(name, c.clone(), &ty);
+        cs.push(c);
+    }
+    Ok(cs)
+}
+
+/// Discharge `prevent <fault_name> by <cited>` inductively across every action, asserting the cited
+/// invariants and the component's axioms as hypotheses. Returns a single aggregate verdict.
+pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[String]) -> Verdict {
+    let Some(d) = module.decls.iter().find(|d| {
+        d.items.iter().any(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name))
+    }) else {
+        return Verdict::Unsupported(format!("no component declares fault `{fault_name}`"));
+    };
+    let cfg = Config::new();
+    let ctx = Context::new(&cfg);
+    let mut enc = match build_enc(&ctx, d, src) {
+        Ok(e) => e,
+        Err(u) => return Verdict::Unsupported(u),
+    };
+    let defs = defs_of(d, src);
+
+    let fault_it =
+        d.items.iter().find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name)).unwrap();
+    let Some(fbsp) = fault_it.body else {
+        return Verdict::Unsupported("fault has no body".into());
+    };
+    if fault_it.params.is_empty() {
+        return Verdict::Unsupported("fault has no parameters".into());
+    }
+    let fault_body = parse_body(fbsp, src, &defs);
+
+    // axioms and cited invariants as expressions
+    let axioms: Vec<Expr> = d
+        .items
+        .iter()
+        .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
+        .map(|it| parse_body(it.body.unwrap(), src, &defs))
+        .collect();
+    let mut invariants: Vec<Expr> = Vec::new();
+    for name in cited {
+        let Some(it) = d.items.iter().find(|it| it.kind == ItemKind::Invariant && it.name.as_deref() == Some(name.as_str()))
+        else {
+            return Verdict::Unsupported(format!("cited invariant `{name}` not found"));
+        };
+        let Some(b) = it.body else {
+            return Verdict::Unsupported(format!("cited invariant `{name}` has no body"));
+        };
+        invariants.push(parse_body(b, src, &defs));
+    }
+
+    let actions: Vec<&Item> = d.items.iter().filter(|it| it.kind == ItemKind::Action).collect();
+    if actions.is_empty() {
+        return Verdict::Unsupported("no actions".into());
+    }
+
+    let mut any_action_writes_fault = false;
+    let mut proved: Vec<String> = Vec::new();
+
+    for act in &actions {
+        let Some(ens) = act.ensures_expr(src) else { continue };
+        let ens = crate::monitor::inline_defs(&ens, &defs);
+        // does this action touch any observable the fault reads? (cheap: name overlap)
+        let writes = effect_writes(&ens);
+        let touches = writes.iter().any(|w| fault_reads(&fault_body, &w.obs));
+        if !touches {
+            continue; // this action cannot create the fault
+        }
+        any_action_writes_fault = true;
+
+        let solver = Solver::new(&ctx);
+        enc.post.clear();
+
+        // action params
+        let mut aenv = Env::new();
+        if let Err(u) = bind_params(&enc, &mut aenv, act) {
+            return Verdict::Unsupported(u);
+        }
+
+        // effect + frame
+        if let Err(u) = assert_effect_frame(&mut enc, &solver, &ens, &aenv) {
+            return Verdict::Unsupported(format!("effect/frame: {u}"));
+        }
+
+        // guard
+        if let Some(rsp) = act.requires {
+            let req = crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs);
+            match enc.tbool(&req, &aenv, Mode::Pre) {
+                Ok(g) => solver.assert(&g),
+                Err(u) => return Verdict::Unsupported(format!("guard: {u}")),
+            }
+        }
+
+        // hypotheses: axioms (rigid), cited invariants (pre), and ¬fault (pre)
+        let empty = Env::new();
+        for ax in &axioms {
+            match enc.tbool(ax, &empty, Mode::Pre) {
+                Ok(b) => solver.assert(&b),
+                Err(u) => return Verdict::Unsupported(format!("axiom: {u}")),
+            }
+        }
+        for inv in &invariants {
+            match enc.tbool(inv, &empty, Mode::Pre) {
+                Ok(b) => solver.assert(&b),
+                Err(u) => return Verdict::Unsupported(format!("invariant: {u}")),
+            }
+        }
+        // ∀ fault-params. ¬fault_pre
+        {
+            let mut fenv = Env::new();
+            let cs = match bind_params(&enc, &mut fenv, fault_it) {
+                Ok(c) => c,
+                Err(u) => return Verdict::Unsupported(u),
+            };
+            let body = match enc.tbool(&fault_body, &fenv, Mode::Pre) {
+                Ok(b) => b,
+                Err(u) => return Verdict::Unsupported(format!("fault pre: {u}")),
+            };
+            let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
+            solver.assert(&z3::ast::forall_const(&ctx, &refs, &[], &body.not()));
+        }
+        // goal: ∃ fault-params. fault_post
+        {
+            let mut genv = Env::new();
+            let cs = match bind_params(&enc, &mut genv, fault_it) {
+                Ok(c) => c,
+                Err(u) => return Verdict::Unsupported(u),
+            };
+            let body = match enc.tbool(&fault_body, &genv, Mode::Post) {
+                Ok(b) => b,
+                Err(u) => return Verdict::Unsupported(format!("fault post: {u}")),
+            };
+            let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
+            solver.assert(&z3::ast::exists_const(&ctx, &refs, &[], &body));
+        }
+
+        match solver.check() {
+            SatResult::Unsat => proved.push(act.name.clone().unwrap_or_default()),
+            SatResult::Unknown => return Verdict::Unknown,
+            SatResult::Sat => {
+                let act_name = act.name.clone().unwrap_or_default();
+                return Verdict::Refuted(format!(
+                    "action `{act_name}` can reach fault `{fault_name}` even under {}",
+                    if cited.is_empty() { "the stated invariants".into() } else { cited.join(", ") }
+                ));
+            }
+        }
+    }
+
+    if !any_action_writes_fault {
+        return Verdict::Unsupported("no fault-writing action (fall back to per-action report)".into());
+    }
+    let _ = proved;
+    Verdict::Proved
+}
+
+/// Does the fault body read observable `obs`?
+fn fault_reads(body: &Expr, obs: &str) -> bool {
+    match body {
+        Expr::App { head, args } => {
+            let here = matches!(head.as_ref(), Expr::Name(f) if f == obs);
+            here || args.iter().any(|a| fault_reads(a, obs))
+        }
+        Expr::Field { base, name } => name == obs || fault_reads(base, obs),
+        Expr::Binary { lhs, rhs, .. } => fault_reads(lhs, obs) || fault_reads(rhs, obs),
+        Expr::Unary { e, .. } => fault_reads(e, obs),
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => fault_reads(body, obs),
+        Expr::Cond { cond, then_, els } => {
+            fault_reads(cond, obs) || fault_reads(then_, obs) || fault_reads(els, obs)
+        }
+        _ => false,
+    }
+}

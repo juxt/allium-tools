@@ -638,11 +638,42 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
     for d in &r.module.decls {
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Prevent) {
             let Some(fault) = it.witnesses.first() else { continue };
-            let report = prevent_fault_report(&r.module, src, fault);
+
             // A discharge citation (`prevent <fault> by inv1, inv2`) names the invariants the author says
-            // rule the fault out. We record it and stay honest: the cited invariants' own preservation is
-            // reported by the invariant passes, and a >2-entity relational citation is not yet machine-
-            // discharged here (task: the EPR frontier), so we never upgrade a verdict on the citation alone.
+            // rule the fault out. When present, try the n-ary relational (EPR) inductive discharge first: it
+            // asserts the cited invariants AND the component's axioms as hypotheses and proves the fault
+            // stays unreachable across every action (the machinery consensus agreement needs). A decisive
+            // verdict there settles the obligation; otherwise we fall back to the per-action report below.
+            if !it.cited.is_empty() {
+                match crate::z3epr::prevent_inductive(&r.module, src, fault, &it.cited) {
+                    Verdict::Proved => {
+                        diags.push(
+                            Diagnostic::info(
+                                it.span,
+                                format!(
+                                    "prevent {fault}: discharged inductively — with {} and this component's axioms asserted as hypotheses, no action can drive the system into the fault's region.",
+                                    it.cited.join(", ")
+                                ),
+                            )
+                            .with_code("prevent-proved"),
+                        );
+                        continue;
+                    }
+                    Verdict::Refuted(w) => {
+                        diags.push(
+                            Diagnostic::error(
+                                it.span,
+                                format!("prevent `{fault}` FAILS: {w}. The cited invariants ({}) plus the component's axioms are not enough to rule the fault out — strengthen an invariant or guard the offending action.", it.cited.join(", ")),
+                            )
+                            .with_code("prevent-refuted"),
+                        );
+                        continue;
+                    }
+                    Verdict::Unknown | Verdict::Unsupported(_) => {}
+                }
+            }
+
+            let report = prevent_fault_report(&r.module, src, fault);
             let cite = if it.cited.is_empty() {
                 String::new()
             } else {
