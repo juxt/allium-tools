@@ -466,8 +466,8 @@ impl<'s> Parser<'s> {
                         if is_starter(&n) {
                             break;
                         }
-                        it.cited.push(n);
-                        self.advance();
+                        // a cited name may be namespaced (`Q/intersect`), read it whole
+                        it.cited.push(self.take_qualified().unwrap_or(n));
                         if !self.eat(Tok::Comma) {
                             break;
                         }
@@ -506,6 +506,24 @@ impl<'s> Parser<'s> {
         } else {
             None
         }
+    }
+
+    /// Read an identifier plus any `/segment` continuation as one qualified name, e.g. `Q/intersect`.
+    /// Mirrors the namespaced-name handling in `capture_params`. Advances past the whole name.
+    fn take_qualified(&mut self) -> Option<String> {
+        let mut name = self.cur_ident()?;
+        self.advance();
+        while matches!(self.cur().tok, Tok::Slash) {
+            if let Some(Tok::Ident(seg)) = self.tokens.get(self.pos + 1).map(|t| t.tok.clone()) {
+                self.advance(); // '/'
+                self.advance(); // segment
+                name.push('/');
+                name.push_str(&seg);
+            } else {
+                break;
+            }
+        }
+        Some(name)
     }
 
     /// `name [(args)] [: type]`.

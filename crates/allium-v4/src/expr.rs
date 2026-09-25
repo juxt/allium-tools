@@ -448,8 +448,32 @@ impl<'s> ExprParser<'s> {
                 Expr::SetLit(self.src.get(start..end).unwrap_or("").to_string())
             }
             Tok::Ident(s) => {
+                // Fold an ADJACENT `/ident` chain into one qualified name (`Q/member`, `Q/Node`), so a
+                // namespaced reference reads as a single name rather than a division. Spaced `a / b` keeps
+                // its gap, so it still parses as division — adjacency is the disambiguator.
+                let mut name = s;
+                let mut end = self.cur().span.end;
                 self.adv();
-                Expr::Name(s)
+                loop {
+                    if !(matches!(self.cur().tok, Tok::Slash) && self.cur().span.start == end) {
+                        break;
+                    }
+                    let slash_end = self.cur().span.end;
+                    match self.tokens.get(self.pos + 1) {
+                        Some(t) => match &t.tok {
+                            Tok::Ident(seg) if t.span.start == slash_end => {
+                                name.push('/');
+                                name.push_str(seg);
+                                end = t.span.end;
+                                self.adv(); // '/'
+                                self.adv(); // segment
+                            }
+                            _ => break,
+                        },
+                        None => break,
+                    }
+                }
+                Expr::Name(name)
             }
             Tok::Int(n) => {
                 self.adv();
@@ -616,6 +640,29 @@ mod tests {
     #[test]
     fn multi_binder_and_dotted() {
         ok("every i, j : Proc :: i.id = j.id implies i = j");
+    }
+
+    #[test]
+    fn namespaced_call_is_one_qualified_name() {
+        // `Q/member(n, g)` folds to a single call head, not `Q ÷ member(...)`
+        let e = ok("Q/member(n, g)");
+        match &e {
+            Expr::App { head, .. } => assert!(matches!(head.as_ref(), Expr::Name(n) if n == "Q/member"), "head: {head:?}"),
+            other => panic!("expected a call to Q/member, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn spaced_slash_is_still_division() {
+        // adjacency is the disambiguator: with spaces, `/` stays division
+        let e = ok("a / b = c");
+        assert!(render(&e).contains('/'), "expected division to survive: {}", render(&e));
+        match &e {
+            Expr::Binary { op: BinOp::Eq, lhs, .. } => {
+                assert!(matches!(lhs.as_ref(), Expr::Binary { op: BinOp::Div, .. }), "lhs should be a/b division: {lhs:?}");
+            }
+            other => panic!("expected (a/b)=c, got {other:?}"),
+        }
     }
 
     #[test]

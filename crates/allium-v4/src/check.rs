@@ -217,6 +217,21 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
             .filter(|it| it.kind == ItemKind::Entity)
             .filter_map(|it| it.name.clone())
             .collect();
+        // Entities reachable through a contract this component is parameterised by / satisfies, so a
+        // functor-namespaced sort like `Q/Node` (from `component C (Q : Quorum)`) resolves to `Quorum`'s
+        // `Node`. Mirrors the `use`-alias case, for contract parameters.
+        let mut param_entities: HashSet<String> = HashSet::new();
+        for p in d.params.iter().chain(d.satisfies.iter()) {
+            let base = p.ty.split('(').next().unwrap_or(&p.ty).trim();
+            let cname = base.rsplit('/').next().unwrap_or(base).trim();
+            if let Some(c) = module.decls.iter().find(|c| c.kind == DeclKind::Contract && c.name == cname) {
+                for e in c.items.iter().filter(|it| it.kind == ItemKind::Entity) {
+                    if let Some(n) = &e.name {
+                        param_entities.insert(n.clone());
+                    }
+                }
+            }
+        }
         for it in &d.items {
             if it.kind == ItemKind::State {
                 for sort in &it.params {
@@ -227,7 +242,10 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
                     let namespaced = sort.contains('/');
                     let known = local_entities.contains(sort)
                         || imported.contains(sort)
-                        || (namespaced && (local_entities.contains(base) || imported.contains(base)));
+                        || (namespaced
+                            && (local_entities.contains(base)
+                                || imported.contains(base)
+                                || param_entities.contains(base)));
                     if !known {
                         out.push(
                             Diagnostic::warning(

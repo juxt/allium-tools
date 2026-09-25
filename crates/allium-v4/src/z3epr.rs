@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Config, Context, FuncDecl, SatResult, Solver, Sort, Symbol};
 
-use crate::ast::{Decl, Item, ItemKind, Module};
+use crate::ast::{Decl, DeclKind, Item, ItemKind, Module};
 use crate::expr::{BinOp, Expr, Quant, UnOp};
 use crate::z3check::Verdict;
 
@@ -339,8 +339,9 @@ fn symbol_given(it: &Item, src: &str) -> Option<(Vec<String>, String)> {
     }
 }
 
-/// Collect the component that declares `fault_name`, its observables, entity sorts, and defs.
-fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, String> {
+/// Collect the component that declares `fault_name`, its observables, entity sorts, and defs, plus any
+/// symbols imported from a contract it is parameterised by / satisfies.
+fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str, imported: &Imported) -> Result<Enc<'c>, String> {
     let mut obs: HashMap<String, Obs> = HashMap::new();
     for it in d.items.iter().filter(|it| it.kind == ItemKind::State) {
         let (Some(name), Some(bsp)) = (&it.name, it.body) else { continue };
@@ -359,12 +360,21 @@ fn build_enc<'c>(ctx: &'c Context, d: &Decl, src: &str) -> Result<Enc<'c>, Strin
             obs.entry(name).or_insert(Obs { domain, range });
         }
     }
+    // imported relations/functions (Q/member, …)
+    for (name, o) in &imported.obs {
+        obs.entry(name.clone()).or_insert(Obs { domain: o.domain.clone(), range: o.range.clone() });
+    }
     if obs.is_empty() {
         return Err("no observables found".into());
     }
 
     // every non-primitive sort mentioned as a domain or range is an uninterpreted entity sort
     let mut ent_names: Vec<String> = Vec::new();
+    for s in &imported.ents {
+        if !ent_names.contains(s) {
+            ent_names.push(s.clone());
+        }
+    }
     for o in obs.values() {
         for s in o.domain.iter().chain(std::iter::once(&o.range)) {
             if !s.is_empty() && !is_prim(s) && !ent_names.contains(s) {
@@ -418,6 +428,112 @@ fn defs_of(d: &Decl, src: &str) -> HashMap<String, (Vec<String>, Expr)> {
 
 fn parse_body(sp: crate::span::Span, src: &str, defs: &HashMap<String, (Vec<String>, Expr)>) -> Expr {
     crate::monitor::inline_defs(&crate::expr::parse_predicate(sp.slice(src).trim()).0, defs)
+}
+
+/// Symbols pulled from a contract a component is parameterised by / satisfies, renamed into the `alias/`
+/// namespace so they line up with how the component refers to them (`Q/Node`, `Q/member`, `Q/intersect`).
+#[derive(Default)]
+struct Imported {
+    ents: Vec<String>,                             // extra entity sorts (Q/Node, …)
+    obs: Vec<(String, Obs)>,                       // extra fixed relations/functions (Q/member, …)
+    axioms: Vec<(String, Expr)>,                   // extra axioms, keyed by their namespaced name
+    defs: Vec<(String, Vec<String>, Expr)>,        // extra given-definitions (Q/chosen_at, …)
+}
+
+/// Prefix a type name with `alias/` if it is a contract-local name.
+fn ns_ty(t: &str, alias: &str, local: &HashSet<String>) -> String {
+    if local.contains(t) {
+        format!("{alias}/{t}")
+    } else {
+        t.to_string()
+    }
+}
+
+/// Rewrite every contract-local name in an expression into the `alias/` namespace (quantifier types, call
+/// heads, field names, and bare names), so a contract axiom reads in the component's vocabulary.
+fn ns_expr(e: &Expr, alias: &str, local: &HashSet<String>) -> Expr {
+    let ns = |b: &Expr| Box::new(ns_expr(b, alias, local));
+    match e {
+        Expr::Quant { q, vars, ty, body } => Expr::Quant {
+            q: q.clone(),
+            vars: vars.clone(),
+            ty: ty.as_ref().map(|t| ns_ty(t, alias, local)),
+            body: ns(body),
+        },
+        Expr::Sum { vars, ty, body } => Expr::Sum {
+            vars: vars.clone(),
+            ty: ty.as_ref().map(|t| ns_ty(t, alias, local)),
+            body: ns(body),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary { op: op.clone(), lhs: ns(lhs), rhs: ns(rhs) },
+        Expr::Unary { op, e } => Expr::Unary { op: op.clone(), e: ns(e) },
+        Expr::Cond { cond, then_, els } => Expr::Cond { cond: ns(cond), then_: ns(then_), els: ns(els) },
+        Expr::App { head, args } => {
+            Expr::App { head: ns(head), args: args.iter().map(|a| ns_expr(a, alias, local)).collect() }
+        }
+        Expr::Field { base, name } => Expr::Field {
+            base: ns(base),
+            name: if local.contains(name) { format!("{alias}/{name}") } else { name.clone() },
+        },
+        Expr::Name(n) => Expr::Name(if local.contains(n) { format!("{alias}/{n}") } else { n.clone() }),
+        other => other.clone(),
+    }
+}
+
+/// Gather the symbols a component imports from the contracts it is parameterised by (`(Q : Quorum)`),
+/// satisfies (`satisfies (q : Q/Quorum)`), or brings in with `use`.
+fn import_bundle(d: &Decl, module: &Module, src: &str) -> Imported {
+    let mut out = Imported::default();
+    // alias -> contract-name, from functor params and `satisfies` clauses
+    let mut binds: Vec<(String, String)> = Vec::new();
+    for p in d.params.iter().chain(d.satisfies.iter()) {
+        let base = p.ty.split('(').next().unwrap_or(&p.ty).trim();
+        let cname = base.rsplit('/').next().unwrap_or(base).trim();
+        if !cname.is_empty() {
+            binds.push((p.name.clone(), cname.to_string()));
+        }
+    }
+    for (alias, cname) in binds {
+        let Some(c) = module.decls.iter().find(|c| c.kind == DeclKind::Contract && c.name == cname) else {
+            continue;
+        };
+        // contract-local names: entities and every named item (so axiom/relation refs get prefixed)
+        let mut local: HashSet<String> = HashSet::new();
+        for it in &c.items {
+            if let Some(n) = &it.name {
+                local.insert(n.clone());
+            }
+        }
+        let defs_c = defs_of(c, src);
+        for it in c.items.iter().filter(|it| it.kind == ItemKind::Entity) {
+            if let Some(n) = &it.name {
+                out.ents.push(format!("{alias}/{n}"));
+            }
+        }
+        // fixed relations/functions declared in the contract (given member(Node, Group), etc.)
+        for it in &c.items {
+            if let Some((domain, range)) = symbol_given(it, src) {
+                let n = it.name.clone().unwrap();
+                let dom: Vec<String> = domain.iter().map(|s| ns_ty(s, &alias, &local)).collect();
+                out.obs.push((format!("{alias}/{n}"), Obs { domain: dom, range: ns_ty(&range, &alias, &local) }));
+            }
+        }
+        for it in c.items.iter().filter(|it| it.kind == ItemKind::Axiom && it.body.is_some()) {
+            let Some(n) = &it.name else { continue };
+            let body = parse_body(it.body.unwrap(), src, &defs_c);
+            out.axioms.push((format!("{alias}/{n}"), ns_expr(&body, &alias, &local)));
+        }
+        // contract given-DEFINITIONS (means bodies), rewritten and namespaced
+        for it in c.items.iter().filter(|it| it.kind == ItemKind::Given && it.body.is_some()) {
+            if symbol_given(it, src).is_some() {
+                continue;
+            }
+            let Some(n) = &it.name else { continue };
+            let body = parse_body(it.body.unwrap(), src, &defs_c);
+            out.defs.push((format!("{alias}/{n}"), it.params.clone(), ns_expr(&body, &alias, &local)));
+        }
+    }
+    out
 }
 
 /// Assert the frame + effect for one action into `solver`, given the action's params bound in `aenv`.
@@ -531,11 +647,16 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     // hang backstop: even if the QAG guard misjudges the fragment, Z3 returns `unknown` rather than diverge
     cfg.set_param_value("timeout", "10000");
     let ctx = Context::new(&cfg);
-    let mut enc = match build_enc(&ctx, d, src) {
+    let imported = import_bundle(d, module, src);
+    let mut enc = match build_enc(&ctx, d, src, &imported) {
         Ok(e) => e,
         Err(u) => return Verdict::Unsupported(u),
     };
-    let defs = defs_of(d, src);
+    // component defs plus imported contract definitions (Q/chosen_at, …)
+    let mut defs = defs_of(d, src);
+    for (name, params, body) in &imported.defs {
+        defs.insert(name.clone(), (params.clone(), body.clone()));
+    }
 
     let fault_it =
         d.items.iter().find(|it| it.kind == ItemKind::Fault && it.name.as_deref() == Some(fault_name)).unwrap();
@@ -547,16 +668,27 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }
     let fault_body = parse_body(fbsp, src, &defs);
 
-    // axioms and cited invariants as expressions
-    let axioms: Vec<Expr> = d
+    // axioms: the component's own plus those imported from its contracts (Q/intersect, …)
+    let mut axioms: Vec<Expr> = d
         .items
         .iter()
         .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
         .map(|it| parse_body(it.body.unwrap(), src, &defs))
         .collect();
+    let mut axiom_names: HashSet<String> = d
+        .items
+        .iter()
+        .filter(|it| it.kind == ItemKind::Axiom)
+        .filter_map(|it| it.name.clone())
+        .collect();
+    for (name, body) in &imported.axioms {
+        axioms.push(body.clone());
+        axiom_names.insert(name.clone());
+    }
+
     // A cited name is either an INVARIANT (assumed pre, and proved inductive) or an AXIOM (rigid — already
     // asserted globally, so a citation of it is redundant-but-legal, exactly as the research specs write
-    // `… by …, Q.intersect`). Anything else is an error.
+    // `… by …, Q/intersect`). Anything else is an error.
     let mut cited_invs: Vec<(String, Expr)> = Vec::new();
     for name in cited {
         if let Some(it) = d
@@ -568,8 +700,8 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
                 return Verdict::Unsupported(format!("cited invariant `{name}` has no body"));
             };
             cited_invs.push((name.clone(), parse_body(b, src, &defs)));
-        } else if d.items.iter().any(|it| it.kind == ItemKind::Axiom && it.name.as_deref() == Some(name.as_str())) {
-            // rigid axiom, already in `axioms`; nothing to add
+        } else if axiom_names.contains(name) {
+            // rigid axiom (component or imported), already in `axioms`; nothing to add
         } else {
             return Verdict::Unsupported(format!("cited `{name}` is neither an invariant nor an axiom"));
         }
@@ -974,6 +1106,46 @@ end
         let m = crate::analyse::analyse(BASE).module;
         assert_eq!(discharge(BASE, &["single_vote", "decision_backed"]), Verdict::Proved);
         let _ = m;
+    }
+
+    // Functor form: consensus parameterised by a Quorum contract, referring to `Q/Node`, `Q/member`,
+    // `Q/intersect`. The discharge must pull the contract's axiom across the module boundary.
+    const FUNCTOR: &str = r#"-- allium: 4
+contract Quorum
+  entity Node
+  entity Group
+  given member(Node, Group)
+  axiom intersect means every q1 : Group :: every q2 : Group :: some n : Node :: member(n, q1) and member(n, q2)
+end
+
+component Consensus (Q : Quorum)
+  entity Value
+  observable state vote(Q/Node, Value) : bool
+  observable state decision(Value) : bool
+  given chosen_at(g : Q/Group, v : Value) means every n : Q/Node :: Q/member(n, g) implies vote(n, v)
+  fault split_decision(v1 : Value, v2 : Value) means decision(v1) and decision(v2) and (not (v1 = v2))
+  invariant single_vote means every n : Q/Node :: every v : Value :: every w : Value :: (vote(n, v) and vote(n, w)) implies v = w
+  invariant decision_backed means every v : Value :: decision(v) implies some g : Q/Group :: chosen_at(g, v)
+  action cast_vote(n : Q/Node, v : Value) requires not (some w : Value :: vote(n, w)) ensures vote(n, v)
+  action decide(v : Value, g : Q/Group) requires chosen_at(g, v) ensures decision(v)
+  prevent split_decision by single_vote, decision_backed, Q/intersect
+end
+"#;
+
+    #[test]
+    fn functor_consensus_proved_with_imported_axiom() {
+        let m = crate::analyse::analyse(FUNCTOR).module;
+        let cited = vec!["single_vote".into(), "decision_backed".into(), "Q/intersect".into()];
+        assert_eq!(prevent_inductive(&m, FUNCTOR, "split_decision", &cited), Verdict::Proved);
+    }
+
+    #[test]
+    fn functor_consensus_refuted_when_contract_lacks_intersection() {
+        // drop the contract's axiom (and the citation of it): agreement fails across the module boundary
+        let weak: String = FUNCTOR.lines().filter(|l| !l.contains("axiom intersect")).collect::<Vec<_>>().join("\n");
+        let m = crate::analyse::analyse(&weak).module;
+        let cited = vec!["single_vote".into(), "decision_backed".into()];
+        assert!(matches!(prevent_inductive(&m, &weak, "split_decision", &cited), Verdict::Refuted(_)));
     }
 
     #[test]
