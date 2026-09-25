@@ -690,23 +690,18 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }
     let fault_body = parse_body(fbsp, src, &defs);
 
-    // axioms: the component's own plus those imported from its contracts (Q/intersect, …)
-    let mut axioms: Vec<Expr> = d
+    // axioms: the component's own plus those imported from its contracts (Q/intersect, …), kept named so the
+    // fragment guard can localise a cycle to the clause that induces it
+    let mut named_axioms: Vec<(String, Expr)> = d
         .items
         .iter()
         .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
-        .map(|it| parse_body(it.body.unwrap(), src, &defs))
-        .collect();
-    let mut axiom_names: HashSet<String> = d
-        .items
-        .iter()
-        .filter(|it| it.kind == ItemKind::Axiom)
-        .filter_map(|it| it.name.clone())
+        .map(|it| (it.name.clone().unwrap_or_default(), parse_body(it.body.unwrap(), src, &defs)))
         .collect();
     for (name, body) in &imported.axioms {
-        axioms.push(body.clone());
-        axiom_names.insert(name.clone());
+        named_axioms.push((name.clone(), body.clone()));
     }
+    let axiom_names: HashSet<String> = named_axioms.iter().map(|(n, _)| n.clone()).collect();
 
     // A cited name is either an INVARIANT (assumed pre, and proved inductive) or an AXIOM (rigid — already
     // asserted globally, so a citation of it is redundant-but-legal, exactly as the research specs write
@@ -730,13 +725,15 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }
 
     // EPR fragment guard: if the VC's quantifier-alternation graph has a cycle, Z3 can't be trusted to
-    // decide it — refuse with the inducing cycle rather than rely on an MBQI fluke.
+    // decide it — refuse with the inducing cycle (localised to the clause that closes it) rather than rely
+    // on an MBQI fluke.
     {
-        let mut formulas: Vec<&Expr> = vec![&fault_body];
-        formulas.extend(axioms.iter());
-        formulas.extend(cited_invs.iter().map(|(_, e)| e));
-        if let Some(cycle) = qag_cycle(&enc.obs, &formulas) {
-            return Verdict::Unsupported(format!("not-in-epr: {}", cycle.join(" -> ")));
+        let mut formulas: Vec<(String, &Expr)> = vec![(format!("fault {fault_name}"), &fault_body)];
+        formulas.extend(named_axioms.iter().map(|(n, e)| (n.clone(), e)));
+        formulas.extend(cited_invs.iter().map(|(n, e)| (n.clone(), e)));
+        if let Some((cycle, why)) = qag_cycle(&enc.obs, &formulas) {
+            let because = if why.is_empty() { String::new() } else { format!(" — {}", why.join("; ")) };
+            return Verdict::Unsupported(format!("not-in-epr: {}{}", cycle.join(" -> "), because));
         }
     }
 
@@ -747,7 +744,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             let init = parse_body(isp, src, &defs);
             let base_env = Env::new();
             let solver = Solver::new(&ctx);
-            for ax in &axioms {
+            for (_, ax) in &named_axioms {
                 match enc.tbool(ax, &base_env, Mode::Pre) {
                     Ok(b) => solver.assert(&b),
                     Err(u) => return Verdict::Unsupported(format!("axiom: {u}")),
@@ -840,7 +837,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         }
         // shared hypotheses: axioms (rigid), every cited invariant (pre), and ¬fault (pre)
         let empty = Env::new();
-        for ax in &axioms {
+        for (_, ax) in &named_axioms {
             match enc.tbool(ax, &empty, Mode::Pre) {
                 Ok(b) => solver.assert(&b),
                 Err(u) => return Verdict::Unsupported(format!("axiom: {u}")),
@@ -954,16 +951,21 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
 // sources: FUNCTION symbols f : A → B draw A → B (relations, with bool range, draw none), and an
 // existential `some y : B` nested under universals of sorts A₁… draws Aᵢ → B (Skolem function Aᵢ → B).
 
+/// The QAG edge set, each edge tagged with a human explanation of what induced it (for localisation).
+type Edges = HashMap<(String, String), String>;
+
 /// Function/relation symbol edges: a function (entity range) draws domain-sort → range-sort; a relation
 /// (bool range) or numeric attribute draws nothing.
-fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut HashSet<(String, String)>) {
-    for o in obs.values() {
+fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut Edges) {
+    for (name, o) in obs {
         if o.domain.is_empty() || is_prim(&o.range) {
             continue;
         }
         for a in &o.domain {
             if !is_prim(a) {
-                edges.insert((a.clone(), o.range.clone()));
+                edges
+                    .entry((a.clone(), o.range.clone()))
+                    .or_insert_with(|| format!("function symbol `{name}` from {a} to {}", o.range));
             }
         }
     }
@@ -973,7 +975,7 @@ fn qag_function_edges(obs: &HashMap<String, Obs>, edges: &mut HashSet<(String, S
 /// like a `∃` (and draws edges) and vice versa, so a surface-only walk misses real cycles. `pos` is the
 /// current polarity (true = positive/asserted, false = under an odd negation). At the effective polarity a
 /// binder is universal (extends the enclosing set) or existential (draws an edge from each enclosing sort).
-fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, edges: &mut HashSet<(String, String)>) {
+fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, label: &str, edges: &mut Edges) {
     match e {
         Expr::Quant { q, ty, body, .. } => {
             // effective role of the binder at this polarity; `no x :: P` == `∀x ¬P`, so its body is negated
@@ -987,14 +989,16 @@ fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, edges: &mut HashSet<(St
                 if let Some(t) = ty {
                     u.push(t.clone());
                 }
-                qag_quant_edges(body, &u, body_pos, edges);
+                qag_quant_edges(body, &u, body_pos, label, edges);
             } else {
                 if let Some(t) = ty {
                     for s in univ {
-                        edges.insert((s.clone(), t.clone()));
+                        edges.entry((s.clone(), t.clone())).or_insert_with(|| {
+                            format!("`{label}` has an existential over {t} nested under a universal over {s}")
+                        });
                     }
                 }
-                qag_quant_edges(body, univ, body_pos, edges);
+                qag_quant_edges(body, univ, body_pos, label, edges);
             }
         }
         Expr::Sum { ty, body, .. } => {
@@ -1002,38 +1006,38 @@ fn qag_quant_edges(e: &Expr, univ: &[String], pos: bool, edges: &mut HashSet<(St
             if let Some(t) = ty {
                 u.push(t.clone());
             }
-            qag_quant_edges(body, &u, pos, edges);
+            qag_quant_edges(body, &u, pos, label, edges);
         }
-        Expr::Unary { op: UnOp::Not, e } => qag_quant_edges(e, univ, !pos, edges),
+        Expr::Unary { op: UnOp::Not, e } => qag_quant_edges(e, univ, !pos, label, edges),
         Expr::Binary { op: BinOp::Implies, lhs, rhs } => {
-            qag_quant_edges(lhs, univ, !pos, edges); // antecedent is negated
-            qag_quant_edges(rhs, univ, pos, edges);
+            qag_quant_edges(lhs, univ, !pos, label, edges); // antecedent is negated
+            qag_quant_edges(rhs, univ, pos, label, edges);
         }
         Expr::Binary { lhs, rhs, .. } => {
-            qag_quant_edges(lhs, univ, pos, edges);
-            qag_quant_edges(rhs, univ, pos, edges);
+            qag_quant_edges(lhs, univ, pos, label, edges);
+            qag_quant_edges(rhs, univ, pos, label, edges);
         }
-        Expr::Unary { e, .. } => qag_quant_edges(e, univ, pos, edges),
+        Expr::Unary { e, .. } => qag_quant_edges(e, univ, pos, label, edges),
         Expr::Cond { cond, then_, els } => {
             // a condition sits in both polarities; be conservative and walk it both ways
-            qag_quant_edges(cond, univ, pos, edges);
-            qag_quant_edges(cond, univ, !pos, edges);
-            qag_quant_edges(then_, univ, pos, edges);
-            qag_quant_edges(els, univ, pos, edges);
+            qag_quant_edges(cond, univ, pos, label, edges);
+            qag_quant_edges(cond, univ, !pos, label, edges);
+            qag_quant_edges(then_, univ, pos, label, edges);
+            qag_quant_edges(els, univ, pos, label, edges);
         }
         Expr::App { head, args } => {
-            qag_quant_edges(head, univ, pos, edges);
-            args.iter().for_each(|a| qag_quant_edges(a, univ, pos, edges));
+            qag_quant_edges(head, univ, pos, label, edges);
+            args.iter().for_each(|a| qag_quant_edges(a, univ, pos, label, edges));
         }
-        Expr::Field { base, .. } => qag_quant_edges(base, univ, pos, edges),
+        Expr::Field { base, .. } => qag_quant_edges(base, univ, pos, label, edges),
         _ => {}
     }
 }
 
 /// Return a cycle in the edge set as a readable node path (`A -> B -> A`), or None if acyclic.
-fn qag_find_cycle(edges: &HashSet<(String, String)>) -> Option<Vec<String>> {
+fn qag_find_cycle(edges: &Edges) -> Option<Vec<String>> {
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (a, b) in edges {
+    for (a, b) in edges.keys() {
         adj.entry(a).or_default().push(b);
     }
     // iterative DFS carrying the path, so we can report the actual cycle
@@ -1060,18 +1064,28 @@ fn qag_find_cycle(edges: &HashSet<(String, String)>) -> Option<Vec<String>> {
     None
 }
 
-/// Build the QAG from the fault body, cited invariants, and axioms plus the function symbols, and return a
-/// cycle if the VC is outside EPR.
-fn qag_cycle(obs: &HashMap<String, Obs>, formulas: &[&Expr]) -> Option<Vec<String>> {
-    let mut edges = HashSet::new();
+/// Build the QAG from the named theory formulas (fault, cited invariants, axioms) plus the function symbols.
+/// Returns the cycle path and the localised explanations of the edges that close it, or None if acyclic.
+fn qag_cycle(obs: &HashMap<String, Obs>, formulas: &[(String, &Expr)]) -> Option<(Vec<String>, Vec<String>)> {
+    let mut edges: Edges = HashMap::new();
     qag_function_edges(obs, &mut edges);
-    // Each theory formula appears in the VC both as a positive hypothesis and (for the fault and each
-    // invariant, via the negated goal) at negative polarity. Walk both so no alternation edge is missed.
-    for f in formulas {
-        qag_quant_edges(f, &[], true, &mut edges);
-        qag_quant_edges(f, &[], false, &mut edges);
+    // Each theory formula appears in the VC both as a positive hypothesis and (via the negated goal, for the
+    // fault and each invariant) at negative polarity. Walk both so no alternation edge is missed.
+    for (name, f) in formulas {
+        qag_quant_edges(f, &[], true, name, &mut edges);
+        qag_quant_edges(f, &[], false, name, &mut edges);
     }
-    qag_find_cycle(&edges)
+    let cycle = qag_find_cycle(&edges)?;
+    // localise: the explanations for the edges that make up the cycle
+    let mut why: Vec<String> = Vec::new();
+    for w in cycle.windows(2) {
+        if let Some(desc) = edges.get(&(w[0].clone(), w[1].clone())) {
+            if !why.contains(desc) {
+                why.push(desc.clone());
+            }
+        }
+    }
+    Some((cycle, why))
 }
 
 /// Peel the leading universal binders off an invariant, returning the (var, type) pairs and the inner body.
@@ -1391,7 +1405,7 @@ end
         let mut obs: HashMap<String, Obs> = HashMap::new();
         obs.insert("f".into(), Obs { domain: vec!["B".into()], range: "A".into() });
         let (e, _) = crate::expr::parse_predicate("not (some x : A :: every y : B :: rel(x, y))");
-        assert!(qag_cycle(&obs, &[&e]).is_some(), "polarity-aware QAG should find the A->B->A cycle");
+        assert!(qag_cycle(&obs, &[("test".to_string(), &e)]).is_some(), "polarity-aware QAG should find the A->B->A cycle");
     }
 
     #[test]
@@ -1401,7 +1415,7 @@ end
         let (e, _) = crate::expr::parse_predicate(
             "every q1 : Group :: every q2 : Group :: some n : Node :: member(n, q1)",
         );
-        assert!(qag_cycle(&obs, &[&e]).is_none());
+        assert!(qag_cycle(&obs, &[("test".to_string(), &e)]).is_none());
     }
 
     #[test]
@@ -1418,7 +1432,12 @@ end
                 .map(|s| s.to_string())
                 .collect();
         match prevent_inductive(&m, src, "split_decision", &cited) {
-            Verdict::Unsupported(u) => assert!(u.starts_with("not-in-epr:"), "expected not-in-epr, got: {u}"),
+            Verdict::Unsupported(u) => {
+                assert!(u.starts_with("not-in-epr:"), "expected not-in-epr, got: {u}");
+                // the localised guard names the clause and the shape that breaks stratification
+                assert!(u.contains("proposal_is_safe"), "should localise to the offending clause: {u}");
+                assert!(u.contains("existential") && u.contains("universal"), "should explain the shape: {u}");
+            }
             other => panic!("expected not-in-epr for Paxos under the per-sort guard, got {other:?}"),
         }
     }
