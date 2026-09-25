@@ -359,6 +359,17 @@ impl<'s> ExprParser<'s> {
 
     fn postfix(&mut self, mut e: Expr) -> Expr {
         loop {
+            // `X at previous` is the postfix spelling of `old(X)` — the two-state / step-invariant surface
+            // (ratified 2026-08-06). It desugars to the same `Old` node, so every downstream pass (the
+            // preservation VC, the arithmetic tier) handles it unchanged.
+            if matches!(&self.cur().tok, Tok::Ident(k) if k == "at")
+                && matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(w)) if w == "previous")
+            {
+                self.adv(); // at
+                self.adv(); // previous
+                e = Expr::Unary { op: UnOp::Old, e: Box::new(e) };
+                continue;
+            }
             match &self.cur().tok {
                 Tok::Dot => {
                     self.adv();

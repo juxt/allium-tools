@@ -4509,6 +4509,18 @@ mod tests {
     }
 
     #[test]
+    fn at_previous_step_invariant_parses_and_is_checked() {
+        // Grammar gap from the v3->v4 sweep: `X at previous` (the two-state step-invariant surface, ratified
+        // 2026-08-06) was rejected. It now parses as the postfix spelling of `old(X)` AND is genuinely
+        // preservation-checked: an action that decreases the value breaks a monotone step invariant, one
+        // that increases does not (so it is not merely accepted-then-dropped — no illusory green).
+        let src = "-- allium: 4\ncomponent T\n  entity A\n  observable state bal(A) : Number\n  invariant mono means every a : A :: bal(a) at previous <= bal(a)\n  action grow(a : A) ensures bal(a) = old(bal(a)) + 1\n  action shrink(a : A) ensures bal(a) = old(bal(a)) - 1\nend\n";
+        assert!(!errs(src).iter().any(|m| m.contains("does not parse")), "`at previous` must parse: {:?}", errs(src));
+        assert!(any(src, "`shrink` in `T` can break arithmetic invariant `mono`"), "a decreasing action must break the monotone step invariant: {:?}", msgs(src));
+        assert!(!any(src, "`grow` in `T` can break arithmetic invariant `mono`"), "an increasing action must not break it: {:?}", msgs(src));
+    }
+
+    #[test]
     fn count_aggregate_binder_parses() {
         // Grammar gap from the v3->v4 sweep: `count(x : T :: pred)` was a reserved keyword but only
         // sum/total were dispatched, so a quorum-via-count (zen) failed to parse. It now parses (desugared
