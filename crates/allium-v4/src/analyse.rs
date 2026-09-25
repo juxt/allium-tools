@@ -4628,6 +4628,18 @@ mod tests {
     }
 
     #[test]
+    fn namespaced_sort_as_value_type_parses() {
+        // A namespaced imported sort in the VALUE-TYPE position (`rank(Node) : Order/Item`) must parse, like
+        // a dotted type — it was falsely rejected as malformed-type (the `/` split). Entity-valued
+        // observables over an imported sort are part of the parameterised-module capability.
+        let src = "-- allium: 4\ncomponent C\n  entity Node\n  observable state rank(Node) : Order/Item\n  invariant t means every n : Node :: rank(n) = rank(n)\nend\n";
+        assert!(!errs(src).iter().any(|m| m.contains("does not parse")), "a namespaced value-type must parse: {:?}", errs(src));
+        // dotted types still parse (regression).
+        let dotted = "-- allium: 4\ncomponent C\n  entity A\n  observable state amt(A) : Cur.Amount\n  invariant t means every a : A :: amt(a) = amt(a)\nend\n";
+        assert!(!errs(dotted).iter().any(|m| m.contains("does not parse")), "dotted types must still parse: {:?}", errs(dotted));
+    }
+
+    #[test]
     fn namespaced_sort_in_state_domain_is_one_param() {
         // Resolver gap from the v3->v4 sweep (toy-consensus, paxos): `state vote(Q/Node, Value)` split the
         // namespaced sort `Q/Node` into two params (Q, Node) so the domain resolved to `Q` and was reported

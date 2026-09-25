@@ -48,7 +48,11 @@ fn malformed_type(text: &str) -> Option<String> {
         }
         Some(Tok::Ident(_)) => {
             i += 1;
-            while matches!(at(i), Some(Tok::Dot)) && matches!(at(i + 1), Some(Tok::Ident(_))) {
+            // A dotted type (`Cur.Amount`) or a namespaced imported sort (`Order/Item`): consume the
+            // `.`/`/`-separated segments so an entity-valued observable over an imported sort is accepted.
+            while (matches!(at(i), Some(Tok::Dot)) || matches!(at(i), Some(Tok::Slash)))
+                && matches!(at(i + 1), Some(Tok::Ident(_)))
+            {
                 i += 2;
             }
             // Optional parametric argument: `Money(gbp)`, a dimensioned/parameterised type.
