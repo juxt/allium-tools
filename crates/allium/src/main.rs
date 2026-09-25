@@ -463,7 +463,10 @@ fn run_multi_file(
             } else if let Some(p) = a.strip_prefix("--baseline=") {
                 baseline_path = Some(PathBuf::from(p));
             } else if a == "-q" || a == "--quiet" {
-                min_severity = 1; // shorthand: hide advisories, keep warnings and errors
+                // shorthand for `--min-severity warning`: hide info advisories, keep warnings and errors.
+                // Derive the rank so it can't silently drift if the severity scheme changes (adding the
+                // `debug` tier once shifted every rank up by one and left this hardcoded, making `-q` a no-op).
+                min_severity = severity_rank("warning");
             } else if a == "--min-severity" {
                 match it.next() {
                     None => {
@@ -1402,6 +1405,18 @@ mod tests {
         let mut d = diags();
         filter_by_severity(&mut d, 3); // error: only errors survive
         assert_eq!(sevs(&d), ["error"]);
+    }
+
+    #[test]
+    fn quiet_flag_hides_info_advisories() {
+        // `-q` must map to the `warning` rank (hide info, keep warnings and errors). Regression guard: when
+        // the `debug` tier shifted every rank up by one, `-q` was left hardcoded at 1 and became a no-op.
+        let q_rank = severity_rank("warning");
+        assert_eq!(q_rank, parse_min_severity("warning").unwrap(), "-q derives its rank from `warning`");
+        let mut d = diags();
+        filter_by_severity(&mut d, q_rank);
+        assert_eq!(sevs(&d), ["warning", "error"], "-q hides debug and info");
+        assert!(q_rank > 1, "-q must be stricter than the default (info)");
     }
 
     #[test]
