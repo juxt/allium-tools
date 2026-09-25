@@ -518,18 +518,19 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     }
 
     let mut any_action_writes_fault = false;
-    let mut proved: Vec<String> = Vec::new();
+    let mut not_inductive: Option<(String, String)> = None; // (invariant name, breaking action)
 
     for act in &actions {
         let Some(ens) = act.ensures_expr(src) else { continue };
         let ens = crate::monitor::inline_defs(&ens, &defs);
-        // does this action touch any observable the fault reads? (cheap: name overlap)
         let writes = effect_writes(&ens);
-        let touches = writes.iter().any(|w| fault_reads(&fault_body, &w.obs));
-        if !touches {
-            continue; // this action cannot create the fault
+        let act_name = act.name.clone().unwrap_or_default();
+        // does this action write an observable the fault reads? any cited invariant reads?
+        let touches_fault = writes.iter().any(|w| fault_reads(&fault_body, &w.obs));
+        let touches_inv = invariants.iter().any(|inv| writes.iter().any(|w| fault_reads(inv, &w.obs)));
+        if !touches_fault && !touches_inv {
+            continue; // irrelevant to this obligation
         }
-        any_action_writes_fault = true;
 
         let solver = Solver::new(&ctx);
         enc.post.clear();
@@ -539,12 +540,10 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
         if let Err(u) = bind_params(&enc, &mut aenv, act) {
             return Verdict::Unsupported(u);
         }
-
-        // effect + frame
+        // effect + frame (populates enc.post for written observables)
         if let Err(u) = assert_effect_frame(&mut enc, &solver, &ens, &aenv) {
             return Verdict::Unsupported(format!("effect/frame: {u}"));
         }
-
         // guard
         if let Some(rsp) = act.requires {
             let req = crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs);
@@ -553,8 +552,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
                 Err(u) => return Verdict::Unsupported(format!("guard: {u}")),
             }
         }
-
-        // hypotheses: axioms (rigid), cited invariants (pre), and ¬fault (pre)
+        // shared hypotheses: axioms (rigid), every cited invariant (pre), and ¬fault (pre)
         let empty = Env::new();
         for ax in &axioms {
             match enc.tbool(ax, &empty, Mode::Pre) {
@@ -568,7 +566,6 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
                 Err(u) => return Verdict::Unsupported(format!("invariant: {u}")),
             }
         }
-        // ∀ fault-params. ¬fault_pre
         {
             let mut fenv = Env::new();
             let cs = match bind_params(&enc, &mut fenv, fault_it) {
@@ -582,30 +579,54 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
             solver.assert(&z3::ast::forall_const(&ctx, &refs, &[], &body.not()));
         }
-        // goal: ∃ fault-params. fault_post
-        {
-            let mut genv = Env::new();
-            let cs = match bind_params(&enc, &mut genv, fault_it) {
-                Ok(c) => c,
-                Err(u) => return Verdict::Unsupported(u),
-            };
-            let body = match enc.tbool(&fault_body, &genv, Mode::Post) {
-                Ok(b) => b,
-                Err(u) => return Verdict::Unsupported(format!("fault post: {u}")),
-            };
-            let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
-            solver.assert(&z3::ast::exists_const(&ctx, &refs, &[], &body));
+
+        // goal 1 — can this action reach the fault? (∃ fault-params. fault_post)
+        if touches_fault {
+            any_action_writes_fault = true;
+            solver.push();
+            {
+                let mut genv = Env::new();
+                let cs = match bind_params(&enc, &mut genv, fault_it) {
+                    Ok(c) => c,
+                    Err(u) => return Verdict::Unsupported(u),
+                };
+                let body = match enc.tbool(&fault_body, &genv, Mode::Post) {
+                    Ok(b) => b,
+                    Err(u) => return Verdict::Unsupported(format!("fault post: {u}")),
+                };
+                let refs: Vec<&dyn Ast> = cs.iter().map(|d| d as &dyn Ast).collect();
+                solver.assert(&z3::ast::exists_const(&ctx, &refs, &[], &body));
+            }
+            let r = solver.check();
+            solver.pop(1);
+            match r {
+                SatResult::Unsat => {}
+                SatResult::Unknown => return Verdict::Unknown,
+                SatResult::Sat => {
+                    return Verdict::Refuted(format!(
+                        "action `{act_name}` can reach fault `{fault_name}` even under {}",
+                        if cited.is_empty() { "the stated invariants".into() } else { cited.join(", ") }
+                    ));
+                }
+            }
         }
 
-        match solver.check() {
-            SatResult::Unsat => proved.push(act.name.clone().unwrap_or_default()),
-            SatResult::Unknown => return Verdict::Unknown,
-            SatResult::Sat => {
-                let act_name = act.name.clone().unwrap_or_default();
-                return Verdict::Refuted(format!(
-                    "action `{act_name}` can reach fault `{fault_name}` even under {}",
-                    if cited.is_empty() { "the stated invariants".into() } else { cited.join(", ") }
-                ));
+        // goal 2.. — is each cited invariant preserved by this action? (¬ inv_post UNSAT)
+        for (name, inv) in cited.iter().zip(invariants.iter()) {
+            solver.push();
+            let post = match enc.tbool(inv, &empty, Mode::Post) {
+                Ok(b) => b,
+                Err(u) => return Verdict::Unsupported(format!("invariant post: {u}")),
+            };
+            solver.assert(&post.not());
+            let r = solver.check();
+            solver.pop(1);
+            match r {
+                SatResult::Unsat => {}
+                SatResult::Unknown => return Verdict::Unknown,
+                SatResult::Sat => {
+                    not_inductive.get_or_insert((name.clone(), act_name.clone()));
+                }
             }
         }
     }
@@ -613,7 +634,11 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
     if !any_action_writes_fault {
         return Verdict::Unsupported("no fault-writing action (fall back to per-action report)".into());
     }
-    let _ = proved;
+    if let Some((inv, act)) = not_inductive {
+        return Verdict::Refuted(format!(
+            "the cited invariant `{inv}` is not itself inductive: action `{act}` can break it, so the citation is not a standing hypothesis"
+        ));
+    }
     Verdict::Proved
 }
 

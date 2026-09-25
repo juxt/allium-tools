@@ -651,7 +651,7 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
                             Diagnostic::info(
                                 it.span,
                                 format!(
-                                    "prevent {fault}: discharged inductively — with {} and this component's axioms asserted as hypotheses, no action can drive the system into the fault's region.",
+                                    "prevent {fault}: discharged inductively — with {} and this component's axioms as hypotheses, every action keeps the cited invariants and stays out of the fault's region (inductive step; assumes an initial state establishing them).",
                                     it.cited.join(", ")
                                 ),
                             )
