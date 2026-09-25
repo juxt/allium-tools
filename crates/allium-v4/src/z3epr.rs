@@ -659,3 +659,72 @@ fn fault_reads(body: &Expr, obs: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Toy consensus: agreement (no two nodes decide different values) over three entity sorts with
+    // quantifier alternation, discharged with the quorum-intersection axiom. See milestone 1 in
+    // frontier/epr-discharge-design.md.
+    const BASE: &str = r#"-- allium: 4
+component Consensus
+  entity Node
+  entity Group
+  entity Value
+  observable state member(Node, Group) : bool
+  observable state vote(Node, Value) : bool
+  observable state decision(Value) : bool
+  axiom intersect means every q1 : Group :: every q2 : Group :: some n : Node :: member(n, q1) and member(n, q2)
+  given chosen_at(g : Group, v : Value) means every n : Node :: member(n, g) implies vote(n, v)
+  fault split_decision(v1 : Value, v2 : Value) means decision(v1) and decision(v2) and (not (v1 = v2))
+  invariant single_vote means every n : Node :: every v : Value :: every w : Value :: (vote(n, v) and vote(n, w)) implies v = w
+  invariant decision_backed means every v : Value :: decision(v) implies some g : Group :: chosen_at(g, v)
+  action cast_vote(n : Node, v : Value) requires not (some w : Value :: vote(n, w)) ensures vote(n, v)
+  action decide(v : Value, g : Group) requires chosen_at(g, v) ensures decision(v)
+  prevent split_decision by single_vote, decision_backed
+end
+"#;
+
+    fn discharge(src: &str, cited: &[&str]) -> Verdict {
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> = cited.iter().map(|s| s.to_string()).collect();
+        prevent_inductive(&m, src, "split_decision", &cited)
+    }
+
+    #[test]
+    fn agreement_proved_with_all_hypotheses() {
+        assert_eq!(discharge(BASE, &["single_vote", "decision_backed"]), Verdict::Proved);
+    }
+
+    #[test]
+    fn refuted_without_single_vote() {
+        // a node could vote twice, so two quorums back different values
+        assert!(matches!(discharge(BASE, &["decision_backed"]), Verdict::Refuted(_)));
+    }
+
+    #[test]
+    fn refuted_without_decision_backed() {
+        assert!(matches!(discharge(BASE, &["single_vote"]), Verdict::Refuted(_)));
+    }
+
+    #[test]
+    fn refuted_without_intersection_axiom() {
+        // remove the axiom: disjoint quorums can each decide a different value
+        let no_ax: String = BASE.lines().filter(|l| !l.contains("axiom intersect")).collect::<Vec<_>>().join("\n");
+        assert!(matches!(discharge(&no_ax, &["single_vote", "decision_backed"]), Verdict::Refuted(_)));
+    }
+
+    #[test]
+    fn refuted_when_cited_invariant_not_inductive() {
+        // drop cast_vote's guard: single_vote is no longer preserved
+        let weak = BASE.replace(
+            "action cast_vote(n : Node, v : Value) requires not (some w : Value :: vote(n, w)) ensures vote(n, v)",
+            "action cast_vote(n : Node, v : Value) ensures vote(n, v)",
+        );
+        match discharge(&weak, &["single_vote", "decision_backed"]) {
+            Verdict::Refuted(w) => assert!(w.contains("single_vote") && w.contains("inductive"), "got: {w}"),
+            other => panic!("expected Refuted (single_vote not inductive), got {other:?}"),
+        }
+    }
+}

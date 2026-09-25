@@ -635,6 +635,8 @@ pub fn guarantee_weakening_check(new_src: &str, baseline_src: &str) -> Vec<Diagn
 fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
     use crate::z3check::{prevent_fault_report, Verdict};
     let mut diags = Vec::new();
+    // invariants the EPR discharge proves inductive — their "NOT preservation-checked" note is retracted below
+    let mut proved_cited: Vec<String> = Vec::new();
     for d in &r.module.decls {
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Prevent) {
             let Some(fault) = it.witnesses.first() else { continue };
@@ -657,6 +659,7 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
                             )
                             .with_code("prevent-proved"),
                         );
+                        proved_cited.extend(it.cited.iter().cloned());
                         continue;
                     }
                     Verdict::Refuted(w) => {
@@ -721,6 +724,14 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
             };
             diags.push(diag);
         }
+    }
+    // Retract the weaker "NOT preservation-checked" note for any invariant the EPR discharge just proved
+    // inductive (mirrors the arithmetic-tier reconciliation above): proven beats reported-as-a-gap.
+    if !proved_cited.is_empty() {
+        r.diagnostics.retain(|d| {
+            !(d.message.contains("is NOT preservation-checked")
+                && proved_cited.iter().any(|n| d.message.contains(&format!("relational invariant `{n}`"))))
+        });
     }
     r.diagnostics.append(&mut diags);
 }
