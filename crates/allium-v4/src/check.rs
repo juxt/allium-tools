@@ -181,6 +181,17 @@ fn resolve_names(module: &Module, src: &str) -> Vec<Diagnostic> {
         scope.extend(imported.iter().cloned());
         for p in d.params.iter().chain(d.satisfies.iter()) {
             scope.insert(p.name.clone());
+            // Names a contract this component is parameterised by / satisfies brings into scope, qualified
+            // as `alias/Name` (e.g. `R/le`, `R/next`, `Q/member`, `Q/intersect`). Mirrors `use`-imports.
+            let base = p.ty.split('(').next().unwrap_or(&p.ty).trim();
+            let cname = base.rsplit('/').next().unwrap_or(base).trim();
+            if let Some(c) = module.decls.iter().find(|c| c.kind == DeclKind::Contract && c.name == cname) {
+                for cit in &c.items {
+                    if let Some(n) = &cit.name {
+                        scope.insert(format!("{}/{}", p.name, n));
+                    }
+                }
+            }
         }
         for it in &d.items {
             if let Some(n) = &it.name {

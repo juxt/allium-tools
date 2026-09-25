@@ -133,15 +133,19 @@ impl<'c> Enc<'c> {
         match e {
             Expr::Int(_) | Expr::Dec(..) => Some(K::Int),
             Expr::Name(n) if n == "true" || n == "false" => Some(K::Bool),
-            Expr::Name(n) => env.tys.get(n).map(|t| {
-                if is_int(t) {
+            Expr::Name(n) => {
+                // a bound variable's declared type, else a nullary constant symbol's range (given head : Node)
+                let ty = env.tys.get(n).cloned().or_else(|| {
+                    self.obs.get(n).filter(|o| o.domain.is_empty()).map(|o| o.range.clone())
+                })?;
+                Some(if is_int(&ty) {
                     K::Int
-                } else if is_bool(t) {
+                } else if is_bool(&ty) {
                     K::Bool
                 } else {
                     K::Ent
-                }
-            }),
+                })
+            }
             Expr::Unary { op: UnOp::Old, e } => self.kind_of(e, env),
             Expr::Binary { op, .. } => Some(match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul => K::Int,
@@ -175,7 +179,16 @@ impl<'c> Enc<'c> {
     /// Translate an entity-/value-position expression to a Dynamic.
     fn tdyn(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Dynamic<'c>, String> {
         match e {
-            Expr::Name(n) => env.vals.get(n).cloned().ok_or_else(|| format!("unbound `{n}`")),
+            Expr::Name(n) => {
+                if let Some(v) = env.vals.get(n) {
+                    return Ok(v.clone());
+                }
+                // a nullary constant symbol (`given head : Node`, `given tail : Node`)
+                if self.obs.get(n).map(|o| o.domain.is_empty()).unwrap_or(false) {
+                    return self.apply_obs(n, &[], env, mode);
+                }
+                Err(format!("unbound `{n}`"))
+            }
             Expr::Int(v) => Ok(Dynamic::from_ast(&Int::from_i64(self.ctx, *v))),
             Expr::Unary { op: UnOp::Old, e } => self.tdyn(e, env, Mode::Pre),
             _ => {
@@ -1173,6 +1186,39 @@ end
         let m = crate::analyse::analyse(&weak).module;
         let cited = vec!["single_vote".into(), "decision_backed".into()];
         assert!(matches!(prevent_inductive(&m, &weak, "split_decision", &cited), Verdict::Refuted(_)));
+    }
+
+    // The canonical hard EPR exhibit: ring leader election (Padon et al., PLDI'16). Exercises a function
+    // symbol (idn), two total-order contracts via a two-parameter functor, a binary `pending` relation
+    // havoc'd through a bool action parameter, and the full four-clause supplied inductive invariant.
+    #[test]
+    fn ring_leader_election_discharged() {
+        let src = include_str!("../tests/fixtures/LeaderElection.allium");
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> = [
+            "leader_has_max_id",
+            "self_not_pending",
+            "no_smaller_pending_across",
+            "no_smaller_pending_middle",
+            "no_smaller_pending_wrap",
+            "idn_injective",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(prevent_inductive(&m, src, "two_leaders", &cited), Verdict::Proved);
+    }
+
+    #[test]
+    fn ring_leader_election_refuted_without_middle_clause() {
+        // dropping the middle ring clause leaves the invariant non-inductive — receive_forward breaks it
+        let src = include_str!("../tests/fixtures/LeaderElection.allium");
+        let m = crate::analyse::analyse(src).module;
+        let cited: Vec<String> = ["leader_has_max_id", "self_not_pending", "no_smaller_pending_across", "no_smaller_pending_wrap", "idn_injective"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(matches!(prevent_inductive(&m, src, "two_leaders", &cited), Verdict::Refuted(_)));
     }
 
     #[test]

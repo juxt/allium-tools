@@ -1,0 +1,66 @@
+-- allium: 4
+-- Ring leader election (Padon et al., PLDI'16), v4 rendering of the canonical EPR exhibit. Nodes sit on a
+-- ring (a total order with wraparound), each has a unique id (idn, an injective FUNCTION), and forwards a
+-- message only towards a larger id; a node that receives its own id back is the maximum and declares itself
+-- leader. Safety: at most one leader. The supplied inductive invariant (leader_has_max_id + three ring
+-- clauses, the ones Ivy found by CTI generalisation) is universally quantified and EPR-decidable.
+
+contract TotalOrder
+  entity Element
+  given le(Element, Element)
+  axiom o_refl  means every x : Element :: le(x, x)
+  axiom o_trans means every x, y, z : Element :: (le(x, y) and le(y, z)) implies le(x, z)
+  axiom o_anti  means every x, y : Element :: (le(x, y) and le(y, x)) implies x = y
+  axiom o_total means every x, y : Element :: le(x, y) or le(y, x)
+end
+
+contract Ring
+  entity Node
+  given le(Node, Node)
+  axiom r_refl  means every x : Node :: le(x, x)
+  axiom r_trans means every x, y, z : Node :: (le(x, y) and le(y, z)) implies le(x, z)
+  axiom r_anti  means every x, y : Node :: (le(x, y) and le(y, x)) implies x = y
+  axiom r_total means every x, y : Node :: le(x, y) or le(y, x)
+  given head : Node
+  given tail : Node
+  axiom head_min means every x : Node :: le(head, x)
+  axiom tail_max means every x : Node :: le(x, tail)
+  given next(x : Node, y : Node) means (x = tail and y = head) or (le(x, y) and (not (x = y)) and every z : Node :: (le(x, z) and (not (x = z))) implies le(y, z))
+end
+
+component LeaderElectionRing (R : Ring, O : TotalOrder)
+  given idn(R/Node) : O/Element
+  axiom idn_injective means every m, n : R/Node :: idn(m) = idn(n) implies m = n
+
+  observable state leader(R/Node) : bool
+  observable state pending(O/Element, R/Node) : bool
+
+  fault two_leaders(x : R/Node, y : R/Node) means leader(x) and leader(y) and (not (x = y))
+
+  invariant leader_has_max_id means every x, y : R/Node :: leader(x) implies O/le(idn(y), idn(x))
+  invariant self_not_pending means
+    every n0, n1 : R/Node :: not (O/le(idn(n1), idn(n0)) and pending(idn(n1), n1) and (not (idn(n1) = idn(n0))))
+  invariant no_smaller_pending_across means
+    every n0, n1, n2 : R/Node :: not (O/le(idn(n2), idn(n0)) and pending(idn(n2), n1) and R/le(n0, n1) and R/le(n2, n0) and (not (n0 = n2)) and (not (n1 = n0)))
+  invariant no_smaller_pending_middle means
+    every n0, n1, n2 : R/Node :: not (O/le(idn(n2), idn(n0)) and pending(idn(n2), n1) and R/le(n0, n1) and R/le(n1, n2) and (not (n1 = n0)))
+  invariant no_smaller_pending_wrap means
+    every n0, n1, n2 : R/Node :: not (O/le(idn(n2), idn(n0)) and pending(idn(n2), n1) and R/le(n1, n2) and R/le(n2, n0) and (not (n0 = n2)))
+
+  action send(n1 : R/Node, nx : R/Node)
+    requires R/next(n1, nx)
+    ensures  pending(idn(n1), nx)
+  action receive_elect(n1 : R/Node, m : O/Element, still_pending : bool)
+    requires pending(m, n1) and m = idn(n1)
+    ensures  leader(n1) and pending(m, n1) = still_pending
+  action receive_forward(n1 : R/Node, m : O/Element, nx : R/Node, still_pending : bool)
+    requires pending(m, n1) and (not (m = idn(n1))) and O/le(idn(n1), m) and R/next(n1, nx)
+    ensures  pending(m, nx) and pending(m, n1) = still_pending
+  action receive_drop(n1 : R/Node, m : O/Element, still_pending : bool)
+    requires pending(m, n1) and (not (m = idn(n1))) and (not O/le(idn(n1), m))
+    ensures  pending(m, n1) = still_pending
+
+  prevent two_leaders by
+    leader_has_max_id, self_not_pending,
+    no_smaller_pending_across, no_smaller_pending_middle, no_smaller_pending_wrap, idn_injective
+end
