@@ -4126,11 +4126,28 @@ pub(crate) fn collect_writes(e: &Expr, _in_old: bool, state: &HashSet<String>, o
 /// read/write the relation `balance`; distinguishing per-argument locations (needed to see that two events
 /// touching *different* accounts are independent) is the next increment — port the location-aware `Write`
 /// model from `z3epr.rs`.
+/// A single location accessed: a state relation applied to (canonicalised) argument terms. Location
+/// granularity — `balance(from)` and `balance(to)` are DISTINCT accesses to the same relation `balance`,
+/// which is what lets two operations on different accounts be seen as independent (increment 2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Access {
+    pub relation: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footprint {
     pub action: String,
+    /// Relation-granularity write/read sets (coarse; READS include those through `given … means` bodies).
     pub writes: BTreeSet<String>,
     pub reads: BTreeSet<String>,
+    /// Location-granularity accesses (increment 2). DIRECT accesses in `requires`/`ensures` — not yet
+    /// substituted through `given` bodies (increment 2b). Feed [`footprints_conflict`] for read-aware,
+    /// argument-sensitive independence: the account-overdraft / write-skew hazard shows up here as a shared
+    /// READ location, so two operations on different accounts are correctly NOT independent when a shared
+    /// constraint makes each read the other's account.
+    pub write_locs: Vec<Access>,
+    pub read_locs: Vec<Access>,
 }
 
 /// Write-set of an `ensures` expression at relation granularity. Extends `collect_writes` (tuned for the SAT
@@ -4227,6 +4244,161 @@ fn reads_under_old(e: &Expr, state: &HashSet<String>, defs: &HashMap<String, Exp
     }
 }
 
+/// The [`Access`] a single expression names, if it is a state-relation application. `f(x, y)` → the location
+/// `f[x, y]`; a bare `f` → `f[]`; `base.f` → `f[base]`.
+fn access_of(e: &Expr, state: &HashSet<String>) -> Option<Access> {
+    match e {
+        Expr::App { head, args } => match &**head {
+            Expr::Name(h) if state.contains(h) => Some(Access { relation: h.clone(), args: args.iter().map(canon).collect() }),
+            _ => None,
+        },
+        Expr::Field { base, name } if state.contains(name) => Some(Access { relation: name.clone(), args: vec![canon(base)] }),
+        Expr::Name(n) if state.contains(n) => Some(Access { relation: n.clone(), args: vec![] }),
+        _ => None,
+    }
+}
+
+/// Location-granularity write-set of an `ensures` expression — the `collect_writes_deep` structure, but
+/// recording each write's argument tuple, not just its relation name.
+fn collect_write_locs(e: &Expr, state: &HashSet<String>, out: &mut Vec<Access>) {
+    match e {
+        Expr::Binary { op: BinOp::And, lhs, rhs } => {
+            collect_write_locs(lhs, state, out);
+            collect_write_locs(rhs, state, out);
+        }
+        Expr::Binary { op: BinOp::Implies, rhs, .. } => collect_write_locs(rhs, state, out),
+        Expr::Quant { body, .. } => collect_write_locs(body, state, out),
+        Expr::Cond { then_, els, .. } => {
+            collect_write_locs(then_, state, out);
+            collect_write_locs(els, state, out);
+        }
+        Expr::Unary { op: UnOp::Not, e } => {
+            if let Some(a) = access_of(e, state) {
+                out.push(a);
+            }
+        }
+        Expr::Binary { op: BinOp::Eq, lhs, .. } => {
+            if let Some(a) = access_of(lhs, state) {
+                out.push(a);
+            }
+        }
+        _ => {
+            if let Some(a) = access_of(e, state) {
+                out.push(a);
+            }
+        }
+    }
+}
+
+/// Every state-relation access appearing anywhere in `e`, at location granularity (recursing into args for
+/// nested accesses like `balance(sibling(x))`).
+fn collect_access(e: &Expr, state: &HashSet<String>, out: &mut Vec<Access>) {
+    match e {
+        Expr::App { head, args } => {
+            if let Expr::Name(h) = &**head {
+                if state.contains(h) {
+                    out.push(Access { relation: h.clone(), args: args.iter().map(canon).collect() });
+                }
+            } else {
+                collect_access(head, state, out);
+            }
+            for a in args {
+                collect_access(a, state, out);
+            }
+        }
+        Expr::Field { base, name } => {
+            if state.contains(name) {
+                out.push(Access { relation: name.clone(), args: vec![canon(base)] });
+            }
+            collect_access(base, state, out);
+        }
+        Expr::Name(n) => {
+            if state.contains(n) {
+                out.push(Access { relation: n.clone(), args: vec![] });
+            }
+        }
+        Expr::Unary { e, .. } => collect_access(e, state, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_access(lhs, state, out);
+            collect_access(rhs, state, out);
+        }
+        Expr::Cond { cond, then_, els } => {
+            collect_access(cond, state, out);
+            collect_access(then_, state, out);
+            collect_access(els, state, out);
+        }
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => collect_access(body, state, out),
+        _ => {}
+    }
+}
+
+/// State accesses appearing UNDER an `old(...)` in `e` (pre-state reads), at location granularity.
+fn reads_under_old_locs(e: &Expr, state: &HashSet<String>, out: &mut Vec<Access>) {
+    match e {
+        Expr::Unary { op: UnOp::Old, e } => collect_access(e, state, out),
+        Expr::Unary { e, .. } => reads_under_old_locs(e, state, out),
+        Expr::App { head, args } => {
+            reads_under_old_locs(head, state, out);
+            for a in args {
+                reads_under_old_locs(a, state, out);
+            }
+        }
+        Expr::Field { base, .. } => reads_under_old_locs(base, state, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            reads_under_old_locs(lhs, state, out);
+            reads_under_old_locs(rhs, state, out);
+        }
+        Expr::Cond { cond, then_, els } => {
+            reads_under_old_locs(cond, state, out);
+            reads_under_old_locs(then_, state, out);
+            reads_under_old_locs(els, state, out);
+        }
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => reads_under_old_locs(body, state, out),
+        _ => {}
+    }
+}
+
+/// May two argument terms denote the same value? No if the unordered pair is asserted distinct; otherwise
+/// conservatively yes (two syntactically different variables could still be equal — the reason
+/// independence needs the assumption threaded in, not inferred from surface distinctness).
+fn args_may_alias(x: &str, y: &str, distinct: &HashSet<(String, String)>) -> bool {
+    x == y
+        || !(distinct.contains(&(x.to_string(), y.to_string())) || distinct.contains(&(y.to_string(), x.to_string())))
+}
+
+/// Do two accesses touch a location that could coincide, given the assumed-distinct facts? Same relation,
+/// same arity, and every argument position may-alias (no position is provably distinct).
+fn accesses_conflict(a: &Access, b: &Access, distinct: &HashSet<(String, String)>) -> bool {
+    a.relation == b.relation
+        && a.args.len() == b.args.len()
+        && a.args.iter().zip(&b.args).all(|(x, y)| args_may_alias(x, y, distinct))
+}
+
+/// Do two footprints CONFLICT — a write of one aliasing a read or write of the other — under the assumed
+/// distinctness facts? Returns the first conflicting `(location-of-fp1, location-of-fp2)`, or `None` if the
+/// operations are independent (their footprints are disjoint and hence they commute). `distinct` carries the
+/// independence assumption (e.g. `group(e1) ≠ group(e2)`, or the non-sibling facts an overdraft needs):
+/// disjoint locations are only *known* disjoint relative to it. Read-read pairs never conflict.
+pub fn footprints_conflict(fp1: &Footprint, fp2: &Footprint, distinct: &HashSet<(String, String)>) -> Option<(Access, Access)> {
+    // write(fp1) vs write/read(fp2) — covers write-write and write-read.
+    for w in &fp1.write_locs {
+        for x in fp2.write_locs.iter().chain(fp2.read_locs.iter()) {
+            if accesses_conflict(w, x, distinct) {
+                return Some((w.clone(), x.clone()));
+            }
+        }
+    }
+    // write(fp2) vs read(fp1) — the remaining read-write direction.
+    for w in &fp2.write_locs {
+        for x in &fp1.read_locs {
+            if accesses_conflict(w, x, distinct) {
+                return Some((x.clone(), w.clone()));
+            }
+        }
+    }
+    None
+}
+
 /// Compute the read/write [`Footprint`] of every action in `module`. See [`Footprint`].
 pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
     let mut out = Vec::new();
@@ -4248,16 +4420,18 @@ pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
         for it in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
             let action = it.name.clone().unwrap_or_else(|| "<anon>".into());
             let ens = it.ensures_expr(src);
+            let guard = it.requires.map(|sp| parse_predicate(sp.slice(src)).0);
+
+            // --- relation granularity (coarse; READS include reads through `given` bodies) ---
             let mut writes_h: HashSet<String> = HashSet::new();
             if let Some(ens) = &ens {
                 collect_writes_deep(ens, &state_names, &mut writes_h);
             }
             let mut reads: BTreeSet<String> = BTreeSet::new();
             // `requires`: every state head is a read.
-            if let Some(sp) = it.requires {
-                let g = parse_predicate(sp.slice(src)).0;
+            if let Some(g) = &guard {
                 let mut seen = HashSet::new();
-                collect_reads_into(&g, &state_names, &defs, &mut seen, &mut reads);
+                collect_reads_into(g, &state_names, &defs, &mut seen, &mut reads);
             }
             // `ensures`: a state head is a read if it is under `old(...)`, or it appears but is not itself
             // written (a condition) — never the bare write-target.
@@ -4272,7 +4446,32 @@ pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
                 }
                 reads_under_old(ens, &state_names, &defs, &mut reads);
             }
-            out.push(Footprint { action, writes: writes_h.into_iter().collect(), reads });
+
+            // --- location granularity (increment 2; DIRECT accesses; no `given` substitution yet) ---
+            let mut write_locs: Vec<Access> = Vec::new();
+            if let Some(ens) = &ens {
+                collect_write_locs(ens, &state_names, &mut write_locs);
+            }
+            let mut read_locs: Vec<Access> = Vec::new();
+            if let Some(g) = &guard {
+                collect_access(g, &state_names, &mut read_locs);
+            }
+            if let Some(ens) = &ens {
+                let mut all_ens: Vec<Access> = Vec::new();
+                collect_access(ens, &state_names, &mut all_ens);
+                for a in all_ens {
+                    if !write_locs.contains(&a) {
+                        read_locs.push(a);
+                    }
+                }
+                reads_under_old_locs(ens, &state_names, &mut read_locs);
+            }
+            write_locs.sort();
+            write_locs.dedup();
+            read_locs.sort();
+            read_locs.dedup();
+
+            out.push(Footprint { action, writes: writes_h.into_iter().collect(), reads, write_locs, read_locs });
         }
     }
     out
@@ -4840,6 +5039,61 @@ mod tests {
         let f = find_fp(&fps, "sweep");
         assert_eq!(f.writes, sset(&["left"]), "bulk `every n :: left(n)=...` writes left");
         assert_eq!(f.reads, sset(&["active"]), "and reads active on the rhs");
+    }
+
+    // ---- increment 2: location granularity + read-aware conflict ----
+    fn distinct(pairs: &[(&str, &str)]) -> std::collections::HashSet<(String, String)> {
+        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn footprint_location_records_argument_tuples() {
+        let src = "-- allium: 4\n\
+            component Bank\n  entity Account\n\
+            observable state balance(Account) : bool\n\
+            action pay(a : Account) requires balance(a) ensures not balance(a)\nend\n";
+        let fps = fp(src);
+        let f = find_fp(&fps, "pay");
+        assert_eq!(f.write_locs, vec![super::Access { relation: "balance".into(), args: vec!["a".into()] }]);
+        assert_eq!(f.read_locs, vec![super::Access { relation: "balance".into(), args: vec!["a".into()] }]);
+    }
+
+    #[test]
+    fn footprint_distinct_accounts_are_independent_but_only_given_the_assumption() {
+        let src = "-- allium: 4\n\
+            component Bank\n  entity Account\n\
+            observable state balance(Account) : bool\n\
+            action payA(a : Account) ensures not balance(a)\n\
+            action payB(b : Account) ensures not balance(b)\nend\n";
+        let fps = fp(src);
+        let (pa, pb) = (find_fp(&fps, "payA"), find_fp(&fps, "payB"));
+        // Given a≠b, the two writes are to disjoint locations → independent.
+        assert!(super::footprints_conflict(pa, pb, &distinct(&[("a", "b")])).is_none());
+        // WITHOUT the assumption, `a` and `b` might be the same account → conservatively a conflict.
+        assert!(super::footprints_conflict(pa, pb, &distinct(&[])).is_some());
+    }
+
+    #[test]
+    fn footprint_overdraft_conflicts_via_the_shared_read_not_a_shared_write() {
+        // Each debit reads its own account AND its sibling (a shared cross-account overdraft constraint),
+        // and writes only its own account. Different accounts is NOT enough for independence.
+        let src = "-- allium: 4\n\
+            component Bank\n  entity Account\n\
+            observable state balance(Account) : bool\n  given sibling(Account) : Account\n\
+            action debitA(a : Account) requires balance(a) and balance(sibling(a)) ensures not balance(a)\n\
+            action debitB(b : Account) requires balance(b) and balance(sibling(b)) ensures not balance(b)\nend\n";
+        let fps = fp(src);
+        let (da, db) = (find_fp(&fps, "debitA"), find_fp(&fps, "debitB"));
+        // Sanity: each reads its own and its sibling's balance; writes only its own.
+        assert!(da.read_locs.contains(&super::Access { relation: "balance".into(), args: vec!["sibling(a)".into()] }),
+            "debitA reads its sibling's balance: {:?}", da.read_locs);
+        // a≠b ALONE is not enough — a could be b's sibling, so a write still aliases a shared read.
+        assert!(super::footprints_conflict(da, db, &distinct(&[("a", "b")])).is_some(),
+            "different accounts alone leaves a possible sibling conflict");
+        // Only the full non-sibling assumption makes them independent — the user's point, in code.
+        let non_sibling = distinct(&[("a", "b"), ("a", "sibling(b)"), ("sibling(a)", "b")]);
+        assert!(super::footprints_conflict(da, db, &non_sibling).is_none(),
+            "non-sibling distinct accounts are genuinely independent");
     }
 
     // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
