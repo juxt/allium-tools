@@ -18,12 +18,18 @@
 //! This engine is standalone (fed a `History`); wiring it to `allium monitor` over a real trace and to a
 //! `watch <aspect> <model>` claim is a later increment.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
+
+fn default_true() -> bool {
+    true
+}
 
 /// One operation in a transaction: a read or write of a key at a version. A write INSTALLS `version` of
 /// `key`; a read OBSERVED `version` of `key` (read-from and version order folded into one index). Version 0
-/// denotes the initial state of a key (no writer).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// denotes the initial state of a key (no writer). JSON: `{"write": {"key": "x", "version": 1}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Op {
     Write { key: String, version: u64 },
     Read { key: String, version: u64 },
@@ -33,12 +39,16 @@ pub enum Op {
 /// ranges over committed transactions, and an aborted writer observed by a committed reader is a dirty read.
 /// `session` carries the process/session an increment-2 model (causal) orders within; `start`/`end` carry the
 /// real-time interval endpoints strict-serializability / linearizability need.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Txn {
     pub id: String,
+    #[serde(default = "default_true")]
     pub committed: bool,
+    #[serde(default)]
     pub session: Option<String>,
+    #[serde(default)]
     pub start: Option<u64>,
+    #[serde(default)]
     pub end: Option<u64>,
     pub ops: Vec<Op>,
 }
@@ -66,7 +76,7 @@ impl Txn {
 }
 
 /// An observed history: the transactions in one run.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct History {
     pub txns: Vec<Txn>,
 }
@@ -88,8 +98,30 @@ pub enum Model {
     StrictSerializable,
 }
 
+impl Model {
+    /// Parse a model name (as used on the CLI / in a `watch <aspect> <model>` claim).
+    pub fn parse(s: &str) -> Option<Model> {
+        match s {
+            "read-committed" | "read_committed" => Some(Model::ReadCommitted),
+            "causal" => Some(Model::Causal),
+            "serializable" => Some(Model::Serializable),
+            "strict-serializable" | "strict_serializable" | "linearizable" => Some(Model::StrictSerializable),
+            _ => None,
+        }
+    }
+    /// The canonical (kebab-case) name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Model::ReadCommitted => "read-committed",
+            Model::Causal => "causal",
+            Model::Serializable => "serializable",
+            Model::StrictSerializable => "strict-serializable",
+        }
+    }
+}
+
 /// The verdict for a history against a model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Verdict {
     /// The model holds on this history.
     Holds,

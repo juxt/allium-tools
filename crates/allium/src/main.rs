@@ -206,11 +206,65 @@ fn main() -> ExitCode {
             cmd_monitor(rest)
         }
         "monitor-schedule" => cmd_monitor_schedule(rest),
+        "consistency" => cmd_consistency(rest),
         other => {
             eprintln!("allium: unknown command `{other}`");
             eprintln!("Run `allium --help` for available commands.");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Check an observed history (JSON) against a consistency model — Elle/Adya single-history cycle detection.
+/// `allium consistency <history.json> --model serializable|strict-serializable|causal|read-committed`.
+fn cmd_consistency(args: &[String]) -> ExitCode {
+    use allium_v4::consistency::{check, History, Model, Verdict};
+    let mut model = Model::Serializable;
+    let mut path: Option<&String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => {
+                i += 1;
+                match args.get(i).and_then(|s| Model::parse(s)) {
+                    Some(m) => model = m,
+                    None => {
+                        eprintln!("consistency: unknown --model (read-committed|causal|serializable|strict-serializable)");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            a if !a.starts_with('-') => path = Some(&args[i]),
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(path) = path else {
+        eprintln!("consistency: need a history JSON file");
+        return ExitCode::from(2);
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let hist: History = match serde_json::from_str(&src) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{path}: invalid history JSON: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let verdict = check(&hist, model);
+    let holds = matches!(verdict, Verdict::Holds);
+    let out = serde_json::json!({ "model": model.name(), "holds": holds, "verdict": verdict });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    if holds {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
