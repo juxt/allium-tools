@@ -4399,6 +4399,50 @@ pub fn footprints_conflict(fp1: &Footprint, fp2: &Footprint, distinct: &HashSet<
     None
 }
 
+/// Local commutativity verdict for two operations — the input to the Newman/confluence lifting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Commutativity {
+    /// The two operations' effects are order-independent under the assumed facts.
+    Commute,
+    /// They conflict on these two locations (a write of one aliasing a read/write of the other).
+    Conflict(Access, Access),
+}
+
+/// Do two operations COMMUTE (reach the same state in either order) under the assumed distinctness facts?
+///
+/// This is the LOCAL-confluence oracle. The **Newman lifting** is the soundness argument built on it: for a
+/// TERMINATING system in which every pair of REORDERABLE (independent) operations commutes, all schedules
+/// respecting the dependency order reach the same final state — i.e. parallel = sequential. This function
+/// supplies only the "commutes" premise (via footprint disjointness); the caller supplies termination and the
+/// independence/reorderability relation (the `distinct` facts). Read-read pairs never conflict, so
+/// purely-reading operations always commute. Two operations touching disjoint relations commute
+/// unconditionally (empty `distinct`); operations on a shared relation commute only where their argument
+/// locations are provably distinct.
+pub fn commute(a: &Footprint, b: &Footprint, distinct: &HashSet<(String, String)>) -> Commutativity {
+    match footprints_conflict(a, b, distinct) {
+        None => Commutativity::Commute,
+        Some((x, y)) => Commutativity::Conflict(x, y),
+    }
+}
+
+/// Rename a parameter/variable token throughout a footprint's location arguments — used to compare an action
+/// against ANOTHER INSTANCE of itself (e.g. two `apply` events on different causal groups). Whole-token only,
+/// so `a` in `sibling(a)` renames but the `a` inside `sibling` does not. The coarse relation-name sets are
+/// unaffected (they carry no arguments).
+pub fn rename_footprint(fp: &Footprint, from: &str, to: &str) -> Footprint {
+    let ren = |acc: &Access| Access {
+        relation: acc.relation.clone(),
+        args: acc.args.iter().map(|s| replace_token(s, from, to)).collect(),
+    };
+    Footprint {
+        action: fp.action.clone(),
+        writes: fp.writes.clone(),
+        reads: fp.reads.clone(),
+        write_locs: fp.write_locs.iter().map(ren).collect(),
+        read_locs: fp.read_locs.iter().map(ren).collect(),
+    }
+}
+
 /// Compute the read/write [`Footprint`] of every action in `module`. See [`Footprint`].
 pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
     let mut out = Vec::new();
@@ -5123,6 +5167,56 @@ mod tests {
         // Location granularity reveals the fix's enlarged frame: it reads the sibling; the bug does not.
         assert_eq!(bug.read_locs, vec![loc("a")]);
         assert_eq!(fixed.read_locs, vec![loc("a"), loc("sibling(a)")]);
+    }
+
+    // ---- #46: confluence lifting — the commutativity oracle over footprints ----
+    fn commutes(a: &super::Footprint, b: &super::Footprint, d: &[(&str, &str)]) -> bool {
+        matches!(super::commute(a, b, &distinct(d)), super::Commutativity::Commute)
+    }
+
+    #[test]
+    fn commute_disjoint_relations_unconditionally() {
+        let src = "-- allium: 4\n\
+            component Warehouse\n  entity Order\n\
+            observable state paid(Order) : bool\n  observable state shipped(Order) : bool\n\
+            action pay(x : Order) ensures paid(x)\n\
+            action ship(y : Order) ensures shipped(y)\nend\n";
+        let fps = fp(src);
+        let (pay, ship) = (find_fp(&fps, "pay"), find_fp(&fps, "ship"));
+        assert!(commutes(pay, ship, &[]), "disjoint relations commute with no assumptions");
+    }
+
+    #[test]
+    fn commute_same_relation_needs_distinct_args() {
+        let src = "-- allium: 4\n\
+            component Toggle\n  entity Order\n\
+            observable state paid(Order) : bool\n\
+            action pay(x : Order) ensures paid(x)\n\
+            action unpay(y : Order) ensures not paid(y)\nend\n";
+        let fps = fp(src);
+        let (pay, unpay) = (find_fp(&fps, "pay"), find_fp(&fps, "unpay"));
+        assert!(!commutes(pay, unpay, &[]), "same relation, args may alias -> conflict");
+        assert!(commutes(pay, unpay, &[("x", "y")]), "distinct locations -> commute");
+    }
+
+    #[test]
+    fn commute_causal_apply_self_commutes_across_groups() {
+        // Achronic's parallelise-independent-chains result, mechanised: two `apply` events commute iff they
+        // are in different causal groups. This is the LOCAL premise the Newman lifting turns into
+        // parallel = sequential.
+        let src = "-- allium: 4\n\
+            component CausalIntake\n  entity Event\n  entity Entity\n\
+            given group(Event) : Entity\n\
+            observable state value(Entity) : bool\n  observable state applied(Event) : bool\n\
+            action apply(e : Event) requires not applied(e) ensures applied(e) and value(group(e))\nend\n";
+        let base = find_fp(&fp(src), "apply").clone();
+        let e1 = super::rename_footprint(&base, "e", "e1");
+        let e2 = super::rename_footprint(&base, "e", "e2");
+        // Same group: the two events conflict on the group's value — causally ordered, not parallelisable.
+        assert!(!commutes(&e1, &e2, &[("e1", "e2")]), "same-group events conflict on the group's value");
+        // Different groups: independent -> commute.
+        assert!(commutes(&e1, &e2, &[("e1", "e2"), ("group(e1)", "group(e2)")]),
+            "different-group events commute");
     }
 
     // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
