@@ -1,0 +1,287 @@
+//! v4 consistency — single-history dependency-graph consistency checking, Elle/Adya style.
+//!
+//! A consistency model is a property of ONE observed history: is that history's TRANSACTION dependency graph
+//! acyclic over the relevant edge families? This is a single-history safety property (cycle detection over a
+//! finite observed graph), NOT a hyperproperty comparing runs — the honest line the whole consistency
+//! direction rests on (see `allium-rnd/frontier/consistency-substrate-findings.md`).
+//!
+//! Substrate (#49): the [`History`] model — transactions grouping operations (the transaction grouping the
+//! substrate investigation found to be the one load-bearing addition), each operation a read or write of a
+//! KEY at a VERSION. That triple is exactly {footprints (the key), read-from + version order (the version an
+//! op wrote/observed)} — the three primitives, made concrete for a monitor.
+//!
+//! Engine (#50): build the Adya Direct Serialization Graph edges (ww / wr / rw) over committed transactions,
+//! detect a cycle, and decide per [`Model`]. Increment 1 covers serializability and read-committed (plus the
+//! G1a dirty-read check). Causal, snapshot isolation and linearizability need session order, a global commit
+//! order and real-time interval endpoints respectively — increment 2, per the findings.
+//!
+//! This engine is standalone (fed a `History`); wiring it to `allium monitor` over a real trace and to a
+//! `watch <aspect> <model>` claim is a later increment.
+
+use std::collections::{BTreeSet, HashMap};
+
+/// One operation in a transaction: a read or write of a key at a version. A write INSTALLS `version` of
+/// `key`; a read OBSERVED `version` of `key` (read-from and version order folded into one index). Version 0
+/// denotes the initial state of a key (no writer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    Write { key: String, version: u64 },
+    Read { key: String, version: u64 },
+}
+
+/// A transaction: an atomic group of operations (the transaction grouping), with a commit flag — Adya's DSG
+/// ranges over committed transactions, and an aborted writer observed by a committed reader is a dirty read.
+#[derive(Debug, Clone)]
+pub struct Txn {
+    pub id: String,
+    pub committed: bool,
+    pub ops: Vec<Op>,
+}
+
+impl Txn {
+    /// A committed transaction with the given ops (the common case in tests and traces).
+    pub fn committed(id: &str, ops: Vec<Op>) -> Txn {
+        Txn { id: id.to_string(), committed: true, ops }
+    }
+}
+
+/// An observed history: the transactions in one run.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    pub txns: Vec<Txn>,
+}
+
+/// A consistency model = which dependency edges must not form a cycle (Adya). Increment 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Model {
+    /// PL-3 / conflict-serializable: the DSG (ww ∪ wr ∪ rw) is acyclic.
+    Serializable,
+    /// PL-2 / read-committed: ww ∪ wr is acyclic (no anti-dependency edges), and there are no dirty reads.
+    ReadCommitted,
+}
+
+/// The verdict for a history against a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The model holds on this history.
+    Holds,
+    /// A dependency cycle (committed transaction ids, in cycle order) witnessing the violation.
+    Cycle(Vec<String>),
+    /// A committed transaction read a version written by an ABORTED transaction (Adya G1a).
+    DirtyRead { reader: String, writer: String, key: String },
+}
+
+/// Build the transaction dependency graph for `model`: returns (committed-txn ids, adjacency), or an early
+/// [`Verdict`] for a non-cycle anomaly (a dirty read).
+fn dependency_graph(h: &History, model: Model) -> (Vec<String>, Vec<BTreeSet<usize>>, Option<Verdict>) {
+    let committed: Vec<&Txn> = h.txns.iter().filter(|t| t.committed).collect();
+    let ids: Vec<String> = committed.iter().map(|t| t.id.clone()).collect();
+    let n = committed.len();
+
+    // (key, version) -> index of the committed transaction that installed it; and the set of versions
+    // written per key (for version order).
+    let mut writer: HashMap<(String, u64), usize> = HashMap::new();
+    let mut versions: HashMap<String, BTreeSet<u64>> = HashMap::new();
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            if let Op::Write { key, version } = op {
+                writer.insert((key.clone(), *version), i);
+                versions.entry(key.clone()).or_default().insert(*version);
+            }
+        }
+    }
+
+    // G1a: a committed transaction observed a version written by an aborted transaction.
+    let mut aborted_writer: HashMap<(String, u64), String> = HashMap::new();
+    for t in h.txns.iter().filter(|t| !t.committed) {
+        for op in &t.ops {
+            if let Op::Write { key, version } = op {
+                aborted_writer.insert((key.clone(), *version), t.id.clone());
+            }
+        }
+    }
+    for t in &committed {
+        for op in &t.ops {
+            if let Op::Read { key, version } = op {
+                if let Some(w) = aborted_writer.get(&(key.clone(), *version)) {
+                    return (ids, vec![], Some(Verdict::DirtyRead { reader: t.id.clone(), writer: w.clone(), key: key.clone() }));
+                }
+            }
+        }
+    }
+
+    let include_rw = matches!(model, Model::Serializable);
+    let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            match op {
+                // ww: this version precedes every later version of the same key.
+                Op::Write { key, version } => {
+                    if let Some(vs) = versions.get(key) {
+                        for &v2 in vs.range((version + 1)..) {
+                            if let Some(&j) = writer.get(&(key.clone(), v2)) {
+                                if j != i {
+                                    edges[i].insert(j);
+                                }
+                            }
+                        }
+                    }
+                }
+                Op::Read { key, version } => {
+                    // wr: the writer of the observed version precedes this reader.
+                    if *version > 0 {
+                        if let Some(&w) = writer.get(&(key.clone(), *version)) {
+                            if w != i {
+                                edges[w].insert(i);
+                            }
+                        }
+                    }
+                    // rw (anti-dependency): this reader precedes any transaction that overwrote the version
+                    // it read. This is the edge that separates serializability from read-committed and SI.
+                    if include_rw {
+                        if let Some(vs) = versions.get(key) {
+                            for &v2 in vs.range((version + 1)..) {
+                                if let Some(&j) = writer.get(&(key.clone(), v2)) {
+                                    if j != i {
+                                        edges[i].insert(j);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (ids, edges, None)
+}
+
+/// Find a cycle in the directed graph, returned as the index sequence (a stack suffix), or `None` if acyclic.
+fn find_cycle(edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+    fn dfs(u: usize, edges: &[BTreeSet<usize>], color: &mut [u8], stack: &mut Vec<usize>) -> Option<Vec<usize>> {
+        color[u] = 1; // gray: on the current DFS stack
+        stack.push(u);
+        for &v in &edges[u] {
+            if color[v] == 1 {
+                let pos = stack.iter().position(|&x| x == v).unwrap();
+                return Some(stack[pos..].to_vec());
+            } else if color[v] == 0 {
+                if let Some(c) = dfs(v, edges, color, stack) {
+                    return Some(c);
+                }
+            }
+        }
+        stack.pop();
+        color[u] = 2; // black: done
+        None
+    }
+    let mut color = vec![0u8; edges.len()];
+    let mut stack = Vec::new();
+    for u in 0..edges.len() {
+        if color[u] == 0 {
+            if let Some(c) = dfs(u, edges, &mut color, &mut stack) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+/// Check whether `h` satisfies consistency `model`. Single-history, cycle-detection over the finite observed
+/// dependency graph — the monitor-modality shape.
+pub fn check(h: &History, model: Model) -> Verdict {
+    let (ids, edges, early) = dependency_graph(h, model);
+    if let Some(v) = early {
+        return v;
+    }
+    match find_cycle(&edges) {
+        Some(cyc) => Verdict::Cycle(cyc.into_iter().map(|i| ids[i].clone()).collect()),
+        None => Verdict::Holds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(key: &str, v: u64) -> Op {
+        Op::Write { key: key.to_string(), version: v }
+    }
+    fn r(key: &str, v: u64) -> Op {
+        Op::Read { key: key.to_string(), version: v }
+    }
+
+    #[test]
+    fn clean_read_from_is_serializable() {
+        // T1 writes x=1; T2 reads it. A single wr edge T1 -> T2, acyclic.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1)]),
+                Txn::committed("T2", vec![r("x", 1)]),
+            ],
+        };
+        assert_eq!(check(&h, Model::Serializable), Verdict::Holds);
+        assert_eq!(check(&h, Model::ReadCommitted), Verdict::Holds);
+    }
+
+    #[test]
+    fn write_skew_is_read_committed_but_not_serializable() {
+        // Classic write skew: each reads both keys (initial versions), each writes a DIFFERENT key.
+        // No shared write and no read-from, so ww/wr are empty (read-committed holds); but the two rw
+        // anti-dependencies form a cycle, so serializability fails.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![r("x", 0), r("y", 0), w("x", 1)]),
+                Txn::committed("T2", vec![r("x", 0), r("y", 0), w("y", 1)]),
+            ],
+        };
+        assert_eq!(check(&h, Model::ReadCommitted), Verdict::Holds, "no ww/wr cycle");
+        match check(&h, Model::Serializable) {
+            Verdict::Cycle(c) => assert_eq!(c.len(), 2, "a 2-transaction rw cycle: {c:?}"),
+            other => panic!("expected a serializability cycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn circular_information_flow_is_not_read_committed() {
+        // G1c: T1 writes x and reads T2's y; T2 writes y and reads T1's x. Two wr edges form a cycle in
+        // ww ∪ wr alone, so even read-committed fails.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1), r("y", 1)]),
+                Txn::committed("T2", vec![w("y", 1), r("x", 1)]),
+            ],
+        };
+        assert!(matches!(check(&h, Model::ReadCommitted), Verdict::Cycle(_)), "wr cycle breaks read-committed");
+        assert!(matches!(check(&h, Model::Serializable), Verdict::Cycle(_)));
+    }
+
+    #[test]
+    fn dirty_read_from_aborted_transaction() {
+        // T1 aborts after writing x=1; committed T2 read that uncommitted version — a dirty read (G1a).
+        let h = History {
+            txns: vec![
+                Txn { id: "T1".into(), committed: false, ops: vec![w("x", 1)] },
+                Txn::committed("T2", vec![r("x", 1)]),
+            ],
+        };
+        assert_eq!(
+            check(&h, Model::ReadCommitted),
+            Verdict::DirtyRead { reader: "T2".into(), writer: "T1".into(), key: "x".into() }
+        );
+    }
+
+    #[test]
+    fn ww_version_order_cycle_would_be_caught() {
+        // A ww cycle: two keys, each pair of writes ordered oppositely across two transactions.
+        // T1 installs x@1 then y@2 (older); T2 installs y@1 (before T1's y@2) then x@2 (after T1's x@1).
+        // x: T1@1 -> T2@2 ; y: T2@1 -> T1@2. Cycle T1 -> T2 -> T1 in ww.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1), w("y", 2)]),
+                Txn::committed("T2", vec![w("y", 1), w("x", 2)]),
+            ],
+        };
+        assert!(matches!(check(&h, Model::ReadCommitted), Verdict::Cycle(_)), "ww cycle breaks even read-committed");
+    }
+}
