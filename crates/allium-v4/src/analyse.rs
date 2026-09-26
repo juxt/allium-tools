@@ -4114,6 +4114,170 @@ pub(crate) fn collect_writes(e: &Expr, _in_old: bool, state: &HashSet<String>, o
     }
 }
 
+/// The read/write FOOTPRINT of an action (frames): which state relations it WRITES (constrains in
+/// `ensures`, outside `old`) and READS (from `requires`, from `old(...)`, from conditions in `ensures`, and
+/// transitively through `given … means` bodies). Relation-name granularity — a SOUND over-approximation for
+/// independence: disjoint footprints ⇒ genuinely independent, so it never falsely calls two actions
+/// independent. Writes come from the same `collect_writes` the preservation VCs use (extended here to bulk
+/// `every v :: f(v)=…` and conditional effects), so the footprint agrees with the frame the checker already
+/// commits to. Infrastructure for confluence / consistency / fault-composition; no Z3 dependency.
+///
+/// KNOWN LIMIT (increment 1): relation granularity, not location. `balance(from)` and `balance(to)` both
+/// read/write the relation `balance`; distinguishing per-argument locations (needed to see that two events
+/// touching *different* accounts are independent) is the next increment — port the location-aware `Write`
+/// model from `z3epr.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Footprint {
+    pub action: String,
+    pub writes: BTreeSet<String>,
+    pub reads: BTreeSet<String>,
+}
+
+/// Write-set of an `ensures` expression at relation granularity. Extends `collect_writes` (tuned for the SAT
+/// preservation encoder, which only descends `and`) with bulk quantified updates (`every v :: f(v)=…`),
+/// conditional effects, and the consequent of an implication — writes the base collector would miss.
+fn collect_writes_deep(e: &Expr, state: &HashSet<String>, out: &mut HashSet<String>) {
+    match e {
+        Expr::Binary { op: BinOp::And, lhs, rhs } => {
+            collect_writes_deep(lhs, state, out);
+            collect_writes_deep(rhs, state, out);
+        }
+        Expr::Binary { op: BinOp::Implies, rhs, .. } => collect_writes_deep(rhs, state, out),
+        Expr::Quant { body, .. } => collect_writes_deep(body, state, out),
+        Expr::Cond { then_, els, .. } => {
+            collect_writes_deep(then_, state, out);
+            collect_writes_deep(els, state, out);
+        }
+        // leaf effect forms (`f(x)`, `not f(x)`, `f(x)=rhs`): defer to the base collector
+        _ => collect_writes(e, false, state, out),
+    }
+}
+
+/// Record a name read: a state relation is a read; a `given … means` name is expanded into the state its
+/// body reads (transitively, `seen`-guarded against recursive defs); anything else is ignored.
+fn visit_read_name(n: &str, state: &HashSet<String>, defs: &HashMap<String, Expr>, seen: &mut HashSet<String>, out: &mut BTreeSet<String>) {
+    if state.contains(n) {
+        out.insert(n.to_string());
+    } else if let Some(body) = defs.get(n) {
+        if seen.insert(n.to_string()) {
+            collect_reads_into(body, state, defs, seen, out);
+            seen.remove(n);
+        }
+    }
+}
+
+/// Collect every state-relation head read anywhere in `e`, expanding derived-relation bodies via `defs`.
+fn collect_reads_into(e: &Expr, state: &HashSet<String>, defs: &HashMap<String, Expr>, seen: &mut HashSet<String>, out: &mut BTreeSet<String>) {
+    match e {
+        Expr::App { head, args } => {
+            match &**head {
+                Expr::Name(h) => visit_read_name(h, state, defs, seen, out),
+                other => collect_reads_into(other, state, defs, seen, out),
+            }
+            for a in args {
+                collect_reads_into(a, state, defs, seen, out);
+            }
+        }
+        Expr::Field { base, name } => {
+            visit_read_name(name, state, defs, seen, out);
+            collect_reads_into(base, state, defs, seen, out);
+        }
+        Expr::Name(n) => visit_read_name(n, state, defs, seen, out),
+        Expr::Unary { e, .. } => collect_reads_into(e, state, defs, seen, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_reads_into(lhs, state, defs, seen, out);
+            collect_reads_into(rhs, state, defs, seen, out);
+        }
+        Expr::Cond { cond, then_, els } => {
+            collect_reads_into(cond, state, defs, seen, out);
+            collect_reads_into(then_, state, defs, seen, out);
+            collect_reads_into(els, state, defs, seen, out);
+        }
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => collect_reads_into(body, state, defs, seen, out),
+        _ => {}
+    }
+}
+
+/// Collect state-relation heads appearing UNDER an `old(...)` in `e` (pre-state reads).
+fn reads_under_old(e: &Expr, state: &HashSet<String>, defs: &HashMap<String, Expr>, out: &mut BTreeSet<String>) {
+    match e {
+        Expr::Unary { op: UnOp::Old, e } => {
+            let mut seen = HashSet::new();
+            collect_reads_into(e, state, defs, &mut seen, out);
+        }
+        Expr::Unary { e, .. } => reads_under_old(e, state, defs, out),
+        Expr::App { head, args } => {
+            reads_under_old(head, state, defs, out);
+            for a in args {
+                reads_under_old(a, state, defs, out);
+            }
+        }
+        Expr::Field { base, .. } => reads_under_old(base, state, defs, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            reads_under_old(lhs, state, defs, out);
+            reads_under_old(rhs, state, defs, out);
+        }
+        Expr::Cond { cond, then_, els } => {
+            reads_under_old(cond, state, defs, out);
+            reads_under_old(then_, state, defs, out);
+            reads_under_old(els, state, defs, out);
+        }
+        Expr::Quant { body, .. } | Expr::Sum { body, .. } => reads_under_old(body, state, defs, out),
+        _ => {}
+    }
+}
+
+/// Compute the read/write [`Footprint`] of every action in `module`. See [`Footprint`].
+pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
+    let mut out = Vec::new();
+    for d in &module.decls {
+        let state_names: HashSet<String> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::State)
+            .filter_map(|it| it.name.clone())
+            .collect();
+        // Derived relations (`given NAME(..) means BODY`). Fixed symbols (`given le(Id,Id)`, no `means`
+        // body) have no body span and are skipped — they carry no state reads to expand.
+        let defs: HashMap<String, Expr> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Given)
+            .filter_map(|it| Some((it.name.clone()?, parse_predicate(it.body?.slice(src)).0)))
+            .collect();
+        for it in d.items.iter().filter(|it| it.kind == ItemKind::Action) {
+            let action = it.name.clone().unwrap_or_else(|| "<anon>".into());
+            let ens = it.ensures_expr(src);
+            let mut writes_h: HashSet<String> = HashSet::new();
+            if let Some(ens) = &ens {
+                collect_writes_deep(ens, &state_names, &mut writes_h);
+            }
+            let mut reads: BTreeSet<String> = BTreeSet::new();
+            // `requires`: every state head is a read.
+            if let Some(sp) = it.requires {
+                let g = parse_predicate(sp.slice(src)).0;
+                let mut seen = HashSet::new();
+                collect_reads_into(&g, &state_names, &defs, &mut seen, &mut reads);
+            }
+            // `ensures`: a state head is a read if it is under `old(...)`, or it appears but is not itself
+            // written (a condition) — never the bare write-target.
+            if let Some(ens) = &ens {
+                let mut all_ens: BTreeSet<String> = BTreeSet::new();
+                let mut seen = HashSet::new();
+                collect_reads_into(ens, &state_names, &defs, &mut seen, &mut all_ens);
+                for h in all_ens {
+                    if !writes_h.contains(&h) {
+                        reads.insert(h);
+                    }
+                }
+                reads_under_old(ens, &state_names, &defs, &mut reads);
+            }
+            out.push(Footprint { action, writes: writes_h.into_iter().collect(), reads });
+        }
+    }
+    out
+}
+
 /// Rename the head of every state observable via `f` (applied to the state name; `None` leaves it as is).
 /// Renames application heads `X(..)`, bare names `X`, and record fields `.X`. Used to stamp a step index
 /// onto every state atom for bounded model checking (`X` -> `X@t`).
@@ -4610,6 +4774,72 @@ mod tests {
     /// Error-severity messages only — for asserting a problem is LOUD (gates), not a soft warning.
     fn errs(src: &str) -> Vec<String> {
         analyse(src).diagnostics.into_iter().filter(|d| d.is_error()).map(|d| d.message).collect()
+    }
+
+    // ---- frames / footprint (#45) ----
+    fn fp(src: &str) -> Vec<super::Footprint> {
+        let r = crate::parser::parse(src);
+        super::footprints(&r.module, src)
+    }
+    fn sset(xs: &[&str]) -> std::collections::BTreeSet<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+    fn find_fp<'a>(fps: &'a [super::Footprint], name: &str) -> &'a super::Footprint {
+        fps.iter().find(|f| f.action == name).unwrap_or_else(|| panic!("no footprint for `{name}`"))
+    }
+
+    #[test]
+    fn footprint_writes_from_ensures_reads_from_requires() {
+        let src = "-- allium: 4\n\
+            component Store\n  entity Booking\n\
+            observable state paid(Booking) : bool\n  observable state settled(Booking) : bool\n\
+            action pay(b : Booking) ensures paid(b)\n\
+            action settle(b : Booking) requires paid(b) ensures settled(b)\nend\n";
+        let fps = fp(src);
+        let pay = find_fp(&fps, "pay");
+        assert_eq!(pay.writes, sset(&["paid"]));
+        assert!(pay.reads.is_empty(), "pay reads nothing, got {:?}", pay.reads);
+        let settle = find_fp(&fps, "settle");
+        assert_eq!(settle.writes, sset(&["settled"]));
+        assert_eq!(settle.reads, sset(&["paid"]));
+    }
+
+    #[test]
+    fn footprint_old_is_a_read_not_a_write() {
+        let src = "-- allium: 4\n\
+            component Store\n  entity Booking\n\
+            observable state paid(Booking) : bool\n\
+            action toggle(b : Booking) ensures paid(b) = not old(paid(b))\nend\n";
+        let fps = fp(src);
+        let f = find_fp(&fps, "toggle");
+        assert_eq!(f.writes, sset(&["paid"]), "paid is the write target");
+        assert_eq!(f.reads, sset(&["paid"]), "paid is also read, via old()");
+    }
+
+    #[test]
+    fn footprint_reads_through_given_bodies() {
+        let src = "-- allium: 4\n\
+            component Consensus\n  entity Node\n  entity Grp\n\
+            observable state member(Node, Grp) : bool\n  observable state vote(Node) : bool\n  observable state decided(Grp) : bool\n\
+            given chosen(g : Grp) means every n : Node :: member(n, g) implies vote(n)\n\
+            action decide(g : Grp) requires chosen(g) ensures decided(g)\nend\n";
+        let fps = fp(src);
+        let f = find_fp(&fps, "decide");
+        assert_eq!(f.writes, sset(&["decided"]));
+        // `chosen` is a derived relation; reading it reads the state its body reads.
+        assert_eq!(f.reads, sset(&["member", "vote"]));
+    }
+
+    #[test]
+    fn footprint_descends_bulk_quantified_writes() {
+        let src = "-- allium: 4\n\
+            component Ring\n  entity Node\n\
+            observable state left(Node) : bool\n  observable state active(Node) : bool\n\
+            action sweep ensures every n : Node :: left(n) = active(n)\nend\n";
+        let fps = fp(src);
+        let f = find_fp(&fps, "sweep");
+        assert_eq!(f.writes, sset(&["left"]), "bulk `every n :: left(n)=...` writes left");
+        assert_eq!(f.reads, sset(&["active"]), "and reads active on the rhs");
     }
 
     // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
