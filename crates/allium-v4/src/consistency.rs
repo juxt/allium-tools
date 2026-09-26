@@ -31,17 +31,37 @@ pub enum Op {
 
 /// A transaction: an atomic group of operations (the transaction grouping), with a commit flag — Adya's DSG
 /// ranges over committed transactions, and an aborted writer observed by a committed reader is a dirty read.
+/// `session` carries the process/session an increment-2 model (causal) orders within; `start`/`end` carry the
+/// real-time interval endpoints strict-serializability / linearizability need.
 #[derive(Debug, Clone)]
 pub struct Txn {
     pub id: String,
     pub committed: bool,
+    pub session: Option<String>,
+    pub start: Option<u64>,
+    pub end: Option<u64>,
     pub ops: Vec<Op>,
 }
 
 impl Txn {
     /// A committed transaction with the given ops (the common case in tests and traces).
     pub fn committed(id: &str, ops: Vec<Op>) -> Txn {
-        Txn { id: id.to_string(), committed: true, ops }
+        Txn { id: id.to_string(), committed: true, session: None, start: None, end: None, ops }
+    }
+    /// An aborted transaction (its writes must not be observed by a committed reader — G1a).
+    pub fn aborted(id: &str, ops: Vec<Op>) -> Txn {
+        Txn { id: id.to_string(), committed: false, session: None, start: None, end: None, ops }
+    }
+    /// Attach a session/process id (for causal / session models).
+    pub fn in_session(mut self, s: &str) -> Txn {
+        self.session = Some(s.to_string());
+        self
+    }
+    /// Attach a real-time interval [start, end] (for strict serializability / linearizability).
+    pub fn over(mut self, start: u64, end: u64) -> Txn {
+        self.start = Some(start);
+        self.end = Some(end);
+        self
     }
 }
 
@@ -51,13 +71,21 @@ pub struct History {
     pub txns: Vec<Txn>,
 }
 
-/// A consistency model = which dependency edges must not form a cycle (Adya). Increment 1.
+/// A consistency model = which dependency edges must not form a cycle (Adya), plus any model-specific
+/// side-condition (dirty reads, shadowed reads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
+    /// PL-2 / read-committed: ww ∪ wr is acyclic (no G1c), and there are no dirty reads (G1a).
+    ReadCommitted,
+    /// Causal consistency: (session-order ∪ ww ∪ wr) is acyclic — version order respects the causal past —
+    /// AND no shadowed read (a read never misses a causally-earlier, newer write to the key it read). Allows
+    /// write skew (no general anti-dependency edge), so it is strictly weaker than serializability.
+    Causal,
     /// PL-3 / conflict-serializable: the DSG (ww ∪ wr ∪ rw) is acyclic.
     Serializable,
-    /// PL-2 / read-committed: ww ∪ wr is acyclic (no anti-dependency edges), and there are no dirty reads.
-    ReadCommitted,
+    /// Strict serializability: serializable AND the real-time order is respected (if one transaction ended
+    /// before another began, it precedes it). Needs the `start`/`end` interval endpoints.
+    StrictSerializable,
 }
 
 /// The verdict for a history against a model.
@@ -69,6 +97,8 @@ pub enum Verdict {
     Cycle(Vec<String>),
     /// A committed transaction read a version written by an ABORTED transaction (Adya G1a).
     DirtyRead { reader: String, writer: String, key: String },
+    /// A read observed a version older than a causally-earlier write to the same key (causal violation).
+    ShadowedRead { reader: String, key: String, read_version: u64, newer_version: u64 },
 }
 
 /// Build the transaction dependency graph for `model`: returns (committed-txn ids, adjacency), or an early
@@ -110,7 +140,9 @@ fn dependency_graph(h: &History, model: Model) -> (Vec<String>, Vec<BTreeSet<usi
         }
     }
 
-    let include_rw = matches!(model, Model::Serializable);
+    let include_rw = matches!(model, Model::Serializable | Model::StrictSerializable);
+    let include_so = matches!(model, Model::Causal);
+    let include_rt = matches!(model, Model::StrictSerializable);
     let mut edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for (i, t) in committed.iter().enumerate() {
         for op in &t.ops {
@@ -153,7 +185,115 @@ fn dependency_graph(h: &History, model: Model) -> (Vec<String>, Vec<BTreeSet<usi
             }
         }
     }
+    // session order (SO): committed transactions in the same session, in observed order.
+    if include_so {
+        for a in 0..n {
+            for b in (a + 1)..n {
+                if committed[a].session.is_some() && committed[a].session == committed[b].session {
+                    edges[a].insert(b);
+                }
+            }
+        }
+    }
+    // real-time order: a ended (in real time) before b began.
+    if include_rt {
+        for a in 0..n {
+            for b in 0..n {
+                if a != b {
+                    if let (Some(ae), Some(bs)) = (committed[a].end, committed[b].start) {
+                        if ae < bs {
+                            edges[a].insert(b);
+                        }
+                    }
+                }
+            }
+        }
+    }
     (ids, edges, None)
+}
+
+/// Happens-before closure over the causal edges (session order ∪ read-from): `reach[a][b]` iff committed
+/// transaction `a` causally precedes `b`.
+fn hb_closure(h: &History) -> Vec<Vec<bool>> {
+    let committed: Vec<&Txn> = h.txns.iter().filter(|t| t.committed).collect();
+    let n = committed.len();
+    let mut writer: HashMap<(String, u64), usize> = HashMap::new();
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            if let Op::Write { key, version } = op {
+                writer.insert((key.clone(), *version), i);
+            }
+        }
+    }
+    let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for a in 0..n {
+        for b in (a + 1)..n {
+            if committed[a].session.is_some() && committed[a].session == committed[b].session {
+                adj[a].insert(b);
+            }
+        }
+    }
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            if let Op::Read { key, version } = op {
+                if *version > 0 {
+                    if let Some(&w) = writer.get(&(key.clone(), *version)) {
+                        if w != i {
+                            adj[w].insert(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut reach = vec![vec![false; n]; n];
+    for s in 0..n {
+        let mut stack = vec![s];
+        while let Some(u) = stack.pop() {
+            for &v in &adj[u] {
+                if !reach[s][v] {
+                    reach[s][v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    reach
+}
+
+/// Causal side-condition: a read that observed a version OLDER than a causally-earlier write to the same key
+/// (a shadowed read — e.g. a read-your-writes violation). Acyclicity alone would miss it, so a green causal
+/// verdict requires this check too.
+fn causal_shadowed_read(h: &History) -> Option<Verdict> {
+    let committed: Vec<&Txn> = h.txns.iter().filter(|t| t.committed).collect();
+    let reach = hb_closure(h);
+    let mut writes: HashMap<String, Vec<(u64, usize)>> = HashMap::new();
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            if let Op::Write { key, version } = op {
+                writes.entry(key.clone()).or_default().push((*version, i));
+            }
+        }
+    }
+    for (i, t) in committed.iter().enumerate() {
+        for op in &t.ops {
+            if let Op::Read { key, version } = op {
+                if let Some(ws) = writes.get(key) {
+                    for &(v2, w) in ws {
+                        if v2 > *version && w != i && reach[w][i] {
+                            return Some(Verdict::ShadowedRead {
+                                reader: t.id.clone(),
+                                key: key.clone(),
+                                read_version: *version,
+                                newer_version: v2,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Find a cycle in the directed graph, returned as the index sequence (a stack suffix), or `None` if acyclic.
@@ -194,10 +334,16 @@ pub fn check(h: &History, model: Model) -> Verdict {
     if let Some(v) = early {
         return v;
     }
-    match find_cycle(&edges) {
-        Some(cyc) => Verdict::Cycle(cyc.into_iter().map(|i| ids[i].clone()).collect()),
-        None => Verdict::Holds,
+    if let Some(cyc) = find_cycle(&edges) {
+        return Verdict::Cycle(cyc.into_iter().map(|i| ids[i].clone()).collect());
     }
+    // Causal needs a side-condition beyond acyclicity: no shadowed read.
+    if model == Model::Causal {
+        if let Some(v) = causal_shadowed_read(h) {
+            return v;
+        }
+    }
+    Verdict::Holds
 }
 
 #[cfg(test)]
@@ -261,13 +407,58 @@ mod tests {
         // T1 aborts after writing x=1; committed T2 read that uncommitted version — a dirty read (G1a).
         let h = History {
             txns: vec![
-                Txn { id: "T1".into(), committed: false, ops: vec![w("x", 1)] },
+                Txn::aborted("T1", vec![w("x", 1)]),
                 Txn::committed("T2", vec![r("x", 1)]),
             ],
         };
         assert_eq!(
             check(&h, Model::ReadCommitted),
             Verdict::DirtyRead { reader: "T2".into(), writer: "T1".into(), key: "x".into() }
+        );
+    }
+
+    #[test]
+    fn strict_serializable_rejects_a_stale_read_that_serializability_allows() {
+        // T1 writes x=1 over real-time [0,1]; T2 reads the initial x=0 over [2,3]. T1 finished before T2
+        // began, so real-time demands T2 see T1's write. A serial order (T2 then T1) satisfies plain
+        // serializability, but not strict serializability.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1)]).over(0, 1),
+                Txn::committed("T2", vec![r("x", 0)]).over(2, 3),
+            ],
+        };
+        assert_eq!(check(&h, Model::Serializable), Verdict::Holds);
+        assert!(matches!(check(&h, Model::StrictSerializable), Verdict::Cycle(_)), "real-time is violated");
+    }
+
+    #[test]
+    fn causal_holds_on_write_skew_which_serializability_rejects() {
+        // Write skew is legal under causal (no session order, no read-from, no shadowed read) but breaks
+        // serializability — so causal is strictly weaker, as it should be.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![r("x", 0), r("y", 0), w("x", 1)]),
+                Txn::committed("T2", vec![r("x", 0), r("y", 0), w("y", 1)]),
+            ],
+        };
+        assert_eq!(check(&h, Model::Causal), Verdict::Holds);
+        assert!(matches!(check(&h, Model::Serializable), Verdict::Cycle(_)));
+    }
+
+    #[test]
+    fn causal_rejects_a_shadowed_read() {
+        // Same session S: T1 writes x=1, then T2 (later in S) reads the stale initial x=0 — it missed its
+        // own session's earlier write. A read-your-writes / causal violation acyclicity alone would miss.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1)]).in_session("S"),
+                Txn::committed("T2", vec![r("x", 0)]).in_session("S"),
+            ],
+        };
+        assert_eq!(
+            check(&h, Model::Causal),
+            Verdict::ShadowedRead { reader: "T2".into(), key: "x".into(), read_version: 0, newer_version: 1 }
         );
     }
 
