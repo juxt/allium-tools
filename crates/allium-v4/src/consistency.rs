@@ -136,6 +136,10 @@ pub enum Verdict {
     /// is not the declared initial). Under the spec's datatype this value cannot exist — a datatype-level
     /// corruption the generic register model cannot see, because it trusts supplied version numbers.
     ImpossibleRead { reader: String, key: String, value: String },
+    /// Spec-relative (#58): for a COUNTER key, the final observed value does not equal the initial plus the sum
+    /// of every committed action's delta — money that was credited/debited has vanished or appeared. This is a
+    /// lost update seen through the datatype's own arithmetic, order-independent.
+    NotConserved { key: String, expected: String, observed: String },
 }
 
 /// Build the transaction dependency graph for `model`: returns (committed-txn ids, adjacency), or an early
@@ -403,6 +407,9 @@ pub fn check(h: &History, model: Model) -> Verdict {
 pub enum ValOp {
     Write { key: String, value: String },
     Read { key: String, value: String },
+    /// A spec-relative action invocation, `{"do": {"action": "credit", "args": {"a": "acc1", "amount": "50"}}}`.
+    /// The checker derives the counter key and the numeric delta from the spec's action definition.
+    Do { action: String, args: HashMap<String, String> },
 }
 
 /// A value-based transaction (mirrors [`Txn`] but with [`ValOp`]s).
@@ -503,6 +510,135 @@ pub fn classify_datatypes(module: &crate::ast::Module, src: &str) -> HashMap<Str
     dt
 }
 
+/// A counter-mutating action: it writes `obs(keyparam) = old(obs(keyparam)) (sign) delta`.
+struct CounterAction {
+    obs: String,
+    keyparam: String,
+    delta: Expr,
+    sign: f64,
+}
+
+/// From an action's `ensures`, the counter it mutates and its signed delta expression (None if it is not a
+/// single counter-accumulator write).
+fn counter_action_of(ens: &Expr, params: &[String]) -> Option<CounterAction> {
+    fn scan(e: &Expr, params: &[String]) -> Option<CounterAction> {
+        match e {
+            Expr::Binary { op: BinOp::And, lhs, rhs } => scan(lhs, params).or_else(|| scan(rhs, params)),
+            Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
+                let obs = app_head_name(lhs)?;
+                // key parameter: the single argument of obs(x) that is an action parameter
+                let keyparam = match lhs.as_ref() {
+                    Expr::App { args, .. } if args.len() == 1 => match &args[0] {
+                        Expr::Name(n) if params.contains(n) => n.clone(),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let (delta, sign) = match rhs.as_ref() {
+                    Expr::Binary { op: BinOp::Add, lhs: l, rhs: r } => {
+                        if mentions_old_of(l, &obs) {
+                            ((**r).clone(), 1.0)
+                        } else if mentions_old_of(r, &obs) {
+                            ((**l).clone(), 1.0)
+                        } else {
+                            return None;
+                        }
+                    }
+                    Expr::Binary { op: BinOp::Sub, lhs: l, rhs: r } if mentions_old_of(l, &obs) => {
+                        ((**r).clone(), -1.0)
+                    }
+                    _ => return None,
+                };
+                Some(CounterAction { obs, keyparam, delta, sign })
+            }
+            _ => None,
+        }
+    }
+    scan(ens, params)
+}
+
+/// Evaluate a delta expression against an action's string-valued arguments.
+fn eval_delta(e: &Expr, args: &HashMap<String, String>) -> Option<f64> {
+    match e {
+        Expr::Int(n) => Some(*n as f64),
+        Expr::Dec(a, b) => Some(*a as f64 / *b as f64),
+        Expr::Name(n) => args.get(n).and_then(|s| s.parse::<f64>().ok()),
+        Expr::Binary { op: BinOp::Add, lhs, rhs } => Some(eval_delta(lhs, args)? + eval_delta(rhs, args)?),
+        Expr::Binary { op: BinOp::Sub, lhs, rhs } => Some(eval_delta(lhs, args)? - eval_delta(rhs, args)?),
+        Expr::Binary { op: BinOp::Mul, lhs, rhs } => Some(eval_delta(lhs, args)? * eval_delta(rhs, args)?),
+        _ => None,
+    }
+}
+
+/// Map each counter-mutating action name to its effect.
+fn counter_actions(module: &crate::ast::Module, src: &str) -> HashMap<String, CounterAction> {
+    use crate::ast::ItemKind;
+    let mut m = HashMap::new();
+    for d in &module.decls {
+        for it in &d.items {
+            if it.kind == ItemKind::Action {
+                if let (Some(name), Some(ens)) = (&it.name, it.ensures_expr(src)) {
+                    if let Some(ca) = counter_action_of(&ens, &it.params) {
+                        m.insert(name.clone(), ca);
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+
+/// Conservation over an action-based history: for each counter key, the last observed read must equal the
+/// initial plus the sum of every COMMITTED action's delta. A lost update makes money vanish, breaking this.
+fn check_conservation(module: &crate::ast::Module, src: &str, vh: &ValHistory) -> Option<Verdict> {
+    let cacts = counter_actions(module, src);
+    let mut sum: HashMap<String, f64> = HashMap::new();
+    let mut last_read: HashMap<String, String> = HashMap::new();
+    let mut any_do = false;
+    for t in &vh.txns {
+        for op in &t.ops {
+            match op {
+                ValOp::Do { action, args } => {
+                    any_do = true;
+                    if let Some(ca) = cacts.get(action) {
+                        if let Some(ent) = args.get(&ca.keyparam) {
+                            let key = format!("{}({})", ca.obs, ent);
+                            let acc = sum.entry(key).or_insert(0.0);
+                            if t.committed {
+                                if let Some(d) = eval_delta(&ca.delta, args) {
+                                    *acc += ca.sign * d;
+                                }
+                            }
+                        }
+                    }
+                }
+                ValOp::Read { key, value } => {
+                    last_read.insert(key.clone(), value.clone());
+                }
+                ValOp::Write { .. } => {}
+            }
+        }
+    }
+    if !any_do {
+        return None;
+    }
+    for (key, s) in &sum {
+        let init = vh.init.get(key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let expected = init + s;
+        if let Some(obs) = last_read.get(key) {
+            let observed = obs.parse::<f64>().unwrap_or(f64::NAN);
+            if (observed - expected).abs() > 1e-9 {
+                return Some(Verdict::NotConserved {
+                    key: key.clone(),
+                    expected: format!("{expected}"),
+                    observed: obs.clone(),
+                });
+            }
+        }
+    }
+    Some(Verdict::Holds)
+}
+
 /// Recover a version-based [`History`] from a value-based one using the datatype per key. Returns an early
 /// [`Verdict::ImpossibleRead`] if a read observes a value no write and no declared initial can explain.
 pub fn recover(dt: &HashMap<String, Datatype>, vh: &ValHistory) -> Result<History, Verdict> {
@@ -518,6 +654,7 @@ pub fn recover(dt: &HashMap<String, Datatype>, vh: &ValHistory) -> Result<Histor
             }
         }
     }
+    let _ = &order; // (Do ops carry no version; conservation handles action histories)
     // value -> version per key: numeric rank for a counter (sound order), observed-install order for a register
     let mut ver: HashMap<String, HashMap<String, u64>> = HashMap::new();
     for (key, vals) in &order {
@@ -556,6 +693,7 @@ pub fn recover(dt: &HashMap<String, Datatype>, vh: &ValHistory) -> Result<Histor
                     };
                     ops.push(Op::Read { key: key.clone(), version });
                 }
+                ValOp::Do { .. } => {} // action ops are handled by the conservation pass, not the graph
             }
         }
         txns.push(Txn { id: t.id.clone(), committed: t.committed, session: t.session.clone(), start: t.start, end: t.end, ops });
@@ -565,6 +703,10 @@ pub fn recover(dt: &HashMap<String, Datatype>, vh: &ValHistory) -> Result<Histor
 
 /// Check a value-based history against `model`, relative to the datatype the spec declares for each key.
 pub fn check_spec(module: &crate::ast::Module, src: &str, vh: &ValHistory, model: Model) -> Verdict {
+    // Action-based histories (`do` ops) are checked for conservation — the datatype's own arithmetic.
+    if let Some(v) = check_conservation(module, src, vh) {
+        return v;
+    }
     let dt = classify_datatypes(module, src);
     match recover(&dt, vh) {
         Ok(h) => check(&h, model),
@@ -763,6 +905,39 @@ mod tests {
         assert_eq!(
             check_spec(&m, ACCOUNT, &vh, Model::ReadCommitted),
             Verdict::DirtyRead { reader: "T2".into(), writer: "T1".into(), key: "a".into() }
+        );
+    }
+
+    const AMTS: &str = "-- allium: 4\ncomponent Ledger\n  entity Account\n  observable state balance(Account) : Number\n  action credit(a : Account, amount : Number)\n    ensures balance(a) = old(balance(a)) + amount\n  action debit(a : Account, amount : Number)\n    ensures balance(a) = old(balance(a)) - amount\nend\n";
+
+    #[test]
+    fn conserved_action_history_holds() {
+        // init 100, +50, +30, final read 180 = 100 + 80.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"balance(acc1)":"100"},"txns":[
+                {"id":"T1","ops":[{"do":{"action":"credit","args":{"a":"acc1","amount":"50"}}}]},
+                {"id":"T2","ops":[{"do":{"action":"credit","args":{"a":"acc1","amount":"30"}}},{"read":{"key":"balance(acc1)","value":"180"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = crate::parser::parse(AMTS).module;
+        assert_eq!(check_spec(&m, AMTS, &vh, Model::Serializable), Verdict::Holds);
+    }
+
+    #[test]
+    fn lost_update_breaks_conservation() {
+        // Two committed +50 credits from 100 should reach 200, but the final read is 150 — one credit lost.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"balance(acc1)":"100"},"txns":[
+                {"id":"T1","ops":[{"do":{"action":"credit","args":{"a":"acc1","amount":"50"}}}]},
+                {"id":"T2","ops":[{"do":{"action":"credit","args":{"a":"acc1","amount":"50"}}},{"read":{"key":"balance(acc1)","value":"150"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = crate::parser::parse(AMTS).module;
+        assert_eq!(
+            check_spec(&m, AMTS, &vh, Model::Serializable),
+            Verdict::NotConserved { key: "balance(acc1)".into(), expected: "200".into(), observed: "150".into() }
         );
     }
 }
