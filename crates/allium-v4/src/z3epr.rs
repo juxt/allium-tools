@@ -1298,12 +1298,14 @@ fn confluence_check<'c>(
     // bind every instance's parameters into one environment
     let mut env = Env::new();
     let mut by_name: HashMap<String, Dynamic<'c>> = HashMap::new();
+    let mut ptype: HashMap<String, String> = HashMap::new();
     let mut binds: Vec<(String, Dynamic<'c>)> = Vec::new();
     for inst in instances {
         for (n, t) in &inst.params {
             let c = enc.fresh(n, t);
             env.bind(n, c.clone(), t);
             by_name.insert(n.clone(), c.clone());
+            ptype.insert(n.clone(), t.clone());
             binds.push((n.clone(), c));
         }
     }
@@ -1342,7 +1344,39 @@ fn confluence_check<'c>(
     solver.assert(&enc.tbool(inv, &empty, Mode::Post)?.not());
     let r = solver.check();
 
-    let witness = if r == SatResult::Sat { cti_witness(&solver, &binds) } else { String::new() };
+    let mut witness = if r == SatResult::Sat { cti_witness(&solver, &binds) } else { String::new() };
+    // reveal the coupling: rigid `given` entity-functions that collapse two distinct params onto one key
+    // (parent(a)=parent(a__b)) are exactly why "independent" instances interfere — surface them.
+    if r == SatResult::Sat {
+        if let Some(m) = solver.get_model() {
+            let mut coupling: Vec<String> = Vec::new();
+            for (an, bn) in distinct {
+                let (Some(a), Some(b)) = (by_name.get(an), by_name.get(bn)) else { continue };
+                let mut fns: Vec<(&String, &Obs)> = enc
+                    .obs
+                    .iter()
+                    .filter(|(_, o)| o.domain.len() == 1 && !is_prim(&o.range) && !is_bool(&o.range))
+                    .collect();
+                fns.sort_by(|x, y| x.0.cmp(y.0));
+                for (fname, o) in fns {
+                    if ptype.get(an).map(|t| t == &o.domain[0]).unwrap_or(false) {
+                        if let Some(fd) = enc.pre.get(fname) {
+                            let fa = fd.apply(&[a as &dyn Ast]);
+                            let fb = fd.apply(&[b as &dyn Ast]);
+                            if let (Some(va), Some(vb)) = (m.eval(&fa, true), m.eval(&fb, true)) {
+                                if format!("{va}") == format!("{vb}") {
+                                    coupling.push(format!("{fname}({an})={fname}({bn})"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !coupling.is_empty() {
+                witness = format!("{witness} — coupled by {}", coupling.join(", "));
+            }
+        }
+    }
     Ok((r, witness))
 }
 
