@@ -337,6 +337,49 @@ fn cmd_confluence(args: &[String]) -> ExitCode {
     };
     let r = allium_v4::parse(&src);
     let findings = allium_v4::i_confluence(&r.module, &src);
+    let as_json = args.iter().any(|a| a == "--json");
+
+    if as_json {
+        // The coordination PLAN: a design-time certificate and a runtime directive in one. `must_coordinate`
+        // is exactly the set of invariants a runtime monitor must watch (the rest are provably safe weak).
+        let verdict = |v: &ConfVerdict| -> (&'static str, String) {
+            match v {
+                ConfVerdict::Confluent => ("i_confluent", String::new()),
+                ConfVerdict::NeedsCoordination(w) => ("needs_coordination", w.clone()),
+                ConfVerdict::NotSingleInductive(a) => ("not_single_inductive", a.clone()),
+                ConfVerdict::Unknown => ("unknown", String::new()),
+                ConfVerdict::Unsupported(u) => ("unsupported", u.clone()),
+            }
+        };
+        let obligations: Vec<_> = findings
+            .iter()
+            .map(|f| {
+                let (v, d) = verdict(&f.verdict);
+                serde_json::json!({
+                    "component": f.component,
+                    "invariant": f.invariant,
+                    "actions": [f.action_a, f.action_b],
+                    "verdict": v,
+                    "detail": d,
+                })
+            })
+            .collect();
+        let mut must: Vec<String> = findings
+            .iter()
+            .filter(|f| matches!(f.verdict, ConfVerdict::NeedsCoordination(_)))
+            .map(|f| f.invariant.clone())
+            .collect();
+        must.sort();
+        must.dedup();
+        let out = serde_json::json!({
+            "coordination_free": must.is_empty(),
+            "must_coordinate": must,
+            "obligations": obligations,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        return if must.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    }
+
     if findings.is_empty() {
         println!("no action pair writes state any invariant reads — nothing to decide.");
         return ExitCode::SUCCESS;

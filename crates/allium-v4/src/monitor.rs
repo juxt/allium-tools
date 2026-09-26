@@ -156,6 +156,10 @@ fn rel_unsupported(e: &Expr) -> Option<String> {
         Expr::Binary { op: BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Eq | BinOp::Ne, lhs, rhs } => {
             rel_unsupported(lhs).or_else(|| rel_unsupported(rhs))
         }
+        // per-entity arithmetic comparison (`drawn(p) <= limit(p)`): operands must be numeric-evaluable
+        Expr::Binary { op: BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge, lhs, rhs } => {
+            num_unsupported(lhs).or_else(|| num_unsupported(rhs))
+        }
         Expr::Binary { .. } => Some("arithmetic/inequality in a quantified invariant (not supported)".into()),
         Expr::Unary { op: UnOp::Not, e } => rel_unsupported(e),
         Expr::App { head, args } if args.len() == 2 && matches!(head.as_ref(), Expr::Name(h) if is_order_pred(h)) => None,
@@ -164,9 +168,51 @@ fn rel_unsupported(e: &Expr) -> Option<String> {
     }
 }
 
+/// A form that cannot be evaluated numerically per entity (used to gate arithmetic comparisons).
+fn num_unsupported(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Int(_) | Expr::Dec(..) => None,
+        Expr::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, lhs, rhs } => {
+            num_unsupported(lhs).or_else(|| num_unsupported(rhs))
+        }
+        _ if atom_pred_var(e).is_some() => None,
+        _ => Some("non-numeric operand in a quantified comparison".into()),
+    }
+}
+
+/// Evaluate a numeric expression for the current binding: literals, +/-/*, and unary value atoms
+/// (`drawn(p)` reads entity p's `drawn` field, parsed as a number). None if any operand is absent.
+fn eval_num_rel(e: &Expr, env: &Env, pop: &Pop) -> Option<f64> {
+    match e {
+        Expr::Int(n) => Some(*n as f64),
+        Expr::Dec(num, den) => Some(*num as f64 / *den as f64),
+        Expr::Binary { op: BinOp::Add, lhs, rhs } => Some(eval_num_rel(lhs, env, pop)? + eval_num_rel(rhs, env, pop)?),
+        Expr::Binary { op: BinOp::Sub, lhs, rhs } => Some(eval_num_rel(lhs, env, pop)? - eval_num_rel(rhs, env, pop)?),
+        Expr::Binary { op: BinOp::Mul, lhs, rhs } => Some(eval_num_rel(lhs, env, pop)? * eval_num_rel(rhs, env, pop)?),
+        _ => {
+            let (pred, var) = atom_pred_var(e)?;
+            let ent = env.get(&var)?;
+            pop.get(ent)?.vals.get(&pred).and_then(|s| s.parse::<f64>().ok())
+        }
+    }
+}
+
 fn eval_rel(e: &Expr, env: &Env, pop: &Pop) -> RVal {
     match e {
         Expr::Quant { q, vars, body, .. } => eval_quant(q, vars, body, env, pop),
+        // per-entity arithmetic comparison; a binding whose operands are absent is out of this
+        // invariant's domain (an untyped `every` ranges over the whole population) and passes vacuously.
+        Expr::Binary { op: op @ (BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge), lhs, rhs } => {
+            match (eval_num_rel(lhs, env, pop), eval_num_rel(rhs, env, pop)) {
+                (Some(a), Some(b)) => RVal::B(match op {
+                    BinOp::Lt => a < b,
+                    BinOp::Gt => a > b,
+                    BinOp::Le => a <= b,
+                    _ => a >= b,
+                }),
+                _ => RVal::B(true),
+            }
+        }
         Expr::Binary { op: BinOp::And, lhs, rhs } => RVal::B(eval_rel(lhs, env, pop).truthy() && eval_rel(rhs, env, pop).truthy()),
         Expr::Binary { op: BinOp::Or, lhs, rhs } => RVal::B(eval_rel(lhs, env, pop).truthy() || eval_rel(rhs, env, pop).truthy()),
         Expr::Binary { op: BinOp::Implies, lhs, rhs } => RVal::B(!eval_rel(lhs, env, pop).truthy() || eval_rel(rhs, env, pop).truthy()),
@@ -1383,9 +1429,12 @@ mod tests {
         // arithmetic conservation check. Proves --format is an honest override.
         let forced = monitor_auto(LOAN, GOOD, Some(TraceFormat::Event), 0.005);
         assert!(forced.contains("\"format\":\"event\"") && forced.contains("\"detected\":false"), "{forced}");
-        // The event engine does not RUN the arithmetic invariants; it honestly SKIPS them (no
-        // schedule-style `"holds":` result), so nothing is silently mis-evaluated.
-        assert!(forced.contains("\"monitored\":0") && !forced.contains("\"holds\":"), "event engine must not run arithmetic: {forced}");
+        // The event engine evaluates PER-ENTITY relational inequalities (balance_monotonic:
+        // `outstanding_start(next) <= outstanding_start(p)`) but honestly SKIPS genuine cross-period /
+        // aggregate arithmetic (conservation's `sum`, the Eq-arithmetic invariants) rather than
+        // mis-evaluating it per entity. It never emits a schedule-style `"holds":` result.
+        assert!(forced.contains("\"monitored\":1") && !forced.contains("\"holds\":"), "event engine runs only relational invariants: {forced}");
+        assert!(forced.contains("\"invariant\":\"conservation\",\"reason\":\"value comparison (monitor is boolean-only"), "aggregate arithmetic must be skipped: {forced}");
         assert!(forced.contains("boolean-only"), "arithmetic invariants must be skipped with a reason: {forced}");
     }
 }
