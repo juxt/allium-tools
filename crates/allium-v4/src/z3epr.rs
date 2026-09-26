@@ -108,6 +108,20 @@ impl<'c> Enc<'c> {
         FuncDecl::new(self.ctx, format!("{base}_{n}").as_str(), &[], &self.sort(ty)).apply(&[])
     }
 
+    /// Recreate the canonical pre (S0) funcdecl per observable — used to reset state between confluence
+    /// sub-checks, since FuncDecl is not Clone (Z3 returns the same decl for the same name+sorts).
+    fn rebuild_pre(&mut self) {
+        self.pre.clear();
+        let keys: Vec<(String, Vec<String>, String)> =
+            self.obs.iter().map(|(n, o)| (n.clone(), o.domain.clone(), o.range.clone())).collect();
+        for (name, domain, range) in &keys {
+            let dsorts: Vec<Sort<'c>> = domain.iter().map(|s| self.sort(s)).collect();
+            let drefs: Vec<&Sort<'c>> = dsorts.iter().collect();
+            let fd = FuncDecl::new(self.ctx, name.as_str(), &drefs, &self.sort(range));
+            self.pre.insert(name.clone(), fd);
+        }
+    }
+
     fn fd(&self, name: &str, mode: Mode) -> Option<&FuncDecl<'c>> {
         if mode == Mode::Post {
             if let Some(f) = self.post.get(name) {
@@ -200,6 +214,17 @@ impl<'c> Enc<'c> {
 
     fn tint(&self, e: &Expr, env: &Env<'c>, mode: Mode) -> Result<Int<'c>, String> {
         match e {
+            Expr::Name(n) => {
+                // a bound numeric variable
+                if let Some(v) = env.vals.get(n) {
+                    return v.as_int().ok_or_else(|| format!("`{n}` is not numeric"));
+                }
+                // a nullary numeric observable (`observable state available : Number`)
+                if self.obs.get(n).map(|o| o.domain.is_empty()).unwrap_or(false) {
+                    return self.apply_obs(n, &[], env, mode)?.as_int().ok_or("not an int observable".into());
+                }
+                Err(format!("unbound numeric `{n}`"))
+            }
             Expr::Int(n) => Ok(Int::from_i64(self.ctx, *n)),
             Expr::Dec(n, _d) => Ok(Int::from_i64(self.ctx, *n)),
             Expr::Unary { op: UnOp::Old, e } => self.tint(e, env, Mode::Pre),
@@ -293,6 +318,10 @@ fn match_point_write(c: &Expr, tru: &Expr, fal: &Expr) -> Option<(String, Vec<Ex
     if let Expr::Binary { op: BinOp::Eq, lhs, rhs } = c {
         if let Some((f, args)) = Enc::head_name(lhs) {
             return Some((f.into(), args.into_iter().cloned().collect(), (**rhs).clone()));
+        }
+        // a nullary observable write (`available = old(available) - 1`)
+        if let Expr::Name(n) = lhs.as_ref() {
+            return Some((n.clone(), vec![], (**rhs).clone()));
         }
     }
     if let Expr::Unary { op: UnOp::Not, e } = c {
@@ -573,6 +602,7 @@ fn assert_effect_frame<'c>(
     solver: &Solver<'c>,
     ens: &Expr,
     aenv: &Env<'c>,
+    suffix: &str,
 ) -> Result<Vec<String>, String> {
     let writes = effect_writes(ens);
     // group writes by observable
@@ -588,7 +618,7 @@ fn assert_effect_frame<'c>(
         let dsorts: Vec<Sort<'c>> = o.domain.iter().map(|s| enc.sort(s)).collect();
         let drefs: Vec<&Sort<'c>> = dsorts.iter().collect();
         let range = enc.sort(&o.range);
-        let fd = FuncDecl::new(enc.ctx, format!("{name}__post").as_str(), &drefs, &range);
+        let fd = FuncDecl::new(enc.ctx, format!("{name}__post{suffix}").as_str(), &drefs, &range);
         enc.post.insert(name.clone(), fd);
     }
     for (name, wl) in &by_obs {
@@ -837,7 +867,7 @@ pub fn prevent_inductive(module: &Module, src: &str, fault_name: &str, cited: &[
             return Verdict::Unsupported(u);
         }
         // effect + frame (populates enc.post for written observables)
-        if let Err(u) = assert_effect_frame(&mut enc, &solver, &ens, &aenv) {
+        if let Err(u) = assert_effect_frame(&mut enc, &solver, &ens, &aenv, "") {
             return Verdict::Unsupported(format!("effect/frame: {u}"));
         }
         // guard
@@ -1158,6 +1188,8 @@ fn fault_reads(body: &Expr, obs: &str) -> bool {
             here || args.iter().any(|a| fault_reads(a, obs))
         }
         Expr::Field { base, name } => name == obs || fault_reads(base, obs),
+        // a bare name reads a nullary observable (`available >= 0`)
+        Expr::Name(n) => n == obs,
         Expr::Binary { lhs, rhs, .. } => fault_reads(lhs, obs) || fault_reads(rhs, obs),
         Expr::Unary { e, .. } => fault_reads(e, obs),
         Expr::Quant { body, .. } | Expr::Sum { body, .. } => fault_reads(body, obs),
@@ -1166,6 +1198,301 @@ fn fault_reads(body: &Expr, obs: &str) -> bool {
         }
         _ => false,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Invariant-confluence (coordination-avoidance) — the semantic dual of the frame-based anomaly surface.
+//
+// analyse::anomaly_surface is STRUCTURAL: it reports that two actions conflict and which invariants the
+// conflict touches. This pass decides the sharp, semantic question (Bailis et al., VLDB'15): given two
+// concurrent instances of actions A and B, EACH of which preserves invariant I on its own, can the MERGE
+// of their effects violate I? If yes, I is not invariant-confluent under {A, B} — coordination is required
+// to preserve it. If no, the merge provably preserves I, so A ∥ B is safe to run coordination-free.
+//
+// Per (A, B, I), with A's and B's entity parameters taken DISTINCT (the concurrent-different-key case):
+//   preserves(A, I): I(pre) ∧ axioms ∧ guard_A ∧ ¬I(post_A)                              UNSAT ⇒ A keeps I
+//   preserves(B, I): likewise                                                            UNSAT ⇒ B keeps I
+//   merge:           I(pre) ∧ axioms ∧ guard_A ∧ guard_B ∧ distinct ∧ ¬I(post_{A then B})  SAT ⇒ breaks I
+// A pair is reported NeedsCoordination only when both singles preserve and the merge breaks I, so the
+// verdict is genuinely about concurrency, not a plain single-action preservation bug. The QAG/EPR guard is
+// intentionally not run here: a SAT model is a sound counterexample regardless of fragment, and a definite
+// UNSAT from Z3 is a real proof; only an `unknown` is reported (as Unknown), backstopped by the timeout.
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfVerdict {
+    /// The concurrent merge provably preserves the invariant — safe coordination-free.
+    Confluent,
+    /// The merge can break the invariant even though each action alone preserves it; witness attached.
+    NeedsCoordination(String),
+    /// An individual action already breaks the invariant — a preservation bug, not a coordination story.
+    NotSingleInductive(String),
+    Unknown,
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfluenceFinding {
+    pub component: String,
+    pub action_a: String,
+    pub action_b: String,
+    pub invariant: String,
+    pub verdict: ConfVerdict,
+}
+
+/// Rename a free variable `from` to `to` throughout an expression, respecting quantifier shadowing.
+fn rename_var(e: &Expr, from: &str, to: &str) -> Expr {
+    match e {
+        Expr::Name(n) if n == from => Expr::Name(to.into()),
+        Expr::App { head, args } => Expr::App {
+            head: Box::new(rename_var(head, from, to)),
+            args: args.iter().map(|a| rename_var(a, from, to)).collect(),
+        },
+        Expr::Field { base, name } => {
+            Expr::Field { base: Box::new(rename_var(base, from, to)), name: name.clone() }
+        }
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: op.clone(),
+            lhs: Box::new(rename_var(lhs, from, to)),
+            rhs: Box::new(rename_var(rhs, from, to)),
+        },
+        Expr::Unary { op, e } => Expr::Unary { op: op.clone(), e: Box::new(rename_var(e, from, to)) },
+        Expr::Cond { cond, then_, els } => Expr::Cond {
+            cond: Box::new(rename_var(cond, from, to)),
+            then_: Box::new(rename_var(then_, from, to)),
+            els: Box::new(rename_var(els, from, to)),
+        },
+        Expr::Quant { q, vars, ty, body } if !vars.iter().any(|v| v == from) => Expr::Quant {
+            q: q.clone(),
+            vars: vars.clone(),
+            ty: ty.clone(),
+            body: Box::new(rename_var(body, from, to)),
+        },
+        _ => e.clone(),
+    }
+}
+
+/// One action instance to apply concurrently: its ensures, optional guard, and typed parameters.
+struct Instance {
+    ens: Expr,
+    req: Option<Expr>,
+    params: Vec<(String, String)>,
+}
+
+/// Run one confluence sub-check: from a common pre-state S0 satisfying `inv` and the axioms, with EVERY
+/// instance's guard evaluated at S0 (both concurrently enabled), apply the instances' effects SEQUENTIALLY
+/// (each step's post becomes the next step's pre) and ask whether `inv` can fail at the final state. The
+/// sequential fold is what makes shared read-modify-writes COMPOSE (two decrements of one pool land as −2,
+/// not last-write-wins −1) while disjoint-key writes stay independent. SAT ⇒ the merge can break `inv`.
+fn confluence_check<'c>(
+    enc: &mut Enc<'c>,
+    ctx: &'c Context,
+    axioms: &[Expr],
+    inv: &Expr,
+    instances: &[&Instance],
+    distinct: &[(String, String)],
+) -> Result<(SatResult, String), String> {
+    let solver = Solver::new(ctx);
+    enc.post.clear();
+    enc.rebuild_pre(); // start every sub-check from the canonical S0
+
+    // bind every instance's parameters into one environment
+    let mut env = Env::new();
+    let mut by_name: HashMap<String, Dynamic<'c>> = HashMap::new();
+    let mut binds: Vec<(String, Dynamic<'c>)> = Vec::new();
+    for inst in instances {
+        for (n, t) in &inst.params {
+            let c = enc.fresh(n, t);
+            env.bind(n, c.clone(), t);
+            by_name.insert(n.clone(), c.clone());
+            binds.push((n.clone(), c));
+        }
+    }
+    for (a, b) in distinct {
+        if let (Some(x), Some(y)) = (by_name.get(a), by_name.get(b)) {
+            solver.assert(&x._eq(y).not());
+        }
+    }
+
+    let empty = Env::new();
+    // S0: axioms, the invariant, and EVERY guard hold at the common pre-state (all concurrently enabled)
+    for ax in axioms {
+        solver.assert(&enc.tbool(ax, &empty, Mode::Pre)?);
+    }
+    solver.assert(&enc.tbool(inv, &empty, Mode::Pre)?);
+    for inst in instances {
+        if let Some(r) = &inst.req {
+            solver.assert(&enc.tbool(r, &env, Mode::Pre)?);
+        }
+    }
+
+    // sequential effect fold: frame each instance (a distinct post-name per step), then commit its post into
+    // `pre` for the next step so a shared location read-modified by a later step sees the earlier result.
+    for (k, inst) in instances.iter().enumerate() {
+        enc.post.clear();
+        assert_effect_frame(enc, &solver, &inst.ens, &env, &k.to_string())?;
+        if k + 1 < instances.len() {
+            let written: Vec<String> = enc.post.keys().cloned().collect();
+            for name in written {
+                let fd = enc.post.remove(&name).unwrap();
+                enc.pre.insert(name, fd);
+            }
+        }
+    }
+    // the invariant fails at the final state (Mode::Post reads the last step's writes, else the committed pre)
+    solver.assert(&enc.tbool(inv, &empty, Mode::Post)?.not());
+    let r = solver.check();
+
+    let witness = if r == SatResult::Sat { cti_witness(&solver, &binds) } else { String::new() };
+    Ok((r, witness))
+}
+
+/// Decide invariant-confluence for every (action-pair, invariant) whose actions both write state the
+/// invariant reads. Returns one finding per checked triple.
+pub fn i_confluence(module: &Module, src: &str) -> Vec<ConfluenceFinding> {
+    let mut out = Vec::new();
+    for d in &module.decls {
+        let cname = d.name.clone();
+        let has_inv = d.items.iter().any(|it| it.kind == ItemKind::Invariant);
+        let has_act = d.items.iter().any(|it| it.kind == ItemKind::Action);
+        if !has_inv || !has_act {
+            continue;
+        }
+        let mut cfg = Config::new();
+        cfg.set_param_value("timeout", "10000");
+        let ctx = Context::new(&cfg);
+        let imported = import_bundle(d, module, src);
+        let mut enc = match build_enc(&ctx, d, src, &imported) {
+            Ok(e) => e,
+            Err(u) => {
+                out.push(ConfluenceFinding {
+                    component: cname.clone(),
+                    action_a: String::new(),
+                    action_b: String::new(),
+                    invariant: String::new(),
+                    verdict: ConfVerdict::Unsupported(u),
+                });
+                continue;
+            }
+        };
+        let mut defs = defs_of(d, src);
+        for (name, params, body) in &imported.defs {
+            defs.insert(name.clone(), (params.clone(), body.clone()));
+        }
+        let axioms: Vec<Expr> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
+            .map(|it| parse_body(it.body.unwrap(), src, &defs))
+            .chain(imported.axioms.iter().map(|(_, e)| e.clone()))
+            .collect();
+
+        let invariants: Vec<(String, Expr)> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Invariant)
+            .filter_map(|it| {
+                let name = it.name.clone().unwrap_or_default();
+                let bsrc = it.effective_body_src(src)?;
+                let body = crate::monitor::inline_defs(&crate::expr::parse_predicate(&bsrc).0, &defs);
+                Some((name, body))
+            })
+            .collect();
+
+        // action instances (only those that write)
+        let actions: Vec<(&Item, Expr, Option<Expr>)> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Action)
+            .filter_map(|it| {
+                let ens = crate::monitor::inline_defs(&it.ensures_expr(src)?, &defs);
+                let req = it.requires.map(|rsp| {
+                    crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs)
+                });
+                Some((it, ens, req))
+            })
+            .collect();
+
+        let inst_of = |it: &Item, ens: &Expr, req: &Option<Expr>, suffix: &str| -> Instance {
+            let mut ens = ens.clone();
+            let mut req = req.clone();
+            let mut params = Vec::new();
+            for (i, p) in it.params.iter().enumerate() {
+                let ty = it.param_types.get(i).cloned().unwrap_or_default();
+                let newn = if suffix.is_empty() { p.clone() } else { format!("{p}{suffix}") };
+                if !suffix.is_empty() {
+                    ens = rename_var(&ens, p, &newn);
+                    req = req.map(|r| rename_var(&r, p, &newn));
+                }
+                params.push((newn, ty));
+            }
+            Instance { ens, req, params }
+        };
+
+        for (iname, inv) in &invariants {
+            for i in 0..actions.len() {
+                for j in i..actions.len() {
+                    let (a_it, a_ens, a_req) = &actions[i];
+                    let (b_it, b_ens, b_req) = &actions[j];
+                    // relevance: both actions must write some observable the invariant reads
+                    let writes_touch = |ens: &Expr| {
+                        effect_writes(ens).iter().any(|w| fault_reads(inv, &w.obs))
+                    };
+                    if !writes_touch(a_ens) || !writes_touch(b_ens) {
+                        continue;
+                    }
+                    let inst_a = inst_of(a_it, a_ens, a_req, "");
+                    let inst_b = inst_of(b_it, b_ens, b_req, "__b");
+                    // distinct-key assumption: corresponding entity params of A and B taken different
+                    let mut distinct = Vec::new();
+                    for (k, (an, at)) in inst_a.params.iter().enumerate() {
+                        if let Some((bn, bt)) = inst_b.params.get(k) {
+                            if at == bt && !is_prim(at) {
+                                distinct.push((an.clone(), bn.clone()));
+                            }
+                        }
+                    }
+
+                    let verdict = (|| {
+                        let (pa, _) = confluence_check(&mut enc, &ctx, &axioms, inv, &[&inst_a], &[])?;
+                        if pa == SatResult::Unknown {
+                            return Ok(ConfVerdict::Unknown);
+                        }
+                        if pa == SatResult::Sat {
+                            return Ok(ConfVerdict::NotSingleInductive(
+                                a_it.name.clone().unwrap_or_default(),
+                            ));
+                        }
+                        let (pb, _) = confluence_check(&mut enc, &ctx, &axioms, inv, &[&inst_b], &[])?;
+                        if pb == SatResult::Unknown {
+                            return Ok(ConfVerdict::Unknown);
+                        }
+                        if pb == SatResult::Sat {
+                            return Ok(ConfVerdict::NotSingleInductive(
+                                b_it.name.clone().unwrap_or_default(),
+                            ));
+                        }
+                        let (mg, wit) =
+                            confluence_check(&mut enc, &ctx, &axioms, inv, &[&inst_a, &inst_b], &distinct)?;
+                        Ok(match mg {
+                            SatResult::Unsat => ConfVerdict::Confluent,
+                            SatResult::Unknown => ConfVerdict::Unknown,
+                            SatResult::Sat => ConfVerdict::NeedsCoordination(wit),
+                        })
+                    })()
+                    .unwrap_or_else(ConfVerdict::Unsupported);
+
+                    out.push(ConfluenceFinding {
+                        component: cname.clone(),
+                        action_a: a_it.name.clone().unwrap_or_default(),
+                        action_b: b_it.name.clone().unwrap_or_default(),
+                        invariant: iname.clone(),
+                        verdict,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1544,5 +1871,63 @@ end
             }
             other => panic!("expected Unsupported(not-in-epr), got {other:?}"),
         }
+    }
+
+    // --- invariant-confluence (coordination-avoidance) ---
+
+    fn confl(src: &str) -> Vec<ConfluenceFinding> {
+        let m = crate::analyse::analyse(src).module;
+        i_confluence(&m, src)
+    }
+
+    // Two doctors going off concurrently: each go_off preserves coverage (the other is still on), but the
+    // MERGE can drop coverage to zero. The classic write skew — must be flagged as needing coordination.
+    const ONCALL: &str = r#"-- allium: 4
+component OnCall
+  entity Doctor
+  observable state on_call(Doctor) : bool
+  given other(Doctor) : Doctor
+  axiom others_differ means every d : Doctor :: not (other(d) = d)
+  invariant coverage means some d : Doctor :: on_call(d)
+  action go_off(d : Doctor)
+    requires on_call(other(d))
+    ensures  not on_call(d)
+end
+"#;
+
+    #[test]
+    fn write_skew_needs_coordination() {
+        let f = confl(ONCALL);
+        let go = f
+            .iter()
+            .find(|x| x.action_a == "go_off" && x.action_b == "go_off" && x.invariant == "coverage")
+            .expect("expected a go_off/go_off × coverage finding");
+        assert!(
+            matches!(go.verdict, ConfVerdict::NeedsCoordination(_)),
+            "write skew must need coordination, got {:?}",
+            go.verdict
+        );
+    }
+
+    // Per-account credit/debit: each action touches only its own account, so two instances on DISTINCT
+    // accounts never interfere. A non-negative-balance invariant is invariant-confluent — coordination-free.
+    const LEDGER: &str = r#"-- allium: 4
+component Ledger
+  entity Account
+  observable state balance(Account) : Number
+  invariant solvent means every a : Account :: balance(a) >= 0
+  action credit(a : Account)
+    ensures balance(a) = old(balance(a)) + 1
+end
+"#;
+
+    #[test]
+    fn disjoint_credit_is_confluent() {
+        let f = confl(LEDGER);
+        let c = f
+            .iter()
+            .find(|x| x.action_a == "credit" && x.action_b == "credit" && x.invariant == "solvent")
+            .expect("expected a credit/credit × solvent finding");
+        assert_eq!(c.verdict, ConfVerdict::Confluent, "disjoint per-key credit must be confluent; got {:?}", c.verdict);
     }
 }

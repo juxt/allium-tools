@@ -208,6 +208,7 @@ fn main() -> ExitCode {
         "monitor-schedule" => cmd_monitor_schedule(rest),
         "consistency" => cmd_consistency(rest),
         "anomalies" => cmd_anomalies(rest),
+        "confluence" => cmd_confluence(rest),
         other => {
             eprintln!("allium: unknown command `{other}`");
             eprintln!("Run `allium --help` for available commands.");
@@ -316,6 +317,71 @@ fn cmd_anomalies(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Decide invariant-confluence (coordination-avoidance) semantically: for every conflicting action pair and
+/// each invariant it touches, does the concurrent MERGE preserve the invariant? Needs the Z3 build.
+#[cfg(feature = "z3-solver")]
+fn cmd_confluence(args: &[String]) -> ExitCode {
+    use allium_v4::ConfVerdict;
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("confluence: need a single .allium file");
+        return ExitCode::from(2);
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let r = allium_v4::parse(&src);
+    let findings = allium_v4::i_confluence(&r.module, &src);
+    if findings.is_empty() {
+        println!("no action pair writes state any invariant reads — nothing to decide.");
+        return ExitCode::SUCCESS;
+    }
+    let mut needs_coord = false;
+    for f in &findings {
+        let pair = if f.action_a == f.action_b {
+            format!("`{}` ∥ `{}`", f.action_a, f.action_b)
+        } else {
+            format!("`{}` ∥ `{}`", f.action_a, f.action_b)
+        };
+        match &f.verdict {
+            ConfVerdict::Confluent => println!(
+                "  {pair} vs `{}`: I-CONFLUENT — the concurrent merge provably preserves it; safe coordination-free.",
+                f.invariant
+            ),
+            ConfVerdict::NeedsCoordination(w) => {
+                needs_coord = true;
+                println!(
+                    "  {pair} vs `{}`: COORDINATION REQUIRED — each preserves it alone, but the merge can violate it. Witness: {w}",
+                    f.invariant
+                );
+            }
+            ConfVerdict::NotSingleInductive(a) => println!(
+                "  {pair} vs `{}`: not decided here — action `{a}` can break it on its own (a preservation bug, not a coordination question).",
+                f.invariant
+            ),
+            ConfVerdict::Unknown => println!(
+                "  {pair} vs `{}`: UNKNOWN — Z3 could not decide within the fragment/timeout.",
+                f.invariant
+            ),
+            ConfVerdict::Unsupported(u) => println!("  {pair} vs `{}`: unsupported — {u}", f.invariant),
+        }
+    }
+    if needs_coord {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(not(feature = "z3-solver"))]
+fn cmd_confluence(_args: &[String]) -> ExitCode {
+    eprintln!("confluence: this build has no Z3 backend. Rebuild with `--features z3-solver` (needs a system libz3).");
+    ExitCode::from(2)
 }
 
 /// v4-only routing dump for fidelity checking (see allium_v4::route_json).
