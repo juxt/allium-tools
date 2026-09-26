@@ -207,6 +207,7 @@ fn main() -> ExitCode {
         }
         "monitor-schedule" => cmd_monitor_schedule(rest),
         "consistency" => cmd_consistency(rest),
+        "anomalies" => cmd_anomalies(rest),
         other => {
             eprintln!("allium: unknown command `{other}`");
             eprintln!("Run `allium --help` for available commands.");
@@ -266,6 +267,50 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Design-time anomaly surface: which action pairs can conflict across distinct keys, from the frames.
+/// `allium anomalies <spec.allium>`. Serializable-by-construction if none — a design-time consistency result.
+fn cmd_anomalies(args: &[String]) -> ExitCode {
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("anomalies: need a single .allium file");
+        return ExitCode::from(2);
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let r = allium_v4::parse(&src);
+    let report = allium_v4::anomaly_surface(&r.module, &src);
+    if report.coordination_free {
+        println!("serializable by construction: no two actions conflict across distinct keys — safe to run coordination-free.");
+    } else {
+        println!("anomaly surface — {} cross-key conflict(s):", report.conflicts.len());
+        for c in &report.conflicts {
+            let pair = if c.a == c.b {
+                format!("`{}` with a concurrent `{}`", c.a, c.b)
+            } else {
+                format!("`{}` + `{}`", c.a, c.b)
+            };
+            let mut kinds: Vec<String> = Vec::new();
+            if c.write_skew {
+                kinds.push(format!(
+                    "WRITE-SKEW possible on {} (each reads what the other writes; needs coordination, snapshot isolation would miss it)",
+                    c.anti_dependency.join(", ")
+                ));
+            } else if !c.anti_dependency.is_empty() {
+                kinds.push(format!("anti-dependency on {}", c.anti_dependency.join(", ")));
+            }
+            if !c.lost_update.is_empty() {
+                kinds.push(format!("write-write on {} (lost update)", c.lost_update.join(", ")));
+            }
+            println!("  {pair}: {}", kinds.join("; "));
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// v4-only routing dump for fidelity checking (see allium_v4::route_json).

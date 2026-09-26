@@ -4138,6 +4138,8 @@ pub struct Access {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footprint {
     pub action: String,
+    /// The action's parameter names (used to build the "distinct instances" assumption for independence).
+    pub params: Vec<String>,
     /// Relation-granularity write/read sets (coarse; READS include those through `given … means` bodies).
     pub writes: BTreeSet<String>,
     pub reads: BTreeSet<String>,
@@ -4436,6 +4438,7 @@ pub fn rename_footprint(fp: &Footprint, from: &str, to: &str) -> Footprint {
     };
     Footprint {
         action: fp.action.clone(),
+        params: fp.params.iter().map(|p| replace_token(p, from, to)).collect(),
         writes: fp.writes.clone(),
         reads: fp.reads.clone(),
         write_locs: fp.write_locs.iter().map(ren).collect(),
@@ -4515,10 +4518,76 @@ pub fn footprints(module: &Module, src: &str) -> Vec<Footprint> {
             read_locs.sort();
             read_locs.dedup();
 
-            out.push(Footprint { action, writes: writes_h.into_iter().collect(), reads, write_locs, read_locs });
+            out.push(Footprint { action, params: it.params.clone(), writes: writes_h.into_iter().collect(), reads, write_locs, read_locs });
         }
     }
     out
+}
+
+/// A potential conflict between two actions, computed from their footprints — the design-time
+/// anomaly-possibility surface. Reported only for pairs that conflict even when their entity arguments are
+/// DISTINCT (a genuine cross-key conflict, not the trivial same-key self-conflict every writer has).
+/// `write_skew` = crossing read/write (each reads state the other writes), the SI-vs-serializable gap;
+/// `lost_update` = a shared written relation (ww); `anti_dependency` = read/write overlap relations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairConflict {
+    pub a: String,
+    pub b: String,
+    pub write_skew: bool,
+    pub lost_update: Vec<String>,
+    pub anti_dependency: Vec<String>,
+}
+
+/// The design-time anomaly surface of a spec. If `coordination_free` (no cross-key conflicts), every
+/// interleaving is serializable by construction and the actions are safe to run coordination-free — a
+/// design-time consistency result the runtime-only tools (Jepsen/Elle) cannot give. Built purely from
+/// footprints (frames); no runtime trace. Relation granularity for the classification, but each reported
+/// pair is confirmed by a location-granularity [`footprints_conflict`] under the distinct-instances
+/// assumption, so same-key-only self-conflicts (which just need ordinary per-key ordering) are not reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnomalyReport {
+    pub coordination_free: bool,
+    pub conflicts: Vec<PairConflict>,
+}
+
+/// Compute the [`AnomalyReport`] for `module`: which action pairs can conflict across distinct keys, and how.
+pub fn anomaly_surface(module: &Module, src: &str) -> AnomalyReport {
+    let fps = footprints(module, src);
+    let mut conflicts = Vec::new();
+    for i in 0..fps.len() {
+        for j in i..fps.len() {
+            let a = &fps[i];
+            let orig = &fps[j];
+            // A fresh instance of the second action with entity args renamed apart from the first, and the
+            // assumption that those instances are distinct. A conflict that survives this is a genuine
+            // cross-key conflict; one that vanishes only needed same-key (per-key) ordering.
+            let mut b = orig.clone();
+            let mut distinct: HashSet<(String, String)> = HashSet::new();
+            for p in &orig.params {
+                let fresh = format!("{p}~2");
+                b = rename_footprint(&b, p, &fresh);
+                for pa in &a.params {
+                    distinct.insert((pa.clone(), fresh.clone()));
+                }
+            }
+            if footprints_conflict(a, &b, &distinct).is_none() {
+                continue; // independent across distinct keys — coordination-free for this pair
+            }
+            let lost_update: Vec<String> = a.writes.intersection(&orig.writes).cloned().collect();
+            let a_reads_b_writes = a.reads.intersection(&orig.writes).next().is_some();
+            let b_reads_a_writes = orig.reads.intersection(&a.writes).next().is_some();
+            let mut anti: BTreeSet<String> = a.reads.intersection(&orig.writes).cloned().collect();
+            anti.extend(orig.reads.intersection(&a.writes).cloned());
+            conflicts.push(PairConflict {
+                a: a.action.clone(),
+                b: orig.action.clone(),
+                write_skew: a_reads_b_writes && b_reads_a_writes,
+                lost_update,
+                anti_dependency: anti.into_iter().collect(),
+            });
+        }
+    }
+    AnomalyReport { coordination_free: conflicts.is_empty(), conflicts }
 }
 
 /// Rename the head of every state observable via `f` (applied to the state name; `None` leaves it as is).
@@ -5217,6 +5286,32 @@ mod tests {
         // Different groups: independent -> commute.
         assert!(commutes(&e1, &e2, &[("e1", "e2"), ("group(e1)", "group(e2)")]),
             "different-group events commute");
+    }
+
+    #[test]
+    fn anomaly_surface_clears_disjoint_actions_and_flags_write_skew() {
+        // Actions on their own per-key state, distinct keys -> coordination-free by construction.
+        let cf = "-- allium: 4\n\
+            component Bank\n  entity Account\n\
+            observable state balance(Account) : Number\n\
+            action credit(a : Account, amt : Number) requires amt > 0 ensures balance(a) = old(balance(a)) + amt\n\
+            action debit(a : Account, amt : Number) requires amt > 0 and balance(a) >= amt ensures balance(a) = old(balance(a)) - amt\nend\n";
+        let r = super::anomaly_surface(&crate::parser::parse(cf).module, cf);
+        assert!(r.coordination_free, "same-key credit/debit need only per-key ordering: {:?}", r.conflicts);
+
+        // Each go_off reads a SIBLING's on_call and writes its own — a cross-key read/write both ways ->
+        // write skew, even for distinct doctors.
+        let ws = "-- allium: 4\n\
+            component OnCall\n  entity Doctor\n\
+            observable state on_call(Doctor) : bool\n  given other(Doctor) : Doctor\n\
+            action go_off(d : Doctor) requires on_call(other(d)) ensures not on_call(d)\nend\n";
+        let r = super::anomaly_surface(&crate::parser::parse(ws).module, ws);
+        assert!(!r.coordination_free);
+        assert!(
+            r.conflicts.iter().any(|c| c.write_skew && c.anti_dependency.contains(&"on_call".to_string())),
+            "go_off can write-skew on on_call: {:?}",
+            r.conflicts
+        );
     }
 
     // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
