@@ -1437,4 +1437,18 @@ mod tests {
         assert!(forced.contains("\"invariant\":\"conservation\",\"reason\":\"value comparison (monitor is boolean-only"), "aggregate arithmetic must be skipped: {forced}");
         assert!(forced.contains("boolean-only"), "arithmetic invariants must be skipped with a reason: {forced}");
     }
+
+    #[test]
+    fn relational_arithmetic_inequality_is_monitored_per_entity() {
+        // `every p :: drawn(p) <= limit(p)` is now checked per entity at runtime (was skipped before).
+        let spec = "-- allium: 4\ncomponent Pool\n  entity Parent\n  observable state drawn(Parent) : Number\n  observable state limit(Parent) : Number\n  invariant within means every p : Parent :: drawn(p) <= limit(p)\nend\n";
+        // two distinct parents so the check is not vacuous: P2 breaches, P1 is fine
+        let bad = "t=0 entity=P1 drawn=3 limit=5\nt=0 entity=P2 drawn=6 limit=5\n";
+        let r = monitor_auto(spec, bad, Some(TraceFormat::Event), 0.005);
+        assert!(r.contains("\"monitored\":1"), "inequality must be monitored, not skipped: {r}");
+        assert!(r.contains("\"ok\":false") && r.contains("p=P2"), "expected a within violation at P2: {r}");
+        let good = "t=0 entity=P1 drawn=3 limit=5\nt=0 entity=P2 drawn=5 limit=5\n";
+        let r2 = monitor_auto(spec, good, Some(TraceFormat::Event), 0.005);
+        assert!(r2.contains("\"ok\":true"), "within-limit trace must pass: {r2}");
+    }
 }
