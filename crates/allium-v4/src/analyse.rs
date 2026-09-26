@@ -755,6 +755,97 @@ fn z3_prevent_diagnostics(r: &mut ParseResult, src: &str) {
     r.diagnostics.append(&mut diags);
 }
 
+/// The declaration span of an action by name (so a coordination diagnostic points at the action).
+fn action_span(module: &Module, act: &str) -> crate::span::Span {
+    for d in &module.decls {
+        for it in &d.items {
+            if it.kind == ItemKind::Action && it.name.as_deref() == Some(act) {
+                return it.span;
+            }
+        }
+    }
+    crate::span::Span::new(0, 0)
+}
+
+/// Design-time COORDINATION analyses, as advisory (info) diagnostics for `analyse` to fold in. With the Z3
+/// build these are the semantic verdicts — invariant-confluence (which invariants a concurrent merge can break)
+/// and schedule-independence (whether action order matters). Without Z3 they fall back to the structural
+/// anomaly surface. All are advisory: needing coordination is a fact about the design, not a defect, so they
+/// never fail the gate. This keeps the CLI to three verbs — the checks live inside `analyse`, not beside it.
+#[cfg(feature = "z3-solver")]
+pub fn coordination_diagnostics(module: &Module, src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for f in crate::z3epr::i_confluence(module, src) {
+        if let crate::z3epr::ConfVerdict::NeedsCoordination(w) = &f.verdict {
+            out.push(
+                Diagnostic::info(
+                    action_span(module, &f.action_a),
+                    format!(
+                        "coordination required: concurrent `{}` \u{2225} `{}` can break invariant `{}` (each preserves it alone). {}",
+                        f.action_a, f.action_b, f.invariant, w
+                    ),
+                )
+                .with_code("coordination-required"),
+            );
+        }
+    }
+    // schedule-independence: flag order-dependent pairs; confirm convergence for components with ≥2 actions
+    use std::collections::BTreeMap;
+    let mut per_comp: BTreeMap<String, (bool, std::collections::BTreeSet<String>, crate::span::Span)> = BTreeMap::new();
+    for f in crate::z3epr::schedule_independence(module, src) {
+        let e = per_comp.entry(f.component.clone()).or_insert_with(|| (true, Default::default(), action_span(module, &f.action_a)));
+        e.1.insert(f.action_a.clone());
+        e.1.insert(f.action_b.clone());
+        if !f.commutes {
+            e.0 = false;
+            out.push(
+                Diagnostic::info(
+                    action_span(module, &f.action_a),
+                    format!(
+                        "order-dependent: `{}` then `{}` and `{}` then `{}` can reach different states ({}) — not schedule-independent",
+                        f.action_a, f.action_b, f.action_b, f.action_a, f.witness
+                    ),
+                )
+                .with_code("order-dependent"),
+            );
+        }
+    }
+    for (comp, (all_commute, actions, span)) in per_comp {
+        if all_commute && actions.len() >= 2 {
+            out.push(
+                Diagnostic::info(
+                    span,
+                    format!("schedule-independent: every action pair in `{comp}` commutes, so any interleaving of the same operations converges to one state"),
+                )
+                .with_code("schedule-independent"),
+            );
+        }
+    }
+    out
+}
+
+#[cfg(not(feature = "z3-solver"))]
+pub fn coordination_diagnostics(module: &Module, src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for c in &anomaly_surface(module, src).conflicts {
+        if c.affects.is_empty() {
+            continue; // benign: no invariant reads the touched state
+        }
+        let touched = if !c.anti_dependency.is_empty() { c.anti_dependency.join(", ") } else { c.lost_update.join(", ") };
+        out.push(
+            Diagnostic::info(
+                action_span(module, &c.a),
+                format!(
+                    "possible anomaly: concurrent `{}` \u{2225} `{}` conflicts on {} and may put invariant(s) {} at risk (structural; build with Z3 for the semantic verdict)",
+                    c.a, c.b, touched, c.affects.join(", ")
+                ),
+            )
+            .with_code("anomaly-possible"),
+        );
+    }
+    out
+}
+
 /// The token inside the first pair of backticks in a message (a component name in our diagnostics).
 fn first_backtick(msg: &str) -> Option<String> {
     let a = msg.find('`')? + 1;

@@ -27,7 +27,7 @@ pub mod types;
 #[cfg(feature = "z3-solver")]
 pub use z3epr::{i_confluence, schedule_independence, CommuteFinding, ConfVerdict, ConfluenceFinding};
 
-pub use analyse::{analyse, analyse_with_imports, anomaly_surface, commute, footprints, footprints_conflict, guarantee_weakening, guarantee_weakening_check, rename_footprint, route_json, Access, AnomalyReport, Commutativity, Footprint, PairConflict};
+pub use analyse::{analyse, analyse_with_imports, anomaly_surface, commute, coordination_diagnostics, footprints, footprints_conflict, guarantee_weakening, guarantee_weakening_check, rename_footprint, route_json, Access, AnomalyReport, Commutativity, Footprint, PairConflict};
 pub use ast::Module;
 pub use monitor::{monitor, monitor_schedule};
 pub use check::check;

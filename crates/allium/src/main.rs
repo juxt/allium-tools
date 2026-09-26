@@ -206,10 +206,6 @@ fn main() -> ExitCode {
             cmd_monitor(rest)
         }
         "monitor-schedule" => cmd_monitor_schedule(rest),
-        "consistency" => cmd_consistency(rest),
-        "anomalies" => cmd_anomalies(rest),
-        "confluence" => cmd_confluence(rest),
-        "commute" => cmd_commute(rest),
         other => {
             eprintln!("allium: unknown command `{other}`");
             eprintln!("Run `allium --help` for available commands.");
@@ -218,13 +214,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Check an observed history (JSON) against a consistency model — Elle/Adya single-history cycle detection.
-/// `allium consistency <history.json> --model serializable|strict-serializable|causal|read-committed`.
-fn cmd_consistency(args: &[String]) -> ExitCode {
+/// Consistency mode of `monitor` (selected by `--model`): check an observed transaction history against a
+/// consistency model, or against the spec's own datatype when a `.allium` file is also given.
+///   `allium monitor <history.json> --model serializable|strict-serializable|snapshot-isolation|causal|read-committed`
+///   `allium monitor <spec.allium> <history.json> --model <M>`   (spec-relative — recovers versions from values)
+fn monitor_consistency(args: &[String]) -> ExitCode {
     use allium_v4::consistency::{check, check_spec, History, Model, ValHistory, Verdict};
     let mut model = Model::Serializable;
-    let mut path: Option<&String> = None;
     let mut spec: Option<&String> = None;
+    let mut hist: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -233,33 +231,30 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
                 match args.get(i).and_then(|s| Model::parse(s)) {
                     Some(m) => model = m,
                     None => {
-                        eprintln!("consistency: unknown --model (read-committed|causal|serializable|strict-serializable)");
+                        eprintln!("monitor --model: unknown model (read-committed|causal|snapshot-isolation|serializable|strict-serializable)");
                         return ExitCode::from(2);
                     }
                 }
             }
-            "--spec" => {
-                i += 1;
-                spec = args.get(i);
-            }
-            a if !a.starts_with('-') => path = Some(&args[i]),
+            a if a.ends_with(".allium") => spec = Some(&args[i]),
+            a if !a.starts_with('-') => hist = Some(&args[i]),
             _ => {}
         }
         i += 1;
     }
-    let Some(path) = path else {
-        eprintln!("consistency: need a history JSON file");
+    let Some(hpath) = hist else {
+        eprintln!("monitor --model: need a history JSON file");
         return ExitCode::from(2);
     };
-    let src = match std::fs::read_to_string(path) {
+    let src = match std::fs::read_to_string(hpath) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{path}: {e}");
+            eprintln!("{hpath}: {e}");
             return ExitCode::from(2);
         }
     };
-    // Spec-relative (#58): recover the version graph from observed VALUES using the spec's datatype, so the
-    // history reads in natural terms and datatype-native anomalies (an impossible value) become visible.
+    // With a spec, recover the version graph from observed VALUES using the spec's datatype, so the history
+    // reads in natural terms and datatype-native anomalies (an impossible value, a lost update) become visible.
     let verdict = if let Some(spec_path) = spec {
         let spec_src = match std::fs::read_to_string(spec_path) {
             Ok(s) => s,
@@ -271,7 +266,7 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
         let vh: ValHistory = match serde_json::from_str(&src) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("{path}: invalid value-history JSON: {e}");
+                eprintln!("{hpath}: invalid value-history JSON: {e}");
                 return ExitCode::from(2);
             }
         };
@@ -281,7 +276,7 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
         let hist: History = match serde_json::from_str(&src) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("{path}: invalid history JSON: {e}");
+                eprintln!("{hpath}: invalid history JSON: {e}");
                 return ExitCode::from(2);
             }
         };
@@ -295,208 +290,6 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// Design-time anomaly surface: which action pairs can conflict across distinct keys, from the frames.
-/// `allium anomalies <spec.allium>`. Serializable-by-construction if none — a design-time consistency result.
-fn cmd_anomalies(args: &[String]) -> ExitCode {
-    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
-        eprintln!("anomalies: need a single .allium file");
-        return ExitCode::from(2);
-    };
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let r = allium_v4::parse(&src);
-    let report = allium_v4::anomaly_surface(&r.module, &src);
-    if report.coordination_free {
-        println!("serializable by construction: no two actions conflict across distinct keys — safe to run coordination-free.");
-    } else {
-        println!("anomaly surface — {} cross-key conflict(s):", report.conflicts.len());
-        for c in &report.conflicts {
-            let pair = if c.a == c.b {
-                format!("`{}` with a concurrent `{}`", c.a, c.b)
-            } else {
-                format!("`{}` + `{}`", c.a, c.b)
-            };
-            let mut kinds: Vec<String> = Vec::new();
-            if c.write_skew {
-                kinds.push(format!(
-                    "WRITE-SKEW possible on {} (each reads what the other writes; needs coordination, snapshot isolation would miss it)",
-                    c.anti_dependency.join(", ")
-                ));
-            } else if !c.anti_dependency.is_empty() {
-                kinds.push(format!("anti-dependency on {}", c.anti_dependency.join(", ")));
-            }
-            if !c.lost_update.is_empty() {
-                kinds.push(format!("write-write on {} (lost update)", c.lost_update.join(", ")));
-            }
-            let risk = if c.affects.is_empty() {
-                " — no invariant reads that state, so the conflict is benign (coordination-free for correctness)".to_string()
-            } else {
-                format!(" — can put invariant(s) {} at risk; coordination needed to preserve them", c.affects.join(", "))
-            };
-            println!("  {pair}: {}{}", kinds.join("; "), risk);
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-/// Decide invariant-confluence (coordination-avoidance) semantically: for every conflicting action pair and
-/// each invariant it touches, does the concurrent MERGE preserve the invariant? Needs the Z3 build.
-#[cfg(feature = "z3-solver")]
-fn cmd_confluence(args: &[String]) -> ExitCode {
-    use allium_v4::ConfVerdict;
-    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
-        eprintln!("confluence: need a single .allium file");
-        return ExitCode::from(2);
-    };
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let r = allium_v4::parse(&src);
-    let findings = allium_v4::i_confluence(&r.module, &src);
-    let as_json = args.iter().any(|a| a == "--json");
-
-    if as_json {
-        // The coordination PLAN: a design-time certificate and a runtime directive in one. `must_coordinate`
-        // is exactly the set of invariants a runtime monitor must watch (the rest are provably safe weak).
-        let verdict = |v: &ConfVerdict| -> (&'static str, String) {
-            match v {
-                ConfVerdict::Confluent => ("i_confluent", String::new()),
-                ConfVerdict::NeedsCoordination(w) => ("needs_coordination", w.clone()),
-                ConfVerdict::NotSingleInductive(a) => ("not_single_inductive", a.clone()),
-                ConfVerdict::Unknown => ("unknown", String::new()),
-                ConfVerdict::Unsupported(u) => ("unsupported", u.clone()),
-            }
-        };
-        let obligations: Vec<_> = findings
-            .iter()
-            .map(|f| {
-                let (v, d) = verdict(&f.verdict);
-                serde_json::json!({
-                    "component": f.component,
-                    "invariant": f.invariant,
-                    "actions": [f.action_a, f.action_b],
-                    "verdict": v,
-                    "detail": d,
-                })
-            })
-            .collect();
-        let mut must: Vec<String> = findings
-            .iter()
-            .filter(|f| matches!(f.verdict, ConfVerdict::NeedsCoordination(_)))
-            .map(|f| f.invariant.clone())
-            .collect();
-        must.sort();
-        must.dedup();
-        let out = serde_json::json!({
-            "coordination_free": must.is_empty(),
-            "must_coordinate": must,
-            "obligations": obligations,
-        });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-        return if must.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) };
-    }
-
-    if findings.is_empty() {
-        println!("no action pair writes state any invariant reads — nothing to decide.");
-        return ExitCode::SUCCESS;
-    }
-    let mut needs_coord = false;
-    for f in &findings {
-        let pair = if f.action_a == f.action_b {
-            format!("`{}` ∥ `{}`", f.action_a, f.action_b)
-        } else {
-            format!("`{}` ∥ `{}`", f.action_a, f.action_b)
-        };
-        match &f.verdict {
-            ConfVerdict::Confluent => println!(
-                "  {pair} vs `{}`: I-CONFLUENT — the concurrent merge provably preserves it; safe coordination-free.",
-                f.invariant
-            ),
-            ConfVerdict::NeedsCoordination(w) => {
-                needs_coord = true;
-                println!(
-                    "  {pair} vs `{}`: COORDINATION REQUIRED — each preserves it alone, but the merge can violate it. Witness: {w}",
-                    f.invariant
-                );
-            }
-            ConfVerdict::NotSingleInductive(a) => println!(
-                "  {pair} vs `{}`: not decided here — action `{a}` can break it on its own (a preservation bug, not a coordination question).",
-                f.invariant
-            ),
-            ConfVerdict::Unknown => println!(
-                "  {pair} vs `{}`: UNKNOWN — Z3 could not decide within the fragment/timeout.",
-                f.invariant
-            ),
-            ConfVerdict::Unsupported(u) => println!("  {pair} vs `{}`: unsupported — {u}", f.invariant),
-        }
-    }
-    if needs_coord {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-#[cfg(not(feature = "z3-solver"))]
-fn cmd_confluence(_args: &[String]) -> ExitCode {
-    eprintln!("confluence: this build has no Z3 backend. Rebuild with `--features z3-solver` (needs a system libz3).");
-    ExitCode::from(2)
-}
-
-/// Decide semantic commutativity for every pair of actions: does a-then-b reach the same state as b-then-a?
-/// If all pairs commute, the component is schedule-independent (Newman: any interleaving converges). Needs Z3.
-#[cfg(feature = "z3-solver")]
-fn cmd_commute(args: &[String]) -> ExitCode {
-    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
-        eprintln!("commute: need a single .allium file");
-        return ExitCode::from(2);
-    };
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let r = allium_v4::parse(&src);
-    let findings = allium_v4::schedule_independence(&r.module, &src);
-    if findings.is_empty() {
-        println!("no action pairs to compare.");
-        return ExitCode::SUCCESS;
-    }
-    let mut all = true;
-    for f in &findings {
-        let pair = format!("`{}` ; `{}`", f.action_a, f.action_b);
-        if f.commutes {
-            println!("  {pair}: COMMUTE — either order reaches the same state.");
-        } else {
-            all = false;
-            println!("  {pair}: ORDER-DEPENDENT — the two orders can diverge. Witness: {}", f.witness);
-        }
-    }
-    if all {
-        println!("schedule-independent: every pair commutes, so any interleaving of the same operations converges to one state (Newman, given termination).");
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
-}
-
-#[cfg(not(feature = "z3-solver"))]
-fn cmd_commute(_args: &[String]) -> ExitCode {
-    eprintln!("commute: this build has no Z3 backend. Rebuild with `--features z3-solver` (needs a system libz3).");
-    ExitCode::from(2)
 }
 
 /// v4-only routing dump for fidelity checking (see allium_v4::route_json).
@@ -570,6 +363,12 @@ fn cmd_monitor_schedule(args: &[String]) -> ExitCode {
 /// with `--format`), and each invariant is dispatched to the evaluator its form needs.
 fn cmd_monitor(args: &[String]) -> ExitCode {
     use allium_v4::monitor::TraceFormat;
+    // `--model` selects CONSISTENCY mode: check an observed transaction history against a consistency model
+    // (Elle/Adya), or against the spec's own datatype when a `.allium` file is given too. Same modality —
+    // checking a real execution — so it lives under `monitor`, not a separate verb.
+    if args.iter().any(|a| a == "--model") {
+        return monitor_consistency(args);
+    }
     // Flag values that should not be taken as positional files: the argument after --tol / --format.
     let mut skip_val: HashSet<usize> = HashSet::new();
     let mut tol = 0.005;
@@ -850,6 +649,9 @@ fn run_multi_file(
                     if let Some(bsrc) = &baseline_src {
                         r.diagnostics.append(&mut allium_v4::guarantee_weakening_check(source, bsrc));
                     }
+                    // Design-time coordination analyses fold into `analyse` (invariant-confluence,
+                    // schedule-independence with Z3; the structural anomaly surface without) as advisories.
+                    r.diagnostics.extend(allium_v4::coordination_diagnostics(&r.module, source));
                     r
                 }
                 _ => allium_v4::parse(source),

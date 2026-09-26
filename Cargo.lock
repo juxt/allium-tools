@@ -35,6 +35,7 @@ name = "allium-v4"
 version = "3.6.0"
 dependencies = [
  "serde",
+ "serde_json",
  "z3",
 ]
 
