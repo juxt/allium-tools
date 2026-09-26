@@ -307,7 +307,12 @@ fn cmd_anomalies(args: &[String]) -> ExitCode {
             if !c.lost_update.is_empty() {
                 kinds.push(format!("write-write on {} (lost update)", c.lost_update.join(", ")));
             }
-            println!("  {pair}: {}", kinds.join("; "));
+            let risk = if c.affects.is_empty() {
+                " — no invariant reads that state, so the conflict is benign (coordination-free for correctness)".to_string()
+            } else {
+                format!(" — can put invariant(s) {} at risk; coordination needed to preserve them", c.affects.join(", "))
+            };
+            println!("  {pair}: {}{}", kinds.join("; "), risk);
         }
     }
     ExitCode::SUCCESS

@@ -4536,6 +4536,12 @@ pub struct PairConflict {
     pub write_skew: bool,
     pub lost_update: Vec<String>,
     pub anti_dependency: Vec<String>,
+    /// Invariants whose read-footprint the conflict touches (a state relation the conflict writes and the
+    /// invariant reads). These are the invariants the conflict could put at risk — the first, structural step
+    /// of invariant-confluence: if empty, the conflict is BENIGN (no invariant cares, so no coordination is
+    /// needed for correctness). If non-empty, coordination MAY be needed to preserve them; whether a merge
+    /// actually violates one is the precise (semantic) I-confluence check, still to come.
+    pub affects: Vec<String>,
 }
 
 /// The design-time anomaly surface of a spec. If `coordination_free` (no cross-key conflicts), every
@@ -4553,6 +4559,36 @@ pub struct AnomalyReport {
 /// Compute the [`AnomalyReport`] for `module`: which action pairs can conflict across distinct keys, and how.
 pub fn anomaly_surface(module: &Module, src: &str) -> AnomalyReport {
     let fps = footprints(module, src);
+    // Invariant read-footprints: which state relations each invariant reads. A conflict touching one of these
+    // relations is a conflict that could put that invariant at risk (the structural I-confluence bridge).
+    let state_names: HashSet<String> = module
+        .decls
+        .iter()
+        .flat_map(|d| d.items.iter())
+        .filter(|it| it.kind == ItemKind::State)
+        .filter_map(|it| it.name.clone())
+        .collect();
+    let defs: HashMap<String, Expr> = module
+        .decls
+        .iter()
+        .flat_map(|d| d.items.iter())
+        .filter(|it| it.kind == ItemKind::Given)
+        .filter_map(|it| Some((it.name.clone()?, parse_predicate(it.body?.slice(src)).0)))
+        .collect();
+    let inv_reads: Vec<(String, BTreeSet<String>)> = module
+        .decls
+        .iter()
+        .flat_map(|d| d.items.iter())
+        .filter(|it| it.kind == ItemKind::Invariant)
+        .filter_map(|it| {
+            let name = it.name.clone().unwrap_or_else(|| "<invariant>".into());
+            let body = parse_predicate(&it.effective_body_src(src)?).0;
+            let mut reads = BTreeSet::new();
+            let mut seen = HashSet::new();
+            collect_reads_into(&body, &state_names, &defs, &mut seen, &mut reads);
+            Some((name, reads))
+        })
+        .collect();
     let mut conflicts = Vec::new();
     for i in 0..fps.len() {
         for j in i..fps.len() {
@@ -4578,12 +4614,20 @@ pub fn anomaly_surface(module: &Module, src: &str) -> AnomalyReport {
             let b_reads_a_writes = orig.reads.intersection(&a.writes).next().is_some();
             let mut anti: BTreeSet<String> = a.reads.intersection(&orig.writes).cloned().collect();
             anti.extend(orig.reads.intersection(&a.writes).cloned());
+            // relations this conflict writes; an invariant reading any of them is put at risk.
+            let touched: BTreeSet<String> = a.writes.union(&orig.writes).cloned().collect();
+            let affects: Vec<String> = inv_reads
+                .iter()
+                .filter(|(_, reads)| reads.intersection(&touched).next().is_some())
+                .map(|(n, _)| n.clone())
+                .collect();
             conflicts.push(PairConflict {
                 a: a.action.clone(),
                 b: orig.action.clone(),
                 write_skew: a_reads_b_writes && b_reads_a_writes,
                 lost_update,
                 anti_dependency: anti.into_iter().collect(),
+                affects,
             });
         }
     }
@@ -5299,17 +5343,21 @@ mod tests {
         let r = super::anomaly_surface(&crate::parser::parse(cf).module, cf);
         assert!(r.coordination_free, "same-key credit/debit need only per-key ordering: {:?}", r.conflicts);
 
-        // Each go_off reads a SIBLING's on_call and writes its own — a cross-key read/write both ways ->
-        // write skew, even for distinct doctors.
+        // Each go_off reads another doctor's on_call and writes its own — a cross-key read/write both ways ->
+        // write skew, even for distinct doctors — and it touches the state `coverage` reads, so it puts
+        // `coverage` at risk (the invariant-confluence bridge).
         let ws = "-- allium: 4\n\
             component OnCall\n  entity Doctor\n\
             observable state on_call(Doctor) : bool\n  given other(Doctor) : Doctor\n\
+            invariant coverage means some d : Doctor :: on_call(d)\n\
             action go_off(d : Doctor) requires on_call(other(d)) ensures not on_call(d)\nend\n";
         let r = super::anomaly_surface(&crate::parser::parse(ws).module, ws);
         assert!(!r.coordination_free);
         assert!(
-            r.conflicts.iter().any(|c| c.write_skew && c.anti_dependency.contains(&"on_call".to_string())),
-            "go_off can write-skew on on_call: {:?}",
+            r.conflicts.iter().any(|c| c.write_skew
+                && c.anti_dependency.contains(&"on_call".to_string())
+                && c.affects.contains(&"coverage".to_string())),
+            "go_off can write-skew on on_call and put coverage at risk: {:?}",
             r.conflicts
         );
     }
