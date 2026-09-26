@@ -18,6 +18,7 @@
 //! This engine is standalone (fed a `History`); wiring it to `allium monitor` over a real trace and to a
 //! `watch <aspect> <model>` claim is a later increment.
 
+use crate::expr::{BinOp, Expr, UnOp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
@@ -131,6 +132,10 @@ pub enum Verdict {
     DirtyRead { reader: String, writer: String, key: String },
     /// A read observed a version older than a causally-earlier write to the same key (causal violation).
     ShadowedRead { reader: String, key: String, read_version: u64, newer_version: u64 },
+    /// Spec-relative (#58): a read observed a VALUE that no committed or aborted write ever produced (and that
+    /// is not the declared initial). Under the spec's datatype this value cannot exist — a datatype-level
+    /// corruption the generic register model cannot see, because it trusts supplied version numbers.
+    ImpossibleRead { reader: String, key: String, value: String },
 }
 
 /// Build the transaction dependency graph for `model`: returns (committed-txn ids, adjacency), or an early
@@ -378,6 +383,195 @@ pub fn check(h: &History, model: Model) -> Verdict {
     Verdict::Holds
 }
 
+// ---------------------------------------------------------------------------
+// Spec-relative consistency (#58): check a history against the SPEC's datatype, not generic registers.
+//
+// The generic engine above trusts a supplied `version` per op. Real systems don't emit versions — they emit
+// operations on typed state and observe VALUES. This layer recovers the version graph from observed values
+// using the datatype the spec declares, so histories read in natural terms and one datatype-native anomaly
+// (an impossible value — a read no write can explain) becomes visible, which the register model cannot see.
+//
+// Datatype recovery, per key (Elle's traceability, specialised to the banking datatypes):
+//   * COUNTER (an action writes `balance(x) = old(balance(x)) ± e`): version order IS numeric value order —
+//     a monotone-recoverable order, sound without any guessing.
+//   * REGISTER (an action writes `state(x) = e`, no `old`): last-writer-wins; version order is the observed
+//     install order. Both assume writes install DISTINCT values per key (Elle's unique-value traceability).
+
+/// A value-based operation: a read/write of a key carrying the observed VALUE (not a version).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ValOp {
+    Write { key: String, value: String },
+    Read { key: String, value: String },
+}
+
+/// A value-based transaction (mirrors [`Txn`] but with [`ValOp`]s).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ValTxn {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub committed: bool,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub start: Option<u64>,
+    #[serde(default)]
+    pub end: Option<u64>,
+    pub ops: Vec<ValOp>,
+}
+
+/// A value-based history, with optional declared initial value per key.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ValHistory {
+    #[serde(default)]
+    pub init: HashMap<String, String>,
+    pub txns: Vec<ValTxn>,
+}
+
+/// The datatype the spec gives a key, which fixes how version order is recovered from values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Datatype {
+    Register,
+    Counter,
+}
+
+fn app_head_name(e: &Expr) -> Option<String> {
+    match e {
+        Expr::App { head, .. } => match head.as_ref() {
+            Expr::Name(n) => Some(n.clone()),
+            _ => None,
+        },
+        Expr::Field { name, .. } => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Does `e` read `old(name(...))` — the mark of an accumulator (counter) rather than a plain overwrite?
+fn mentions_old_of(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Unary { op: UnOp::Old, e } => app_head_name(e).as_deref() == Some(name) || mentions_old_of(e, name),
+        Expr::Unary { e, .. } => mentions_old_of(e, name),
+        Expr::Binary { lhs, rhs, .. } => mentions_old_of(lhs, name) || mentions_old_of(rhs, name),
+        Expr::App { args, .. } => args.iter().any(|a| mentions_old_of(a, name)),
+        Expr::Field { base, .. } => mentions_old_of(base, name),
+        Expr::Cond { cond, then_, els } => {
+            mentions_old_of(cond, name) || mentions_old_of(then_, name) || mentions_old_of(els, name)
+        }
+        _ => false,
+    }
+}
+
+fn mark_counters(e: &Expr, dt: &mut HashMap<String, Datatype>) {
+    match e {
+        Expr::Binary { op: BinOp::And, lhs, rhs } => {
+            mark_counters(lhs, dt);
+            mark_counters(rhs, dt);
+        }
+        Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
+            if let Some(name) = app_head_name(lhs) {
+                if mentions_old_of(rhs, &name) {
+                    dt.insert(name, Datatype::Counter);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Classify every state observable in a spec module as a register or a counter.
+pub fn classify_datatypes(module: &crate::ast::Module, src: &str) -> HashMap<String, Datatype> {
+    use crate::ast::ItemKind;
+    let mut dt: HashMap<String, Datatype> = HashMap::new();
+    for d in &module.decls {
+        for it in &d.items {
+            if it.kind == ItemKind::State {
+                if let Some(n) = &it.name {
+                    dt.insert(n.clone(), Datatype::Register);
+                }
+            }
+        }
+    }
+    for d in &module.decls {
+        for it in &d.items {
+            if it.kind == ItemKind::Action {
+                if let Some(ens) = it.ensures_expr(src) {
+                    mark_counters(&ens, &mut dt);
+                }
+            }
+        }
+    }
+    dt
+}
+
+/// Recover a version-based [`History`] from a value-based one using the datatype per key. Returns an early
+/// [`Verdict::ImpossibleRead`] if a read observes a value no write and no declared initial can explain.
+pub fn recover(dt: &HashMap<String, Datatype>, vh: &ValHistory) -> Result<History, Verdict> {
+    // per key: the set of written values (committed or aborted), in observed install order
+    let mut order: HashMap<String, Vec<String>> = HashMap::new();
+    for t in &vh.txns {
+        for op in &t.ops {
+            if let ValOp::Write { key, value } = op {
+                let v = order.entry(key.clone()).or_default();
+                if !v.contains(value) {
+                    v.push(value.clone());
+                }
+            }
+        }
+    }
+    // value -> version per key: numeric rank for a counter (sound order), observed-install order for a register
+    let mut ver: HashMap<String, HashMap<String, u64>> = HashMap::new();
+    for (key, vals) in &order {
+        let mut ranked: Vec<&String> = vals.iter().collect();
+        if matches!(dt.get(key), Some(Datatype::Counter)) {
+            ranked.sort_by(|a, b| {
+                a.parse::<f64>().unwrap_or(f64::NAN).partial_cmp(&b.parse::<f64>().unwrap_or(f64::NAN)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        let m = ver.entry(key.clone()).or_default();
+        for (i, v) in ranked.iter().enumerate() {
+            m.insert((*v).clone(), (i + 1) as u64);
+        }
+    }
+    // translate ops; a read matching the declared initial is version 0, an unexplained read is impossible
+    let mut txns = Vec::new();
+    for t in &vh.txns {
+        let mut ops = Vec::new();
+        for op in &t.ops {
+            match op {
+                ValOp::Write { key, value } => {
+                    let version = *ver.get(key).and_then(|m| m.get(value)).unwrap_or(&0);
+                    ops.push(Op::Write { key: key.clone(), version });
+                }
+                ValOp::Read { key, value } => {
+                    let version = match ver.get(key).and_then(|m| m.get(value)) {
+                        Some(&v) => v,
+                        None if vh.init.get(key) == Some(value) => 0,
+                        None => {
+                            return Err(Verdict::ImpossibleRead {
+                                reader: t.id.clone(),
+                                key: key.clone(),
+                                value: value.clone(),
+                            })
+                        }
+                    };
+                    ops.push(Op::Read { key: key.clone(), version });
+                }
+            }
+        }
+        txns.push(Txn { id: t.id.clone(), committed: t.committed, session: t.session.clone(), start: t.start, end: t.end, ops });
+    }
+    Ok(History { txns })
+}
+
+/// Check a value-based history against `model`, relative to the datatype the spec declares for each key.
+pub fn check_spec(module: &crate::ast::Module, src: &str, vh: &ValHistory, model: Model) -> Verdict {
+    let dt = classify_datatypes(module, src);
+    match recover(&dt, vh) {
+        Ok(h) => check(&h, model),
+        Err(v) => v,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +700,69 @@ mod tests {
             ],
         };
         assert!(matches!(check(&h, Model::ReadCommitted), Verdict::Cycle(_)), "ww cycle breaks even read-committed");
+    }
+
+    // --- spec-relative (#58) ---
+
+    const ACCOUNT: &str = "-- allium: 4\ncomponent Ledger\n  entity Account\n  observable state balance(Account) : Number\n  observable state owner(Account) : Account\n  action credit(a : Account)\n    ensures balance(a) = old(balance(a)) + 1\n  action reassign(a : Account, o : Account)\n    ensures owner(a) = o\nend\n";
+
+    fn account_module() -> crate::ast::Module {
+        crate::parser::parse(ACCOUNT).module
+    }
+
+    #[test]
+    fn datatype_classification_counter_vs_register() {
+        let m = account_module();
+        let dt = classify_datatypes(&m, ACCOUNT);
+        assert_eq!(dt.get("balance"), Some(&Datatype::Counter), "balance += is a counter");
+        assert_eq!(dt.get("owner"), Some(&Datatype::Register), "owner = o is a register (LWW)");
+    }
+
+    #[test]
+    fn counter_version_order_recovered_from_values() {
+        // balance values 100 -> 150 -> 175: numeric order is the version order, no versions supplied.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"a":"100"},"txns":[
+                {"id":"T1","ops":[{"read":{"key":"a","value":"100"}},{"write":{"key":"a","value":"150"}}]},
+                {"id":"T2","ops":[{"read":{"key":"a","value":"150"}},{"write":{"key":"a","value":"175"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = account_module();
+        assert_eq!(check_spec(&m, ACCOUNT, &vh, Model::Serializable), Verdict::Holds);
+    }
+
+    #[test]
+    fn impossible_value_read_is_caught() {
+        // No write ever produced 999 and it is not the initial — a value from nowhere.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"a":"100"},"txns":[
+                {"id":"T1","ops":[{"write":{"key":"a","value":"150"}}]},
+                {"id":"T2","ops":[{"read":{"key":"a","value":"999"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = account_module();
+        assert_eq!(
+            check_spec(&m, ACCOUNT, &vh, Model::Serializable),
+            Verdict::ImpossibleRead { reader: "T2".into(), key: "a".into(), value: "999".into() }
+        );
+    }
+
+    #[test]
+    fn dirty_read_of_an_aborted_value_in_spec_terms() {
+        // T1 aborts after producing 150; T2 (committed) reads 150 — a dirty read, recovered from the value.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"a":"100"},"txns":[
+                {"id":"T1","committed":false,"ops":[{"write":{"key":"a","value":"150"}}]},
+                {"id":"T2","ops":[{"read":{"key":"a","value":"150"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = account_module();
+        assert_eq!(
+            check_spec(&m, ACCOUNT, &vh, Model::ReadCommitted),
+            Verdict::DirtyRead { reader: "T2".into(), writer: "T1".into(), key: "a".into() }
+        );
     }
 }

@@ -220,9 +220,10 @@ fn main() -> ExitCode {
 /// Check an observed history (JSON) against a consistency model — Elle/Adya single-history cycle detection.
 /// `allium consistency <history.json> --model serializable|strict-serializable|causal|read-committed`.
 fn cmd_consistency(args: &[String]) -> ExitCode {
-    use allium_v4::consistency::{check, History, Model, Verdict};
+    use allium_v4::consistency::{check, check_spec, History, Model, ValHistory, Verdict};
     let mut model = Model::Serializable;
     let mut path: Option<&String> = None;
+    let mut spec: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -235,6 +236,10 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
+            }
+            "--spec" => {
+                i += 1;
+                spec = args.get(i);
             }
             a if !a.starts_with('-') => path = Some(&args[i]),
             _ => {}
@@ -252,14 +257,35 @@ fn cmd_consistency(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let hist: History = match serde_json::from_str(&src) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("{path}: invalid history JSON: {e}");
-            return ExitCode::from(2);
-        }
+    // Spec-relative (#58): recover the version graph from observed VALUES using the spec's datatype, so the
+    // history reads in natural terms and datatype-native anomalies (an impossible value) become visible.
+    let verdict = if let Some(spec_path) = spec {
+        let spec_src = match std::fs::read_to_string(spec_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{spec_path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let vh: ValHistory = match serde_json::from_str(&src) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{path}: invalid value-history JSON: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let module = allium_v4::parse(&spec_src).module;
+        check_spec(&module, &spec_src, &vh, model)
+    } else {
+        let hist: History = match serde_json::from_str(&src) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{path}: invalid history JSON: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        check(&hist, model)
     };
-    let verdict = check(&hist, model);
     let holds = matches!(verdict, Verdict::Holds);
     let out = serde_json::json!({ "model": model.name(), "holds": holds, "verdict": verdict });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
