@@ -530,7 +530,13 @@ fn app_head_name(e: &Expr) -> Option<String> {
 /// Does `e` read `old(name(...))` — the mark of an accumulator (counter) rather than a plain overwrite?
 fn mentions_old_of(e: &Expr, name: &str) -> bool {
     match e {
-        Expr::Unary { op: UnOp::Old, e } => app_head_name(e).as_deref() == Some(name) || mentions_old_of(e, name),
+        Expr::Unary { op: UnOp::Old, e } => {
+            let hit = match e.as_ref() {
+                Expr::Name(n) => n == name, // a nullary observable: old(house)
+                _ => app_head_name(e).as_deref() == Some(name),
+            };
+            hit || mentions_old_of(e, name)
+        }
         Expr::Unary { e, .. } => mentions_old_of(e, name),
         Expr::Binary { lhs, rhs, .. } => mentions_old_of(lhs, name) || mentions_old_of(rhs, name),
         Expr::App { args, .. } => args.iter().any(|a| mentions_old_of(a, name)),
@@ -549,7 +555,11 @@ fn mark_counters(e: &Expr, dt: &mut HashMap<String, Datatype>) {
             mark_counters(rhs, dt);
         }
         Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
-            if let Some(name) = app_head_name(lhs) {
+            let name = match lhs.as_ref() {
+                Expr::Name(n) => Some(n.clone()), // nullary observable written by bare name
+                _ => app_head_name(lhs),
+            };
+            if let Some(name) = name {
                 if mentions_old_of(rhs, &name) {
                     dt.insert(name, Datatype::Counter);
                 }
@@ -584,51 +594,60 @@ pub fn classify_datatypes(module: &crate::ast::Module, src: &str) -> HashMap<Str
     dt
 }
 
-/// A counter-mutating action: it writes `obs(keyparam) = old(obs(keyparam)) (sign) delta`.
+/// A counter-mutating write of an action: `obs(keyparam) = old(obs(keyparam)) (sign) delta`, or, for a nullary
+/// shared counter, `obs = old(obs) (sign) delta` (then `keyparam` is `None`).
 struct CounterAction {
     obs: String,
-    keyparam: String,
+    keyparam: Option<String>,
     delta: Expr,
     sign: f64,
 }
 
-/// From an action's `ensures`, the counter it mutates and its signed delta expression (None if it is not a
-/// single counter-accumulator write).
-fn counter_action_of(ens: &Expr, params: &[String]) -> Option<CounterAction> {
-    fn scan(e: &Expr, params: &[String]) -> Option<CounterAction> {
-        match e {
-            Expr::Binary { op: BinOp::And, lhs, rhs } => scan(lhs, params).or_else(|| scan(rhs, params)),
-            Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
-                let obs = app_head_name(lhs)?;
-                // key parameter: the single argument of obs(x) that is an action parameter
-                let keyparam = match lhs.as_ref() {
-                    Expr::App { args, .. } if args.len() == 1 => match &args[0] {
-                        Expr::Name(n) if params.contains(n) => n.clone(),
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                let (delta, sign) = match rhs.as_ref() {
-                    Expr::Binary { op: BinOp::Add, lhs: l, rhs: r } => {
-                        if mentions_old_of(l, &obs) {
-                            ((**r).clone(), 1.0)
-                        } else if mentions_old_of(r, &obs) {
-                            ((**l).clone(), 1.0)
-                        } else {
-                            return None;
-                        }
-                    }
-                    Expr::Binary { op: BinOp::Sub, lhs: l, rhs: r } if mentions_old_of(l, &obs) => {
-                        ((**r).clone(), -1.0)
-                    }
-                    _ => return None,
-                };
-                Some(CounterAction { obs, keyparam, delta, sign })
+/// If a single conjunct is a counter-accumulator write, its counter and signed delta.
+fn counter_of_conjunct(e: &Expr, params: &[String]) -> Option<CounterAction> {
+    let Expr::Binary { op: BinOp::Eq, lhs, rhs } = e else { return None };
+    // per-entity `obs(x)` with x an action parameter, or a nullary observable written by bare name
+    let (obs, keyparam) = match lhs.as_ref() {
+        Expr::Name(n) => (n.clone(), None),
+        Expr::App { args, .. } if args.len() == 1 => match &args[0] {
+            Expr::Name(n) if params.contains(n) => (app_head_name(lhs)?, Some(n.clone())),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !mentions_old_of(rhs, &obs) {
+        return None;
+    }
+    let (delta, sign) = match rhs.as_ref() {
+        Expr::Binary { op: BinOp::Add, lhs: l, rhs: r } => {
+            if mentions_old_of(l, &obs) {
+                ((**r).clone(), 1.0)
+            } else if mentions_old_of(r, &obs) {
+                ((**l).clone(), 1.0)
+            } else {
+                return None;
             }
-            _ => None,
+        }
+        Expr::Binary { op: BinOp::Sub, lhs: l, rhs: r } if mentions_old_of(l, &obs) => ((**r).clone(), -1.0),
+        _ => return None,
+    };
+    Some(CounterAction { obs, keyparam, delta, sign })
+}
+
+/// From an action's `ensures`, EVERY counter it mutates (an action can move several — a member's own
+/// exposure and a shared house total in the same step).
+fn counter_actions_of(ens: &Expr, params: &[String]) -> Vec<CounterAction> {
+    fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        if let Expr::Binary { op: BinOp::And, lhs, rhs } = e {
+            conjuncts(lhs, out);
+            conjuncts(rhs, out);
+        } else {
+            out.push(e);
         }
     }
-    scan(ens, params)
+    let mut cs = Vec::new();
+    conjuncts(ens, &mut cs);
+    cs.into_iter().filter_map(|c| counter_of_conjunct(c, params)).collect()
 }
 
 /// Evaluate a delta expression against an action's string-valued arguments.
@@ -644,16 +663,17 @@ fn eval_delta(e: &Expr, args: &HashMap<String, String>) -> Option<f64> {
     }
 }
 
-/// Map each counter-mutating action name to its effect.
-fn counter_actions(module: &crate::ast::Module, src: &str) -> HashMap<String, CounterAction> {
+/// Map each action name to every counter it mutates.
+fn counter_actions(module: &crate::ast::Module, src: &str) -> HashMap<String, Vec<CounterAction>> {
     use crate::ast::ItemKind;
     let mut m = HashMap::new();
     for d in &module.decls {
         for it in &d.items {
             if it.kind == ItemKind::Action {
                 if let (Some(name), Some(ens)) = (&it.name, it.ensures_expr(src)) {
-                    if let Some(ca) = counter_action_of(&ens, &it.params) {
-                        m.insert(name.clone(), ca);
+                    let cas = counter_actions_of(&ens, &it.params);
+                    if !cas.is_empty() {
+                        m.insert(name.clone(), cas);
                     }
                 }
             }
@@ -674,9 +694,16 @@ fn check_conservation(module: &crate::ast::Module, src: &str, vh: &ValHistory) -
             match op {
                 ValOp::Do { action, args } => {
                     any_do = true;
-                    if let Some(ca) = cacts.get(action) {
-                        if let Some(ent) = args.get(&ca.keyparam) {
-                            let key = format!("{}({})", ca.obs, ent);
+                    if let Some(cas) = cacts.get(action) {
+                        for ca in cas {
+                            // resolve the counter's key: `obs(entity)` per-entity, or bare `obs` if nullary
+                            let key = match &ca.keyparam {
+                                Some(kp) => match args.get(kp) {
+                                    Some(ent) => format!("{}({})", ca.obs, ent),
+                                    None => continue,
+                                },
+                                None => ca.obs.clone(),
+                            };
                             let acc = sum.entry(key).or_insert(0.0);
                             if t.committed {
                                 if let Some(d) = eval_delta(&ca.delta, args) {
@@ -696,9 +723,12 @@ fn check_conservation(module: &crate::ast::Module, src: &str, vh: &ValHistory) -
     if !any_do {
         return None;
     }
-    for (key, s) in &sum {
+    // deterministic order so the reported key is stable when several are non-conserved
+    let mut keys: Vec<&String> = sum.keys().collect();
+    keys.sort();
+    for key in keys {
         let init = vh.init.get(key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-        let expected = init + s;
+        let expected = init + sum[key];
         if let Some(obs) = last_read.get(key) {
             let observed = obs.parse::<f64>().unwrap_or(f64::NAN);
             if (observed - expected).abs() > 1e-9 {
@@ -1054,6 +1084,27 @@ mod tests {
         .unwrap();
         let m = crate::parser::parse(AMTS).module;
         assert_eq!(check_spec(&m, AMTS, &vh, Model::Serializable), Verdict::Holds);
+    }
+
+    // A nullary shared counter (`house = old(house) + notional`, no entity arg) plus a per-member counter in
+    // the SAME action. Both must be conservation-tracked — the gap the capital-markets check surfaced (#59).
+    const MARGIN: &str = "-- allium: 4\ncomponent MarginBook\n  entity Member\n  observable state exposure(Member) : Number\n  observable state house : Number\n  action trade(m : Member, notional : Number)\n    ensures exposure(m) = old(exposure(m)) + notional and house = old(house) + notional\nend\n";
+
+    #[test]
+    fn nullary_shared_counter_conservation_is_tracked() {
+        // two committed trades of 100 must take `house` 0 -> 200; a lost update leaves it at 100.
+        let vh: ValHistory = serde_json::from_str(
+            r#"{"init":{"house":"0"},"txns":[
+                {"id":"T1","ops":[{"do":{"action":"trade","args":{"m":"M1","notional":"100"}}}]},
+                {"id":"T2","ops":[{"do":{"action":"trade","args":{"m":"M2","notional":"100"}}},{"read":{"key":"house","value":"100"}}]}
+            ]}"#,
+        )
+        .unwrap();
+        let m = crate::parser::parse(MARGIN).module;
+        assert_eq!(
+            check_spec(&m, MARGIN, &vh, Model::Serializable),
+            Verdict::NotConserved { key: "house".into(), expected: "200".into(), observed: "100".into() }
+        );
     }
 
     #[test]
