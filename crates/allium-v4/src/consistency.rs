@@ -94,6 +94,10 @@ pub enum Model {
     Causal,
     /// PL-3 / conflict-serializable: the DSG (ww ∪ wr ∪ rw) is acyclic.
     Serializable,
+    /// Snapshot isolation: each transaction reads a consistent snapshot as of its start, and no two concurrent
+    /// transactions write the same key (first-committer-wins). Allows WRITE SKEW (disjoint writes off stale
+    /// reads) but rules out dirty reads, lost updates and non-repeatable reads. Needs `start`/`end` endpoints.
+    SnapshotIsolation,
     /// Strict serializability: serializable AND the real-time order is respected (if one transaction ended
     /// before another began, it precedes it). Needs the `start`/`end` interval endpoints.
     StrictSerializable,
@@ -105,6 +109,7 @@ impl Model {
         match s {
             "read-committed" | "read_committed" => Some(Model::ReadCommitted),
             "causal" => Some(Model::Causal),
+            "snapshot-isolation" | "snapshot_isolation" | "si" => Some(Model::SnapshotIsolation),
             "serializable" => Some(Model::Serializable),
             "strict-serializable" | "strict_serializable" | "linearizable" => Some(Model::StrictSerializable),
             _ => None,
@@ -115,6 +120,7 @@ impl Model {
         match self {
             Model::ReadCommitted => "read-committed",
             Model::Causal => "causal",
+            Model::SnapshotIsolation => "snapshot-isolation",
             Model::Serializable => "serializable",
             Model::StrictSerializable => "strict-serializable",
         }
@@ -132,6 +138,12 @@ pub enum Verdict {
     DirtyRead { reader: String, writer: String, key: String },
     /// A read observed a version older than a causally-earlier write to the same key (causal violation).
     ShadowedRead { reader: String, key: String, read_version: u64, newer_version: u64 },
+    /// Snapshot-isolation: a read did not observe the version that was latest as of the reader's start — it did
+    /// not read from a consistent snapshot.
+    NonSnapshotRead { reader: String, key: String, read_version: u64, snapshot_version: u64 },
+    /// Snapshot-isolation: two concurrent transactions (overlapping [start, end]) both wrote the same key,
+    /// violating first-committer-wins (a lost update SI must prevent).
+    ConcurrentWrite { t1: String, t2: String, key: String },
     /// Spec-relative (#58): a read observed a VALUE that no committed or aborted write ever produced (and that
     /// is not the declared initial). Under the spec's datatype this value cannot exist — a datatype-level
     /// corruption the generic register model cannot see, because it trusts supplied version numbers.
@@ -368,9 +380,71 @@ fn find_cycle(edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
     None
 }
 
+/// Snapshot isolation, operationally (Adya PL-SI): each committed transaction reads the version of each key
+/// that was latest COMMITTED strictly before its start (a consistent snapshot), and no two concurrent
+/// committed transactions (overlapping [start, end]) write the same key (first-committer-wins). Returns the
+/// first violation, or `None` if SI holds. Needs `start`/`end`; absent endpoints default to 0 (all concurrent).
+fn si_check(h: &History) -> Option<Verdict> {
+    let committed: Vec<&Txn> = h.txns.iter().filter(|t| t.committed).collect();
+    // writers of each key: (version, commit-end)
+    let mut wk: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    for t in &committed {
+        for op in &t.ops {
+            if let Op::Write { key, version } = op {
+                wk.entry(key.clone()).or_default().push((*version, t.end.unwrap_or(0)));
+            }
+        }
+    }
+    // 1. snapshot reads: each read observes the version latest-committed strictly before the reader's start
+    for t in &committed {
+        let snap = t.start.unwrap_or(0);
+        for op in &t.ops {
+            if let Op::Read { key, version } = op {
+                let expected = wk
+                    .get(key)
+                    .and_then(|ws| ws.iter().filter(|w| w.1 < snap).max_by_key(|w| w.1).map(|w| w.0))
+                    .unwrap_or(0);
+                if *version != expected {
+                    return Some(Verdict::NonSnapshotRead {
+                        reader: t.id.clone(),
+                        key: key.clone(),
+                        read_version: *version,
+                        snapshot_version: expected,
+                    });
+                }
+            }
+        }
+    }
+    // 2. first-committer-wins: no two concurrent committed transactions write the same key
+    let keys: BTreeSet<String> = wk.keys().cloned().collect();
+    for key in &keys {
+        let writers: Vec<&&Txn> = committed
+            .iter()
+            .filter(|t| t.ops.iter().any(|op| matches!(op, Op::Write { key: k, .. } if k == key)))
+            .collect();
+        for a in 0..writers.len() {
+            for b in (a + 1)..writers.len() {
+                let (sa, ea) = (writers[a].start.unwrap_or(0), writers[a].end.unwrap_or(0));
+                let (sb, eb) = (writers[b].start.unwrap_or(0), writers[b].end.unwrap_or(0));
+                if sa < eb && sb < ea {
+                    return Some(Verdict::ConcurrentWrite {
+                        t1: writers[a].id.clone(),
+                        t2: writers[b].id.clone(),
+                        key: key.clone(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Check whether `h` satisfies consistency `model`. Single-history, cycle-detection over the finite observed
 /// dependency graph — the monitor-modality shape.
 pub fn check(h: &History, model: Model) -> Verdict {
+    if model == Model::SnapshotIsolation {
+        return si_check(h).unwrap_or(Verdict::Holds);
+    }
     let (ids, edges, early) = dependency_graph(h, model);
     if let Some(v) = early {
         return v;
@@ -906,6 +980,64 @@ mod tests {
             check_spec(&m, ACCOUNT, &vh, Model::ReadCommitted),
             Verdict::DirtyRead { reader: "T2".into(), writer: "T1".into(), key: "a".into() }
         );
+    }
+
+    // --- snapshot isolation (the classic separations) ---
+
+    #[test]
+    fn snapshot_isolation_allows_write_skew() {
+        // T1 reads y (initial), writes x; T2 reads x (initial), writes y; concurrent, DISJOINT write keys.
+        // The anomaly serializability rejects, but SI permits — its defining allowance.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![r("y", 0), w("x", 1)]).over(0, 10),
+                Txn::committed("T2", vec![r("x", 0), w("y", 1)]).over(1, 11),
+            ],
+        };
+        assert_eq!(check(&h, Model::SnapshotIsolation), Verdict::Holds);
+        assert!(matches!(check(&h, Model::Serializable), Verdict::Cycle(_)), "serializability still rejects write skew");
+    }
+
+    #[test]
+    fn snapshot_isolation_rejects_concurrent_write() {
+        // Two concurrent transactions write the same key — first-committer-wins is violated (lost update).
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![r("x", 0), w("x", 1)]).over(0, 10),
+                Txn::committed("T2", vec![r("x", 0), w("x", 2)]).over(1, 11),
+            ],
+        };
+        assert_eq!(
+            check(&h, Model::SnapshotIsolation),
+            Verdict::ConcurrentWrite { t1: "T1".into(), t2: "T2".into(), key: "x".into() }
+        );
+    }
+
+    #[test]
+    fn snapshot_isolation_rejects_non_snapshot_read() {
+        // T1 commits x@1 at t=5; T2 starts at t=1 but reads x@1 — a value not in its snapshot (expected 0).
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1)]).over(0, 5),
+                Txn::committed("T2", vec![r("x", 1)]).over(1, 8),
+            ],
+        };
+        assert_eq!(
+            check(&h, Model::SnapshotIsolation),
+            Verdict::NonSnapshotRead { reader: "T2".into(), key: "x".into(), read_version: 1, snapshot_version: 0 }
+        );
+    }
+
+    #[test]
+    fn snapshot_isolation_holds_on_sequential_reads() {
+        // T1 commits x@1 by t=5; T2 starts at t=6 and correctly reads x@1 from its snapshot.
+        let h = History {
+            txns: vec![
+                Txn::committed("T1", vec![w("x", 1)]).over(0, 5),
+                Txn::committed("T2", vec![r("x", 1)]).over(6, 10),
+            ],
+        };
+        assert_eq!(check(&h, Model::SnapshotIsolation), Verdict::Holds);
     }
 
     const AMTS: &str = "-- allium: 4\ncomponent Ledger\n  entity Account\n  observable state balance(Account) : Number\n  action credit(a : Account, amount : Number)\n    ensures balance(a) = old(balance(a)) + amount\n  action debit(a : Account, amount : Number)\n    ensures balance(a) = old(balance(a)) - amount\nend\n";
