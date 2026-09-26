@@ -1529,6 +1529,223 @@ pub fn i_confluence(module: &Module, src: &str) -> Vec<ConfluenceFinding> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Semantic commutativity / schedule-independence (#46): the Newman lifting.
+//
+// Local confluence + termination ⇒ global confluence (Newman's lemma): if every pair of actions COMMUTES
+// (applying A then B reaches the same state as B then A, from any common state where both are enabled), then
+// any two schedules of the same multiset of operations reach ONE state — parallel execution equals sequential,
+// the property a replicated / reordered / achronic system needs. The frame-based `commute()` is a structural
+// SUFFICIENT condition (disjoint footprints); this decides the semantic question with Z3, so commuting-but-
+// overlapping actions (two counter increments: +a then +b = +b then +a) are recognised, and genuinely
+// order-dependent ones (two register writes) are refuted with a diverging witness.
+
+#[derive(Debug, Clone)]
+pub struct CommuteFinding {
+    pub component: String,
+    pub action_a: String,
+    pub action_b: String,
+    pub commutes: bool,
+    pub witness: String,
+}
+
+/// Rebuild a funcdecl by an explicit name with observable `obs`'s domain/range sorts (Z3 returns the same
+/// decl for the same name+sorts, so this recovers a frame's post decl or the canonical S0 decl by name).
+fn decl_named<'c>(enc: &Enc<'c>, full: &str, obs: &str) -> FuncDecl<'c> {
+    let o = &enc.obs[obs];
+    let dsorts: Vec<Sort<'c>> = o.domain.iter().map(|s| enc.sort(s)).collect();
+    let drefs: Vec<&Sort<'c>> = dsorts.iter().collect();
+    FuncDecl::new(enc.ctx, full, &drefs, &enc.sort(&o.range))
+}
+
+/// Decide whether actions `a` and `b` commute: from a common S0 where both guards hold, is the state after
+/// a-then-b equal to the state after b-then-a on every observable? UNSAT (no difference) ⇒ commute.
+fn commute_check<'c>(
+    enc: &mut Enc<'c>,
+    ctx: &'c Context,
+    axioms: &[Expr],
+    a: &Instance,
+    b: &Instance,
+) -> Result<(SatResult, String), String> {
+    let solver = Solver::new(ctx);
+    enc.rebuild_pre();
+    let mut env = Env::new();
+    let mut binds: Vec<(String, Dynamic<'c>)> = Vec::new();
+    for inst in [a, b] {
+        for (n, t) in &inst.params {
+            let c = enc.fresh(n, t);
+            env.bind(n, c.clone(), t);
+            binds.push((n.clone(), c));
+        }
+    }
+    let empty = Env::new();
+    for ax in axioms {
+        solver.assert(&enc.tbool(ax, &empty, Mode::Pre)?);
+    }
+    // both enabled at the common pre-state
+    if let Some(r) = &a.req {
+        solver.assert(&enc.tbool(r, &env, Mode::Pre)?);
+    }
+    if let Some(r) = &b.req {
+        solver.assert(&enc.tbool(r, &env, Mode::Pre)?);
+    }
+
+    // a-then-b: frame a over S0, commit into pre, frame b over the result
+    enc.post.clear();
+    let a1 = assert_effect_frame(enc, &solver, &a.ens, &env, "ab0")?;
+    for o in &a1 {
+        let fd = decl_named(enc, &format!("{o}__postab0"), o);
+        enc.pre.insert(o.clone(), fd);
+    }
+    enc.post.clear();
+    let ab_last = assert_effect_frame(enc, &solver, &b.ens, &env, "ab1")?;
+
+    // b-then-a: reset to S0, then frame b, commit, frame a
+    enc.rebuild_pre();
+    enc.post.clear();
+    let b1 = assert_effect_frame(enc, &solver, &b.ens, &env, "ba0")?;
+    for o in &b1 {
+        let fd = decl_named(enc, &format!("{o}__postba0"), o);
+        enc.pre.insert(o.clone(), fd);
+    }
+    enc.post.clear();
+    let ba_last = assert_effect_frame(enc, &solver, &a.ens, &env, "ba1")?;
+    enc.rebuild_pre();
+
+    // compare the two final states on every observable either order wrote
+    let mut written: BTreeSet<String> = BTreeSet::new();
+    written.extend(a1.iter().cloned());
+    written.extend(ab_last.iter().cloned());
+    written.extend(b1.iter().cloned());
+    written.extend(ba_last.iter().cloned());
+
+    let mut diffs: Vec<Bool<'c>> = Vec::new();
+    // retain each observable's two final applications so a SAT model can report the diverging values
+    let mut probes: Vec<(String, Dynamic<'c>, Dynamic<'c>)> = Vec::new();
+    for o in &written {
+        // AB-final decl for o: b's write (ab1) if present, else a's (ab0), else S0
+        let ab_name =
+            if ab_last.contains(o) { format!("{o}__postab1") } else if a1.contains(o) { format!("{o}__postab0") } else { o.clone() };
+        let ba_name =
+            if ba_last.contains(o) { format!("{o}__postba1") } else if b1.contains(o) { format!("{o}__postba0") } else { o.clone() };
+        let abd = decl_named(enc, &ab_name, o);
+        let bad = decl_named(enc, &ba_name, o);
+        let od = &enc.obs[o];
+        let xs: Vec<Dynamic<'c>> =
+            od.domain.iter().enumerate().map(|(i, s)| enc.fresh(&format!("cx{i}_{o}"), s)).collect();
+        let xrefs: Vec<&dyn Ast> = xs.iter().map(|d| d as &dyn Ast).collect();
+        let ab_app = abd.apply(&xrefs);
+        let ba_app = bad.apply(&xrefs);
+        diffs.push(ab_app._eq(&ba_app).not());
+        probes.push((o.clone(), ab_app, ba_app));
+    }
+    if diffs.is_empty() {
+        return Ok((SatResult::Unsat, String::new()));
+    }
+    let refs: Vec<&Bool<'c>> = diffs.iter().collect();
+    solver.assert(&Bool::or(ctx, &refs));
+    let r = solver.check();
+    let witness = if r == SatResult::Sat {
+        let mut w = cti_witness(&solver, &binds);
+        if let Some(m) = solver.get_model() {
+            for (o, ab, ba) in &probes {
+                if let (Some(av), Some(bv)) = (m.eval(ab, true), m.eval(ba, true)) {
+                    if format!("{av}") != format!("{bv}") {
+                        let diverge = format!("{o}: {av} (a;b) vs {bv} (b;a)");
+                        w = if w == "counterexample state exists" { diverge } else { format!("{w}; {diverge}") };
+                        break;
+                    }
+                }
+            }
+        }
+        w
+    } else {
+        String::new()
+    };
+    Ok((r, witness))
+}
+
+/// Decide semantic commutativity for every pair of actions in a spec. If all pairs commute, the component is
+/// schedule-independent (Newman: any interleaving of the same operations converges to one state).
+pub fn schedule_independence(module: &Module, src: &str) -> Vec<CommuteFinding> {
+    let mut out = Vec::new();
+    for d in &module.decls {
+        let cname = d.name.clone();
+        if !d.items.iter().any(|it| it.kind == ItemKind::Action) {
+            continue;
+        }
+        let mut cfg = Config::new();
+        cfg.set_param_value("timeout", "10000");
+        let ctx = Context::new(&cfg);
+        let imported = import_bundle(d, module, src);
+        let mut enc = match build_enc(&ctx, d, src, &imported) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut defs = defs_of(d, src);
+        for (name, params, body) in &imported.defs {
+            defs.insert(name.clone(), (params.clone(), body.clone()));
+        }
+        let axioms: Vec<Expr> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Axiom && it.body.is_some())
+            .map(|it| parse_body(it.body.unwrap(), src, &defs))
+            .chain(imported.axioms.iter().map(|(_, e)| e.clone()))
+            .collect();
+        let actions: Vec<(&Item, Expr, Option<Expr>)> = d
+            .items
+            .iter()
+            .filter(|it| it.kind == ItemKind::Action)
+            .filter_map(|it| {
+                let ens = crate::monitor::inline_defs(&it.ensures_expr(src)?, &defs);
+                let req = it.requires.map(|rsp| {
+                    crate::monitor::inline_defs(&crate::expr::parse_predicate(rsp.slice(src).trim()).0, &defs)
+                });
+                Some((it, ens, req))
+            })
+            .collect();
+
+        let inst_of = |it: &Item, ens: &Expr, req: &Option<Expr>, suffix: &str| -> Instance {
+            let mut ens = ens.clone();
+            let mut req = req.clone();
+            let mut params = Vec::new();
+            for (i, p) in it.params.iter().enumerate() {
+                let ty = it.param_types.get(i).cloned().unwrap_or_default();
+                let newn = if suffix.is_empty() { p.clone() } else { format!("{p}{suffix}") };
+                if !suffix.is_empty() {
+                    ens = rename_var(&ens, p, &newn);
+                    req = req.map(|r| rename_var(&r, p, &newn));
+                }
+                params.push((newn, ty));
+            }
+            Instance { ens, req, params }
+        };
+
+        for i in 0..actions.len() {
+            for j in i..actions.len() {
+                let (a_it, a_ens, a_req) = &actions[i];
+                let (b_it, b_ens, b_req) = &actions[j];
+                let inst_a = inst_of(a_it, a_ens, a_req, "");
+                let inst_b = inst_of(b_it, b_ens, b_req, "__b");
+                let (commutes, witness) = match commute_check(&mut enc, &ctx, &axioms, &inst_a, &inst_b) {
+                    Ok((SatResult::Unsat, _)) => (true, String::new()),
+                    Ok((SatResult::Sat, w)) => (false, w),
+                    _ => continue, // unknown/unsupported: report nothing rather than a guess
+                };
+                out.push(CommuteFinding {
+                    component: cname.clone(),
+                    action_a: a_it.name.clone().unwrap_or_default(),
+                    action_b: b_it.name.clone().unwrap_or_default(),
+                    commutes,
+                    witness,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1963,5 +2180,45 @@ end
             .find(|x| x.action_a == "credit" && x.action_b == "credit" && x.invariant == "solvent")
             .expect("expected a credit/credit × solvent finding");
         assert_eq!(c.verdict, ConfVerdict::Confluent, "disjoint per-key credit must be confluent; got {:?}", c.verdict);
+    }
+
+    // --- schedule-independence / semantic commutativity (#46) ---
+
+    fn commutes_of(src: &str, a: &str, b: &str) -> bool {
+        let m = crate::analyse::analyse(src).module;
+        schedule_independence(&m, src)
+            .into_iter()
+            .find(|f| (f.action_a == a && f.action_b == b) || (f.action_a == b && f.action_b == a))
+            .map(|f| f.commutes)
+            .unwrap_or_else(|| panic!("no commute finding for {a}/{b}"))
+    }
+
+    // Two increments to a shared counter commute (a+b = b+a), even though their footprints overlap — the
+    // frame-based test would call them conflicting; the semantic check sees they converge.
+    const COUNTER: &str = r#"-- allium: 4
+component C
+  observable state total : Number
+  action bump ensures total = old(total) + 1
+  action bump2 ensures total = old(total) + 2
+end
+"#;
+
+    #[test]
+    fn overlapping_counter_increments_commute() {
+        assert!(commutes_of(COUNTER, "bump", "bump2"), "two increments of one counter must commute");
+    }
+
+    // Two register writes to the same cell do NOT commute: a-then-b leaves b, b-then-a leaves a.
+    const REG: &str = r#"-- allium: 4
+component R
+  observable state cell : Number
+  action set1 ensures cell = 1
+  action set2 ensures cell = 2
+end
+"#;
+
+    #[test]
+    fn distinct_register_writes_do_not_commute() {
+        assert!(!commutes_of(REG, "set1", "set2"), "two register writes to one cell must not commute");
     }
 }

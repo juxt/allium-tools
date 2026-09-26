@@ -209,6 +209,7 @@ fn main() -> ExitCode {
         "consistency" => cmd_consistency(rest),
         "anomalies" => cmd_anomalies(rest),
         "confluence" => cmd_confluence(rest),
+        "commute" => cmd_commute(rest),
         other => {
             eprintln!("allium: unknown command `{other}`");
             eprintln!("Run `allium --help` for available commands.");
@@ -450,6 +451,51 @@ fn cmd_confluence(args: &[String]) -> ExitCode {
 #[cfg(not(feature = "z3-solver"))]
 fn cmd_confluence(_args: &[String]) -> ExitCode {
     eprintln!("confluence: this build has no Z3 backend. Rebuild with `--features z3-solver` (needs a system libz3).");
+    ExitCode::from(2)
+}
+
+/// Decide semantic commutativity for every pair of actions: does a-then-b reach the same state as b-then-a?
+/// If all pairs commute, the component is schedule-independent (Newman: any interleaving converges). Needs Z3.
+#[cfg(feature = "z3-solver")]
+fn cmd_commute(args: &[String]) -> ExitCode {
+    let Some(path) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("commute: need a single .allium file");
+        return ExitCode::from(2);
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let r = allium_v4::parse(&src);
+    let findings = allium_v4::schedule_independence(&r.module, &src);
+    if findings.is_empty() {
+        println!("no action pairs to compare.");
+        return ExitCode::SUCCESS;
+    }
+    let mut all = true;
+    for f in &findings {
+        let pair = format!("`{}` ; `{}`", f.action_a, f.action_b);
+        if f.commutes {
+            println!("  {pair}: COMMUTE — either order reaches the same state.");
+        } else {
+            all = false;
+            println!("  {pair}: ORDER-DEPENDENT — the two orders can diverge. Witness: {}", f.witness);
+        }
+    }
+    if all {
+        println!("schedule-independent: every pair commutes, so any interleaving of the same operations converges to one state (Newman, given termination).");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+#[cfg(not(feature = "z3-solver"))]
+fn cmd_commute(_args: &[String]) -> ExitCode {
+    eprintln!("commute: this build has no Z3 backend. Rebuild with `--features z3-solver` (needs a system libz3).");
     ExitCode::from(2)
 }
 
