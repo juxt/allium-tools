@@ -5096,6 +5096,35 @@ mod tests {
             "non-sibling distinct accounts are genuinely independent");
     }
 
+    /// Gallery `37-cross-account-frame`: the fix's whole content is a cross-account READ, so the fix ENLARGES
+    /// the frame. Relation granularity can't tell bug from fixed (both touch `spent`); location granularity
+    /// reveals the fix reads `spent(sibling(a))`. Run with `--nocapture` to see the frames printed.
+    #[test]
+    fn footprint_cross_account_frame_gallery_bug_vs_fixed() {
+        let base = |guard: &str| format!(
+            "-- allium: 4\n\
+             component Ledger\n  entity Account\n\
+             observable state spent(Account) : Number\n  given sibling(Account) : Account\n\
+             invariant within_cap means every a : Account :: spent(a) + spent(sibling(a)) <= 100\n\
+             init every a : Account :: spent(a) = 0\n\
+             action spend(a : Account, amt : Number) requires {guard} ensures spent(a) = old(spent(a)) + amt\nend\n");
+        let bug_src = base("amt > 0 and spent(a) + amt <= 100");
+        let fixed_src = base("amt > 0 and spent(a) + amt + spent(sibling(a)) <= 100");
+        let bug = find_fp(&fp(&bug_src), "spend").clone();
+        let fixed = find_fp(&fp(&fixed_src), "spend").clone();
+        let loc = |a: &str| super::Access { relation: "spent".into(), args: vec![a.into()] };
+
+        eprintln!("BUG   spend: writes={:?} reads(coarse)={:?} read_locs={:?}", bug.writes, bug.reads, bug.read_locs);
+        eprintln!("FIXED spend: writes={:?} reads(coarse)={:?} read_locs={:?}", fixed.writes, fixed.reads, fixed.read_locs);
+
+        // Relation granularity CANNOT tell them apart — both read and write `spent`.
+        assert_eq!(bug.reads, fixed.reads);
+        assert_eq!(bug.writes, fixed.writes);
+        // Location granularity reveals the fix's enlarged frame: it reads the sibling; the bug does not.
+        assert_eq!(bug.read_locs, vec![loc("a")]);
+        assert_eq!(fixed.read_locs, vec![loc("a"), loc("sibling(a)")]);
+    }
+
     // #37: a rely-conditioned invariant `X assuming Y means B` is the effective invariant `Y implies B` —
     // B is required only where the rely Y holds. It holds where the unconditional B does not.
     const RELY_BASE: &str = "-- allium: 4\n\
