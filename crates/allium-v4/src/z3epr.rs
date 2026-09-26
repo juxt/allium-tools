@@ -2124,6 +2124,18 @@ end
         }
     }
 
+    // Regression guard (#52): the CTI witness must be deterministic — same input, byte-identical verdict.
+    // Guards against HashMap-iteration order or Z3 model-name nondeterminism creeping into the witness.
+    #[test]
+    fn cti_witness_is_deterministic() {
+        let src = "-- allium: 4\ncomponent C\n  entity Node\n  observable state flag(Node) : bool\n  fault bad(n : Node) means flag(n)\n  invariant clear means every n : Node :: not flag(n)\n  action raise(n : Node) ensures flag(n)\n  prevent bad by clear\nend\n";
+        let m = crate::analyse::analyse(src).module;
+        let v1 = prevent_inductive(&m, src, "bad", &["clear".to_string()]);
+        let v2 = prevent_inductive(&m, src, "bad", &["clear".to_string()]);
+        assert_eq!(v1, v2, "CTI witness must be deterministic across runs");
+        assert!(matches!(v1, Verdict::Refuted(_)), "expected a refutation with a witness, got {v1:?}");
+    }
+
     // --- invariant-confluence (coordination-avoidance) ---
 
     fn confl(src: &str) -> Vec<ConfluenceFinding> {
