@@ -7,6 +7,7 @@ pub mod analyse;
 pub mod arith;
 pub mod ast;
 pub mod check;
+pub mod composition;
 pub mod consistency;
 pub mod diagnostic;
 pub mod expr;
