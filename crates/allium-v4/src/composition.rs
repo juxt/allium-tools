@@ -12,7 +12,7 @@
 //! not more, than two disjoint domains.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A failure domain: its loss removes `footprint` (a set of component ids).
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +92,55 @@ pub fn raise_faults(d: &Deployment) -> Vec<RaisedFault> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Config-seam detection (#67): a cross-layer placement disagreement. An upper layer believes its components are
+// spread across distinct failure groups (Kafka's broker.rack), but a lower layer actually placed several of them
+// into the same real failure domain (k8s put two "racks" in one AZ), so the believed redundancy is illusory.
+// This is a partition-cardinality comparison over the two placement mappings, surface-independent, and it is
+// sound only relative to the declared actual domains (the leaky-abstraction limit: an undeclared correlation is
+// still invisible).
+
+/// Two placements of the same components: what an upper layer BELIEVES (its own labels) versus the ACTUAL
+/// failure-domain each component sits in.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Placement {
+    pub believed: BTreeMap<String, String>,
+    pub actual: BTreeMap<String, String>,
+}
+
+/// A seam: over `components`, the believed spread is wider than the real spread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Seam {
+    pub believed_domains: usize,
+    pub actual_domains: usize,
+    /// component pairs the upper layer believes are in different groups but actually share a domain
+    pub collapsed: Vec<(String, String)>,
+}
+
+/// Detect a config seam over `components`: `Some` iff the actual failure-domain spread is narrower than the
+/// believed one (the redundancy the upper layer trusts is not really there).
+pub fn config_seam(components: &[String], p: &Placement) -> Option<Seam> {
+    let believed: BTreeSet<&str> =
+        components.iter().filter_map(|c| p.believed.get(c)).map(|s| s.as_str()).collect();
+    let actual: BTreeSet<&str> =
+        components.iter().filter_map(|c| p.actual.get(c)).map(|s| s.as_str()).collect();
+    if actual.len() >= believed.len() {
+        return None; // the spread is at least as wide as believed — no seam
+    }
+    // witness: pairs believed-distinct but actually-same
+    let mut collapsed = Vec::new();
+    for (i, a) in components.iter().enumerate() {
+        for b in components.iter().skip(i + 1) {
+            let (ba, bb) = (p.believed.get(a), p.believed.get(b));
+            let (aa, ab) = (p.actual.get(a), p.actual.get(b));
+            if ba.is_some() && ba != bb && aa.is_some() && aa == ab {
+                collapsed.push((a.clone(), b.clone()));
+            }
+        }
+    }
+    Some(Seam { believed_domains: believed.len(), actual_domains: actual.len(), collapsed })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +200,37 @@ mod tests {
             faults.iter().any(|f| f.domains == vec!["az_big".to_string()]),
             "losing the 2-broker zone alone must be a single-domain fault: {faults:?}"
         );
+    }
+
+    fn placement(believed: &[(&str, &str)], actual: &[(&str, &str)]) -> Placement {
+        Placement {
+            believed: believed.iter().map(|(c, g)| (c.to_string(), g.to_string())).collect(),
+            actual: actual.iter().map(|(c, g)| (c.to_string(), g.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn seam_when_racks_collapse_into_one_zone() {
+        // Kafka believes 3 racks; k8s put all three brokers in az1 → spread is illusory
+        let comps = vec!["b1".to_string(), "b2".to_string(), "b3".to_string()];
+        let p = placement(
+            &[("b1", "rack1"), ("b2", "rack2"), ("b3", "rack3")],
+            &[("b1", "az1"), ("b2", "az1"), ("b3", "az1")],
+        );
+        let seam = config_seam(&comps, &p).expect("a seam must be detected");
+        assert_eq!(seam.believed_domains, 3);
+        assert_eq!(seam.actual_domains, 1);
+        assert!(!seam.collapsed.is_empty(), "must witness collapsed pairs");
+    }
+
+    #[test]
+    fn no_seam_when_placement_honours_the_spread() {
+        let comps = vec!["b1".to_string(), "b2".to_string(), "b3".to_string()];
+        let p = placement(
+            &[("b1", "rack1"), ("b2", "rack2"), ("b3", "rack3")],
+            &[("b1", "az1"), ("b2", "az2"), ("b3", "az3")],
+        );
+        assert!(config_seam(&comps, &p).is_none(), "3 racks across 3 zones is a real spread");
     }
 
     #[test]
