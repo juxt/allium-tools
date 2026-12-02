@@ -4,6 +4,8 @@ Behaviour changes worth knowing before you upgrade. Releases ship from a single 
 
 ## Unreleased
 
+`allium check` reports `undefinedBinding` for an unbound name used only through a method call (`command_args.contains(...)`), not just through member access (`flags.size`). Six specs under `docs/project/specs/` relied on the gap and now take `command_args` as a trigger parameter.
+
 Open questions are reported at info severity rather than warning. They are written on purpose and stay until answered, so a warning treated a deliberate marker as a defect and failed `check` runs that fail on warnings.
 
 A Nix flake packages the CLI and the language server: `nix profile install github:juxt/allium-tools`.

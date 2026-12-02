@@ -7439,10 +7439,10 @@ fn check_unbound_roots(
             check_unbound_roots(right, bound, rule_name, diagnostics);
         }
         Expr::Call { function, args, .. } => {
-            // Don't descend into function position for member access (Entity.method)
-            if !matches!(function.as_ref(), Expr::MemberAccess { .. }) {
-                check_unbound_roots(function, bound, rule_name, diagnostics);
-            }
+            // The function position is checked too, so `xs.contains(..)` reports
+            // an unbound `xs`. `Entity.method(..)` is exempt via the uppercase
+            // test on the member-access root.
+            check_unbound_roots(function, bound, rule_name, diagnostics);
             // Collect lambda params from any arg — they scope over all args
             let mut call_bound = bound.clone();
             for a in args {
@@ -9803,6 +9803,28 @@ rule ShowsError {
             "entity Account { name: String }\nentity Greeting { label: String }\n\nrule UntypedParam {\n  when: AccountSeen(account)\n  ensures: Greeting.created(label: account.name)\n}\n",
         );
         assert!(!has_code(&ds, "allium.rule.invalidTrigger"));
+        assert!(!has_code(&ds, "allium.rule.undefinedBinding"));
+    }
+
+    #[test]
+    fn unbound_name_used_only_through_method_call_is_reported() {
+        let ds = analyze_src(
+            "entity Order { status: open | closed }\n\nrule Close {\n  when: CloseRequested(order)\n  requires: command_args.contains(\"--force\")\n  requires: flags.size > 0\n  requires: options.has_force()\n  ensures: order.status = closed\n}\n",
+        );
+        let mut names: Vec<&str> = ds
+            .iter()
+            .filter(|d| d.code == Some("allium.rule.undefinedBinding"))
+            .map(|d| ["command_args", "flags", "options"].into_iter().find(|n| d.message.contains(&format!("'{n}'"))).unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["command_args", "flags", "options"]);
+    }
+
+    #[test]
+    fn bound_names_and_entity_calls_through_method_call_not_reported() {
+        let ds = analyze_src(
+            "entity Order { status: open | closed }\nentity Note { text: String }\n\nrule Close {\n  when: CloseRequested(order, args)\n  let tags = order.tags\n  requires: args.contains(\"x\")\n  requires: tags.contains(\"y\")\n  ensures: Note.created(text: \"z\")\n}\n",
+        );
         assert!(!has_code(&ds, "allium.rule.undefinedBinding"));
     }
 

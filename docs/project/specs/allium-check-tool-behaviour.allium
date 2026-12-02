@@ -110,7 +110,7 @@ rule InformationalOnlyFindingsSucceed {
 }
 
 rule AutofixFlagAppliesSafeFixes {
-    when: CheckCommandInvokedWithInputs(inputs)
+    when: CheckCommandInvokedWithInputs(inputs, command_args)
 
     requires: command_args.contains("--autofix")
 
@@ -137,7 +137,7 @@ rule AutofixWritesUpdatedSpecs {
 }
 
 rule AutofixDryRunDoesNotWriteChanges {
-    when: CheckCommandInvokedWithInputs(inputs)
+    when: CheckCommandInvokedWithInputs(inputs, command_args)
 
     requires: command_args.contains("--autofix")
     requires: command_args.contains("--dryrun")
@@ -238,7 +238,7 @@ rule ConfigFileCanProvideCheckDefaults {
 }
 
 rule CheckCanUseProjectSpecPathsFromConfig {
-    when: CheckCommandInvokedWithoutInputs()
+    when: CheckCommandInvokedWithoutInputs(command_args)
     requires: FileExists(path: "allium-config-file")
     requires: ConfigContainsProjectSpecPaths()
 
