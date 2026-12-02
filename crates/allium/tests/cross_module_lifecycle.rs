@@ -1303,6 +1303,38 @@ fn config_reference_against_a_module_without_config_still_warns() {
     );
 }
 
+#[test]
+fn lowercase_qualified_name_the_provider_does_not_declare_warns() {
+    // `alias/name` parses like a division, so it needs its own check (#141).
+    let dir = TempDir::new("lowercase-qualified");
+    dir.write(
+        "teams.allium",
+        "-- allium: 3\n\nentity Team {\n    name: String\n}\n\ndefault Team founders = { name: \"F\" }\n",
+    );
+    dir.write(
+        "roster.allium",
+        "-- allium: 3\n\nuse \"./teams.allium\" as team\n\n\
+         rule Rename {\n    when: Renamed(new_name)\n    ensures: team/name = new_name\n}\n\n\
+         rule Founders {\n    when: Seen(x)\n    ensures: Marked(t: team/founders)\n}\n\n\
+         rule Math {\n    when: Calc(a, b)\n    ensures: Result(v: a / b)\n}\n",
+    );
+
+    let (_ok, stdout) = run("check", &[dir.path().to_str().unwrap()]);
+    let unknown: Vec<_> = parse_diagnostics(&stdout)
+        .into_iter()
+        .filter(|d| d.code == "allium.reference.unknownName")
+        .collect();
+    assert!(
+        unknown.iter().any(|d| d.message.contains("team/name")),
+        "team/name must warn.\n{stdout}"
+    );
+    assert_eq!(
+        unknown.len(),
+        1,
+        "default instance `founders` and plain division must not warn.\n{stdout}"
+    );
+}
+
 // ===========================================================================
 // Emissions after the first ensures statement export to importers
 // ===========================================================================

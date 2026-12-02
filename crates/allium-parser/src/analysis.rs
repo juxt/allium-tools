@@ -4703,7 +4703,7 @@ fn collect_uppercase_idents_from_expr<'a>(expr: &'a Expr, out: &mut Vec<Referenc
 pub fn collect_qualified_references(module: &Module) -> Vec<(String, String)> {
     collect_qref_nodes(module)
         .into_iter()
-        .filter(|r| !r.dotted)
+        .filter(|r| !r.dotted && !r.division)
         .map(|r| (r.qualifier.to_string(), r.name.to_string()))
         .collect()
 }
@@ -4916,6 +4916,11 @@ pub fn collect_referenced_trigger_names(module: &Module) -> HashSet<String> {
                 if let Some(id) = extract_leading_ident(&def.path) {
                     names.insert(id.name.clone());
                 }
+            }
+            // A default instance is a lowercase name the module offers
+            // (`alias/name`).
+            Decl::Default(def) => {
+                names.insert(def.name.name.clone());
             }
             Decl::Block(b) if b.kind == BlockKind::Config => {
                 names.insert("config".to_string());
@@ -5878,6 +5883,11 @@ struct QRef<'a> {
     /// language writes cross-module references as `alias/Name`, never
     /// `alias.Name`. Dotted pairs are never credited as references.
     dotted: bool,
+    /// True when `alias/name` (lowercase name) parsed as a division `a / b`.
+    /// The parser cannot tell it from arithmetic, so it is only a qualified
+    /// reference when `qualifier` is a `use` alias — an alias is not a value,
+    /// so dividing it is never valid arithmetic (#141).
+    division: bool,
 }
 
 fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>) {
@@ -5929,7 +5939,7 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
         BlockItemKind::ContractsClause { entries } => {
             for e in entries {
                 if let Some(qualifier) = &e.qualifier {
-                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span, collection: false, dotted: false });
+                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span, collection: false, dotted: false, division: false });
                 }
             }
         }
@@ -5944,11 +5954,32 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
 const BUILTIN_COLLECTION_METHODS: [&str; 8] =
     ["count", "any", "all", "first", "last", "unique", "add", "remove"];
 
+/// `alias/name` with a lowercase name parses as `alias / name`. When the left
+/// operand is a bare identifier and the right operand starts with a bare
+/// identifier (`alias/name` or `alias/name.field`), report it as a possible
+/// qualified reference; the checker keeps it only if `alias` is a `use` alias.
+fn lowercase_division_qref<'a>(left: &'a Expr, right: &'a Expr) -> Option<QRef<'a>> {
+    let Expr::Ident(q) = left else { return None };
+    let mut head = right;
+    while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
+        head = object;
+    }
+    let Expr::Ident(n) = head else { return None };
+    Some(QRef {
+        qualifier: &q.name,
+        name: &n.name,
+        span: q.span.merge(n.span),
+        collection: false,
+        dotted: false,
+        division: true,
+    })
+}
+
 fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     match expr {
         Expr::QualifiedName(q) => {
             if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: false, dotted: false });
+                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: false, dotted: false, division: false });
             }
         }
         Expr::MemberAccess { object, field, .. }
@@ -5960,7 +5991,7 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
                 object.as_ref()
             {
                 if BUILTIN_COLLECTION_METHODS.contains(&field.name.as_str()) {
-                    out.push(QRef { qualifier, name, span: *span, collection: true, dotted: false });
+                    out.push(QRef { qualifier, name, span: *span, collection: true, dotted: false, division: false });
                     return;
                 }
             }
@@ -5971,6 +6002,7 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
                     span: id.span.merge(field.span),
                     collection: false,
                     dotted: true,
+                    division: false,
                 });
             }
             collect_qrefs_from_expr(object, out);
@@ -5991,6 +6023,12 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
                     collect_qrefs_from_expr(v, out);
                 }
             }
+        }
+        Expr::BinaryOp { left, right, op, .. }
+            if *op == BinaryOp::Div && lowercase_division_qref(left, right).is_some() =>
+        {
+            out.extend(lowercase_division_qref(left, right));
+            collect_qrefs_from_expr(right, out);
         }
         Expr::BinaryOp { left, right, .. }
         | Expr::Comparison { left, right, .. }
@@ -6102,7 +6140,7 @@ fn collect_qrefs_from_collection<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     match expr {
         Expr::QualifiedName(q) => {
             if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: true, dotted: false });
+                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: true, dotted: false, division: false });
             }
         }
         // A filtered/projected collection still has its collection at `source`;
@@ -6400,12 +6438,17 @@ impl Ctx<'_> {
                         span: a.span.merge(t.span),
                         collection: false,
                         dotted: false,
+                        division: false,
                     });
                 }
             }
         }
 
         for r in refs {
+            if r.division && !aliases.contains(r.qualifier) {
+                // Genuine arithmetic `a / b`.
+                continue;
+            }
             if r.dotted {
                 // `x.Member` is member access. It is only wrong when `x` is a
                 // `use` alias, which is not a value (#97).
