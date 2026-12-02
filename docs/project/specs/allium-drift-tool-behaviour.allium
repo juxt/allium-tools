@@ -78,7 +78,7 @@ rule DriftSupportsGenericCommandManifestShapes {
 }
 
 rule DriftConfigDefaultsCanBeLoadedFromWorkspaceFile {
-    when: DriftCommandInvokedWithoutPaths()
+    when: DriftCommandInvokedWithoutPaths(command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
 

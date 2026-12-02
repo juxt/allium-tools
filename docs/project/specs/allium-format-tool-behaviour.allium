@@ -107,7 +107,7 @@ rule FormatterSupportsStdinStdoutPipeline {
 }
 
 rule FormatterConfigDefaultsCanBeLoadedFromWorkspaceFile {
-    when: FormatCommandInvokedWithInputs(inputs)
+    when: FormatCommandInvokedWithInputs(inputs, command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
 
@@ -115,7 +115,7 @@ rule FormatterConfigDefaultsCanBeLoadedFromWorkspaceFile {
 }
 
 rule FormatterCanUseProjectSpecPathsFromConfig {
-    when: FormatCommandInvokedWithoutInputs()
+    when: FormatCommandInvokedWithoutInputs(command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
     requires: ConfigContainsProjectSpecPaths()
