@@ -4708,6 +4708,7 @@ fn collect_uppercase_idents_from_expr<'a>(expr: &'a Expr, out: &mut Vec<Referenc
 pub fn collect_qualified_references(module: &Module) -> Vec<(String, String)> {
     collect_qref_nodes(module)
         .into_iter()
+        .filter(|r| !r.division)
         .map(|r| (r.qualifier.to_string(), r.name.to_string()))
         .collect()
 }
@@ -4925,6 +4926,11 @@ pub fn collect_referenced_trigger_names(module: &Module) -> HashSet<String> {
             // Each parameter is offered as `config.<param>`, so that the field of
             // a qualified `alias/config.param` can be resolved too. The dot keeps
             // these entries apart from every declared or referenced name.
+            // A default instance is a lowercase name the module offers
+            // (`alias/name`).
+            Decl::Default(def) => {
+                names.insert(def.name.name.clone());
+            }
             Decl::Block(b) if b.kind == BlockKind::Config => {
                 names.insert("config".to_string());
                 for item in &b.items {
@@ -5878,6 +5884,11 @@ struct QRef<'a> {
     qualifier: &'a str,
     name: &'a str,
     span: Span,
+    /// True when `alias/name` (lowercase name) parsed as a division `a / b`.
+    /// The parser cannot tell it from arithmetic, so it is only a qualified
+    /// reference when `qualifier` is a `use` alias. An alias is not a value,
+    /// so dividing it is never valid arithmetic (#141).
+    division: bool,
 }
 
 fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>) {
@@ -5931,7 +5942,7 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
         BlockItemKind::ContractsClause { entries } => {
             for e in entries {
                 if let Some(qualifier) = &e.qualifier {
-                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span });
+                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span, division: false });
                 }
             }
         }
@@ -5946,11 +5957,25 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
 const BUILTIN_COLLECTION_METHODS: [&str; 8] =
     ["count", "any", "all", "first", "last", "unique", "add", "remove"];
 
+/// `alias/name` with a lowercase name parses as `alias / name`. When the left
+/// operand is a bare identifier and the right operand starts with a bare
+/// identifier (`alias/name` or `alias/name.field`), report it as a possible
+/// qualified reference; the checker keeps it only if `alias` is a `use` alias.
+fn lowercase_division_qref<'a>(left: &'a Expr, right: &'a Expr) -> Option<QRef<'a>> {
+    let Expr::Ident(q) = left else { return None };
+    let mut head = right;
+    while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
+        head = object;
+    }
+    let Expr::Ident(n) = head else { return None };
+    Some(QRef { qualifier: &q.name, name: &n.name, span: q.span.merge(n.span), division: true })
+}
+
 fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     match expr {
         Expr::QualifiedName(q) => {
             if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span });
+                out.push(QRef { qualifier, name: &q.name, span: q.span, division: false });
             }
         }
         Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } => {
@@ -5972,6 +5997,12 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
                     collect_qrefs_from_expr(v, out);
                 }
             }
+        }
+        Expr::BinaryOp { left, right, op, .. }
+            if *op == BinaryOp::Div && lowercase_division_qref(left, right).is_some() =>
+        {
+            out.extend(lowercase_division_qref(left, right));
+            collect_qrefs_from_expr(right, out);
         }
         Expr::BinaryOp { left, right, .. }
         | Expr::Comparison { left, right, .. }
@@ -6351,12 +6382,17 @@ impl Ctx<'_> {
                         qualifier: &a.name,
                         name: &t.name,
                         span: a.span.merge(t.span),
+                        division: false,
                     });
                 }
             }
         }
 
         for r in refs {
+            if r.division && !aliases.contains(r.qualifier) {
+                // Genuine arithmetic `a / b`.
+                continue;
+            }
             if !aliases.contains(r.qualifier) {
                 self.push(
                     Diagnostic::error(

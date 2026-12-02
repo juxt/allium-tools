@@ -22,6 +22,8 @@ Contract signatures are checked. The types a signature names, as parameters, ret
 
 A variant's body is now read as its fields. The parser took `variant Leaf : Node { ... }` for a join lookup on `Node`, so every variant had no fields as far as the checks were concerned. Variant fields are now checked like entity fields, so an unused one draws `allium.field.unused`.
 
+`check` now reports `allium.reference.unknownName` for a lowercase qualified name such as `team/name` when the imported module offers no name of that spelling. Default instances and `config` still resolve.
+
 Open questions are reported at info severity rather than warning. They are written on purpose and stay until answered, so a warning treated a deliberate marker as a defect and failed `check` runs that fail on warnings.
 
 A Nix flake packages the CLI and the language server: `nix profile install github:juxt/allium-tools`.
