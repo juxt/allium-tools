@@ -992,7 +992,7 @@ rule ProvideKeywordAndConfigCompletions {
 }
 
 rule SpecDriftCommandLoadsWorkspaceDriftConfig {
-    when: CommandInvoked("allium.checkSpecDrift")
+    when: CommandInvoked("allium.checkSpecDrift", command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
 

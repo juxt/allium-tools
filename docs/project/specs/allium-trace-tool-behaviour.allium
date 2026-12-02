@@ -112,7 +112,7 @@ rule TraceIncludesExactTestReferenceLocations {
 }
 
 rule TraceConfigDefaultsCanBeLoadedFromWorkspaceFile {
-    when: TraceCommandInvoked(inputs, tests)
+    when: TraceCommandInvoked(inputs, tests, command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
 
@@ -120,7 +120,7 @@ rule TraceConfigDefaultsCanBeLoadedFromWorkspaceFile {
 }
 
 rule TraceCanUseConfigProvidedTestAndSpecInputs {
-    when: TraceCommandInvokedWithoutExplicitInputs()
+    when: TraceCommandInvokedWithoutExplicitInputs(command_args)
     requires: FileExists(path: "allium-config-file")
     requires: ConfigContainsTraceDefaultSpecAndTestInputs()
     requires: not command_args.contains("--no-config")
