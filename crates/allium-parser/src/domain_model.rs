@@ -4,11 +4,11 @@
 //! applicable invariants, config-derived bounds, transition graphs and
 //! per-field lifecycle qualification via `when` sets.
 //!
-//! Invoked by `allium model`.
+//! Backs `allium model`; [`extract_domain_model`] is the same call as a library.
 
-use allium_parser::ast::*;
-use allium_parser::{Module, Span};
-use allium_parser::relationship::{relationship_type, Cardinality};
+use crate::ast::*;
+use crate::{Module, Span};
+use crate::relationship::{relationship_type, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -567,7 +567,7 @@ mod tests {
     use super::*;
 
     fn parse_model(source: &str) -> DomainModel {
-        let result = allium_parser::parse(source);
+        let result = crate::parse(source);
         extract_domain_model(&result.module, source)
     }
 

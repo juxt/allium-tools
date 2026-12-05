@@ -1,7 +1,6 @@
-mod domain_model;
-mod test_plan;
 
 use allium_parser::diagnostic::Severity;
+use allium_parser::{domain_model, test_plan};
 use allium_parser::lexer::SourceMap;
 use allium_parser::{AmbiguousImports, ReverseContributions};
 use std::collections::{BTreeMap, HashMap, HashSet};
