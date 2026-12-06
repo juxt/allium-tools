@@ -18,6 +18,8 @@ The canonical version lives in two places:
 
 These two must always agree.
 
+The CLI requires the parser at exactly the workspace version, through `allium-parser` in `[workspace.dependencies]`, so a published `allium-cli` always builds against the parser released with it. `scripts/version-bump.sh` moves that requirement with the version, and Cargo refuses to build if the two disagree.
+
 ## External editor plugins
 
 Editor plugins in separate repos version independently and note compatible core versions in their README.

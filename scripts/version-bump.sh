@@ -84,6 +84,42 @@ update_cargo_version() {
   fi
 }
 
+# The CLI and the WASM bindings require the parser at exactly the workspace
+# version (`[workspace.dependencies]` in Cargo.toml), so a published CLI builds
+# against the parser released with it. Cargo refuses to resolve while the two
+# disagree, so this runs before the lockfile sync.
+PARSER_REQUIREMENT='^allium-parser = { path = "crates/allium-parser", version = "=[^"]*" }$'
+
+# Checked before anything is written, so a missing requirement leaves no file
+# half bumped.
+check_parser_requirement() {
+  if ! grep -q "$PARSER_REQUIREMENT" "$ROOT/Cargo.toml"; then
+    echo "Error: Cargo.toml has no exact allium-parser requirement in [workspace.dependencies]" >&2
+    exit 1
+  fi
+}
+
+update_parser_requirement() {
+  local file="Cargo.toml"
+  local full_path="$ROOT/$file"
+  local pattern="$PARSER_REQUIREMENT"
+
+  local current
+  current=$(grep -m1 "$pattern" "$full_path" | sed 's/.*version = "=\([^"]*\)".*/\1/')
+
+  if [[ "$current" == "$VERSION" ]]; then
+    echo "  OK    $file allium-parser requirement (already =$VERSION)"
+    return
+  fi
+
+  if $DRY_RUN; then
+    echo "  WOULD $file allium-parser requirement: =$current -> =$VERSION"
+  else
+    sed -i '' "s/^\(allium-parser = { path = \"crates\/allium-parser\", version = \"=\)$current\"/\1$VERSION\"/" "$full_path"
+    echo "  SET   $file allium-parser requirement: =$current -> =$VERSION"
+  fi
+}
+
 # Keep the workspace crate versions in Cargo.lock in step with Cargo.toml, so a
 # release commit (`git add -A`) captures a synced lockfile and `--locked` builds
 # keep working. `--workspace` touches only the workspace members; `--offline`
@@ -101,6 +137,8 @@ sync_cargo_lockfile() {
   fi
 }
 
+check_parser_requirement
+
 echo "Version bump -> $VERSION"
 if $DRY_RUN; then
   echo "(dry run — no files will be modified)"
@@ -109,6 +147,7 @@ echo ""
 
 # Cargo workspace
 update_cargo_version "Cargo.toml"
+update_parser_requirement
 sync_cargo_lockfile
 
 # npm packages
