@@ -27,6 +27,8 @@
               ./Cargo.toml
               ./Cargo.lock
               ./crates
+              # Read by the CLI's tests, which run during the build.
+              ./docs/project/specs
               ./package.json
               ./package-lock.json
               ./packages
