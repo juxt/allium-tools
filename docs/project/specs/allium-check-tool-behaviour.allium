@@ -707,6 +707,7 @@ rule DottedAliasReferenceIsRejected {
     when: CheckCommandInvokedWithInputs(inputs)
 
     requires: MemberAccessOnUseAlias(alias, name)
+    requires: LowercaseQualifiedReferenceWrittenWithoutSpaces(alias, name)
     requires: NoBindingNamedAliasInScope(alias)
 
     ensures: FindingObserved(code: "allium.reference.dottedAlias", severity: error)
@@ -760,9 +761,10 @@ rule UnknownImportedNameIsDiagnosedAtEveryReferenceSite {
 -- A lowercase qualified name (alias/name) is checked like alias/Name, against
 -- the module's offerings: declared types, triggers, surfaces, config, deferred
 -- roots and default instances. The parser reads it as a division, so it counts
--- as a reference only when the left side can only mean a `use` alias: a field,
--- parameter or other binding spelled like the alias makes it arithmetic, as for
--- the dotted form (#141, #137).
+-- as a reference only when written without spaces and when the left side can
+-- only mean a `use` alias: a field, parameter or other binding spelled like the
+-- alias makes it arithmetic, as for the dotted form (#141, #137). With spaces,
+-- alias / name is always a division.
 
 rule UnknownLowercaseImportedNameIsDiagnosed {
     when: CheckCommandInvokedWithInputs(inputs)

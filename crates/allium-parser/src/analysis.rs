@@ -8079,7 +8079,7 @@ fn item_names(items: &[BlockItem]) -> Vec<&str> {
 struct DottedAliasWalk<'a, 's> {
     aliases: &'s HashSet<&'a str>,
     found: Vec<(&'a Ident, &'a Ident)>,
-    /// `alias / name`: a lowercase qualified name, which parses as a division.
+    /// `alias/name`: a lowercase qualified name, which parses as a division.
     divisions: Vec<(&'a Ident, &'a Ident)>,
 }
 
@@ -8156,8 +8156,13 @@ impl<'a> DottedAliasWalk<'a, '_> {
                     while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
                         head = object;
                     }
+                    // Written without spaces (`team/name`); `team / name` reads
+                    // as division and is always arithmetic.
                     if let Expr::Ident(name) = head {
-                        if self.aliases.contains(alias.name.as_str()) && !scope.contains(&alias.name.as_str()) {
+                        if alias.span.end + 1 == name.span.start
+                            && self.aliases.contains(alias.name.as_str())
+                            && !scope.contains(&alias.name.as_str())
+                        {
                             self.divisions.push((alias, name));
                         }
                     }

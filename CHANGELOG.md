@@ -6,7 +6,7 @@ Behaviour changes worth knowing before you upgrade. Releases ship from a single 
 
 `allium check` reports `allium.rule.undefinedBinding` for an unbound name used only through a method call (`command_args.contains(...)`), not just through member access (`flags.size`). Six specs under `docs/project/specs/` relied on the gap and now take `command_args` as a trigger parameter. (#142)
 
-`check` now reports `allium.reference.unknownName` for a lowercase qualified name such as `team/name` when the imported module offers no name of that spelling (#141). Default instances and `config` still resolve. Because `team/name` parses like the division `team / name`, it counts as a qualified reference only where no field, parameter or other binding named `team` is in scope; otherwise it is arithmetic.
+`check` now reports `allium.reference.unknownName` for a lowercase qualified name such as `team/name` when the imported module offers no name of that spelling (#141). Default instances and `config` still resolve. Because `team/name` parses like a division, it counts as a qualified reference only when written without spaces and where no field, parameter or other binding named `team` is in scope. `team / name` is always arithmetic.
 
 ## 3.9.0
 

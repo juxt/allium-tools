@@ -2106,23 +2106,23 @@ const LOWERCASE_TEAMS: &str =
 const DIVISION_FORMS: [(&str, &str); 5] = [
     (
         "entity field",
-        "entity Order {\n    {b}: Integer\n    size: Integer\n    share: team / size\n}\n",
+        "entity Order {\n    {b}: Integer\n    size: Integer\n    share: team/size\n}\n",
     ),
     (
         "trigger parameter",
-        "rule Split {\n    when: Halve({b}, size)\n    ensures: Shares(each: team / size)\n}\n",
+        "rule Split {\n    when: Halve({b}, size)\n    ensures: Shares(each: team/size)\n}\n",
     ),
     (
         "for binding",
-        "rule Each {\n    when: Sum(orders, size)\n    for {b} in orders:\n        ensures: Seen(x: team / size)\n}\n",
+        "rule Each {\n    when: Sum(orders, size)\n    for {b} in orders:\n        ensures: Seen(x: team/size)\n}\n",
     ),
     (
         "let binding",
-        "rule Ratio {\n    when: Calc(a, size)\n    let {b} = a\n    ensures: Seen(x: team / size)\n}\n",
+        "rule Ratio {\n    when: Calc(a, size)\n    let {b} = a\n    ensures: Seen(x: team/size)\n}\n",
     ),
     (
         "lambda parameter",
-        "rule Any {\n    when: Check(xs, size)\n    requires: xs.any({b} => team / size > 1)\n    ensures: Done()\n}\n",
+        "rule Any {\n    when: Check(xs, size)\n    requires: xs.any({b} => team/size > 1)\n    ensures: Done()\n}\n",
     ),
 ];
 
@@ -2145,7 +2145,7 @@ fn lowercase_unknown_names(label: &str, body: &str) -> Vec<String> {
 fn a_binding_spelled_like_the_alias_makes_the_slash_a_division() {
     for (form, template) in DIVISION_FORMS {
         let found = lowercase_unknown_names(form, &template.replace("{b}", "team"));
-        assert!(found.is_empty(), "{form}: `team / size` divides the bound `team`: {found:?}");
+        assert!(found.is_empty(), "{form}: `team/size` divides the bound `team`: {found:?}");
     }
 }
 
@@ -2155,7 +2155,16 @@ fn without_the_binding_the_slash_names_the_alias() {
         let found = lowercase_unknown_names(form, &template.replace("{b}", "other"));
         assert!(
             found.iter().any(|m| m.contains("team/size")),
-            "{form}: `team / size` can only mean the alias: {found:?}"
+            "{form}: `team/size` can only mean the alias: {found:?}"
         );
+    }
+}
+
+#[test]
+fn a_spaced_slash_is_always_a_division() {
+    for (form, template) in DIVISION_FORMS {
+        let spaced = template.replace("{b}", "other").replace("team/size", "team / size");
+        let found = lowercase_unknown_names(&format!("{form} spaced"), &spaced);
+        assert!(found.is_empty(), "{form}: `team / size` reads as division: {found:?}");
     }
 }
