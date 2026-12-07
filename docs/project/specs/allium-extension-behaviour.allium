@@ -194,7 +194,7 @@ rule UndefinedDefaultImportedAliasIsError {
     requires: not default_instance.alias_declared_in_use_imports
 
     ensures: Finding.created(
-        code: "allium.default.undefinedImportedAlias",
+        code: "allium.reference.undefinedImportedAlias",
         severity: error
     )
 }
@@ -399,7 +399,7 @@ rule UndefinedImportedTypeAliasIsError {
     requires: not type_ref.alias_declared_in_use_imports
 
     ensures: Finding.created(
-        code: "allium.type.undefinedImportedAlias",
+        code: "allium.reference.undefinedImportedAlias",
         severity: error
     )
 }
@@ -409,7 +409,7 @@ rule UndefinedRelationshipTargetIsError {
     requires: relationship.target_type_not_declared_locally_or_imported = true
 
     ensures: Finding.created(
-        code: "allium.relationship.undefinedTarget",
+        code: "allium.type.undefinedReference",
         severity: error
     )
 }
@@ -420,7 +420,7 @@ rule UndefinedRelationshipImportedAliasIsError {
     requires: not relationship.alias_declared_in_use_imports
 
     ensures: Finding.created(
-        code: "allium.relationship.undefinedImportedAlias",
+        code: "allium.reference.undefinedImportedAlias",
         severity: error
     )
 }
@@ -477,7 +477,7 @@ rule UndefinedRuleImportedAliasIsError {
     requires: not type_ref.alias_declared_in_use_imports
 
     ensures: Finding.created(
-        code: "allium.rule.undefinedImportedAlias",
+        code: "allium.reference.undefinedImportedAlias",
         severity: error
     )
 }

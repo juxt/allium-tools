@@ -1630,7 +1630,7 @@ function findDefaultTypeReferenceIssues(
         declaredTypes,
         aliases,
         "allium.default.undefinedType",
-        "allium.default.undefinedImportedAlias",
+        "allium.reference.undefinedImportedAlias",
       ),
     );
   }
@@ -1963,7 +1963,7 @@ function findTypeReferenceIssues(
               lineStarts,
               absoluteOffset,
               absoluteOffset + value.length,
-              "allium.type.undefinedImportedAlias",
+              "allium.reference.undefinedImportedAlias",
               `Type reference '${value}' uses unknown import alias '${alias}'.`,
               "error",
             ),
@@ -2040,8 +2040,8 @@ function findRelationshipReferenceIssues(
         lineStarts,
         declaredTypes,
         aliases,
-        "allium.relationship.undefinedTarget",
-        "allium.relationship.undefinedImportedAlias",
+        "allium.type.undefinedReference",
+        "allium.reference.undefinedImportedAlias",
       ),
     );
     if (rel.kind === "implicit") {
@@ -2213,7 +2213,7 @@ function findRuleTypeReferenceIssues(
             declaredTypes,
             aliases,
             "allium.rule.undefinedTypeReference",
-            "allium.rule.undefinedImportedAlias",
+            "allium.reference.undefinedImportedAlias",
           ),
         );
       }

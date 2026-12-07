@@ -623,7 +623,7 @@ test("reports unknown imported alias in type reference", () => {
     `entity Invitation {\n  policy: shared/Policy\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -632,7 +632,7 @@ test("does not report known imported alias in type reference", () => {
     `use "./shared.allium" as shared\n\nentity Invitation {\n  policy: shared/Policy\n}\n`,
   );
   assert.equal(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
     false,
   );
 });
@@ -642,7 +642,7 @@ test("does not treat slash in inline comment as imported alias", () => {
     `entity Version {\n  is_display_version: Boolean     -- true for the ordered/booked version, or latest\n}\n`,
   );
   assert.equal(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
     false,
   );
 });
@@ -652,7 +652,7 @@ test("still reports unknown alias when not in a comment", () => {
     `entity Version {\n  policy: ordered/Policy\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -676,7 +676,7 @@ test("reports undefined relationship targets in every relationship form", () => 
   ]) {
     const src = `entity Order {\n  ${field}\n}\n`;
     assert.deepEqual(
-      flaggedText(src, analyzeAllium(src), "allium.relationship.undefinedTarget"),
+      flaggedText(src, analyzeAllium(src), "allium.type.undefinedReference"),
       [target],
       field,
     );
@@ -775,7 +775,7 @@ test("reports undefined imported alias in rule type reference", () => {
     `rule Expire {\n  when: invite: shared/Invite.expires_at <= now\n  ensures: Done()\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.rule.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -1580,7 +1580,7 @@ test("ALP-30: a relationship target must be declared", () => {
   ]) {
     const [src, findings] = relationship(field);
     assert.deepEqual(
-      flaggedText(src, findings, "allium.relationship.undefinedTarget"),
+      flaggedText(src, findings, "allium.type.undefinedReference"),
       [target],
       field,
     );
