@@ -16,6 +16,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The flake builds the wasm with nixpkgs' wasm-bindgen-cli, which must
+      # match this crate exactly. Bump it by hand, with the nixpkgs input.
+      - dependency-name: wasm-bindgen
     groups:
       cargo:
         patterns: ["*"]
