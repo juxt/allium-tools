@@ -173,14 +173,17 @@ async function applyAllQuickFixesInActiveFile(): Promise<void> {
       wholeRange,
       vscode.CodeActionKind.QuickFix.value,
     )) ?? [];
-  const quickFixEdits = actions
-    .filter(
-      (action) =>
-        !!action.edit &&
-        action.diagnostics?.some((diag) =>
-          String(diag.code ?? "").startsWith("allium."),
-        ),
-    )
+  // Only preferred fixes apply without a choice; a finding with several
+  // alternative fixes (such as an undecided relationship) has none.
+  const applicable = actions.filter(
+    (action) =>
+      !!action.edit &&
+      !!action.isPreferred &&
+      action.diagnostics?.some((diag) =>
+        String(diag.code ?? "").startsWith("allium."),
+      ),
+  );
+  const quickFixEdits = applicable
     .map((action) => action.edit as vscode.WorkspaceEdit);
 
   if (quickFixEdits.length === 0) {
@@ -190,14 +193,7 @@ async function applyAllQuickFixesInActiveFile(): Promise<void> {
     return;
   }
 
-  const previewLines = actions
-    .filter(
-      (action) =>
-        !!action.edit &&
-        action.diagnostics?.some((diag) =>
-          String(diag.code ?? "").startsWith("allium."),
-        ),
-    )
+  const previewLines = applicable
     .map(
       (action) =>
         `- ${action.title}${

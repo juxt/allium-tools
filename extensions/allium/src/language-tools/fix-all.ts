@@ -1,4 +1,8 @@
-import { analyzeAllium, type DiagnosticsMode } from "./analyzer";
+import {
+  analyzeAllium,
+  planPluralFormFixes,
+  type DiagnosticsMode,
+} from "./analyzer";
 
 export type FixCategory = "all" | "missingEnsures" | "temporalGuards";
 
@@ -49,6 +53,27 @@ export function planSafeFixesByCategory(
         startOffset: insertOffset,
         endOffset: insertOffset,
         text: `${indent}requires: TODO() -- add temporal guard\n`,
+      });
+    }
+  }
+
+  // Deprecated plural forms (ALP-30). Only fixes that keep the meaning the
+  // deprecated form had are safe: an undecided relationship needs a choice.
+  if (category === "all") {
+    const active = new Set(
+      findings.map(
+        (f) =>
+          `${f.code}:${lineStarts[f.start.line] + f.start.character}`,
+      ),
+    );
+    for (const fix of planPluralFormFixes(text)) {
+      if (!fix.safe || !active.has(`${fix.code}:${fix.startOffset}`)) {
+        continue;
+      }
+      edits.set(`plural:${fix.startOffset}`, {
+        startOffset: fix.startOffset,
+        endOffset: fix.endOffset,
+        text: fix.newText,
       });
     }
   }
