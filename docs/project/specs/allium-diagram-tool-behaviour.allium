@@ -33,7 +33,7 @@ rule DiagramCommandRequiresInputs {
 }
 
 rule DiagramCommandCanUseProjectSpecPathsFromConfig {
-    when: DiagramCommandInvokedWithoutInputs()
+    when: DiagramCommandInvokedWithoutInputs(command_args)
     requires: FileExists(path: "allium-config-file")
     requires: not command_args.contains("--no-config")
     requires: ConfigContainsProjectSpecPaths()
