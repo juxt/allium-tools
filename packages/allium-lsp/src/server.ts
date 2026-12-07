@@ -1067,7 +1067,13 @@ connection.onRequest(
   },
 );
 
-connection.onRequest("allium/generateScaffold", (params: { uri: string }) => {
+type ScaffoldResponse =
+  | { scaffold: null; noFramework: true }
+  | { scaffold: null; unknownFramework: string; supportedFrameworks: string[] }
+  | { scaffold: ReturnType<typeof buildRuleTestScaffold>; languageId: string }
+  | null;
+
+connection.onRequest<ScaffoldResponse, unknown>("allium/generateScaffold", (params: { uri: string }) => {
   const doc = documents.get(params.uri);
   if (!doc) return null;
   const text = doc.getText();
@@ -1353,7 +1359,12 @@ connection.onRequest(
   },
 );
 
-connection.onRequest(
+type ImportedSymbolStubResponse =
+  | { alreadyExists: true; targetPath: string }
+  | { targetUri: string; insertion: string; offset: number; fileExists: boolean }
+  | null;
+
+connection.onRequest<ImportedSymbolStubResponse, unknown>(
   "allium/createImportedSymbolStub",
   (params: { uri: string; alias: string; symbol: string }) => {
     const doc = documents.get(params.uri);
