@@ -201,12 +201,12 @@
   },
   "dependencies": {
     "allium-parser-wasm": "*",
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.5",
     "@types/vscode": "^1.91.0",
     "esbuild": "^0.28.2",
-    "typescript": "^5.7.3"
+    "typescript": "^7.0.2"
   }
 }

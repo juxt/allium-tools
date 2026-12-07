@@ -552,7 +552,7 @@ async function showDiagramPreview(): Promise<void> {
     return;
   }
 
-  let uris: string[] = [];
+  let uris: string[];
   if (scopePick.scope === "active") {
     if (!active || active.languageId !== ALLIUM_LANGUAGE_ID) {
       void vscode.window.showInformationMessage("Open an .allium file first.");
