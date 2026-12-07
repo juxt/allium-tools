@@ -11,18 +11,21 @@ use crate::relationship::{relationship_type, type_name, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct SourceSpan {
     pub start: usize,
     pub end: usize,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct TestPlan {
     pub version: Option<u32>,
     pub obligations: Vec<Obligation>,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct Obligation {
     pub id: String,
     pub category: ObligationCategory,
@@ -44,6 +47,7 @@ pub struct Obligation {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ObligationCategory {
     EntityFields,
     EntityOptional,
@@ -75,6 +79,7 @@ pub enum ObligationCategory {
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ObligationDetail {
     Fields { fields: Vec<String> },
     Transition { entity: String, field: String, from: String, to: String },
@@ -106,6 +111,7 @@ pub enum ObligationDetail {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TriggerSource {
     External,
     StateTransition,
@@ -115,6 +121,7 @@ pub enum TriggerSource {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RuleDependencies {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub entities_read: Vec<String>,
