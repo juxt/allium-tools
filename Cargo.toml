@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/allium-parser", "crates/allium", "crates/allium-wasm"]
 
 [workspace.package]
-version = "3.9.0"
+version = "3.10.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/juxt/allium-tools"
@@ -13,4 +13,4 @@ repository = "https://github.com/juxt/allium-tools"
 # updates both), so a published `allium-cli` always builds against the parser
 # released with it. Cargo refuses to build if the two ever disagree.
 [workspace.dependencies]
-allium-parser = { path = "crates/allium-parser", version = "=3.9.0" }
+allium-parser = { path = "crates/allium-parser", version = "=3.10.0" }
