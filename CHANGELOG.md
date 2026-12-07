@@ -2,7 +2,7 @@
 
 Behaviour changes worth knowing before you upgrade. Releases ship from a single version tag, see `docs/releasing.md`.
 
-## Unreleased
+## 3.8.0
 
 Contract signatures are checked. The types a signature names, as parameters, return types or generic arguments, count as references, so a value or enum used only as a return type is no longer reported unused (#106). An undeclared type in a signature or contract field is now an error (validation rule 42): a spec that names an imported type there without its alias (`Report` rather than `core/Report`) will start failing `check`, as entity fields already did. `allium parse` gives each signature its own `Signature` node with typed parameters and a return type, where before it was misread as a projection. The unused message now names an enum as an enum rather than a value.
 
