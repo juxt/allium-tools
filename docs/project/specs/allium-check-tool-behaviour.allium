@@ -377,14 +377,14 @@ rule UndeclaredContractSignatureTypeIsError {
     ensures: FindingObserved(code: "allium.type.undefinedReference", severity: error)
 }
 
--- An entity iterated only through its collection (for s in Sequences) is used.
--- Regular English plurals are recognised (Users, Addresses, Candidacies);
--- irregular ones (People) are not modelled (#111).
+-- An entity iterated only through its instances (for s in Sequence) is used.
+-- So is one referenced only by its deprecated regular plural (Sequences), which
+-- still means the same thing (#111, ALP-30).
 rule EntityReferencedThroughItsCollectionIsUsed {
     when: CheckCommandInvokedWithInputs(inputs)
 
     requires: FileDeclares(file, entity)
-    requires: FileReferencesRegularPluralOf(file, entity)
+    requires: FileReferencesInstancesOf(file, entity)
 
     ensures: FindingNotObserved(code: "allium.entity.unused", entity: entity)
 }
@@ -460,9 +460,12 @@ rule MemberChainNamesUndeclaredField {
 -- Language reference rule 14a: the built-in dot-methods on a collection are
 -- count, any, all, first, last, unique, add and remove, and any other is an
 -- error. The check fires only where the receiver is certainly a collection: a
--- field declared Set<T> or List<T>, a projection, a relationship whose name is
--- a regular plural of its target, or an entity collection such as Slots. A
--- derived value with parameters called on an entity is not a collection (#110).
+-- field declared Set<T> or List<T>, a projection, a Set<T> relationship (or a
+-- deprecated bare one whose name is a regular plural of its target), or a
+-- deprecated plural such as Slots. A bare entity name is not counted, because
+-- Slot.created(...) and trigger subjects such as Slot.status becomes x share
+-- its form. A derived value with parameters called on an entity is not a
+-- collection (#110).
 rule UnknownDotMethodOnCollectionIsError {
     when: CheckCommandInvokedWithInputs(inputs)
 
@@ -470,6 +473,65 @@ rule UnknownDotMethodOnCollectionIsError {
     requires: MethodIsNotBuiltIn(method)
 
     ensures: FindingObserved(code: "allium.collection.unknownMethod", severity: error)
+}
+
+-- ALP-30: meaning no longer comes from plural names. A relationship states its
+-- cardinality in its type, T? for at most one and Set<T> for any number, and
+-- its target must be declared like any field type. The bare form T with ...
+-- keeps its v3 meaning, which the field name decided, and is reported with the
+-- explicit type to write: T? for a singular name, Set<T> for a plural one, and
+-- both choices for a name that is neither. Any other type is not a
+-- relationship type. Every message about a plural form says that guidance
+-- teaching it predates the change, so a reader whose skills still teach it is
+-- not left choosing between the checker and the reference.
+rule BareRelationshipCardinalityIsDeprecated {
+    when: CheckCommandInvokedWithInputs(inputs)
+
+    requires: RelationshipDeclaredWithBareType(relationship)
+
+    ensures: FindingObserved(code: "allium.relationship.implicitCardinality", severity: warning)
+    ensures: FindingMessageNamesExplicitTypeForName(relationship)
+}
+
+rule RelationshipOfAnotherTypeIsError {
+    when: CheckCommandInvokedWithInputs(inputs)
+
+    requires: RelationshipDeclaredWithTypeOtherThanOptionalOrSet(relationship)
+
+    ensures: FindingObserved(code: "allium.relationship.invalidType", severity: error)
+}
+
+rule UndeclaredRelationshipTargetIsError {
+    when: CheckCommandInvokedWithInputs(inputs)
+
+    requires: RelationshipTargetNotDeclaredLocallyOrImported(relationship)
+
+    ensures: FindingObserved(code: "allium.type.undefinedReference", severity: error)
+}
+
+-- An entity's name used as a value means all its instances (for u in User).
+-- The regular plural of a declared entity (Users) means the same and is
+-- reported with the entity name to write, wherever it appears as a value. A
+-- name that is itself declared is that declaration, and a call's head names a
+-- trigger, not a collection. An undeclared capitalised name where a collection
+-- is expected names nothing, so an irregular plural (People) is reported too.
+rule PluralEntityCollectionIsDeprecated {
+    when: CheckCommandInvokedWithInputs(inputs)
+
+    requires: ValueNamesRegularPluralOfDeclaredEntity(name, entity)
+    requires: not NameIsDeclared(name)
+
+    ensures: FindingObserved(code: "allium.collection.pluralName", severity: warning)
+    ensures: FindingMessageNamesSingularReplacement(name, entity)
+}
+
+rule UndeclaredNameWhereCollectionExpectedIsReported {
+    when: CheckCommandInvokedWithInputs(inputs)
+
+    requires: CollectionPositionHoldsUndeclaredCapitalisedName(name)
+    requires: not NameIsRegularPluralOfDeclaredEntity(name)
+
+    ensures: FindingObserved(code: "allium.collection.unknownEntity", severity: warning)
 }
 
 rule UnresolvedUsePathWarnsInMultiFileMode {
@@ -678,14 +740,10 @@ rule UppercaseMemberOfLocalNameIsMemberAccess {
 -- deliberately not offered. Same unified pass, every site (#72, #89 and the
 -- name-existence audit). A target outside the check set is unknowable.
 --
--- One reference form is exempt: a name in a collection-consuming position
--- (a `for … in` / `in` / `where` iterable, a `let` value, or the receiver of a
--- built-in collection method such as `.count` or `.any()`) is an entity
--- collection, the pluralised form of an entity. The offered set holds declared
--- singular names, never the derived plural, and the checker has no
--- pluralisation model, so the membership test can neither confirm nor refute a
--- collection. It is left alone rather than flagged as unknown (#82). The alias
--- check still applies: an unknown alias on a collection is still an error.
+-- All instances of an imported entity are written alias/Ticket, a name the
+-- module offers, so collection positions need no exemption (#82, ALP-30). The
+-- deprecated plural alias/Tickets is recognised and reported with the form to
+-- write instead, not as an unknown name.
 
 rule UnknownImportedNameIsDiagnosedAtEveryReferenceSite {
     when: CheckCommandInvokedWithInputs(inputs)
@@ -693,7 +751,7 @@ rule UnknownImportedNameIsDiagnosedAtEveryReferenceSite {
     requires: InputsResolveToMultipleFiles(inputs)
     requires: QualifiedReferenceBindsAliasToFileInCheckSet(alias, Name)
     requires: AliasedModuleOffersNoNameNamed(alias, Name)
-    requires: not ReferenceInCollectionConsumingPosition(Name)
+    requires: not NameIsRegularPluralOfOfferedEntity(alias, Name)
 
     ensures: FindingObserved(code: "allium.reference.unknownName", severity: warning)
     ensures: FindingMessageAnchoredAtReferenceNamesUnknownName(Name)
@@ -707,13 +765,15 @@ rule QualifiedNameOutsideCheckSetNotFlagged {
     ensures: FindingNotObserved(code: "allium.reference.unknownName", name: Name)
 }
 
-rule QualifiedCollectionReferenceNotFlagged {
+rule QualifiedPluralCollectionIsDeprecated {
     when: CheckCommandInvokedWithInputs(inputs)
 
-    requires: QualifiedReferenceInCollectionConsumingPosition(alias, Name)
-    requires: UseDeclarationBindsAliasToFileInCheckSet(alias)
+    requires: QualifiedReferenceBindsAliasToFileInCheckSet(alias, Name)
+    requires: NameIsRegularPluralOfOfferedEntity(alias, Name)
 
+    ensures: FindingObserved(code: "allium.collection.pluralName", severity: warning)
     ensures: FindingNotObserved(code: "allium.reference.unknownName", name: Name)
+    ensures: FindingMessageNamesSingularReplacement(alias, Name)
 }
 
 -- Config and deferred names resolve across the boundary. alias/config.param is

@@ -35,7 +35,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
-import { analyzeAllium } from "../../../extensions/allium/src/language-tools/analyzer";
+import {
+  analyzeAllium,
+  planPluralFormFixes,
+} from "../../../extensions/allium/src/language-tools/analyzer";
 import {
   hoverTextAtOffset,
   findLeadingDocComment,
@@ -686,6 +689,47 @@ connection.onCodeAction((params): CodeAction[] => {
         },
       },
     });
+  }
+
+  // --- Deprecated plural forms (ALP-30) ---
+  // A fix that keeps the deprecated form's meaning is preferred, so it is
+  // applied by "fix all". An undecided relationship gets two fixes and no
+  // preference: the author must choose.
+  const pluralCodes = new Set<string>([
+    "allium.collection.pluralName",
+    "allium.relationship.implicitCardinality",
+  ]);
+  const pluralDiagnostics = params.context.diagnostics.filter(
+    (d) => typeof d.code === "string" && pluralCodes.has(d.code),
+  );
+  if (pluralDiagnostics.length > 0) {
+    const fixes = planPluralFormFixes(text);
+    for (const diagnostic of pluralDiagnostics) {
+      const start = positionToOffset(text, diagnostic.range.start);
+      const end = positionToOffset(text, diagnostic.range.end);
+      for (const fix of fixes) {
+        if (
+          fix.code !== diagnostic.code ||
+          fix.startOffset !== start ||
+          fix.endOffset !== end
+        ) {
+          continue;
+        }
+        actions.push({
+          title: fix.title,
+          kind: CodeActionKind.QuickFix,
+          diagnostics: [diagnostic],
+          isPreferred: fix.safe,
+          edit: {
+            changes: {
+              [uri]: [
+                offsetsToTextEdit(text, fix.startOffset, fix.endOffset, fix.newText),
+              ],
+            },
+          },
+        });
+      }
+    }
   }
 
   // --- Suppression actions (per diagnostic in range) ---

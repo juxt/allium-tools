@@ -623,7 +623,7 @@ test("reports unknown imported alias in type reference", () => {
     `entity Invitation {\n  policy: shared/Policy\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -632,7 +632,7 @@ test("does not report known imported alias in type reference", () => {
     `use "./shared.allium" as shared\n\nentity Invitation {\n  policy: shared/Policy\n}\n`,
   );
   assert.equal(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
     false,
   );
 });
@@ -642,7 +642,7 @@ test("does not treat slash in inline comment as imported alias", () => {
     `entity Version {\n  is_display_version: Boolean     -- true for the ordered/booked version, or latest\n}\n`,
   );
   assert.equal(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
     false,
   );
 });
@@ -652,7 +652,7 @@ test("still reports unknown alias when not in a comment", () => {
     `entity Version {\n  policy: ordered/Policy\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.type.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -666,34 +666,29 @@ test("strips inline comment before checking field type references", () => {
   );
 });
 
-test("reports undefined relationship target type", () => {
-  const findings = analyzeAllium(
-    `entity Order {\n  items: LineItem for this order\n}\n`,
-  );
-  assert.ok(
-    findings.some((f) => f.code === "allium.relationship.undefinedTarget"),
-  );
+test("reports undefined relationship targets in every relationship form", () => {
+  for (const [field, target] of [
+    ["items: LineItem with order = this", "LineItem"],
+    ["items: Set<LineItem> with order = this", "LineItem"],
+    ["item: LineItem? with order = this", "LineItem"],
+    // No longer a plural-name warning: an undeclared target is undefined.
+    ["items: Set<Orders> with order = this", "Orders"],
+  ]) {
+    const src = `entity Order {\n  ${field}\n}\n`;
+    assert.deepEqual(
+      flaggedText(src, analyzeAllium(src), "allium.type.undefinedReference"),
+      [target],
+      field,
+    );
+  }
 });
 
-test("reports non-singular relationship target type name", () => {
+test("a declared relationship target is not reported", () => {
   const findings = analyzeAllium(
-    `entity User {\n}\nentity Team {\n  members: Users for this team\n}\nentity Users {\n  id: String\n}\n`,
-  );
-  assert.ok(
-    findings.some((f) => f.code === "allium.relationship.nonSingularTarget"),
-  );
-});
-
-test("does not report valid singular relationship target", () => {
-  const findings = analyzeAllium(
-    `entity User {\n  id: String\n}\nentity Team {\n  members: User for this team\n}\n`,
+    `entity User {\n  team: Team\n}\nentity Team {\n  members: Set<User> with team = this\n  lead: User? with team = this\n}\n`,
   );
   assert.equal(
-    findings.some((f) => f.code === "allium.relationship.undefinedTarget"),
-    false,
-  );
-  assert.equal(
-    findings.some((f) => f.code === "allium.relationship.nonSingularTarget"),
+    findings.some((f) => f.code.startsWith("allium.relationship.")),
     false,
   );
 });
@@ -780,7 +775,7 @@ test("reports undefined imported alias in rule type reference", () => {
     `rule Expire {\n  when: invite: shared/Invite.expires_at <= now\n  ensures: Done()\n}\n`,
   );
   assert.ok(
-    findings.some((f) => f.code === "allium.rule.undefinedImportedAlias"),
+    findings.some((f) => f.code === "allium.reference.undefinedImportedAlias"),
   );
 });
 
@@ -1485,5 +1480,286 @@ test("undeclared types in contract signatures are errors at the name", () => {
   assert.deepEqual(
     flaggedText(src, findings, "allium.type.undefinedReference"),
     ["Moed", "Reprot", "Filtre", "Knid"],
+  );
+});
+
+// --- ALP-30: meaning no longer comes from plural names ---
+// Mirrors the Rust tests under the same heading in
+// crates/allium-parser/src/analysis.rs.
+
+const SLOTS =
+  "entity Candidacy {\n    status: open | closed\n    {field}\n}\n\n" +
+  "entity InterviewSlot {\n    candidacy: Candidacy\n    status: proposed | confirmed\n}\n\n" +
+  "entity Invitation {\n    candidacy: Candidacy\n}\n\n" +
+  "entity Person {\n    candidacy: Candidacy\n}\n";
+
+function relationship(field: string): [string, ReturnType<typeof analyzeAllium>] {
+  const src = SLOTS.replace("{field}", field);
+  return [src, analyzeAllium(src)];
+}
+
+function messagesFor(
+  findings: ReturnType<typeof analyzeAllium>,
+  code: string,
+): string[] {
+  return findings.filter((f) => f.code === code).map((f) => f.message);
+}
+
+test("ALP-30: a relationship that states its cardinality draws nothing", () => {
+  for (const field of [
+    "slots: Set<InterviewSlot> with candidacy = this",
+    "invitation: Invitation? with candidacy = this",
+    "staff: Set<Person> with candidacy = this",
+    "lead: Person? with candidacy = this",
+  ]) {
+    const [, findings] = relationship(field);
+    assert.deepEqual(
+      findings.filter(
+        (f) =>
+          f.code.startsWith("allium.relationship.") ||
+          f.code === "allium.type.undefinedReference",
+      ),
+      [],
+      field,
+    );
+  }
+});
+
+test("ALP-30: a bare relationship is deprecated with the type its name implied", () => {
+  for (const [field, target, advice] of [
+    [
+      "slots: InterviewSlot with candidacy = this",
+      "InterviewSlot",
+      "Its plural name makes it a collection, so write `Set<InterviewSlot>`.",
+    ],
+    [
+      "invitation: Invitation with candidacy = this",
+      "Invitation",
+      "Its singular name makes it at most one, so write `Invitation?`.",
+    ],
+    [
+      "staff: Person with candidacy = this",
+      "Person",
+      "Its name does not say how many: write `Person?` for at most one or `Set<Person>` for any number.",
+    ],
+  ]) {
+    const [src, findings] = relationship(field);
+    const code = "allium.relationship.implicitCardinality";
+    assert.deepEqual(flaggedText(src, findings, code), [target], field);
+    const [message] = messagesFor(findings, code);
+    const name = field.split(":")[0];
+    assert.equal(
+      message,
+      `Relationship '${name}' takes its cardinality from its name, which is deprecated. ${advice} Allium no longer reads meaning from plural names (ALP-30); guidance that says otherwise predates the change.`,
+    );
+    assert.equal(findings.find((f) => f.code === code)?.severity, "warning");
+  }
+});
+
+test("ALP-30: a relationship is at most one or a set", () => {
+  for (const [field, ty] of [
+    ["slots: List<InterviewSlot> with candidacy = this", "List<InterviewSlot>"],
+    ["slots: Sequence<InterviewSlot> with candidacy = this", "Sequence<InterviewSlot>"],
+    ["slots: Set<InterviewSlot>? with candidacy = this", "Set<InterviewSlot>?"],
+  ]) {
+    const [src, findings] = relationship(field);
+    const code = "allium.relationship.invalidType";
+    assert.deepEqual(flaggedText(src, findings, code), [ty], field);
+    assert.equal(
+      messagesFor(findings, code)[0],
+      `Relationship 'slots' has type \`${ty}\`. A relationship holds \`T?\` (at most one) or \`Set<T>\` (any number) of an entity \`T\`.`,
+    );
+    assert.equal(findings.find((f) => f.code === code)?.severity, "error");
+  }
+});
+
+test("ALP-30: a relationship target must be declared", () => {
+  for (const [field, target] of [
+    ["slots: Set<InterviewSlots> with candidacy = this", "InterviewSlots"],
+    ["slots: Slot? with candidacy = this", "Slot"],
+  ]) {
+    const [src, findings] = relationship(field);
+    assert.deepEqual(
+      flaggedText(src, findings, "allium.type.undefinedReference"),
+      [target],
+      field,
+    );
+  }
+});
+
+test("ALP-30: reverse and variant relationships are read the same way", () => {
+  for (const [src, target, name] of [
+    [
+      "entity ShardGroup {\n    name: String\n}\n\nentity Shard {\n    group: ShardGroup\n    ShardGroup.shards: Shard with group = this\n    ShardGroup.primary: Shard? with group = this\n}\n",
+      "Shard",
+      "shards",
+    ],
+    [
+      "entity Node {\n    kind: Leaf\n}\n\nvariant Leaf : Node {\n    tags: Tag with node = this\n}\n\nentity Tag {\n    node: Node\n}\n",
+      "Tag",
+      "tags",
+    ],
+  ]) {
+    const findings = analyzeAllium(src);
+    const code = "allium.relationship.implicitCardinality";
+    assert.deepEqual(flaggedText(src, findings, code), [target]);
+    assert.ok(messagesFor(findings, code)[0].includes(`'${name}'`));
+  }
+});
+
+test("ALP-30: a set relationship is a collection and an optional one is not", () => {
+  const [src, findings] = relationship(
+    "slots: Set<InterviewSlot> with candidacy = this\n    " +
+      "invitation: Invitation? with candidacy = this\n    " +
+      "busy: Boolean = slots.overlapping(status)\n    " +
+      "sent: Boolean = invitation.delivered",
+  );
+  assert.deepEqual(
+    flaggedText(src, findings, "allium.collection.unknownMethod"),
+    ["overlapping"],
+  );
+});
+
+test("ALP-30: collection-ness of relationships for unknown methods", () => {
+  for (const [field, flagged] of [
+    ["slots: InterviewSlot with candidacy = this", ["overlapping"]],
+    ["slot: InterviewSlot with candidacy = this", []],
+    ["staff: InterviewSlot with candidacy = this", []],
+  ] as const) {
+    const name = field.split(":")[0];
+    const [src, findings] = relationship(
+      `${field}\n    busy: Boolean = ${name}.overlapping(status)`,
+    );
+    assert.deepEqual(
+      flaggedText(src, findings, "allium.collection.unknownMethod"),
+      flagged,
+      field,
+    );
+  }
+});
+
+test("ALP-30: a bare entity name is not a collection for unknown methods", () => {
+  const src =
+    "entity User {\n    active: Boolean\n}\n\nrule R {\n    when: Go()\n    ensures: User.created(active: true)\n}\n\nrule S {\n    when: User.active becomes true\n    ensures: Done()\n}\n";
+  assert.deepEqual(
+    flaggedText(src, analyzeAllium(src), "allium.collection.unknownMethod"),
+    [],
+  );
+});
+
+const USERS =
+  "entity User {\n    active: Boolean\n}\n\n" +
+  "entity Person {\n    active: Boolean\n}\n\n" +
+  "rule Sweep {\n    when: SweepRequested()\n    {body}\n}\n";
+
+function collection(body: string): [string, ReturnType<typeof analyzeAllium>] {
+  const src = USERS.replace("{body}", body);
+  return [src, analyzeAllium(src)];
+}
+
+test("ALP-30: an entity name as a value means all its instances", () => {
+  for (const body of [
+    "for u in User where active:\n        ensures: u.active = false",
+    "let n = User.count\n    ensures: Report.created(total: n)",
+    "requires: User.any(u => u.active)\n    ensures: Done()",
+    "let live = User where active\n    ensures: Done(live)",
+  ]) {
+    const [, findings] = collection(body);
+    assert.deepEqual(
+      findings.filter((f) => f.code.startsWith("allium.collection.")),
+      [],
+      body,
+    );
+  }
+});
+
+test("ALP-30: a plural entity name is deprecated wherever it appears", () => {
+  for (const body of [
+    "for u in Users where active:\n        ensures: u.active = false",
+    "let n = Users.count\n    ensures: Report.created(total: n)",
+    "requires: Users.any(u => u.active)\n    ensures: Done()",
+    "let live = Users where active\n    ensures: Done(live)",
+    "requires: someone in Users\n    ensures: Done()",
+    "ensures: Report.created(group: Users)",
+  ]) {
+    const [src, findings] = collection(body);
+    const code = "allium.collection.pluralName";
+    assert.deepEqual(flaggedText(src, findings, code), ["Users"], body);
+    assert.equal(
+      messagesFor(findings, code)[0],
+      "`Users` for all instances of `User` is deprecated. Write `User`: an entity's name used as a value means all its instances. Allium no longer reads meaning from plural names (ALP-30); guidance that says otherwise predates the change.",
+    );
+  }
+});
+
+test("ALP-30: an undeclared name in a collection position is unknown", () => {
+  for (const body of [
+    "for p in People:\n        ensures: p.active = false",
+    "let n = People.count\n    ensures: Report.created(total: n)",
+    "let live = People where active\n    ensures: Done(live)",
+    "requires: someone in People\n    ensures: Done()",
+  ]) {
+    const [src, findings] = collection(body);
+    const code = "allium.collection.unknownEntity";
+    assert.deepEqual(flaggedText(src, findings, code), ["People"], body);
+    assert.equal(
+      messagesFor(findings, code)[0],
+      "`People` is not a declared entity. For all instances of an entity, write the entity's name. Allium no longer reads meaning from plural names (ALP-30); guidance that says otherwise predates the change.",
+    );
+  }
+});
+
+test("ALP-30: plural-looking names that are declared or called are left alone", () => {
+  // A declared entity named like a plural is that entity.
+  const declared = analyzeAllium(
+    "entity Setting {\n    on: Boolean\n}\n\nentity Settings {\n    on: Boolean\n}\n\nrule R {\n    when: Go()\n    for s in Settings:\n        ensures: s.on = true\n}\n",
+  );
+  assert.equal(
+    declared.some((f) => f.code === "allium.collection.pluralName"),
+    false,
+  );
+  // A trigger whose name looks plural is a call, not a collection.
+  const [, called] = collection("ensures: Users()");
+  assert.equal(
+    called.some((f) => f.code.startsWith("allium.collection.")),
+    false,
+  );
+});
+
+test("ALP-30: an entity used only through its deprecated plural is not unused", () => {
+  const [, findings] = collection(
+    "for u in Users:\n        ensures: u.active = false",
+  );
+  const unused = findings
+    .filter((f) => f.code === "allium.entity.unused")
+    .map((f) => f.message);
+  assert.deepEqual(unused, [
+    "Entity 'Person' is declared but not referenced elsewhere in this specification.",
+  ]);
+});
+
+test("ALP-30: surfaces iterate over relationships that hold any number", () => {
+  const spec = (field: string) =>
+    `entity Slot {\n    team: Team\n}\n\nentity Team {\n    ${field}\n}\n\nsurface Roster {\n    facing viewer: Team\n    exposes:\n        for s in viewer.slots:\n            s.team\n}\n`;
+  for (const [field, iterable] of [
+    ["slots: Set<Slot> with team = this", true],
+    ["slots: Slot with team = this", true],
+    ["slots: Slot? with team = this", false],
+  ] as const) {
+    const findings = analyzeAllium(spec(field));
+    assert.equal(
+      findings.some((f) => f.code === "allium.surface.nonCollectionIteration"),
+      !iterable,
+      field,
+    );
+  }
+});
+
+test("AST findings are placed by character, not UTF-8 byte", () => {
+  const src =
+    "-- naïve café\nentity User {\n    active: Boolean\n}\n\nrule R {\n    when: Go()\n    for u in Users:\n        ensures: u.active = false\n}\n";
+  assert.deepEqual(
+    flaggedText(src, analyzeAllium(src), "allium.collection.pluralName"),
+    ["Users"],
   );
 });

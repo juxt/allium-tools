@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, Finding};
 use crate::lexer::SourceMap;
+use crate::relationship::{entity_collection_names, relationship_type, type_name, Cardinality, RelationshipType};
 use crate::Span;
 
 /// Run structural checks on a parsed module (`allium check`).
@@ -164,6 +165,8 @@ fn run_checks(mut ctx: Ctx<'_>, source: &str) -> Vec<Diagnostic> {
     ctx.check_default_field_schemas();
     ctx.check_created_field_names();
     ctx.check_field_navigation();
+    ctx.check_relationship_types();
+    ctx.check_plural_collections();
 
     let mut diagnostics = apply_suppressions(ctx.diagnostics, source);
     // Deterministic ordering: the analysis passes iterate `HashMap`s, whose
@@ -3449,6 +3452,10 @@ impl Ctx<'_> {
             Expr::TypeOptional { inner, .. } => {
                 self.check_type_refs_in_value(inner, known);
             }
+            // A relationship's target is a type reference like any other.
+            Expr::With { source, .. } => {
+                self.check_type_refs_in_value(source, known);
+            }
             _ => {}
         }
     }
@@ -4401,20 +4408,6 @@ fn collect_accessed_fields_from_expr<'a>(expr: &'a Expr, out: &mut HashSet<&'a s
 // ---------------------------------------------------------------------------
 // 9. Unused entities
 // ---------------------------------------------------------------------------
-
-/// The regular English plurals an entity collection may take (`Users`,
-/// `Addresses`, `Candidacies`). Irregular plurals (`People`) are not modelled,
-/// so an entity referenced only through one is still reported unused.
-fn entity_collection_names(entity: &str) -> Vec<String> {
-    let mut out = vec![format!("{entity}s"), format!("{entity}es")];
-    let mut chars = entity.chars().rev();
-    if let (Some('y'), Some(prev)) = (chars.next(), chars.next()) {
-        if !"aeiouAEIOU".contains(prev) {
-            out.push(format!("{}ies", &entity[..entity.len() - 1]));
-        }
-    }
-    out
-}
 
 
 impl Ctx<'_> {
@@ -5885,14 +5878,6 @@ struct QRef<'a> {
     qualifier: &'a str,
     name: &'a str,
     span: Span,
-    /// True when this reference sits in a collection-consuming position (the
-    /// iterable of a `for … in` / `in` / `where`, or a `let` value): the head
-    /// names an entity collection, i.e. the pluralised form of an entity. The
-    /// checker has no pluralisation model, so an imported module's offered set
-    /// never contains the plural, and the name-membership check cannot tell a
-    /// valid collection from a typo. The `unknownName` branch leaves these
-    /// alone rather than false-positive on every qualified collection (#82).
-    collection: bool,
 }
 
 fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>) {
@@ -5905,11 +5890,8 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
         | BlockItemKind::FieldWithWhen { value, .. } => {
             collect_qrefs_from_expr(value, out);
         }
-        // A `let` binds a value that is often a collection (`let ts = a/Things`).
-        // Route through the collection collector so a bare qualified head is
-        // recognised as an entity-collection reference, not a missing name.
         BlockItemKind::Let { value, .. } => {
-            collect_qrefs_from_collection(value, out);
+            collect_qrefs_from_expr(value, out);
         }
         BlockItemKind::ForBlock {
             collection,
@@ -5917,7 +5899,7 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
             items,
             ..
         } => {
-            collect_qrefs_from_collection(collection, out);
+            collect_qrefs_from_expr(collection, out);
             if let Some(f) = filter {
                 collect_qrefs_from_expr(f, out);
             }
@@ -5949,7 +5931,7 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
         BlockItemKind::ContractsClause { entries } => {
             for e in entries {
                 if let Some(qualifier) = &e.qualifier {
-                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span, collection: false });
+                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span });
                 }
             }
         }
@@ -5968,22 +5950,10 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     match expr {
         Expr::QualifiedName(q) => {
             if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: false });
+                out.push(QRef { qualifier, name: &q.name, span: q.span });
             }
         }
-        Expr::MemberAccess { object, field, .. }
-        | Expr::OptionalAccess { object, field, .. } => {
-            // The receiver of a built-in collection method (`alias/Things.count`,
-            // `alias/Things.any(...)`) is an entity collection, exempt from the
-            // membership test like a `for … in` iterable (#108).
-            if let Expr::QualifiedName(QualifiedName { qualifier: Some(qualifier), name, span }) =
-                object.as_ref()
-            {
-                if BUILTIN_COLLECTION_METHODS.contains(&field.name.as_str()) {
-                    out.push(QRef { qualifier, name, span: *span, collection: true });
-                    return;
-                }
-            }
+        Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } => {
             collect_qrefs_from_expr(object, out);
         }
         Expr::Call { function, args, .. } => {
@@ -6019,7 +5989,7 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
         }
         Expr::In { element, collection, .. } | Expr::NotIn { element, collection, .. } => {
             collect_qrefs_from_expr(element, out);
-            collect_qrefs_from_collection(collection, out);
+            collect_qrefs_from_expr(collection, out);
         }
         Expr::Where { source, condition, .. }
         | Expr::With {
@@ -6027,7 +5997,7 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
             predicate: condition,
             ..
         } => {
-            collect_qrefs_from_collection(source, out);
+            collect_qrefs_from_expr(source, out);
             collect_qrefs_from_expr(condition, out);
         }
         Expr::WhenGuard { action, condition, .. } => {
@@ -6061,7 +6031,7 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
             body,
             ..
         } => {
-            collect_qrefs_from_collection(collection, out);
+            collect_qrefs_from_expr(collection, out);
             if let Some(f) = filter {
                 collect_qrefs_from_expr(f, out);
             }
@@ -6102,36 +6072,6 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     }
 }
 
-/// Collect qualified references from a collection-consuming expression (a
-/// `for … in` / `in` iterable, a `where`/`with` source, a `let` value). The
-/// head of such an expression names the collection being iterated. A qualified
-/// head `alias/Things` is an entity-collection reference — the pluralised form
-/// of an imported entity — which the offered set cannot represent (see the
-/// `QRef::collection` note). It is marked so the name-membership check skips it.
-/// Everything nested (filters, predicates) is collected normally.
-fn collect_qrefs_from_collection<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
-    match expr {
-        Expr::QualifiedName(q) => {
-            if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span, collection: true });
-            }
-        }
-        // A filtered/projected collection still has its collection at `source`;
-        // the predicate is an ordinary expression.
-        Expr::Where { source, condition, .. }
-        | Expr::With {
-            source,
-            predicate: condition,
-            ..
-        } => {
-            collect_qrefs_from_collection(source, out);
-            collect_qrefs_from_expr(condition, out);
-        }
-        // Anything else (a call returning a collection, a field access, a list
-        // literal) is not a bare entity-collection name; collect it normally.
-        other => collect_qrefs_from_expr(other, out),
-    }
-}
 
 // ---------------------------------------------------------------------------
 // 10. Deferred location hints
@@ -6411,7 +6351,6 @@ impl Ctx<'_> {
                         qualifier: &a.name,
                         name: &t.name,
                         span: a.span.merge(t.span),
-                        collection: false,
                     });
                 }
             }
@@ -6449,10 +6388,29 @@ impl Ctx<'_> {
                 // surface, `config`, or a deferred root —
                 // `collect_referenced_trigger_names` is the authoritative set).
                 // A target outside the check set is unknowable and left alone.
-                // Collection references (`for t in alias/Things`) name a
-                // pluralised entity form the offered set cannot hold, so the
-                // membership test can neither confirm nor refute them (#82).
-                if !r.collection && !offered.contains(r.name) {
+                // All instances of an imported entity are `alias/Thing`
+                // (ALP-30); the deprecated plural `alias/Things` is still
+                // recognised and reported with the form to write instead.
+                if offered.contains(r.name) {
+                    continue;
+                }
+                let singular = offered
+                    .iter()
+                    .filter(|n| starts_uppercase(n))
+                    .find(|n| entity_collection_names(n).iter().any(|p| p == r.name));
+                if let Some(entity) = singular {
+                    self.push(
+                        Diagnostic::warning(
+                            r.span,
+                            format!(
+                                "`{q}/{}` for all instances of `{q}/{entity}` is deprecated. Write `{q}/{entity}`: an entity's name used as a value means all its instances. {PLURAL_FORMS_NOTE}",
+                                r.name,
+                                q = r.qualifier,
+                            ),
+                        )
+                        .with_code("allium.collection.pluralName"),
+                    );
+                } else {
                     self.push(
                         Diagnostic::warning(
                             r.span,
@@ -6593,19 +6551,23 @@ impl Ctx<'_> {
                 has_variants.insert(b);
             }
         }
-        // Entity collections (`Slots` for `Slot`), named by regular plurals.
-        let plurals: HashSet<String> = self
+        // The deprecated plural (`Slots` for `Slot`) names a collection with
+        // certainty. A bare entity name does too in value position (ALP-30),
+        // but `User.created(...)` and trigger subjects such as
+        // `User.status becomes ...` use the same form, so it is not counted.
+        let entities: HashSet<&str> = self
             .module
             .declarations
             .iter()
             .filter_map(|d| match d {
                 Decl::Block(b) if matches!(b.kind, BlockKind::Entity | BlockKind::ExternalEntity) => {
-                    b.name.as_ref()
+                    b.name.as_ref().map(|n| n.name.as_str())
                 }
                 _ => None,
             })
-            .flat_map(|n| entity_collection_names(&n.name))
             .collect();
+        let plurals: HashSet<String> =
+            entities.iter().flat_map(|n| entity_collection_names(n)).collect();
         let mut diagnostics = Vec::new();
         for d in &self.module.declarations {
             match d {
@@ -6658,6 +6620,235 @@ impl Ctx<'_> {
     }
 }
 
+/// Points readers whose skills or references still teach the v3 plural forms
+/// at the reason the checker disagrees with them.
+const PLURAL_FORMS_NOTE: &str =
+    "Allium no longer reads meaning from plural names (ALP-30); guidance that says otherwise predates the change.";
+
+impl Ctx<'_> {
+    /// ALP-30: a relationship states its cardinality in its type. The bare
+    /// form is deprecated and keeps its v3 meaning; other types are invalid.
+    fn check_relationship_types(&mut self) {
+        let mut fields: Vec<&BlockItem> = Vec::new();
+        for d in &self.module.declarations {
+            match d {
+                Decl::Block(b) if matches!(b.kind, BlockKind::Entity | BlockKind::ExternalEntity) => {
+                    fields.extend(&b.items)
+                }
+                Decl::Variant(v) => fields.extend(&v.items),
+                _ => {}
+            }
+        }
+        for item in fields {
+            // `field: R with p`, or the reverse form `Other.field: R with p`.
+            let (name, value) = match &item.kind {
+                BlockItemKind::Assignment { name, value } => (name, value),
+                BlockItemKind::PathAssignment { path: Expr::MemberAccess { field, .. }, value } => {
+                    (field, value)
+                }
+                _ => continue,
+            };
+            let Some(rel) = relationship_type(&name.name, value) else { continue };
+            let Expr::With { source, .. } = value else { continue };
+            let ty = type_text(source);
+            match rel {
+                RelationshipType::Declared { .. } => {}
+                RelationshipType::Implicit { cardinality, .. } => {
+                    let one = format!("`{ty}?`");
+                    let many = format!("`Set<{ty}>`");
+                    let advice = match cardinality {
+                        Cardinality::Many => format!(
+                            "Its plural name makes it a collection, so write {many}."
+                        ),
+                        Cardinality::AtMostOne => format!(
+                            "Its singular name makes it at most one, so write {one}."
+                        ),
+                        Cardinality::Undecided => format!(
+                            "Its name does not say how many: write {one} for at most one or {many} for any number."
+                        ),
+                    };
+                    self.push(
+                        Diagnostic::warning(
+                            source.span(),
+                            format!(
+                                "Relationship '{}' takes its cardinality from its name, which is deprecated. {advice} {PLURAL_FORMS_NOTE}",
+                                name.name
+                            ),
+                        )
+                        .with_code("allium.relationship.implicitCardinality"),
+                    );
+                }
+                RelationshipType::Invalid { ty: invalid } => {
+                    self.push(
+                        Diagnostic::error(
+                            invalid.span(),
+                            format!(
+                                "Relationship '{}' has type `{ty}`. A relationship holds `T?` (at most one) or `Set<T>` (any number) of an entity `T`.",
+                                name.name
+                            ),
+                        )
+                        .with_code("allium.relationship.invalidType"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// ALP-30: an entity's name in value position means all its instances.
+    /// The v3 plural (`Users`) is deprecated; a capitalised name in a
+    /// collection position that names nothing is reported as unknown.
+    fn check_plural_collections(&mut self) {
+        let declared = collect_declared_names(self.module);
+        let mut plural_of: HashMap<String, &str> = HashMap::new();
+        for d in &self.module.declarations {
+            if let Decl::Block(b) = d {
+                if matches!(b.kind, BlockKind::Entity | BlockKind::ExternalEntity) {
+                    if let Some(n) = &b.name {
+                        for p in entity_collection_names(&n.name) {
+                            plural_of.entry(p).or_insert(n.name.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        let mut walk = CollectionNames { declared: &declared, plural_of: &plural_of, out: Vec::new() };
+        for d in &self.module.declarations {
+            match d {
+                Decl::Block(b) => walk.items(&b.items),
+                Decl::Variant(v) => walk.items(&v.items),
+                Decl::Invariant(inv) => walk.expr(&inv.body, false),
+                _ => {}
+            }
+        }
+        for diag in walk.out {
+            self.push(diag);
+        }
+    }
+}
+
+/// A type expression as written, for messages (`Slot`, `lib/Slot`, `List<Slot>`).
+fn type_text(expr: &Expr) -> String {
+    match expr {
+        Expr::QualifiedName(q) => match &q.qualifier {
+            Some(a) => format!("{a}/{}", q.name),
+            None => q.name.clone(),
+        },
+        Expr::TypeOptional { inner, .. } => format!("{}?", type_text(inner)),
+        Expr::GenericType { name, args, .. } => format!(
+            "{}<{}>",
+            type_text(name),
+            args.iter().map(type_text).collect::<Vec<_>>().join(", ")
+        ),
+        other => type_name(other).unwrap_or("?").to_string(),
+    }
+}
+
+struct CollectionNames<'o> {
+    declared: &'o HashSet<String>,
+    plural_of: &'o HashMap<String, &'o str>,
+    out: Vec<Diagnostic>,
+}
+
+impl CollectionNames<'_> {
+    fn items(&mut self, items: &[BlockItem]) {
+        for item in items {
+            match &item.kind {
+                BlockItemKind::Clause { value, .. }
+                | BlockItemKind::Assignment { value, .. }
+                | BlockItemKind::ParamAssignment { value, .. }
+                | BlockItemKind::Let { value, .. }
+                | BlockItemKind::PathAssignment { value, .. }
+                | BlockItemKind::InvariantBlock { body: value, .. }
+                | BlockItemKind::FieldWithWhen { value, .. } => self.expr(value, false),
+                BlockItemKind::ForBlock { collection, filter, items, .. } => {
+                    self.expr(collection, true);
+                    if let Some(f) = filter {
+                        self.expr(f, false);
+                    }
+                    self.items(items);
+                }
+                BlockItemKind::IfBlock { branches, else_items } => {
+                    for b in branches {
+                        self.expr(&b.condition, false);
+                        self.items(&b.items);
+                    }
+                    if let Some(items) = else_items {
+                        self.items(items);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Walk an expression. `collection` marks a position that must hold a
+    /// collection, where an undeclared capitalised name can only be a
+    /// misspelt or irregularly pluralised entity.
+    fn expr(&mut self, expr: &Expr, collection: bool) {
+        match expr {
+            Expr::Ident(id) if starts_uppercase(&id.name) && !self.declared.contains(&id.name) => {
+                if let Some(entity) = self.plural_of.get(&id.name) {
+                    self.out.push(
+                        Diagnostic::warning(
+                            id.span,
+                            format!(
+                                "`{}` for all instances of `{entity}` is deprecated. Write `{entity}`: an entity's name used as a value means all its instances. {PLURAL_FORMS_NOTE}",
+                                id.name
+                            ),
+                        )
+                        .with_code("allium.collection.pluralName"),
+                    );
+                } else if collection {
+                    self.out.push(
+                        Diagnostic::warning(
+                            id.span,
+                            format!(
+                                "`{}` is not a declared entity. For all instances of an entity, write the entity's name. {PLURAL_FORMS_NOTE}",
+                                id.name
+                            ),
+                        )
+                        .with_code("allium.collection.unknownEntity"),
+                    );
+                }
+            }
+            // A call's head names a trigger or function, not a collection.
+            Expr::Call { function, args, .. } => {
+                if !matches!(function.as_ref(), Expr::Ident(_)) {
+                    self.expr(function, false);
+                }
+                for a in args {
+                    match a {
+                        CallArg::Positional(e) => self.expr(e, false),
+                        CallArg::Named(n) => self.expr(&n.value, false),
+                    }
+                }
+            }
+            Expr::MemberAccess { object, field, .. } | Expr::OptionalAccess { object, field, .. } => {
+                let receiver = BUILTIN_COLLECTION_METHODS.contains(&field.name.as_str());
+                self.expr(object, receiver);
+            }
+            Expr::For { collection, filter, body, .. } => {
+                self.expr(collection, true);
+                if let Some(f) = filter {
+                    self.expr(f, false);
+                }
+                self.expr(body, false);
+            }
+            Expr::Where { source, condition, .. } => {
+                self.expr(source, true);
+                self.expr(condition, false);
+            }
+            // A relationship's target is a type, checked as one elsewhere.
+            Expr::With { predicate, .. } => self.expr(predicate, false),
+            Expr::In { element, collection, .. } | Expr::NotIn { element, collection, .. } => {
+                self.expr(element, false);
+                self.expr(collection, true);
+            }
+            other => walk_expr_children(other, &mut |child| self.expr(child, false)),
+        }
+    }
+}
+
 struct FieldNavigation<'a, 'o> {
     /// The entity or value type whose block is being walked, if any.
     owner: Option<&'a str>,
@@ -6702,9 +6893,10 @@ impl<'a> FieldNavigation<'a, '_> {
         Some((name, ty))
     }
 
-    /// Whether an expression is certainly a collection: a projection, an
-    /// entity collection, or a field declared as `Set<T>`, `List<T>` or a
-    /// projection, or a relationship whose name is the plural of its target.
+    /// Whether an expression is certainly a collection: a projection, the
+    /// deprecated plural of an entity (`Users`), or a field
+    /// declared as `Set<T>`, `List<T>`, a projection or a relationship that
+    /// holds any number.
     fn is_collection(&self, expr: &'a Expr) -> bool {
         match expr {
             Expr::Where { .. } => true,
@@ -6715,9 +6907,11 @@ impl<'a> FieldNavigation<'a, '_> {
             {
                 true
             }
-            _ => self
-                .field_decl(expr)
-                .is_some_and(|(name, ty)| is_collection_type(ty) || is_plural_relationship(name, ty)),
+            _ => self.field_decl(expr).is_some_and(|(name, ty)| {
+                is_collection_type(ty)
+                    || relationship_type(name, ty)
+                        .is_some_and(|r| r.cardinality() == Some(Cardinality::Many))
+            }),
         }
     }
 
@@ -6844,36 +7038,6 @@ fn is_collection_type(expr: &Expr) -> bool {
         Expr::Where { .. } => true,
         _ => false,
     }
-}
-
-/// Whether a relationship field (`name: Target with ...`) is one-to-many. The
-/// language reference makes the field name decide: a plural name is a
-/// collection. Only names that are a regular plural of the target's snake_case
-/// name, or of its last word, are recognised (`sections: Section`,
-/// `slots: InterviewSlot`); anything else is left undecided.
-fn is_plural_relationship(name: &str, ty: &Expr) -> bool {
-    let Expr::With { source, .. } = ty else { return false };
-    let Some(target) = expr_as_ident(source) else { return false };
-    let snake = to_snake_case(target);
-    let last = snake.rsplit('_').next().unwrap_or(&snake).to_string();
-    [snake, last]
-        .iter()
-        .any(|base| entity_collection_names(base).iter().any(|p| p == name))
-}
-
-fn to_snake_case(name: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in name.chars().enumerate() {
-        if c.is_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn collect_param_names<'a>(param: &'a Expr, out: &mut Vec<&'a str>) {
@@ -9757,13 +9921,6 @@ rule ShowsError {
     }
 
     #[test]
-    fn entity_collection_names_cover_regular_plurals() {
-        assert_eq!(entity_collection_names("User"), ["Users", "Useres"]);
-        assert!(entity_collection_names("Candidacy").contains(&"Candidacies".to_string()));
-        assert!(!entity_collection_names("Survey").contains(&"Surveies".to_string()));
-    }
-
-    #[test]
     fn external_ref_suppresses_unused_entity() {
         let src = "entity InputEvent {\n  payload: String\n}\n";
         let input = format!("-- allium: 3\n{src}");
@@ -10973,4 +11130,183 @@ rule ShowsError {
             Vec::<String>::new()
         );
     }
+
+    // -----------------------------------------------------------------------
+    // ALP-30: meaning no longer comes from plural names. A relationship states
+    // its cardinality in its type, and an entity's name in value position
+    // means all its instances. The v3 plural forms keep their meaning and are
+    // reported with the form to write instead.
+    // -----------------------------------------------------------------------
+
+    const SLOTS: &str = "entity Candidacy {\n    status: open | closed\n    {field}\n}\n\n\
+        entity InterviewSlot {\n    candidacy: Candidacy\n    status: proposed | confirmed\n}\n\n\
+        entity Invitation {\n    candidacy: Candidacy\n}\n\n\
+        entity Person {\n    candidacy: Candidacy\n}\n";
+
+    fn relationship(field: &str) -> (String, Vec<Diagnostic>) {
+        check_full(&SLOTS.replace("{field}", field))
+    }
+
+    fn messages<'a>(ds: &'a [Diagnostic], code: &str) -> Vec<&'a str> {
+        ds.iter().filter(|d| d.code == Some(code)).map(|d| d.message.as_str()).collect()
+    }
+
+    #[test]
+    fn a_relationship_that_states_its_cardinality_draws_nothing() {
+        for field in [
+            "slots: Set<InterviewSlot> with candidacy = this",
+            "invitation: Invitation? with candidacy = this",
+            "staff: Set<Person> with candidacy = this",
+            "lead: Person? with candidacy = this",
+        ] {
+            let (_, ds) = relationship(field);
+            assert!(
+                !ds.iter().any(|d| d
+                    .code
+                    .is_some_and(|c| c.starts_with("allium.relationship.") || c == "allium.type.undefinedReference")),
+                "{field}: {ds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_relationship_is_deprecated_with_the_type_its_name_implied() {
+        let cases = [
+            ("slots: InterviewSlot with candidacy = this", "write `Set<InterviewSlot>`."),
+            ("invitation: Invitation with candidacy = this", "write `Invitation?`."),
+            (
+                "staff: Person with candidacy = this",
+                "write `Person?` for at most one or `Set<Person>` for any number.",
+            ),
+        ];
+        for (field, advice) in cases {
+            let (src, ds) = relationship(field);
+            let target = field.split(": ").nth(1).unwrap().split(' ').next().unwrap();
+            assert_eq!(flagged_text(&src, &ds, "allium.relationship.implicitCardinality"), [target], "{field}");
+            let m = messages(&ds, "allium.relationship.implicitCardinality");
+            assert!(m[0].contains(advice), "{field}: {}", m[0]);
+            assert!(m[0].contains("ALP-30"), "{field}: the message must explain itself: {}", m[0]);
+        }
+    }
+
+    #[test]
+    fn a_relationship_is_at_most_one_or_a_set() {
+        for (field, ty) in [
+            ("slots: List<InterviewSlot> with candidacy = this", "List<InterviewSlot>"),
+            ("slots: Sequence<InterviewSlot> with candidacy = this", "Sequence<InterviewSlot>"),
+            ("slots: Set<InterviewSlot>? with candidacy = this", "Set<InterviewSlot>?"),
+        ] {
+            let (src, ds) = relationship(field);
+            assert_eq!(flagged_text(&src, &ds, "allium.relationship.invalidType"), [ty], "{field}");
+        }
+    }
+
+    #[test]
+    fn a_relationship_target_must_be_declared() {
+        let (src, ds) = relationship("slots: Set<InterviewSlots> with candidacy = this");
+        assert_eq!(flagged_text(&src, &ds, "allium.type.undefinedReference"), ["InterviewSlots"]);
+        let (src, ds) = relationship("slots: Slot? with candidacy = this");
+        assert_eq!(flagged_text(&src, &ds, "allium.type.undefinedReference"), ["Slot"]);
+    }
+
+    #[test]
+    fn a_reverse_relationship_is_read_the_same_way() {
+        let (src, ds) = check_full(
+            "entity ShardGroup {\n    name: String\n}\n\n\
+             entity Shard {\n    group: ShardGroup\n    ShardGroup.shards: Shard with group = this\n    ShardGroup.primary: Shard? with group = this\n}\n",
+        );
+        assert_eq!(flagged_text(&src, &ds, "allium.relationship.implicitCardinality"), ["Shard"]);
+        assert!(messages(&ds, "allium.relationship.implicitCardinality")[0].contains("'shards'"));
+    }
+
+    #[test]
+    fn variant_relationships_are_read_the_same_way() {
+        let (src, ds) = check_full(
+            "entity Node {\n    kind: Leaf\n}\n\n\
+             variant Leaf : Node {\n    tags: Tag with node = this\n}\n\n\
+             entity Tag {\n    node: Node\n}\n",
+        );
+        assert_eq!(flagged_text(&src, &ds, "allium.relationship.implicitCardinality"), ["Tag"]);
+    }
+
+    #[test]
+    fn a_set_relationship_is_a_collection_and_an_optional_one_is_not() {
+        let (src, ds) = relationship(
+            "slots: Set<InterviewSlot> with candidacy = this\n    \
+             invitation: Invitation? with candidacy = this\n    \
+             busy: Boolean = slots.overlapping(status)\n    \
+             sent: Boolean = invitation.delivered",
+        );
+        assert_eq!(flagged_text(&src, &ds, "allium.collection.unknownMethod"), ["overlapping"]);
+    }
+
+    const USERS: &str = "entity User {\n    active: Boolean\n}\n\n\
+        entity Person {\n    active: Boolean\n}\n\n\
+        rule Sweep {\n    when: SweepRequested()\n    {body}\n}\n";
+
+    fn collection(body: &str) -> (String, Vec<Diagnostic>) {
+        check_full(&USERS.replace("{body}", body))
+    }
+
+    #[test]
+    fn an_entity_name_as_a_value_means_all_its_instances() {
+        for body in [
+            "for u in User where active:\n        ensures: u.active = false",
+            "let n = User.count\n    ensures: Report.created(total: n)",
+            "requires: User.any(u => u.active)\n    ensures: Done()",
+            "let live = User where active\n    ensures: Done(live)",
+        ] {
+            let (_, ds) = collection(body);
+            assert!(
+                !ds.iter().any(|d| d.code.is_some_and(|c| c.starts_with("allium.collection."))),
+                "{body}: {ds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plural_entity_name_is_deprecated_wherever_it_appears() {
+        for body in [
+            "for u in Users where active:\n        ensures: u.active = false",
+            "let n = Users.count\n    ensures: Report.created(total: n)",
+            "requires: Users.any(u => u.active)\n    ensures: Done()",
+            "let live = Users where active\n    ensures: Done(live)",
+            "requires: someone in Users\n    ensures: Done()",
+            "ensures: Report.created(group: Users)",
+        ] {
+            let (src, ds) = collection(body);
+            assert_eq!(flagged_text(&src, &ds, "allium.collection.pluralName"), ["Users"], "{body}");
+            let m = messages(&ds, "allium.collection.pluralName");
+            assert!(m[0].contains("Write `User`"), "{body}: {}", m[0]);
+        }
+    }
+
+    #[test]
+    fn an_undeclared_name_in_a_collection_position_is_unknown() {
+        for body in [
+            "for p in People:\n        ensures: p.active = false",
+            "let n = People.count\n    ensures: Report.created(total: n)",
+            "let live = People where active\n    ensures: Done(live)",
+            "requires: someone in People\n    ensures: Done()",
+        ] {
+            let (src, ds) = collection(body);
+            assert_eq!(flagged_text(&src, &ds, "allium.collection.unknownEntity"), ["People"], "{body}");
+        }
+    }
+
+    #[test]
+    fn plural_looking_names_that_are_declared_or_called_are_left_alone() {
+        // A declared entity named like a plural is that entity.
+        let (_, ds) = check_full(
+            "entity Setting {\n    on: Boolean\n}\n\n\
+             entity Settings {\n    on: Boolean\n}\n\n\
+             rule R {\n    when: Go()\n    for s in Settings:\n        ensures: s.on = true\n}\n",
+        );
+        assert!(!has_code(&ds, "allium.collection.pluralName"), "{ds:?}");
+        // A trigger whose name looks plural is a call, not a collection.
+        let (_, ds) = collection("ensures: Users()");
+        assert!(!has_code(&ds, "allium.collection.pluralName"), "{ds:?}");
+        assert!(!has_code(&ds, "allium.collection.unknownEntity"), "{ds:?}");
+    }
 }
+

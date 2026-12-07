@@ -2,6 +2,14 @@
 
 Behaviour changes worth knowing before you upgrade. Releases ship from a single version tag, see `docs/releasing.md`.
 
+## Unreleased
+
+Allium no longer reads meaning from English plural names (ALP-30). A relationship states its cardinality in its type: `invitation: Invitation? with candidacy = this` is at most one and `slots: Set<InterviewSlot> with candidacy = this` any number, whatever the field is called. All instances of an entity are written with its name, `for user in User where ...` or `alias/Ticket`. Existing specs keep their meaning: a bare `slots: InterviewSlot with ...` still takes its cardinality from its name and `Users` still means every `User`, but both now warn (`allium.relationship.implicitCardinality`, `allium.collection.pluralName`) with the form to write, and the language server offers it as a quick fix. A relationship name that reads as neither singular nor plural gets both fixes and no default. Any other relationship type, such as `List<T>`, is an error (`allium.relationship.invalidType`), a relationship's target must be declared, and an undeclared capitalised name where a collection is expected, such as `People` in a spec that declares `Person`, warns as `allium.collection.unknownEntity`. A misspelt qualified collection (`tickets/Tikets`) is now reported as an unknown name instead of being exempt (#82). The language server drops its "relationship target looks plural" warning (`allium.relationship.nonSingularTarget`). `allium plan` words a relationship's obligation by its cardinality, the same for the bare and explicit forms, and `allium model` gives each relationship a `cardinality`.
+
+The language server now uses the CLI's codes for an undeclared type or import alias wherever it appears: `allium.type.undefinedReference` replaces `allium.relationship.undefinedTarget`, and `allium.reference.undefinedImportedAlias` replaces the `type.`, `rule.`, `default.` and `relationship.` variants. Update any `allium-ignore` comments that name the old codes.
+
+The language server placed diagnostics from the parser at the wrong position in files containing non-ASCII text, because the parser reports byte offsets. It now converts them.
+
 ## 3.8.0
 
 Contract signatures are checked. The types a signature names, as parameters, return types or generic arguments, count as references, so a value or enum used only as a return type is no longer reported unused (#106). An undeclared type in a signature or contract field is now an error (validation rule 42): a spec that names an imported type there without its alias (`Report` rather than `core/Report`) will start failing `check`, as entity fields already did. `allium parse` gives each signature its own `Signature` node with typed parameters and a return type, where before it was misread as a projection. The unused message now names an enum as an enum rather than a value.

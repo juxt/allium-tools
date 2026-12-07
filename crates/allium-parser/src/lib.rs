@@ -3,6 +3,7 @@ pub mod ast;
 pub mod diagnostic;
 pub mod lexer;
 pub mod parser;
+pub mod relationship;
 pub mod span;
 
 pub use analysis::{

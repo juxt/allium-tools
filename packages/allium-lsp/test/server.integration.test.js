@@ -311,3 +311,68 @@ test("folding ranges, semantic tokens, and code lens are provided", async (t) =>
   assert.ok(lenses.length > 0);
   assert.ok(lenses.every((lens) => lens.command.command === "allium.findReferences"));
 });
+
+test("code actions fix deprecated plural forms (ALP-30)", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "allium-lsp-test-"));
+  const text =
+    "-- allium: 3\n" +
+    "entity Slot {\n  team: Team\n}\n\n" +
+    "entity Team {\n" +
+    "  slots: Slot with team = this\n" +
+    "  slot: Slot with team = this\n" +
+    "  staff: Slot with team = this\n" +
+    "}\n\n" +
+    "rule Sweep {\n  when: Go()\n  for s in Slots:\n    ensures: Done(s)\n}\n";
+  const filePath = writeFile(root, "plural.allium", text);
+
+  const harness = await createHarness(root);
+  t.after(() => harness.shutdown());
+
+  const waitDiagnostics = harness.waitForNotification(
+    "textDocument/publishDiagnostics",
+    (params) => params.uri === uriFor(filePath),
+  );
+  await openAlliumDoc(harness, filePath, text);
+  const published = await waitDiagnostics;
+  const codes = new Set([
+    "allium.collection.pluralName",
+    "allium.relationship.implicitCardinality",
+  ]);
+
+  const cases = [
+    ["slots: Slot", [["Write `Set<Slot>` (any number)", "Set<Slot>", true]]],
+    ["slot: Slot", [["Write `Slot?` (at most one)", "Slot?", true]]],
+    [
+      "staff: Slot",
+      [
+        ["Write `Slot?` (at most one)", "Slot?", false],
+        ["Write `Set<Slot>` (any number)", "Set<Slot>", false],
+      ],
+    ],
+    ["in Slots", [["Replace `Slots` with `Slot`", "Slot", true]]],
+  ];
+  for (const [marker, expected] of cases) {
+    const start = text.indexOf(marker) + marker.lastIndexOf(" ") + 1;
+    const position = offsetToPosition(text, start);
+    const diagnostics = published.diagnostics.filter(
+      (d) =>
+        codes.has(d.code) &&
+        d.range.start.line === position.line &&
+        d.range.start.character === position.character,
+    );
+    assert.equal(diagnostics.length, 1, marker);
+    const actions = await harness.request("textDocument/codeAction", {
+      textDocument: { uri: uriFor(filePath) },
+      range: diagnostics[0].range,
+      context: { diagnostics },
+    });
+    const fixes = actions
+      .filter((a) => a.kind === "quickfix" && a.diagnostics)
+      .map((a) => [
+        a.title,
+        a.edit.changes[uriFor(filePath)][0].newText,
+        a.isPreferred,
+      ]);
+    assert.deepEqual(fixes, expected, marker);
+  }
+});

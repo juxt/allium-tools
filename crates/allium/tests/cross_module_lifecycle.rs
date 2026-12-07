@@ -18,6 +18,7 @@ fn allium() -> Command {
     Command::new(env!("CARGO_BIN_EXE_allium"))
 }
 
+#[derive(Debug)]
 struct Diag {
     code: String,
     message: String,
@@ -1070,12 +1071,10 @@ fn gate_no_import_edge_means_no_credit() {
 }
 
 // ===========================================================================
-// #82: a qualified entity-collection reference (`alias/Tickets`, the plural of
-// an imported entity) must not draw `allium.reference.unknownName`. The offered
-// set holds declared singular names, never the pluralised collection form, and
-// the checker has no pluralisation model, so the name-membership test can
-// neither confirm nor refute a collection reference. It leaves them alone. The
-// same commit's alias check and its genuine trigger/type checks are unaffected.
+// #82, ALP-30: all instances of an imported entity are `alias/Ticket`, a name
+// the imported module declares, so the name-membership check confirms it like
+// any other. The deprecated plural `alias/Tickets` is recognised at every site
+// and reported with the form to write; a name that is neither is unknown.
 // ===========================================================================
 
 const TICKETS_82: &str = "-- allium: 3\n-- tickets.allium\n\n\
@@ -1083,59 +1082,93 @@ const TICKETS_82: &str = "-- allium: 3\n-- tickets.allium\n\n\
     rule RaiseTicket {\n    when: TicketRaised()\n    ensures: Ticket.created(reference: \"\", escalated: false)\n}\n\n\
     surface TicketDesk {\n    provides:\n        TicketRaised()\n}\n";
 
-#[test]
-fn qualified_collection_reference_is_not_diagnosed_at_any_site() {
-    // The homes of an entity collection, per the language reference and the
-    // reports: a top-level invariant, a rule-level `for`, a surface `let`, and
-    // the receiver of a built-in collection method (#108).
-    let sites: [(&str, &str); 5] = [
-        (
-            "invariant",
-            "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
-             invariant EveryTicketEscalatable {\n    for t in tickets/Tickets:\n        t.escalated = false or t.escalated = true\n}\n",
-        ),
-        (
-            "rule-for",
-            "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
-             rule AllEscalated {\n    when: SweepRequested()\n    for t in tickets/Tickets:\n        ensures: t.escalated = true\n}\n\n\
-             surface Sweeper {\n    provides:\n        SweepRequested()\n}\n",
-        ),
-        (
-            "surface-let",
-            "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
-             surface TicketBoard {\n    let open = tickets/Tickets\n    provides:\n        BoardOpened()\n}\n",
-        ),
-        (
-            "method-count",
-            "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
-             invariant AtMostTenTickets {\n    tickets/Tickets.count <= 10\n}\n",
-        ),
-        (
-            "method-any",
-            "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
-             invariant SomeTicketIsCalm {\n    tickets/Tickets.any(t => not t.escalated)\n}\n",
-        ),
-    ];
+/// The homes of an entity's instances: a top-level invariant, a rule-level
+/// `for`, a surface `let`, and the receiver of a built-in collection method
+/// (#108). `{c}` is the collection as written.
+const COLLECTION_SITES: [(&str, &str); 5] = [
+    (
+        "invariant",
+        "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
+         invariant EveryTicketEscalatable {\n    for t in {c}:\n        t.escalated = false or t.escalated = true\n}\n",
+    ),
+    (
+        "rule-for",
+        "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
+         rule AllEscalated {\n    when: SweepRequested()\n    for t in {c}:\n        ensures: t.escalated = true\n}\n\n\
+         surface Sweeper {\n    provides:\n        SweepRequested()\n}\n",
+    ),
+    (
+        "surface-let",
+        "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
+         surface TicketBoard {\n    let open = {c}\n    provides:\n        BoardOpened()\n}\n",
+    ),
+    (
+        "method-count",
+        "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
+         invariant AtMostTenTickets {\n    {c}.count <= 10\n}\n",
+    ),
+    (
+        "method-any",
+        "-- allium: 3\nuse \"./tickets.allium\" as tickets\n\n\
+         invariant SomeTicketIsCalm {\n    {c}.any(t => not t.escalated)\n}\n",
+    ),
+];
 
-    for (label, console) in sites {
-        let dir = TempDir::new(&format!("i82-{label}"));
-        dir.write("tickets.allium", TICKETS_82);
-        dir.write("console.allium", console);
-        let (ok, stdout) = run("check", &[dir.path().to_str().unwrap()]);
+fn check_collection_sites(collection: &str) -> Vec<(&'static str, bool, Vec<Diag>)> {
+    COLLECTION_SITES
+        .iter()
+        .map(|(label, template)| {
+            let dir = TempDir::new(&format!("i82-{label}-{}", collection.replace('/', "-")));
+            dir.write("tickets.allium", TICKETS_82);
+            dir.write("console.allium", &template.replace("{c}", collection));
+            let (ok, stdout) = run("check", &[dir.path().to_str().unwrap()]);
+            (*label, ok, parse_diagnostics(&stdout))
+        })
+        .collect()
+}
+
+#[test]
+fn qualified_entity_name_means_all_its_instances_at_every_site() {
+    for (label, ok, diags) in check_collection_sites("tickets/Ticket") {
         assert!(
-            !parse_diagnostics(&stdout)
-                .iter()
-                .any(|d| d.code == "allium.reference.unknownName"),
-            "site {label}: a qualified collection drew a false unknownName.\n{stdout}"
+            !diags.iter().any(|d| d.code.starts_with("allium.reference.")
+                || d.code.starts_with("allium.collection.")),
+            "site {label}: `tickets/Ticket` drew a diagnostic.\n{diags:?}"
         );
-        assert!(ok, "site {label}: a valid qualified collection must exit 0.\n{stdout}");
+        assert!(ok, "site {label}: a valid qualified collection must exit 0.\n{diags:?}");
+    }
+}
+
+#[test]
+fn qualified_plural_is_deprecated_at_every_site_with_the_form_to_write() {
+    for (label, _ok, diags) in check_collection_sites("tickets/Tickets") {
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        assert!(
+            !codes.contains(&"allium.reference.unknownName"),
+            "site {label}: the deprecated plural is not an unknown name.\n{diags:?}"
+        );
+        assert!(
+            diags.iter().any(|d| d.code == "allium.collection.pluralName"
+                && d.message.contains("Write `tickets/Ticket`")),
+            "site {label}: the deprecated plural must be reported with its replacement.\n{diags:?}"
+        );
+    }
+}
+
+#[test]
+fn qualified_name_the_module_does_not_declare_is_unknown_at_every_site() {
+    for (label, _ok, diags) in check_collection_sites("tickets/Tikets") {
+        assert!(
+            diags.iter().any(|d| d.code == "allium.reference.unknownName"
+                && d.message.contains("Tikets")),
+            "site {label}: a misspelt collection must be reported.\n{diags:?}"
+        );
     }
 }
 
 #[test]
 fn missing_qualified_trigger_is_still_diagnosed() {
-    // Don't overcorrect: a genuinely absent qualified trigger in `provides:` is
-    // still anchored. Only collection-position references are exempt.
+    // A genuinely absent qualified trigger in `provides:` is anchored too.
     let dir = TempDir::new("i82-guard-trigger");
     dir.write("tickets.allium", TICKETS_82);
     dir.write(
@@ -1154,8 +1187,7 @@ fn missing_qualified_trigger_is_still_diagnosed() {
 
 #[test]
 fn bad_alias_on_a_collection_is_still_diagnosed() {
-    // Don't overcorrect: exempting the name-membership check must not silence
-    // the alias check. A collection qualified by an unknown alias still errors.
+    // A collection qualified by an unknown alias is an alias error.
     let dir = TempDir::new("i82-guard-alias");
     dir.write("tickets.allium", TICKETS_82);
     dir.write(

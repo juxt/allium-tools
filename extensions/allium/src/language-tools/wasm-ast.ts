@@ -23,7 +23,59 @@ function getWasmParse(): (source: string) => string {
 
 export function parseAllium(source: string): WasmParseResult {
 	const json = getWasmParse()(source);
-	return JSON.parse(json) as WasmParseResult;
+	const result = JSON.parse(json) as WasmParseResult;
+	remapSpans(result, utf8ToUtf16Offsets(source));
+	return result;
+}
+
+/**
+ * The front end reports spans as UTF-8 byte offsets; JavaScript strings and
+ * editors index by UTF-16 code unit. Returns a lookup from byte offset to
+ * code-unit offset, or undefined when the source is ASCII and they agree.
+ */
+function utf8ToUtf16Offsets(source: string): number[] | undefined {
+	// eslint-disable-next-line no-control-regex
+	if (/^[\x00-\x7f]*$/.test(source)) {
+		return undefined;
+	}
+	const map: number[] = [];
+	let bytes = 0;
+	for (let unit = 0; unit < source.length; unit += 1) {
+		const code = source.codePointAt(unit)!;
+		const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+		for (let b = 0; b < width; b += 1) {
+			map[bytes + b] = unit;
+		}
+		bytes += width;
+		if (code >= 0x10000) {
+			unit += 1;
+		}
+	}
+	map[bytes] = source.length;
+	return map;
+}
+
+function remapSpans(node: unknown, map: number[] | undefined): void {
+	if (!map || !node || typeof node !== "object") {
+		return;
+	}
+	if (Array.isArray(node)) {
+		for (const child of node) {
+			remapSpans(child, map);
+		}
+		return;
+	}
+	const record = node as Record<string, unknown>;
+	const span = record.span as WasmSpan | undefined;
+	if (span && typeof span.start === "number" && typeof span.end === "number") {
+		span.start = map[span.start] ?? span.start;
+		span.end = map[span.end] ?? span.end;
+	}
+	for (const [key, value] of Object.entries(record)) {
+		if (key !== "span") {
+			remapSpans(value, map);
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

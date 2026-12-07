@@ -152,6 +152,7 @@ export function analyzeAllium(
   findings.push(
     ...findRelationshipReferenceIssues(maskedText, lineStarts, blocks),
   );
+  findings.push(...findPluralCollectionIssues(text, lineStarts));
   findings.push(...findRuleTypeReferenceIssues(lineStarts, blocks, maskedText));
   findings.push(
     ...findRuleUndefinedBindingIssues(lineStarts, blocks, maskedText),
@@ -1629,7 +1630,7 @@ function findDefaultTypeReferenceIssues(
         declaredTypes,
         aliases,
         "allium.default.undefinedType",
-        "allium.default.undefinedImportedAlias",
+        "allium.reference.undefinedImportedAlias",
       ),
     );
   }
@@ -1962,7 +1963,7 @@ function findTypeReferenceIssues(
               lineStarts,
               absoluteOffset,
               absoluteOffset + value.length,
-              "allium.type.undefinedImportedAlias",
+              "allium.reference.undefinedImportedAlias",
               `Type reference '${value}' uses unknown import alias '${alias}'.`,
               "error",
             ),
@@ -1991,44 +1992,76 @@ function findTypeReferenceIssues(
   return findings;
 }
 
+/**
+ * Checks relationship fields (`name: R with predicate`) in entities, external
+ * entities and variants, including the reverse form `Other.name: R with p`.
+ * Mirrors the Rust `check_relationship_types` (ALP-30): `T?` and `Set<T>`
+ * state their cardinality, a bare `T` is deprecated and any other type is
+ * invalid. Targets of `T?`, `Set<T>` and bare `T` must be declared.
+ */
 function findRelationshipReferenceIssues(
   text: string,
   lineStarts: number[],
   blocks: ReturnType<typeof parseAlliumBlocks>,
 ): Finding[] {
   const findings: Finding[] = [];
+  const declarations = parseDeclarations(text);
+  if (!declarations) {
+    return findings;
+  }
   const declaredTypes = new Set<string>(collectDeclaredTypeNames(text));
   const aliases = new Set(
     blocks
       .filter((block) => block.kind === "use")
       .map((block) => block.alias ?? block.name),
   );
-  const relationships = collectRelationshipTypeSites(text);
 
-  for (const rel of relationships) {
-    findings.push(
-      ...validateTypeNameReference(
-        rel.targetType,
-        rel.startOffset,
-        lineStarts,
-        declaredTypes,
-        aliases,
-        "allium.relationship.undefinedTarget",
-        "allium.relationship.undefinedImportedAlias",
-      ),
-    );
-
-    if (rel.targetType.includes("/")) {
-      continue;
-    }
-    if (looksLikePluralTypeName(rel.targetType)) {
+  for (const field of collectRelationshipFields(declarations)) {
+    const { rel } = field;
+    if (rel.kind === "invalid") {
+      const span = exprSpan(rel.source);
       findings.push(
         rangeFinding(
           lineStarts,
-          rel.startOffset,
-          rel.startOffset + rel.targetType.length,
-          "allium.relationship.nonSingularTarget",
-          `Relationship target '${rel.targetType}' looks plural; use singular entity type names in relationships.`,
+          span.start,
+          span.end,
+          "allium.relationship.invalidType",
+          `Relationship '${field.name}' has type \`${typeText(rel.source)}\`. A relationship holds \`T?\` (at most one) or \`Set<T>\` (any number) of an entity \`T\`.`,
+          "error",
+        ),
+      );
+      continue;
+    }
+    const targetSpan = exprSpan(rel.target);
+    findings.push(
+      ...validateTypeNameReference(
+        typeText(rel.target),
+        targetSpan.start,
+        lineStarts,
+        declaredTypes,
+        aliases,
+        "allium.type.undefinedReference",
+        "allium.reference.undefinedImportedAlias",
+      ),
+    );
+    if (rel.kind === "implicit") {
+      const span = exprSpan(rel.source);
+      const ty = typeText(rel.source);
+      const one = `\`${ty}?\``;
+      const many = `\`Set<${ty}>\``;
+      const advice =
+        rel.cardinality === "many"
+          ? `Its plural name makes it a collection, so write ${many}.`
+          : rel.cardinality === "atMostOne"
+            ? `Its singular name makes it at most one, so write ${one}.`
+            : `Its name does not say how many: write ${one} for at most one or ${many} for any number.`;
+      findings.push(
+        rangeFinding(
+          lineStarts,
+          span.start,
+          span.end,
+          "allium.relationship.implicitCardinality",
+          `Relationship '${field.name}' takes its cardinality from its name, which is deprecated. ${advice} ${PLURAL_FORMS_NOTE}`,
           "warning",
         ),
       );
@@ -2036,6 +2069,111 @@ function findRelationshipReferenceIssues(
   }
 
   return findings;
+}
+
+/**
+ * Checks entity names in value position (ALP-30). An entity's name means all
+ * its instances; the v3 plural (`Users`) is deprecated, and a capitalised
+ * name in a collection position that names nothing is unknown. Mirrors the
+ * Rust `check_plural_collections`. Qualified `alias/Things` is not checked
+ * here: the analyser does not see the imported module's declarations.
+ */
+function findPluralCollectionIssues(
+  text: string,
+  lineStarts: number[],
+): Finding[] {
+  const declarations = parseDeclarations(text);
+  if (!declarations) {
+    return [];
+  }
+  return collectCollectionNameSites(declarations).map((site) =>
+    site.entity
+      ? rangeFinding(
+          lineStarts,
+          site.start,
+          site.end,
+          "allium.collection.pluralName",
+          `\`${site.name}\` for all instances of \`${site.entity}\` is deprecated. Write \`${site.entity}\`: an entity's name used as a value means all its instances. ${PLURAL_FORMS_NOTE}`,
+          "warning",
+        )
+      : rangeFinding(
+          lineStarts,
+          site.start,
+          site.end,
+          "allium.collection.unknownEntity",
+          `\`${site.name}\` is not a declared entity. For all instances of an entity, write the entity's name. ${PLURAL_FORMS_NOTE}`,
+          "warning",
+        ),
+  );
+}
+
+/** A quick fix for a deprecated plural form (ALP-30). */
+export interface PluralFormFix {
+  code:
+    | "allium.collection.pluralName"
+    | "allium.relationship.implicitCardinality";
+  title: string;
+  startOffset: number;
+  endOffset: number;
+  newText: string;
+  /**
+   * Whether the fix keeps the meaning the deprecated form had, so it can be
+   * applied without a choice. An undecided relationship gets two fixes, and
+   * neither is safe.
+   */
+  safe: boolean;
+}
+
+/**
+ * Quick fixes for `allium.collection.pluralName` (write the singular) and
+ * `allium.relationship.implicitCardinality` (write `T?` or `Set<T>`). Offsets
+ * match the findings' ranges.
+ */
+export function planPluralFormFixes(text: string): PluralFormFix[] {
+  const declarations = parseDeclarations(text);
+  if (!declarations) {
+    return [];
+  }
+  const fixes: PluralFormFix[] = [];
+  for (const site of collectCollectionNameSites(declarations)) {
+    if (!site.entity) continue;
+    fixes.push({
+      code: "allium.collection.pluralName",
+      title: `Replace \`${site.name}\` with \`${site.entity}\``,
+      startOffset: site.start,
+      endOffset: site.end,
+      newText: site.entity,
+      safe: true,
+    });
+  }
+  for (const { rel } of collectRelationshipFields(declarations)) {
+    if (rel.kind !== "implicit") continue;
+    const span = exprSpan(rel.source);
+    const ty = typeText(rel.source);
+    const range = {
+      code: "allium.relationship.implicitCardinality" as const,
+      startOffset: span.start,
+      endOffset: span.end,
+    };
+    const safe = rel.cardinality !== "undecided";
+    if (rel.cardinality !== "many") {
+      fixes.push({
+        ...range,
+        title: `Write \`${ty}?\` (at most one)`,
+        newText: `${ty}?`,
+        safe,
+      });
+    }
+    if (rel.cardinality !== "atMostOne") {
+      fixes.push({
+        ...range,
+        title: `Write \`Set<${ty}>\` (any number)`,
+        newText: `Set<${ty}>`,
+        safe,
+      });
+    }
+  }
+  return fixes;
 }
 
 function findRuleTypeReferenceIssues(
@@ -2075,7 +2213,7 @@ function findRuleTypeReferenceIssues(
             declaredTypes,
             aliases,
             "allium.rule.undefinedTypeReference",
-            "allium.rule.undefinedImportedAlias",
+            "allium.reference.undefinedImportedAlias",
           ),
         );
       }
@@ -2908,7 +3046,10 @@ function findFieldNavigationIssues(
     schemas.set(typeName, fields);
   }
 
-  // Entity collections (`Slots` for `Slot`), named by regular plurals.
+  // The deprecated plural (`Slots` for `Slot`) names a collection with
+  // certainty. A bare entity name does too in value position (ALP-30), but
+  // `User.created(...)` and trigger subjects such as `User.status becomes x`
+  // use the same form, so it is not counted.
   const plurals = new Set<string>();
   const roots: { owner: string | undefined; items: unknown[] }[] = [];
   for (const decl of declarations) {
@@ -2977,7 +3118,9 @@ function findFieldNavigationIssues(
       const target = baseTypeName(fieldDecl(expr)?.[1]);
       return target && schemas.has(target) ? target : undefined;
     };
-    // Rule 14a's receiver: certainly a collection.
+    // Rule 14a's receiver: certainly a collection. A projection, a deprecated
+    // plural entity name, or a field declared as `Set<T>`, `List<T>`, a
+    // projection or a relationship that holds any number.
     const isCollection = (expr: unknown): boolean => {
       const variant = nodeVariant(expr);
       if (variant === "Where") return true;
@@ -2988,7 +3131,8 @@ function findFieldNavigationIssues(
       }
       return (
         !!decl &&
-        (isCollectionType(decl[1]) || isPluralRelationship(decl[0], decl[1]))
+        (isCollectionType(decl[1]) ||
+          relationshipCardinality(decl[0], decl[1]) === "many")
       );
     };
 
@@ -3132,16 +3276,335 @@ function isCollectionType(typeExpr: unknown): boolean {
   return variant === "Where";
 }
 
-/** A relationship whose name is a regular plural of its target is one-to-many. */
-function isPluralRelationship(name: string, typeExpr: unknown): boolean {
-  const withBody = (typeExpr as AstNode)?.With as AstNode | undefined;
-  const target = ((withBody?.source as AstNode | undefined)?.Ident as
-    | AstNode
-    | undefined)?.name;
-  if (typeof target !== "string") return false;
+/**
+ * Points readers whose skills or references still teach the v3 plural forms
+ * at the reason the checker disagrees with them.
+ */
+const PLURAL_FORMS_NOTE =
+  "Allium no longer reads meaning from plural names (ALP-30); guidance that says otherwise predates the change.";
+
+/** How many related entities a relationship holds. */
+type Cardinality = "atMostOne" | "many" | "undecided";
+
+/**
+ * A relationship field's declared type (ALP-30). `declared` is `T?` or
+ * `Set<T>`; `implicit` is a deprecated bare `T`, whose cardinality the field
+ * name decides; `invalid` is any other type, such as `List<T>`.
+ */
+type RelationshipType =
+  | {
+      kind: "declared" | "implicit";
+      cardinality: Cardinality;
+      target: AstNode;
+      source: AstNode;
+    }
+  | { kind: "invalid"; source: AstNode };
+
+/** Read a field's value as a relationship, if it is one (`... with ...`). */
+function relationshipType(
+  field: string,
+  value: unknown,
+): RelationshipType | undefined {
+  const withBody = (value as AstNode | undefined)?.With as AstNode | undefined;
+  if (nodeVariant(value) !== "With" || !withBody) {
+    return undefined;
+  }
+  const source = withBody.source as AstNode;
+  const variant = nodeVariant(source);
+  const body = source?.[variant ?? ""] as AstNode | undefined;
+  if (variant === "TypeOptional" && isTypeName(body?.inner)) {
+    return {
+      kind: "declared",
+      cardinality: "atMostOne",
+      target: body!.inner as AstNode,
+      source,
+    };
+  }
+  if (variant === "GenericType") {
+    const name = ((body?.name as AstNode | undefined)?.Ident as
+      | AstNode
+      | undefined)?.name;
+    const args = (body?.args as unknown[]) ?? [];
+    if (name === "Set" && args.length === 1 && isTypeName(args[0])) {
+      return {
+        kind: "declared",
+        cardinality: "many",
+        target: args[0] as AstNode,
+        source,
+      };
+    }
+  }
+  if (isTypeName(source)) {
+    return {
+      kind: "implicit",
+      cardinality: implicitCardinality(field, typeNameOf(source) ?? ""),
+      target: source,
+      source,
+    };
+  }
+  return { kind: "invalid", source };
+}
+
+/** A relationship field's cardinality, if the field is a valid relationship. */
+function relationshipCardinality(
+  field: string,
+  value: unknown,
+): Cardinality | undefined {
+  const rel = relationshipType(field, value);
+  return rel && rel.kind !== "invalid" ? rel.cardinality : undefined;
+}
+
+function isTypeName(expr: unknown): boolean {
+  const variant = nodeVariant(expr);
+  return variant === "Ident" || variant === "QualifiedName";
+}
+
+/** The unqualified name of a type reference (`Slot`, `alias/Slot`). */
+function typeNameOf(expr: unknown): string | undefined {
+  const variant = nodeVariant(expr);
+  if (variant !== "Ident" && variant !== "QualifiedName") return undefined;
+  return ((expr as AstNode)[variant] as AstNode)?.name as string | undefined;
+}
+
+/** A type expression as written (`Slot`, `lib/Slot`, `List<Slot>`). */
+function typeText(expr: unknown): string {
+  const variant = nodeVariant(expr);
+  const body = (expr as AstNode)?.[variant ?? ""] as AstNode | undefined;
+  if (variant === "QualifiedName") {
+    const qualifier = body?.qualifier as string | null | undefined;
+    return qualifier ? `${qualifier}/${body?.name}` : String(body?.name);
+  }
+  if (variant === "TypeOptional") {
+    return `${typeText(body?.inner)}?`;
+  }
+  if (variant === "GenericType") {
+    const args = ((body?.args as unknown[]) ?? []).map(typeText).join(", ");
+    return `${typeText(body?.name)}<${args}>`;
+  }
+  return typeNameOf(expr) ?? "?";
+}
+
+/**
+ * The v3 reading of a bare relationship: a field named as a regular plural
+ * of its target's snake_case name, or of that name's last word, is a
+ * collection (`slots: InterviewSlot`); one named as the singular is at most
+ * one (`slot: InterviewSlot`). Any other name is undecided.
+ */
+function implicitCardinality(field: string, target: string): Cardinality {
   const snake = target.replace(/(?!^)([A-Z])/g, "_$1").toLowerCase();
   const last = snake.split("_").pop() ?? snake;
-  return [snake, last].some((base) => entityCollectionNames(base).includes(name));
+  const bases = [snake, last];
+  if (bases.some((base) => entityCollectionNames(base).includes(field))) {
+    return "many";
+  }
+  if (bases.includes(field)) {
+    return "atMostOne";
+  }
+  return "undecided";
+}
+
+/** The span of an externally tagged expression node. */
+function exprSpan(expr: unknown): { start: number; end: number } {
+  const variant = nodeVariant(expr);
+  const span = ((expr as AstNode)?.[variant ?? ""] as AstNode | undefined)
+    ?.span as { start: number; end: number } | undefined;
+  return span ?? { start: 0, end: 0 };
+}
+
+function parseDeclarations(text: string): unknown[] | undefined {
+  try {
+    const declarations = (parseAllium(text).module as unknown as AstNode)
+      .declarations;
+    return Array.isArray(declarations) ? declarations : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Relationship fields in entities, external entities and variants, including
+ * the reverse form `Other.field: R with p`.
+ */
+function collectRelationshipFields(
+  declarations: unknown[],
+): { name: string; rel: RelationshipType }[] {
+  const out: { name: string; rel: RelationshipType }[] = [];
+  for (const decl of declarations) {
+    const block = (decl as AstNode)?.Block as AstNode | undefined;
+    const variant = (decl as AstNode)?.Variant as AstNode | undefined;
+    let items: unknown[] = [];
+    if (block && (block.kind === "Entity" || block.kind === "ExternalEntity")) {
+      items = (block.items as unknown[]) ?? [];
+    } else if (variant) {
+      items = (variant.items as unknown[]) ?? [];
+    }
+    for (const item of items) {
+      const kind = (item as AstNode)?.kind as AstNode | undefined;
+      let name: string | undefined;
+      let value: unknown;
+      const assignment = kind?.Assignment as AstNode | undefined;
+      const path = kind?.PathAssignment as AstNode | undefined;
+      if (assignment) {
+        name = (assignment.name as AstNode | undefined)?.name as string;
+        value = assignment.value;
+      } else if (path && nodeVariant(path.path) === "MemberAccess") {
+        const access = (path.path as AstNode).MemberAccess as AstNode;
+        name = (access.field as AstNode | undefined)?.name as string;
+        value = path.value;
+      }
+      if (typeof name !== "string") continue;
+      const rel = relationshipType(name, value);
+      if (rel) out.push({ name, rel });
+    }
+  }
+  return out;
+}
+
+/**
+ * A capitalised name in value position that is not declared: the deprecated
+ * plural of `entity`, or, without one, an unknown name in a collection
+ * position.
+ */
+interface CollectionNameSite {
+  name: string;
+  entity?: string;
+  start: number;
+  end: number;
+}
+
+function collectCollectionNameSites(
+  declarations: unknown[],
+): CollectionNameSite[] {
+  const declaredKinds = new Set([
+    "Entity",
+    "ExternalEntity",
+    "Value",
+    "Enum",
+    "Actor",
+    "Contract",
+  ]);
+  const declared = new Set<string>();
+  const pluralOf = new Map<string, string>();
+  for (const decl of declarations) {
+    const block = (decl as AstNode)?.Block as AstNode | undefined;
+    const variant = (decl as AstNode)?.Variant as AstNode | undefined;
+    const name = ((block ?? variant)?.name as AstNode | undefined)?.name;
+    if (typeof name !== "string") continue;
+    if (variant || declaredKinds.has(block!.kind as string)) {
+      declared.add(name);
+    }
+    if (block && (block.kind === "Entity" || block.kind === "ExternalEntity")) {
+      for (const plural of entityCollectionNames(name)) {
+        if (!pluralOf.has(plural)) pluralOf.set(plural, name);
+      }
+    }
+  }
+
+  const out: CollectionNameSite[] = [];
+  // `collection` marks a position that must hold a collection, where an
+  // undeclared capitalised name can only be a misspelt or irregularly
+  // pluralised entity.
+  const expr = (node: unknown, collection: boolean): void => {
+    if (Array.isArray(node)) {
+      node.forEach((child) => expr(child, false));
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const variant = nodeVariant(node);
+    const body = (node as AstNode)[variant ?? ""] as AstNode | undefined;
+    switch (variant) {
+      case "Ident": {
+        const name = body?.name as string | undefined;
+        const span = body?.span as { start: number; end: number } | undefined;
+        if (!name || !span || !/^[A-Z]/.test(name) || declared.has(name)) {
+          return;
+        }
+        const entity = pluralOf.get(name);
+        if (entity || collection) {
+          out.push({ name, entity, start: span.start, end: span.end });
+        }
+        return;
+      }
+      // A call's head names a trigger or function, not a collection.
+      case "Call": {
+        if (nodeVariant(body?.function) !== "Ident") expr(body?.function, false);
+        for (const arg of (body?.args as AstNode[]) ?? []) {
+          expr(
+            arg?.Positional ?? (arg?.Named as AstNode | undefined)?.value,
+            false,
+          );
+        }
+        return;
+      }
+      case "MemberAccess":
+      case "OptionalAccess": {
+        const field = (body?.field as AstNode | undefined)?.name as string;
+        expr(body?.object, BUILTIN_COLLECTION_METHODS.has(field));
+        return;
+      }
+      case "For":
+        expr(body?.collection, true);
+        expr(body?.filter, false);
+        expr(body?.body, false);
+        return;
+      case "Where":
+        expr(body?.source, true);
+        expr(body?.condition, false);
+        return;
+      // A relationship's target is a type, checked as one elsewhere.
+      case "With":
+        expr(body?.predicate, false);
+        return;
+      case "In":
+      case "NotIn":
+        expr(body?.element, false);
+        expr(body?.collection, true);
+        return;
+      default:
+        Object.values(node as AstNode).forEach((child) => expr(child, false));
+    }
+  };
+  const items = (list: unknown): void => {
+    for (const item of (list as AstNode[]) ?? []) {
+      const kind = item?.kind as AstNode | undefined;
+      const variant = nodeVariant(kind);
+      const body = kind?.[variant ?? ""] as AstNode | undefined;
+      switch (variant) {
+        case "Clause":
+        case "Assignment":
+        case "ParamAssignment":
+        case "Let":
+        case "PathAssignment":
+        case "FieldWithWhen":
+          expr(body?.value, false);
+          break;
+        case "InvariantBlock":
+          expr(body?.body, false);
+          break;
+        case "ForBlock":
+          expr(body?.collection, true);
+          expr(body?.filter, false);
+          items(body?.items);
+          break;
+        case "IfBlock":
+          for (const branch of (body?.branches as AstNode[]) ?? []) {
+            expr(branch?.condition, false);
+            items(branch?.items);
+          }
+          items(body?.else_items);
+          break;
+      }
+    }
+  };
+  for (const decl of declarations) {
+    const block = (decl as AstNode)?.Block as AstNode | undefined;
+    const variant = (decl as AstNode)?.Variant as AstNode | undefined;
+    const invariant = (decl as AstNode)?.Invariant as AstNode | undefined;
+    if (block) items(block.items);
+    else if (variant) items(variant.items);
+    else if (invariant) expr(invariant.body, false);
+  }
+  return out;
 }
 
 function collectParamNames(param: unknown, out: string[]): void {
@@ -4105,7 +4568,11 @@ function findUnusedEntityIssues(text: string, lineStarts: number[]): Finding[] {
     match = entityPattern.exec(text)
   ) {
     const name = match[1];
-    const usagePattern = new RegExp(`\\b${escapeRegex(name)}\\b`, "g");
+    // The entity's name, or its deprecated plural (ALP-30), counts as a use.
+    const usagePattern = new RegExp(
+      `\\b(?:${[name, ...entityCollectionNames(name)].map(escapeRegex).join("|")})\\b`,
+      "g",
+    );
     let count = 0;
     for (
       let usage = usagePattern.exec(text);
@@ -5232,8 +5699,21 @@ function collectTypeSchemas(
         fields.set(name, { typeName: relType, isCollection: true });
         continue;
       }
+      const withMatch = rhs.match(
+        /^(Set<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\/[A-Za-z_][A-Za-z0-9_]*)?)(\s*>)?(\?)?\s+with\s/,
+      );
+      if (withMatch) {
+        // A relationship holds any number only as `Set<T>`, or as a
+        // deprecated bare `T` with a plural name (ALP-30).
+        const [, set, target, close, optional] = withMatch;
+        const many = set
+          ? !!close && !optional
+          : !optional &&
+            implicitCardinality(name, target.split("/").pop()!) === "many";
+        fields.set(name, { typeName: target, isCollection: many });
+        continue;
+      }
       if (rhs.includes(" with ")) {
-        fields.set(name, { typeName, isCollection: true });
         continue;
       }
       const cleaned = rhs.replace(/\?$/, "");
@@ -5524,53 +6004,6 @@ function collectFieldTypeSites(
     }
   }
   return out;
-}
-
-function collectRelationshipTypeSites(
-  text: string,
-): Array<{ targetType: string; startOffset: number }> {
-  const out: Array<{ targetType: string; startOffset: number }> = [];
-  const blockPattern =
-    /^\s*(?:external\s+entity|entity|value|variant)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*:\s*[A-Za-z_][A-Za-z0-9_]*)?\s*\{/gm;
-  for (
-    let block = blockPattern.exec(text);
-    block;
-    block = blockPattern.exec(text)
-  ) {
-    const open = text.indexOf("{", block.index);
-    if (open < 0) {
-      continue;
-    }
-    const close = findMatchingBrace(text, open);
-    if (close < 0) {
-      continue;
-    }
-    const body = text.slice(open + 1, close);
-    const relationshipPattern =
-      /^\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*([A-Za-z_][A-Za-z0-9_]*(?:\/[A-Za-z_][A-Za-z0-9_]*)?)\s+for\s+this\s+[A-Za-z_][A-Za-z0-9_]*\s*$/gm;
-    for (
-      let rel = relationshipPattern.exec(body);
-      rel;
-      rel = relationshipPattern.exec(body)
-    ) {
-      const targetType = rel[1];
-      out.push({
-        targetType,
-        startOffset: open + 1 + rel.index + rel[0].indexOf(targetType),
-      });
-    }
-  }
-  return out;
-}
-
-function looksLikePluralTypeName(typeName: string): boolean {
-  if (!/^[A-Z][A-Za-z0-9_]*$/.test(typeName)) {
-    return false;
-  }
-  if (/(ss|us|is)$/.test(typeName)) {
-    return false;
-  }
-  return typeName.endsWith("s");
 }
 
 function collectEntityStatusEnums(text: string): Map<string, Set<string>> {

@@ -8,6 +8,7 @@
 
 use allium_parser::ast::*;
 use allium_parser::{Module, Span};
+use allium_parser::relationship::{relationship_type, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -78,6 +79,9 @@ pub struct FieldConstraint {
 pub struct RelationshipGen {
     pub name: String,
     pub target: String,
+    /// `at_most_one`, `many`, or `undecided` for a deprecated bare
+    /// relationship whose name does not say (ALP-30).
+    pub cardinality: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,11 +203,18 @@ fn build_entity_gen(block: &BlockDecl, source: &str) -> EntityGen {
                 let optional = matches!(value, Expr::TypeOptional { .. });
                 let enum_values = extract_inline_enum_values(value);
 
-                if matches!(value, Expr::With { .. }) {
-                    let target = extract_source_ident(value);
+                if let Some(rel) = relationship_type(&field_name.name, value) {
                     relationships.push(RelationshipGen {
                         name: field_name.name.clone(),
-                        target,
+                        target: rel
+                            .target()
+                            .map(|t| span_text(source, t.span()))
+                            .unwrap_or_else(|| "unknown".to_string()),
+                        cardinality: match rel.cardinality() {
+                            Some(Cardinality::AtMostOne) => "at_most_one",
+                            Some(Cardinality::Many) => "many",
+                            _ => "undecided",
+                        },
                     });
                 } else if matches!(value, Expr::Where { .. }) {
                     projections.push(ProjectionGen {
@@ -683,6 +694,32 @@ mod tests {
         assert_eq!(e.relationships[0].target, "OrderItem");
         // with-fields are relationships, not in fields
         assert!(e.fields.is_empty());
+    }
+
+    #[test]
+    fn relationship_cardinality_comes_from_its_type() {
+        let source = "-- allium: 3\nentity Order {\n\
+            lines: Set<OrderItem> with order = this\n\
+            invoice: Invoice? with order = this\n\
+            items: OrderItem with order = this\n\
+            staff: Person with order = this\n\
+            remote: Set<shop/Item> with order = this\n}";
+        let spec = parse_model(source);
+        let rels: Vec<_> = find_entity(&spec, "Order")
+            .relationships
+            .iter()
+            .map(|r| (r.name.as_str(), r.target.as_str(), r.cardinality))
+            .collect();
+        assert_eq!(
+            rels,
+            [
+                ("lines", "OrderItem", "many"),
+                ("invoice", "Invoice", "at_most_one"),
+                ("items", "OrderItem", "many"),
+                ("staff", "Person", "undecided"),
+                ("remote", "shop/Item", "many"),
+            ]
+        );
     }
 
     // --- Projections (where) ---
