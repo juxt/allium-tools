@@ -376,3 +376,34 @@ test("code actions fix deprecated plural forms (ALP-30)", async (t) => {
     assert.deepEqual(fixes, expected, marker);
   }
 });
+
+test("creating an imported symbol stub treats the symbol as text, not a pattern", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "allium-lsp-test-"));
+  writeFile(root, "shared.allium", "-- allium: 3\n\nvalue AxB {\n    value: String\n}\n");
+  const mainPath = writeFile(
+    root,
+    "main.allium",
+    '-- allium: 3\nuse "./shared.allium" as shared\n',
+  );
+  const text = fs.readFileSync(mainPath, "utf8");
+  const harness = await createHarness(root);
+  t.after(() => harness.shutdown());
+  await openAlliumDoc(harness, mainPath, text);
+
+  // As a pattern, `A.B` would match the existing `AxB`; as text it does not.
+  const dotted = await harness.request("allium/createImportedSymbolStub", {
+    uri: uriFor(mainPath),
+    alias: "shared",
+    symbol: "A.B",
+  });
+  assert.equal(dotted.alreadyExists, undefined);
+  assert.match(dotted.insertion, /value A\.B \{/);
+
+  // As a pattern, `A(` is invalid and the request would fail.
+  const paren = await harness.request("allium/createImportedSymbolStub", {
+    uri: uriFor(mainPath),
+    alias: "shared",
+    symbol: "A(",
+  });
+  assert.ok(paren.insertion.includes("value A( {"));
+});

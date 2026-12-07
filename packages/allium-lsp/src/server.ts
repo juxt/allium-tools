@@ -1391,7 +1391,7 @@ connection.onRequest<ImportedSymbolStubResponse, unknown>(
       fileExists = true;
     } catch { /* ignore */ }
 
-    if (new RegExp(`\\b${params.symbol}\\b`).test(existingText)) {
+    if (new RegExp(`\\b${escapeRegex(params.symbol)}\\b`).test(existingText)) {
       return { alreadyExists: true, targetPath };
     }
 
