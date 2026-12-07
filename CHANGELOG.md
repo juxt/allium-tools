@@ -6,6 +6,8 @@ Behaviour changes worth knowing before you upgrade. Releases ship from a single 
 
 `allium check` reports `allium.rule.undefinedBinding` for an unbound name used only through a method call (`command_args.contains(...)`), not just through member access (`flags.size`). Six specs under `docs/project/specs/` relied on the gap and now take `command_args` as a trigger parameter. (#142)
 
+`check` now reports `allium.reference.unknownName` for a lowercase qualified name such as `team/name` when the imported module offers no name of that spelling (#141). Default instances and `config` still resolve. Because `team/name` parses like the division `team / name`, it counts as a qualified reference only where no field, parameter or other binding named `team` is in scope; otherwise it is arithmetic.
+
 ## 3.9.0
 
 Allium no longer reads meaning from English plural names (ALP-30). A relationship states its cardinality in its type: `invitation: Invitation? with candidacy = this` is at most one and `slots: Set<InterviewSlot> with candidacy = this` any number, whatever the field is called. All instances of an entity are written with its name, `for user in User where ...` or `alias/Ticket`. Existing specs keep their meaning: a bare `slots: InterviewSlot with ...` still takes its cardinality from its name and `Users` still means every `User`, but both now warn (`allium.relationship.implicitCardinality`, `allium.collection.pluralName`) with the form to write, and the language server offers it as a quick fix. A relationship name that reads as neither singular nor plural gets both fixes and no default. Any other relationship type, such as `List<T>`, is an error (`allium.relationship.invalidType`), a relationship's target must be declared, and an undeclared capitalised name where a collection is expected, such as `People` in a spec that declares `Person`, warns as `allium.collection.unknownEntity`. A misspelt qualified collection (`tickets/Tikets`) is now reported as an unknown name instead of being exempt (#82). The language server drops its "relationship target looks plural" warning (`allium.relationship.nonSingularTarget`). `allium plan` words a relationship's obligation by its cardinality, the same for the bare and explicit forms, and `allium model` gives each relationship a `cardinality`.
@@ -21,8 +23,6 @@ Contract signatures are checked. The types a signature names, as parameters, ret
 3.7.0 rejected `team.name` whenever a `use` alias was spelled `team`, even where `team` was a field, a `for` variable or a lambda parameter, and suggested a rewrite that changed the meaning (#137). The check now resolves the name by scope: any binding with the alias's name shadows it, and only a dotted reference that can only mean the alias is an error.
 
 A variant's body is now read as its fields. The parser took `variant Leaf : Node { ... }` for a join lookup on `Node`, so every variant had no fields as far as the checks were concerned. Variant fields are now checked like entity fields, so an unused one draws `allium.field.unused`.
-
-`check` now reports `allium.reference.unknownName` for a lowercase qualified name such as `team/name` when the imported module offers no name of that spelling. Default instances and `config` still resolve.
 
 Open questions are reported at info severity rather than warning. They are written on purpose and stay until answered, so a warning treated a deliberate marker as a defect and failed `check` runs that fail on warnings.
 

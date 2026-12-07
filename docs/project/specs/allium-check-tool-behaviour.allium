@@ -760,13 +760,16 @@ rule UnknownImportedNameIsDiagnosedAtEveryReferenceSite {
 -- A lowercase qualified name (alias/name) is checked like alias/Name, against
 -- the module's offerings: declared types, triggers, surfaces, config, deferred
 -- roots and default instances. The parser reads it as a division, so it counts
--- as a reference only when the left side is a `use` alias (#141).
+-- as a reference only when the left side can only mean a `use` alias: a field,
+-- parameter or other binding spelled like the alias makes it arithmetic, as for
+-- the dotted form (#141, #137).
 
 rule UnknownLowercaseImportedNameIsDiagnosed {
     when: CheckCommandInvokedWithInputs(inputs)
 
     requires: InputsResolveToMultipleFiles(inputs)
     requires: LowercaseQualifiedReferenceBindsAliasToFileInCheckSet(alias, name)
+    requires: NoBindingNamedAliasInScope(alias)
     requires: AliasedModuleOffersNoNameNamed(alias, name)
 
     ensures: FindingObserved(code: "allium.reference.unknownName", severity: warning)

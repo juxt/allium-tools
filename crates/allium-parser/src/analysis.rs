@@ -4708,7 +4708,6 @@ fn collect_uppercase_idents_from_expr<'a>(expr: &'a Expr, out: &mut Vec<Referenc
 pub fn collect_qualified_references(module: &Module) -> Vec<(String, String)> {
     collect_qref_nodes(module)
         .into_iter()
-        .filter(|r| !r.division)
         .map(|r| (r.qualifier.to_string(), r.name.to_string()))
         .collect()
 }
@@ -5884,11 +5883,6 @@ struct QRef<'a> {
     qualifier: &'a str,
     name: &'a str,
     span: Span,
-    /// True when `alias/name` (lowercase name) parsed as a division `a / b`.
-    /// The parser cannot tell it from arithmetic, so it is only a qualified
-    /// reference when `qualifier` is a `use` alias. An alias is not a value,
-    /// so dividing it is never valid arithmetic (#141).
-    division: bool,
 }
 
 fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>) {
@@ -5942,7 +5936,7 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
         BlockItemKind::ContractsClause { entries } => {
             for e in entries {
                 if let Some(qualifier) = &e.qualifier {
-                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span, division: false });
+                    out.push(QRef { qualifier, name: &e.name.name, span: e.name.span });
                 }
             }
         }
@@ -5957,25 +5951,11 @@ fn collect_qrefs_from_item<'a>(kind: &'a BlockItemKind, out: &mut Vec<QRef<'a>>)
 const BUILTIN_COLLECTION_METHODS: [&str; 8] =
     ["count", "any", "all", "first", "last", "unique", "add", "remove"];
 
-/// `alias/name` with a lowercase name parses as `alias / name`. When the left
-/// operand is a bare identifier and the right operand starts with a bare
-/// identifier (`alias/name` or `alias/name.field`), report it as a possible
-/// qualified reference; the checker keeps it only if `alias` is a `use` alias.
-fn lowercase_division_qref<'a>(left: &'a Expr, right: &'a Expr) -> Option<QRef<'a>> {
-    let Expr::Ident(q) = left else { return None };
-    let mut head = right;
-    while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
-        head = object;
-    }
-    let Expr::Ident(n) = head else { return None };
-    Some(QRef { qualifier: &q.name, name: &n.name, span: q.span.merge(n.span), division: true })
-}
-
 fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
     match expr {
         Expr::QualifiedName(q) => {
             if let Some(qualifier) = &q.qualifier {
-                out.push(QRef { qualifier, name: &q.name, span: q.span, division: false });
+                out.push(QRef { qualifier, name: &q.name, span: q.span });
             }
         }
         Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } => {
@@ -5997,12 +5977,6 @@ fn collect_qrefs_from_expr<'a>(expr: &'a Expr, out: &mut Vec<QRef<'a>>) {
                     collect_qrefs_from_expr(v, out);
                 }
             }
-        }
-        Expr::BinaryOp { left, right, op, .. }
-            if *op == BinaryOp::Div && lowercase_division_qref(left, right).is_some() =>
-        {
-            out.extend(lowercase_division_qref(left, right));
-            collect_qrefs_from_expr(right, out);
         }
         Expr::BinaryOp { left, right, .. }
         | Expr::Comparison { left, right, .. }
@@ -6370,9 +6344,12 @@ impl Ctx<'_> {
             None => HashMap::new(),
         };
 
-        self.check_dotted_alias_references(&aliases);
+        let lowercase = self.check_dotted_alias_references(&aliases);
 
         let mut refs = collect_qref_nodes(self.module);
+        // `alias/name` with a lowercase name parses as a division; the scope
+        // walk recovers those whose left side can only mean the alias (#141).
+        refs.extend(lowercase.iter().map(|(qualifier, name, span)| QRef { qualifier, name, span: *span }));
         // A `default alias/Type` reference's qualifier sits on the declaration,
         // not inside its value expression, so add it explicitly.
         for d in &self.module.declarations {
@@ -6382,17 +6359,12 @@ impl Ctx<'_> {
                         qualifier: &a.name,
                         name: &t.name,
                         span: a.span.merge(t.span),
-                        division: false,
                     });
                 }
             }
         }
 
         for r in refs {
-            if r.division && !aliases.contains(r.qualifier) {
-                // Genuine arithmetic `a / b`.
-                continue;
-            }
             if !aliases.contains(r.qualifier) {
                 self.push(
                     Diagnostic::error(
@@ -7978,9 +7950,13 @@ impl Ctx<'_> {
     /// element first, and those fields are not known without types, so no
     /// reference there is reported. A variant whose base is not declared in
     /// this module is skipped for the same reason.
-    fn check_dotted_alias_references(&mut self, aliases: &HashSet<&str>) {
+    /// Reports `alias.Member`, which is never a cross-module reference, and
+    /// returns `alias/name` written with a lowercase name, which parses as a
+    /// division, so the caller can check it like any qualified reference.
+    /// Both only count where no binding spelled like the alias is in scope.
+    fn check_dotted_alias_references(&mut self, aliases: &HashSet<&str>) -> Vec<(String, String, Span)> {
         if aliases.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut globals: Vec<&str> = vec!["config"];
         for d in &self.module.declarations {
@@ -8009,6 +7985,7 @@ impl Ctx<'_> {
         let mut walk = DottedAliasWalk {
             aliases,
             found: Vec::new(),
+            divisions: Vec::new(),
         };
         for d in &self.module.declarations {
             let mut scope = globals.clone();
@@ -8074,6 +8051,10 @@ impl Ctx<'_> {
                 .with_code("allium.reference.dottedAlias"),
             );
         }
+        walk.divisions
+            .into_iter()
+            .map(|(alias, name)| (alias.name.clone(), name.name.clone(), alias.span.merge(name.span)))
+            .collect()
     }
 }
 
@@ -8098,6 +8079,8 @@ fn item_names(items: &[BlockItem]) -> Vec<&str> {
 struct DottedAliasWalk<'a, 's> {
     aliases: &'s HashSet<&'a str>,
     found: Vec<(&'a Ident, &'a Ident)>,
+    /// `alias / name`: a lowercase qualified name, which parses as a division.
+    divisions: Vec<(&'a Ident, &'a Ident)>,
 }
 
 impl<'a> DottedAliasWalk<'a, '_> {
@@ -8166,6 +8149,21 @@ impl<'a> DottedAliasWalk<'a, '_> {
                     }
                 }
                 self.expr(object, scope);
+            }
+            Expr::BinaryOp { left, op: BinaryOp::Div, right, .. } => {
+                if let Expr::Ident(alias) = left.as_ref() {
+                    let mut head = right.as_ref();
+                    while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
+                        head = object;
+                    }
+                    if let Expr::Ident(name) = head {
+                        if self.aliases.contains(alias.name.as_str()) && !scope.contains(&alias.name.as_str()) {
+                            self.divisions.push((alias, name));
+                        }
+                    }
+                }
+                self.expr(left, scope);
+                self.expr(right, scope);
             }
             // Predicates whose unqualified names resolve to element fields.
             Expr::Where { source, .. } | Expr::With { source, .. } => self.expr(source, scope),
