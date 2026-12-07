@@ -3,26 +3,29 @@
 //! Each obligation represents a test that should exist, derived mechanically
 //! from the spec's constructs. The output is language-agnostic structured data.
 //!
-//! Invoked by `allium plan`.
+//! Backs `allium plan`; [`generate_test_plan`] is the same call as a library.
 
-use allium_parser::ast::*;
-use allium_parser::{Module, Span};
-use allium_parser::relationship::{relationship_type, type_name, Cardinality};
+use crate::ast::*;
+use crate::{Module, Span};
+use crate::relationship::{relationship_type, type_name, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct SourceSpan {
     pub start: usize,
     pub end: usize,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct TestPlan {
     pub version: Option<u32>,
     pub obligations: Vec<Obligation>,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct Obligation {
     pub id: String,
     pub category: ObligationCategory,
@@ -44,6 +47,7 @@ pub struct Obligation {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ObligationCategory {
     EntityFields,
     EntityOptional,
@@ -75,6 +79,7 @@ pub enum ObligationCategory {
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ObligationDetail {
     Fields { fields: Vec<String> },
     Transition { entity: String, field: String, from: String, to: String },
@@ -106,6 +111,7 @@ pub enum ObligationDetail {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TriggerSource {
     External,
     StateTransition,
@@ -115,6 +121,7 @@ pub enum TriggerSource {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RuleDependencies {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub entities_read: Vec<String>,
@@ -1814,7 +1821,7 @@ mod tests {
     use super::*;
 
     fn parse_plan(source: &str) -> TestPlan {
-        let result = allium_parser::parse(source);
+        let result = crate::parse(source);
         generate_test_plan(&result.module, source)
     }
 
@@ -3086,7 +3093,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_confirm_order_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.ConfirmOrder").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::External));
@@ -3098,7 +3105,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_cancel_by_timeout_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.CancelByTimeout").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::Temporal));
@@ -3108,7 +3115,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_notify_on_shipment_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.NotifyOnShipment").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::StateTransition));
@@ -3119,7 +3126,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_archive_delivered_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.ArchiveDelivered").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::StateTransition));
@@ -3128,7 +3135,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_bulk_confirm_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.BulkConfirm").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::External));
@@ -3137,7 +3144,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_process_cancellation_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.ProcessCancellation").dependencies.as_ref().unwrap();
         assert!(matches!(deps.trigger_source, TriggerSource::External));
@@ -3147,7 +3154,7 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
 
     #[test]
     fn fixture_ship_order_dependencies() {
-        let source = std::fs::read_to_string("../allium-parser/tests/fixtures/v3-lifecycle.allium").unwrap();
+        let source = std::fs::read_to_string("tests/fixtures/v3-lifecycle.allium").unwrap();
         let plan = parse_plan(&source);
         let deps = find_obligation(&plan, "rule-success.ShipOrder").dependencies.as_ref().unwrap();
         assert!(deps.entities_read.contains(&"Order".to_string()));

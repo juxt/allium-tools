@@ -18,6 +18,14 @@ The canonical version lives in two places:
 
 These two must always agree.
 
+The CLI requires the parser at exactly the workspace version, through `allium-parser` in `[workspace.dependencies]`, so a published `allium-cli` always builds against the parser released with it. `scripts/version-bump.sh` moves that requirement with the version, and Cargo refuses to build if the two disagree.
+
+## Using allium-parser as a library
+
+Programs can call `allium-parser` directly: `parse`, the analysis functions, `extract_domain_model` and `generate_test_plan`. Within a major version, the domain model and test plan only gain fields and variants. Their types are marked `#[non_exhaustive]`, so adding one doesn't break code built against an earlier release, and their JSON form, which `allium model` and `allium plan` print, follows the same rule. Removing or renaming a field, or changing what it means, waits for the next major version.
+
+The AST in `allium_parser::ast` is different, because it mirrors the grammar. A language change can add a node or variant in a minor release, as `Signature` did in 3.8.0, so code that matches on AST nodes should expect new ones.
+
 ## External editor plugins
 
 Editor plugins in separate repos version independently and note compatible core versions in their README.

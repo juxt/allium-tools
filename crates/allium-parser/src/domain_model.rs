@@ -4,14 +4,15 @@
 //! applicable invariants, config-derived bounds, transition graphs and
 //! per-field lifecycle qualification via `when` sets.
 //!
-//! Invoked by `allium model`.
+//! Backs `allium model`; [`extract_domain_model`] is the same call as a library.
 
-use allium_parser::ast::*;
-use allium_parser::{Module, Span};
-use allium_parser::relationship::{relationship_type, Cardinality};
+use crate::ast::*;
+use crate::{Module, Span};
+use crate::relationship::{relationship_type, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct DomainModel {
     pub version: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -25,6 +26,7 @@ pub struct DomainModel {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct EntityGen {
     pub name: String,
     pub kind: EntityKind,
@@ -43,18 +45,21 @@ pub struct EntityGen {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum EntityKind {
     Internal,
     External,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct WhenSet {
     pub status_field: String,
     pub qualifying_states: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct FieldGen {
     pub name: String,
     pub type_expr: String,
@@ -70,12 +75,14 @@ pub struct FieldGen {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct FieldConstraint {
     pub invariant: String,
     pub bound: String,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct RelationshipGen {
     pub name: String,
     pub target: String,
@@ -85,12 +92,14 @@ pub struct RelationshipGen {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct ProjectionGen {
     pub name: String,
     pub source: String,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct DerivedValueGen {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,6 +107,7 @@ pub struct DerivedValueGen {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct TransitionGraphGen {
     pub field: String,
     pub edges: Vec<EdgeGen>,
@@ -108,12 +118,14 @@ pub struct TransitionGraphGen {
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct EdgeGen {
     pub from: String,
     pub to: String,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct InvariantGen {
     pub name: String,
     pub scope: InvariantScope,
@@ -122,23 +134,27 @@ pub struct InvariantGen {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum InvariantScope {
     Entity,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct ValueTypeGen {
     pub name: String,
     pub fields: Vec<FieldGen>,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct EnumGen {
     pub name: String,
     pub values: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct ConfigParam {
     pub name: String,
     pub type_expr: String,
@@ -567,7 +583,7 @@ mod tests {
     use super::*;
 
     fn parse_model(source: &str) -> DomainModel {
-        let result = allium_parser::parse(source);
+        let result = crate::parse(source);
         extract_domain_model(&result.module, source)
     }
 

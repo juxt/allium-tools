@@ -7,6 +7,7 @@
 --   - The diagnostics channel carried in the JSON output
 --   - Exit code behavior with respect to parse diagnostics
 --   - The TSV format of `plan`
+--   - That the `model` and `plan` payloads are the parser library's values
 -- Excludes:
 --   - The multi-file commands `check` and `analyse` (see their own specs)
 --   - The shape of the command-specific payload (obligations, domain model, AST)
@@ -68,6 +69,18 @@ rule ParseErrorFailsTheRun {
     requires: run.diagnostics.any(d => d.severity = error)
 
     ensures: ProcessExit(code: 1)
+}
+
+-- `model` and `plan` print what `allium_parser::extract_domain_model` and
+-- `allium_parser::generate_test_plan` return for the same source, plus the
+-- diagnostics. A program calling the library gets the same payload as one
+-- running the command.
+rule ModelAndPlanPrintTheLibraryValue {
+    when: SingleFileRunCompleted(run)
+    requires: run.command in [model, plan]
+    requires: run.format = json
+
+    ensures: LibraryPayloadEmitted(command: run.command, source: run.input)
 }
 
 rule NoParseErrorSucceeds {
