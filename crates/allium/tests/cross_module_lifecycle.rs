@@ -1419,6 +1419,38 @@ fn imported_config_parameter_of_a_module_without_config_warns_only_once() {
     );
 }
 
+#[test]
+fn lowercase_qualified_name_the_provider_does_not_declare_warns() {
+    // `alias/name` parses like a division, so it needs its own check (#141).
+    let dir = TempDir::new("lowercase-qualified");
+    dir.write(
+        "teams.allium",
+        "-- allium: 3\n\nentity Team {\n    name: String\n}\n\ndefault Team founders = { name: \"F\" }\n",
+    );
+    dir.write(
+        "roster.allium",
+        "-- allium: 3\n\nuse \"./teams.allium\" as team\n\n\
+         rule Rename {\n    when: Renamed(new_name)\n    ensures: team/name = new_name\n}\n\n\
+         rule Founders {\n    when: Seen(x)\n    ensures: Marked(t: team/founders)\n}\n\n\
+         rule Math {\n    when: Calc(a, b)\n    ensures: Result(v: a / b)\n}\n",
+    );
+
+    let (_ok, stdout) = run("check", &[dir.path().to_str().unwrap()]);
+    let unknown: Vec<_> = parse_diagnostics(&stdout)
+        .into_iter()
+        .filter(|d| d.code == "allium.reference.unknownName")
+        .collect();
+    assert!(
+        unknown.iter().any(|d| d.message.contains("team/name")),
+        "team/name must warn.\n{stdout}"
+    );
+    assert_eq!(
+        unknown.len(),
+        1,
+        "default instance `founders` and plain division must not warn.\n{stdout}"
+    );
+}
+
 // ===========================================================================
 // Emissions after the first ensures statement export to importers
 // ===========================================================================
@@ -2062,4 +2094,77 @@ rule DoAudit {
         !unused_fields(&stdout).iter().any(|m| m.contains("Shelf.copies")),
         "a rule binding typed by its trigger reads `shelf.copies`.\n{stdout}"
     );
+}
+
+// #141 by scope, as #137 did for `alias.Member`: `team / name` is a lowercase
+// qualified reference only where no binding spelled `team` is in scope. Each
+// form is a pair: with the binding the division is arithmetic and draws
+// nothing; with the binding renamed, the same text names the alias and warns.
+const LOWERCASE_TEAMS: &str =
+    "-- allium: 3\n\nentity Team {\n    name: String\n}\n\ndefault Team founders = { name: \"F\" }\n";
+
+const DIVISION_FORMS: [(&str, &str); 5] = [
+    (
+        "entity field",
+        "entity Order {\n    {b}: Integer\n    size: Integer\n    share: team/size\n}\n",
+    ),
+    (
+        "trigger parameter",
+        "rule Split {\n    when: Halve({b}, size)\n    ensures: Shares(each: team/size)\n}\n",
+    ),
+    (
+        "for binding",
+        "rule Each {\n    when: Sum(orders, size)\n    for {b} in orders:\n        ensures: Seen(x: team/size)\n}\n",
+    ),
+    (
+        "let binding",
+        "rule Ratio {\n    when: Calc(a, size)\n    let {b} = a\n    ensures: Seen(x: team/size)\n}\n",
+    ),
+    (
+        "lambda parameter",
+        "rule Any {\n    when: Check(xs, size)\n    requires: xs.any({b} => team/size > 1)\n    ensures: Done()\n}\n",
+    ),
+];
+
+fn lowercase_unknown_names(label: &str, body: &str) -> Vec<String> {
+    let dir = TempDir::new(&format!("i141-{}", label.replace(' ', "-")));
+    dir.write("teams.allium", LOWERCASE_TEAMS);
+    dir.write(
+        "roster.allium",
+        &format!("-- allium: 3\n\nuse \"./teams.allium\" as team\n\n{body}"),
+    );
+    let (_ok, stdout) = run("check", &[dir.path().to_str().unwrap()]);
+    parse_diagnostics(&stdout)
+        .into_iter()
+        .filter(|d| d.code == "allium.reference.unknownName")
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn a_binding_spelled_like_the_alias_makes_the_slash_a_division() {
+    for (form, template) in DIVISION_FORMS {
+        let found = lowercase_unknown_names(form, &template.replace("{b}", "team"));
+        assert!(found.is_empty(), "{form}: `team/size` divides the bound `team`: {found:?}");
+    }
+}
+
+#[test]
+fn without_the_binding_the_slash_names_the_alias() {
+    for (form, template) in DIVISION_FORMS {
+        let found = lowercase_unknown_names(form, &template.replace("{b}", "other"));
+        assert!(
+            found.iter().any(|m| m.contains("team/size")),
+            "{form}: `team/size` can only mean the alias: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_spaced_slash_is_always_a_division() {
+    for (form, template) in DIVISION_FORMS {
+        let spaced = template.replace("{b}", "other").replace("team/size", "team / size");
+        let found = lowercase_unknown_names(&format!("{form} spaced"), &spaced);
+        assert!(found.is_empty(), "{form}: `team / size` reads as division: {found:?}");
+    }
 }

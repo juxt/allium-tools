@@ -4925,6 +4925,11 @@ pub fn collect_referenced_trigger_names(module: &Module) -> HashSet<String> {
             // Each parameter is offered as `config.<param>`, so that the field of
             // a qualified `alias/config.param` can be resolved too. The dot keeps
             // these entries apart from every declared or referenced name.
+            // A default instance is a lowercase name the module offers
+            // (`alias/name`).
+            Decl::Default(def) => {
+                names.insert(def.name.name.clone());
+            }
             Decl::Block(b) if b.kind == BlockKind::Config => {
                 names.insert("config".to_string());
                 for item in &b.items {
@@ -6339,9 +6344,12 @@ impl Ctx<'_> {
             None => HashMap::new(),
         };
 
-        self.check_dotted_alias_references(&aliases);
+        let lowercase = self.check_dotted_alias_references(&aliases);
 
         let mut refs = collect_qref_nodes(self.module);
+        // `alias/name` with a lowercase name parses as a division; the scope
+        // walk recovers those whose left side can only mean the alias (#141).
+        refs.extend(lowercase.iter().map(|(qualifier, name, span)| QRef { qualifier, name, span: *span }));
         // A `default alias/Type` reference's qualifier sits on the declaration,
         // not inside its value expression, so add it explicitly.
         for d in &self.module.declarations {
@@ -7942,9 +7950,13 @@ impl Ctx<'_> {
     /// element first, and those fields are not known without types, so no
     /// reference there is reported. A variant whose base is not declared in
     /// this module is skipped for the same reason.
-    fn check_dotted_alias_references(&mut self, aliases: &HashSet<&str>) {
+    /// Reports `alias.Member`, which is never a cross-module reference, and
+    /// returns `alias/name` written with a lowercase name, which parses as a
+    /// division, so the caller can check it like any qualified reference.
+    /// Both only count where no binding spelled like the alias is in scope.
+    fn check_dotted_alias_references(&mut self, aliases: &HashSet<&str>) -> Vec<(String, String, Span)> {
         if aliases.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut globals: Vec<&str> = vec!["config"];
         for d in &self.module.declarations {
@@ -7973,6 +7985,7 @@ impl Ctx<'_> {
         let mut walk = DottedAliasWalk {
             aliases,
             found: Vec::new(),
+            divisions: Vec::new(),
         };
         for d in &self.module.declarations {
             let mut scope = globals.clone();
@@ -8038,6 +8051,10 @@ impl Ctx<'_> {
                 .with_code("allium.reference.dottedAlias"),
             );
         }
+        walk.divisions
+            .into_iter()
+            .map(|(alias, name)| (alias.name.clone(), name.name.clone(), alias.span.merge(name.span)))
+            .collect()
     }
 }
 
@@ -8062,6 +8079,8 @@ fn item_names(items: &[BlockItem]) -> Vec<&str> {
 struct DottedAliasWalk<'a, 's> {
     aliases: &'s HashSet<&'a str>,
     found: Vec<(&'a Ident, &'a Ident)>,
+    /// `alias/name`: a lowercase qualified name, which parses as a division.
+    divisions: Vec<(&'a Ident, &'a Ident)>,
 }
 
 impl<'a> DottedAliasWalk<'a, '_> {
@@ -8130,6 +8149,26 @@ impl<'a> DottedAliasWalk<'a, '_> {
                     }
                 }
                 self.expr(object, scope);
+            }
+            Expr::BinaryOp { left, op: BinaryOp::Div, right, .. } => {
+                if let Expr::Ident(alias) = left.as_ref() {
+                    let mut head = right.as_ref();
+                    while let Expr::MemberAccess { object, .. } | Expr::OptionalAccess { object, .. } = head {
+                        head = object;
+                    }
+                    // Written without spaces (`team/name`); `team / name` reads
+                    // as division and is always arithmetic.
+                    if let Expr::Ident(name) = head {
+                        if alias.span.end + 1 == name.span.start
+                            && self.aliases.contains(alias.name.as_str())
+                            && !scope.contains(&alias.name.as_str())
+                        {
+                            self.divisions.push((alias, name));
+                        }
+                    }
+                }
+                self.expr(left, scope);
+                self.expr(right, scope);
             }
             // Predicates whose unqualified names resolve to element fields.
             Expr::Where { source, .. } | Expr::With { source, .. } => self.expr(source, scope),
