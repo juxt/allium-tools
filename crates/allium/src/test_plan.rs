@@ -7,6 +7,7 @@
 
 use allium_parser::ast::*;
 use allium_parser::{Module, Span};
+use allium_parser::relationship::{relationship_type, type_name, Cardinality};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -537,8 +538,8 @@ fn emit_entity_obligations(plan: &mut TestPlan, block: &BlockDecl, source: &str)
                 }
 
                 // Check for relationship (has `with`)
-                if matches!(value, Expr::With { .. }) {
-                    relationships.push(field_name.name.clone());
+                if let Some(rel) = relationship_type(&field_name.name, value) {
+                    relationships.push((field_name.name.clone(), rel));
                 }
 
                 // Check for projection (has `where` on a field ref)
@@ -628,11 +629,25 @@ fn emit_entity_obligations(plan: &mut TestPlan, block: &BlockDecl, source: &str)
         });
     }
 
-    for r in &relationships {
+    for (r, rel) in &relationships {
+        // Worded by meaning, not spelling, so rewriting a deprecated bare
+        // relationship in its explicit form leaves the plan unchanged.
+        let target = rel.target().and_then(type_name).unwrap_or("entity");
+        let description = match rel.cardinality() {
+            Some(Cardinality::AtMostOne) => format!(
+                "Verify relationship {name}.{r} holds at most one {target}, the one its `with` predicate matches"
+            ),
+            Some(Cardinality::Many) => format!(
+                "Verify relationship {name}.{r} holds every {target} its `with` predicate matches"
+            ),
+            Some(Cardinality::Undecided) | None => format!(
+                "Verify relationship {name}.{r} navigates to the correct related entities"
+            ),
+        };
         plan.obligations.push(Obligation {
             id: format!("entity-relationship.{}.{}", name, r),
             category: ObligationCategory::EntityRelationship,
-            description: format!("Verify relationship {}.{} navigates to the correct related entities", name, r),
+            description,
             source_construct: format!("{}.{}", name, r),
             expression: None,
             source_span: SourceSpan { start: block.span.start, end: block.span.end },
@@ -3138,5 +3153,30 @@ invariant GlobalCheck { for o in Orders: o.total >= 0 }";
         assert!(deps.entities_read.contains(&"Order".to_string()));
         assert!(deps.entities_written.contains(&"Order".to_string()));
         assert!(deps.entities_created.is_empty());
+    }
+
+    #[test]
+    fn relationship_obligations_state_the_cardinality_whatever_the_spelling() {
+        let explicit = parse_plan(
+            "-- allium: 3\nentity Candidacy {\n  slots: Set<InterviewSlot> with candidacy = this\n  invitation: Invitation? with candidacy = this\n}",
+        );
+        let bare = parse_plan(
+            "-- allium: 3\nentity Candidacy {\n  slots: InterviewSlot with candidacy = this\n  invitation: Invitation with candidacy = this\n}",
+        );
+        let descriptions = |plan: &TestPlan| -> Vec<String> {
+            plan.obligations
+                .iter()
+                .filter(|o| matches!(o.category, ObligationCategory::EntityRelationship))
+                .map(|o| o.description.clone())
+                .collect()
+        };
+        assert_eq!(
+            descriptions(&explicit),
+            [
+                "Verify relationship Candidacy.slots holds every InterviewSlot its `with` predicate matches",
+                "Verify relationship Candidacy.invitation holds at most one Invitation, the one its `with` predicate matches",
+            ]
+        );
+        assert_eq!(descriptions(&bare), descriptions(&explicit));
     }
 }

@@ -425,12 +425,38 @@ rule UndefinedRelationshipImportedAliasIsError {
     )
 }
 
-rule NonSingularRelationshipTargetIsWarning {
+-- ALP-30: a relationship states its cardinality in its type (T? or Set<T>).
+-- The bare form is deprecated and keeps the meaning its name gave it. The old
+-- warning that a target "looks plural" is gone: a plural-looking target that
+-- names no declared type is an undefined target like any other.
+rule BareRelationshipCardinalityIsWarning {
     when: RelationshipFieldParsed(relationship)
-    requires: relationship.target_type_name_looks_plural = true
+    requires: relationship.declared_type_is_bare = true
 
     ensures: Finding.created(
-        code: "allium.relationship.nonSingularTarget",
+        code: "allium.relationship.implicitCardinality",
+        severity: warning
+    )
+}
+
+rule RelationshipOfAnotherTypeIsError {
+    when: RelationshipFieldParsed(relationship)
+    requires: relationship.declared_type_is_optional_or_set = false
+    requires: relationship.declared_type_is_bare = false
+
+    ensures: Finding.created(
+        code: "allium.relationship.invalidType",
+        severity: error
+    )
+}
+
+rule PluralEntityCollectionIsWarning {
+    when: ValueReferenceParsed(reference)
+    requires: reference.names_regular_plural_of_declared_entity = true
+    requires: reference.name_is_declared = false
+
+    ensures: Finding.created(
+        code: "allium.collection.pluralName",
         severity: warning
     )
 }

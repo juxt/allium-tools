@@ -237,6 +237,10 @@ the false positive; its undeclared-type check reads the wasm AST
 | `allium.created.unknownField` | warning | Yes | Yes |
 | `allium.navigation.unknownField` | warning | Yes | Yes |
 | `allium.collection.unknownMethod` | error | Yes | Yes |
+| `allium.collection.pluralName` | warning | Yes | Yes |
+| `allium.collection.unknownEntity` | warning | Yes | Yes |
+| `allium.relationship.implicitCardinality` | warning | Yes | Yes |
+| `allium.relationship.invalidType` | error | Yes | Yes |
 | `allium.surface.unusedPath` | info | Disabled | Yes |
 
 Two language features were added for juxt/allium#43:
