@@ -34,7 +34,7 @@
     "minimatch": ">=5.1.8"
   },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.10",
     "@eslint/js": "^10.0.1",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
