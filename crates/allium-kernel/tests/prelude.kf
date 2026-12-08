@@ -1,6 +1,7 @@
 (kernel-format 1)
 ; A small prelude of Church encodings, used by the integration tests.
-; Prop is predicative in milestone 1, so encodings quantify over Type 0 and live in Type 1.
+; Data (booleans, naturals) quantifies over Type 0 and lives in Type 1. Prop is impredicative
+; (milestone 2), so Leibniz equality quantifies over predicates into Prop and is itself a Prop.
 
 ; Polymorphic identity and composition.
 (def id (pi ((A (Type 0))) (-> A A))
@@ -29,11 +30,11 @@
 (def three Nat (succ two))
 (def four Nat (succ three))
 
-; Leibniz equality over Type 1 (it lives in Type 2 while Prop is predicative).
-(def Eq (pi ((A (Type 1))) (-> A A (Type 2)))
-  (fun ((A (Type 1)) (a A) (b A)) (pi ((P (-> A (Type 1)))) (-> (P a) (P b)))))
+; Leibniz equality over Type 1, a proposition.
+(def Eq (pi ((A (Type 1))) (-> A A Prop))
+  (fun ((A (Type 1)) (a A) (b A)) (pi ((P (-> A Prop))) (-> (P a) (P b)))))
 (def refl (pi ((A (Type 1)) (a A)) (Eq A a a))
-  (fun ((A (Type 1)) (a A) (P (-> A (Type 1))) (h (P a))) h))
+  (fun ((A (Type 1)) (a A) (P (-> A Prop)) (h (P a))) h))
 
 ; Proofs by evaluation: the kernel checks these by conversion.
 (def two_plus_two (Eq Nat (add two two) four) (refl Nat four))

@@ -1,0 +1,41 @@
+(kernel-format 1)
+; The milestone-1 Church prelude, unchanged. It checks under both Prop rules, and is used
+; to test that moving from the predicative to the impredicative rule keeps every type.
+
+; Polymorphic identity and composition.
+(def id (pi ((A (Type 0))) (-> A A))
+  (fun ((A (Type 0)) (x A)) x))
+(def compose (pi ((A (Type 0)) (B (Type 0)) (C (Type 0))) (-> (-> B C) (-> A B) A C))
+  (fun ((A (Type 0)) (B (Type 0)) (C (Type 0)) (g (-> B C)) (f (-> A B)) (x A)) (g (f x))))
+
+; Church booleans.
+(def Bool (Type 1) (pi ((A (Type 0))) (-> A A A)))
+(def true Bool (fun ((A (Type 0)) (t A) (f A)) t))
+(def false Bool (fun ((A (Type 0)) (t A) (f A)) f))
+(def not (-> Bool Bool) (fun ((b Bool) (A (Type 0)) (t A) (f A)) (b A f t)))
+(def and (-> Bool Bool Bool)
+  (fun ((a Bool) (b Bool) (A (Type 0)) (t A) (f A)) (a A (b A t f) f)))
+
+; Church naturals.
+(def Nat (Type 1) (pi ((A (Type 0))) (-> (-> A A) A A)))
+(def zero Nat (fun ((A (Type 0)) (s (-> A A)) (z A)) z))
+(def succ (-> Nat Nat) (fun ((n Nat) (A (Type 0)) (s (-> A A)) (z A)) (s (n A s z))))
+(def add (-> Nat Nat Nat)
+  (fun ((m Nat) (n Nat) (A (Type 0)) (s (-> A A)) (z A)) (m A s (n A s z))))
+(def mul (-> Nat Nat Nat)
+  (fun ((m Nat) (n Nat) (A (Type 0)) (s (-> A A))) (m A (n A s))))
+(def one Nat (succ zero))
+(def two Nat (succ one))
+(def three Nat (succ two))
+(def four Nat (succ three))
+
+; Leibniz equality over Type 1 (it lives in Type 2 while Prop is predicative).
+(def Eq (pi ((A (Type 1))) (-> A A (Type 2)))
+  (fun ((A (Type 1)) (a A) (b A)) (pi ((P (-> A (Type 1)))) (-> (P a) (P b)))))
+(def refl (pi ((A (Type 1)) (a A)) (Eq A a a))
+  (fun ((A (Type 1)) (a A) (P (-> A (Type 1))) (h (P a))) h))
+
+; Proofs by evaluation: the kernel checks these by conversion.
+(def two_plus_two (Eq Nat (add two two) four) (refl Nat four))
+(def two_times_two (Eq Nat (mul two two) (add two two)) (refl Nat four))
+(def not_not_true (Eq Bool (not (not true)) true) (refl Bool true))

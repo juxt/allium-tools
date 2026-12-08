@@ -1,13 +1,13 @@
 //! Reduction, conversion and readback over the value domain.
 //!
 //! * [`unfold`] performs one head step that evaluation leaves to us: δ (a definition applied
-//!   to its spine unfolds to its value). **ι hook:** milestone 2 adds recursor reduction to
-//!   `unfold` (a recursor whose major premise is, after `whnf`, a constructor application
-//!   steps to the matching minor premise). Nothing else in the kernel needs to change for it.
+//!   to its spine unfolds to its value) and ι (a recursor whose major premise is, after
+//!   `whnf`, a constructor application steps to the matching minor premise; see [`iota`]).
 //! * [`whnf`] repeats `unfold` until the head is stuck.
 //! * [`conv`] decides definitional equality by comparing values structurally, unfolding
-//!   lazily: same-headed neutrals are compared argument-wise before anything is unfolded, and
-//!   otherwise the definition with the greater height unfolds first.
+//!   lazily: ι steps are taken first (they are never a choice), then same-headed neutrals are
+//!   compared argument-wise before anything is unfolded, and otherwise the definition with
+//!   the greater height unfolds first.
 //! * [`quote`] reads a value back into a term in β-normal form, optionally also unfolding
 //!   definitions (full normal form).
 //!
@@ -15,13 +15,16 @@
 //! convertible when `f` is a neutral. Adding η later only makes more terms convertible.
 
 use crate::env::{ConstantKind, Environment};
+use crate::inductive::RecursorVal;
+use crate::level::Level;
+use crate::name::Name;
 use crate::term::Term;
-use crate::value::{apply, Head, Lvl, Neutral, Value};
+use crate::value::{apply, eval, Env, Head, Lvl, Neutral, Value};
 
 /// One head-reduction step on a neutral headed by a constant, if any applies.
 pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
     let Value::Neutral(n) = v else { return None };
-    let Head::Const(name, _levels) = &n.head else {
+    let Head::Const(name, levels) = &n.head else {
         return None;
     };
     match &genv.get(name)?.kind {
@@ -29,11 +32,88 @@ pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
         ConstantKind::Definition { value_val, .. } => {
             Some(n.spine.iter().cloned().fold(value_val.clone(), apply))
         }
-        // Axioms never unfold.
-        ConstantKind::Axiom => None,
-        // Milestone 2: ConstantKind::Recursor { .. } => iota(genv, rec, n), stepping when
-        // the major premise's whnf is a constructor application.
+        // ι: a recursor steps when its major premise is a constructor application.
+        ConstantKind::Recursor(rec) => iota(genv, name, levels, rec, &n.spine),
+        // Axioms, type formers and constructors never unfold.
+        ConstantKind::Axiom | ConstantKind::Inductive(_) | ConstantKind::Constructor { .. } => None,
     }
+}
+
+/// ι-reduction (trusted).
+///
+/// ```text
+///   T.rec ps M ms is (c ps' bs) rest  ⟶  rhs_c[T.rec, ps, M, ms, bs] rest
+/// ```
+///
+/// where `ps` are the parameters, `M` the motive, `ms` the minor premises (one per
+/// constructor), `is` the indices, `c` the `k`-th constructor of `T` with fields `bs`, and
+/// `rhs_c` is `ms_k bs ihs`, each inductive hypothesis being the recursor applied to the
+/// same `ps M ms`, to the indices of the recursive field and to the field itself (under the
+/// field's own binders when it is a function). `ps'` and `is` are ignored: well-typedness
+/// makes them convertible with `ps` and the constructor's indices. `rhs_c` is an open term
+/// over the context `[T.rec, ps, M, ms, bs]` (built by [`crate::inductive`]), so it is
+/// evaluated in an environment holding exactly those values.
+///
+/// The step happens only when the major premise's whnf is a constructor of the *same*
+/// family applied to all its parameters and fields. Otherwise the recursor is stuck.
+fn iota(
+    genv: &Environment,
+    rec_name: &Name,
+    levels: &[Level],
+    rec: &RecursorVal,
+    spine: &[Value],
+) -> Option<Value> {
+    let major_idx = rec.major_index();
+    let major = whnf(genv, spine.get(major_idx)?);
+    let Value::Neutral(m) = &major else {
+        return None;
+    };
+    let Head::Const(ctor, _) = &m.head else {
+        return None;
+    };
+    let ConstantKind::Constructor {
+        inductive,
+        index,
+        nparams,
+        nfields,
+    } = &genv.get(ctor)?.kind
+    else {
+        return None;
+    };
+    if *inductive != rec.inductive || m.spine.len() != nparams + nfields {
+        return None;
+    }
+    let rule = &rec.rules[*index];
+    let mut env = Env::empty().push(Value::constant(rec_name.clone(), levels.to_vec()));
+    for v in &spine[..rec.nparams + 1 + rec.rules.len()] {
+        env = env.push(v.clone());
+    }
+    for v in &m.spine[*nparams..] {
+        env = env.push(v.clone());
+    }
+    let result = eval(&env, &rule.rhs);
+    Some(spine[major_idx + 1..].iter().cloned().fold(result, apply))
+}
+
+/// Take ι steps at the head until none applies (no δ).
+fn whnf_iota(genv: &Environment, v: &Value) -> Option<Value> {
+    let mut out = None;
+    loop {
+        let cur = out.as_ref().unwrap_or(v);
+        let Value::Neutral(n) = cur else { break };
+        let Head::Const(name, _) = &n.head else { break };
+        if !matches!(
+            genv.get(name).map(|c| &c.kind),
+            Some(ConstantKind::Recursor(_))
+        ) {
+            break;
+        }
+        match unfold(genv, cur) {
+            Some(next) => out = Some(next),
+            None => break,
+        }
+    }
+    out
 }
 
 /// Weak head normal form: unfold the head until it is stuck.
@@ -53,12 +133,23 @@ fn height(genv: &Environment, v: &Value) -> Option<u32> {
     };
     match &genv.get(name)?.kind {
         ConstantKind::Definition { height, .. } => Some(*height),
-        ConstantKind::Axiom => None,
+        _ => None,
     }
 }
 
 /// Definitional equality of two values in a context of `lvl` free variables.
 pub fn conv(genv: &Environment, lvl: Lvl, a: &Value, b: &Value) -> bool {
+    // ι first (milestone 2). Lazy δ below only unfolds definitions, so without this a
+    // reducible recursor application would be compared structurally and judged different.
+    let (ia, ib) = (whnf_iota(genv, a), whnf_iota(genv, b));
+    if ia.is_some() || ib.is_some() {
+        return conv(
+            genv,
+            lvl,
+            ia.as_ref().unwrap_or(a),
+            ib.as_ref().unwrap_or(b),
+        );
+    }
     if conv_structural(genv, lvl, a, b) {
         return true;
     }

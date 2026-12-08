@@ -5,6 +5,10 @@
 //! a `Param` anywhere is rejected with [`LevelError::Param`]. A closed level denotes a natural
 //! number, and two closed levels are equal exactly when they denote the same number.
 //!
+//! Milestone 2: kernel-generated recursors carry one universe parameter (the level of the
+//! motive), instantiated with a closed level at every use (see [`Level::instantiate`]).
+//! Declarations written by users are still monomorphic.
+//!
 //! When parameters arrive, `eval` is replaced for open levels by a normal form over
 //! `max`/`imax`/`succ` of parameters (as in Lean 4's `Level.normalize` and `isEquiv`); the
 //! closed case stays as it is.
@@ -140,6 +144,26 @@ impl Level {
 
     pub fn is_zero(&self) -> Result<bool, LevelError> {
         Ok(self.eval()? == 0)
+    }
+
+    /// Substitute `levels[i]` for the parameter `params[i]`. Used to instantiate the type of
+    /// a universe-polymorphic constant at a use site; in milestone 2 only kernel-generated
+    /// recursors have universe parameters.
+    pub fn instantiate(&self, params: &[Name], levels: &[Level]) -> Level {
+        match self {
+            Level::Zero => Level::Zero,
+            Level::Succ(a) => Level::succ(a.instantiate(params, levels)),
+            Level::Max(a, b) => {
+                Level::max(a.instantiate(params, levels), b.instantiate(params, levels))
+            }
+            Level::IMax(a, b) => {
+                Level::imax(a.instantiate(params, levels), b.instantiate(params, levels))
+            }
+            Level::Param(n) => match params.iter().position(|p| p == n) {
+                Some(i) => levels[i].clone(),
+                None => self.clone(),
+            },
+        }
     }
 }
 

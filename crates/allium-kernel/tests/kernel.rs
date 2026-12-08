@@ -1,19 +1,23 @@
 //! Integration tests for the milestone-1 kernel, written in the textual kernel format.
+//! Since milestone 2 `Prop` is impredicative by default; the predicative rule is tested
+//! explicitly.
 
 use allium_kernel::format::{parse_file, parse_term, print_file, print_term};
 use allium_kernel::{Environment, ErrorKind, KernelError, Name, PropRule, Term};
 
 const PRELUDE: &str = include_str!("prelude.kf");
+/// The milestone-1 prelude as it was, which checks under both rules.
+const PRELUDE_PREDICATIVE: &str = include_str!("prelude_predicative.kf");
 
-fn prelude_with(rule: PropRule) -> Environment {
+fn prelude_with(src: &str, rule: PropRule) -> Environment {
     let mut env = Environment::with_prop_rule(rule);
-    env.add_source(PRELUDE)
+    env.add_source(src)
         .unwrap_or_else(|e| panic!("prelude: {e}"));
     env
 }
 
 fn prelude() -> Environment {
-    prelude_with(PropRule::Predicative)
+    prelude_with(PRELUDE, PropRule::default())
 }
 
 fn t(src: &str) -> Term {
@@ -86,11 +90,19 @@ fn universe_parameters_are_rejected() {
     assert!(e.to_string().contains("`v`"));
 }
 
-// ---- Prop: predicative now, impredicative later --------------------------------------------
+// ---- Prop: impredicative by default, predicative as an option ------------------------------
+
+#[test]
+fn prop_is_impredicative_by_default() {
+    assert_eq!(PropRule::default(), PropRule::Impredicative);
+    assert_eq!(Environment::new().prop_rule(), PropRule::Impredicative);
+    // The prelude's Leibniz equality is a proposition.
+    assert_eq!(infer(&prelude(), "(Eq Nat two two)"), "Prop");
+}
 
 #[test]
 fn predicative_prop_rejects_quantifying_over_types_into_prop() {
-    let mut env = Environment::new();
+    let mut env = Environment::with_prop_rule(PropRule::Predicative);
     env.add_axiom("P", Term::prop()).unwrap();
     // Prop over Prop is fine under either rule.
     assert_eq!(infer(&env, "(-> P P)"), "Prop");
@@ -113,8 +125,8 @@ fn impredicative_prop_accepts_it_at_prop() {
 fn switching_to_impredicative_prop_keeps_every_checked_type() {
     // Every Π the predicative rule accepts gets the same sort under the impredicative rule,
     // so the switch only enlarges what checks. Check it on the whole prelude.
-    let pred = prelude_with(PropRule::Predicative);
-    let impred = prelude_with(PropRule::Impredicative);
+    let pred = prelude_with(PRELUDE_PREDICATIVE, PropRule::Predicative);
+    let impred = prelude_with(PRELUDE_PREDICATIVE, PropRule::Impredicative);
     for name in pred.names() {
         let c = Term::constant(name.clone(), vec![]);
         assert_eq!(pred.infer(&c).unwrap(), impred.infer(&c).unwrap());

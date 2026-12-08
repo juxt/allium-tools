@@ -71,6 +71,52 @@ pub enum ErrorKind {
         pi: Shown,
         domain_level: Level,
     },
+    /// Inductive declarations need `PropRule::Impredicative` (see [`crate::PropRule`]).
+    InductiveNeedsImpredicativeProp(Name),
+    /// Mutual inductive declarations are not supported yet.
+    MutualInductive {
+        types: usize,
+    },
+    /// The type former's type does not end in a sort after its parameters and indices.
+    InductiveNotASort {
+        inductive: Name,
+        found: Shown,
+    },
+    /// A constructor's result is not the family being declared, applied to its parameters.
+    WrongConstructorTarget {
+        constructor: Name,
+        inductive: Name,
+        found: Shown,
+    },
+    /// The family occurs to the left of an arrow in a constructor field (strict positivity).
+    NonPositive {
+        constructor: Name,
+        inductive: Name,
+        field: usize,
+        field_ty: Shown,
+    },
+    /// The family occurs in a field other than as its own application to its parameters
+    /// (nested occurrence, non-uniform parameters, or an occurrence inside an index).
+    InvalidOccurrence {
+        constructor: Name,
+        inductive: Name,
+        field: usize,
+        field_ty: Shown,
+    },
+    /// A constructor field lives in a higher universe than the family it constructs.
+    FieldUniverseTooHigh {
+        constructor: Name,
+        field: usize,
+        field_ty: Shown,
+        field_sort: Level,
+        inductive_sort: Level,
+    },
+    /// A recursor that eliminates only into `Prop` was used at a higher sort.
+    LargeElimination {
+        recursor: Name,
+        inductive: Name,
+        reason: String,
+    },
     Parse(ParseError),
 }
 
@@ -142,6 +188,64 @@ impl fmt::Display for ErrorKind {
                 f,
                 "`{pi}` quantifies over a domain in `{}` to produce a proposition; Prop is predicative in this kernel, so the domain must itself be a proposition",
                 crate::format::print_term(&Term::sort(domain_level.clone()), &[])
+            ),
+            ErrorKind::InductiveNeedsImpredicativeProp(n) => write!(
+                f,
+                "inductive `{n}` cannot be declared while Prop is predicative: its recursor quantifies over a motive into Prop"
+            ),
+            ErrorKind::MutualInductive { types } => write!(
+                f,
+                "mutual inductive declarations are not supported yet: expected one type former, found {types}"
+            ),
+            ErrorKind::InductiveNotASort { inductive, found } => write!(
+                f,
+                "the type of inductive `{inductive}` must be a sort after its parameters and indices, found `{found}`"
+            ),
+            ErrorKind::WrongConstructorTarget {
+                constructor,
+                inductive,
+                found,
+            } => write!(
+                f,
+                "constructor `{constructor}` must return `{inductive}` applied to its parameters (unchanged) and indices, found `{found}`"
+            ),
+            ErrorKind::NonPositive {
+                constructor,
+                inductive,
+                field,
+                field_ty,
+            } => write!(
+                f,
+                "field {field} of constructor `{constructor}` has a non-positive occurrence of `{inductive}`: `{field_ty}` (`{inductive}` may not appear to the left of an arrow)"
+            ),
+            ErrorKind::InvalidOccurrence {
+                constructor,
+                inductive,
+                field,
+                field_ty,
+            } => write!(
+                f,
+                "field {field} of constructor `{constructor}` uses `{inductive}` other than as `{inductive}` applied to its parameters and indices: `{field_ty}` (nested and non-uniform occurrences are not supported)"
+            ),
+            ErrorKind::FieldUniverseTooHigh {
+                constructor,
+                field,
+                field_ty,
+                field_sort,
+                inductive_sort,
+            } => write!(
+                f,
+                "field {field} of constructor `{constructor}` has type `{field_ty}` in `{}`, which is larger than the family's sort `{}`",
+                crate::format::print_term(&Term::sort(field_sort.clone()), &[]),
+                crate::format::print_term(&Term::sort(inductive_sort.clone()), &[])
+            ),
+            ErrorKind::LargeElimination {
+                recursor,
+                inductive,
+                reason,
+            } => write!(
+                f,
+                "`{recursor}` eliminates only into Prop: `{inductive}` is a proposition that {reason}, so it cannot be eliminated into a higher sort"
             ),
             ErrorKind::Parse(e) => write!(f, "{e}"),
         }

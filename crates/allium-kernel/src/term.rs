@@ -150,6 +150,37 @@ impl Term {
         !self.has_var_at_least(0)
     }
 
+    /// Substitute closed levels for universe parameters throughout the term.
+    pub fn instantiate_levels(&self, params: &[Name], levels: &[Level]) -> Term {
+        if params.is_empty() {
+            return self.clone();
+        }
+        let go = |t: &Term| t.instantiate_levels(params, levels);
+        match self.kind() {
+            TermKind::Var(_) => self.clone(),
+            TermKind::Sort(l) => Term::sort(l.instantiate(params, levels)),
+            TermKind::Const(n, ls) => Term::constant(
+                n.clone(),
+                ls.iter().map(|l| l.instantiate(params, levels)).collect(),
+            ),
+            TermKind::App(f, a) => Term::app(go(f), go(a)),
+            TermKind::Lam(x, t, b) => Term::lam(x.clone(), go(t), go(b)),
+            TermKind::Pi(x, t, b) => Term::pi(x.clone(), go(t), go(b)),
+            TermKind::Let(x, t, v, b) => Term::let_(x.clone(), go(t), go(v), go(b)),
+        }
+    }
+
+    /// Does the constant `c` occur in the term?
+    pub fn mentions(&self, c: &Name) -> bool {
+        match self.kind() {
+            TermKind::Var(_) | TermKind::Sort(_) => false,
+            TermKind::Const(n, _) => n == c,
+            TermKind::App(f, a) => f.mentions(c) || a.mentions(c),
+            TermKind::Lam(_, t, b) | TermKind::Pi(_, t, b) => t.mentions(c) || b.mentions(c),
+            TermKind::Let(_, t, v, b) => t.mentions(c) || v.mentions(c) || b.mentions(c),
+        }
+    }
+
     /// Every constant mentioned in the term.
     pub fn constants(&self, out: &mut BTreeSet<Name>) {
         match self.kind() {
