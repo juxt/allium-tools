@@ -1,0 +1,87 @@
+(kernel-format 1)
+; The elaborator's prelude, first cut (2026-12-08). Loaded after the kernel's logic library
+; (allium-kernel tests/std.kf) and the verification library (allium-kernel
+; library/verification.kf). It holds what elaborated specs and their proofs need beyond those:
+; numbers with order, truth values that agree, decisions, and a few rules for proofs with
+; implicit arguments. Every name here is PROVISIONAL (allium-rnd
+; frontier/increments/provisional-names.md, "elaborator" section).
+;
+; Implicit arguments are not a kernel notion: the elaborator keeps a table of which binders of
+; these constants it fills by unification (allium-elab src/implicits.rs).
+
+; ---- Truth values -------------------------------------------------------------------------
+
+; Two truth values agree: the surface's `=` between truth values.
+(def Iff (-> Prop Prop Prop)
+  (fun ((a Prop) (b Prop)) (And (-> a b) (-> b a))))
+
+(def And.left (pi ((a Prop) (b Prop)) (-> (And a b) a))
+  (fun ((a Prop) (b Prop) (h (And a b)))
+    ((const And.rec 0) a b (fun ((_ (And a b))) a) (fun ((x a) (y b)) x) h)))
+(def And.right (pi ((a Prop) (b Prop)) (-> (And a b) b))
+  (fun ((a Prop) (b Prop) (h (And a b)))
+    ((const And.rec 0) a b (fun ((_ (And a b))) b) (fun ((x a) (y b)) y) h)))
+
+; Reasoning by cases on a disjunction, into any proposition.
+(def Or.elim (pi ((a Prop) (b Prop) (c Prop)) (-> (Or a b) (-> a c) (-> b c) c))
+  (fun ((a Prop) (b Prop) (c Prop) (o (Or a b)) (l (-> a c)) (r (-> b c)))
+    (Or.rec a b (fun ((_ (Or a b))) c) l r o)))
+
+; From a contradiction, any proposition.
+(def impossible (pi ((c Prop)) (-> False c))
+  (fun ((c Prop) (f False)) ((const False.rec 0) (fun ((_ False)) c) f)))
+
+; Rewriting a proposition along an equation.
+(def Eq.subst (pi ((A (Type 0)) (P (-> A Prop)) (a A) (b A)) (-> (Eq A a b) (P a) (P b)))
+  (fun ((A (Type 0)) (P (-> A Prop)) (a A) (b A) (h (Eq A a b)) (pa (P a)))
+    ((const Eq.rec 0) A a (fun ((x A) (_ (Eq A a x))) (P x)) pa b h)))
+
+; ---- Decisions ----------------------------------------------------------------------------
+
+; Evidence that p holds, or that it does not. An entity whose values the spec updates one at a
+; time comes with a way to decide equality of its values (a world assumption, reported).
+(inductive Decision ((p Prop)) (Type 0)
+  (yes (-> p (Decision p)))
+  (no (-> (Not p) (Decision p))))
+
+; Reasoning by cases on a decision. The elaborator works out G by abstracting the decision
+; from the goal, so a proof names only the decision and the two cases.
+(def by_cases
+  (pi ((p Prop) (G (-> (Decision p) Prop)) (d (Decision p)))
+    (-> (pi ((h p)) (G (yes p h))) (pi ((h (Not p))) (G (no p h))) (G d)))
+  (fun ((p Prop) (G (-> (Decision p) Prop)) (d (Decision p))
+        (y (pi ((h p)) (G (yes p h)))) (n (pi ((h (Not p))) (G (no p h)))))
+    ((const Decision.rec 0) p G y n d)))
+
+; ---- Numbers ------------------------------------------------------------------------------
+
+; `m <= n`, by computation: zero is at most anything; m+1 <= n+1 when m <= n.
+(def Nat.le (-> Nat Nat Prop)
+  (fun ((m Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) (-> Nat Prop))
+      (fun ((n Nat)) True)
+      (fun ((k Nat) (ih (-> Nat Prop)) (n Nat))
+        ((const Nat.rec 1) (fun ((_ Nat)) Prop) False (fun ((j Nat) (_ Prop)) (ih j)) n))
+      m)))
+(def Nat.lt (-> Nat Nat Prop)
+  (fun ((m Nat) (n Nat)) (Nat.le (Nat.succ m) n)))
+
+(def Nat.pred (-> Nat Nat)
+  (fun ((n Nat)) ((const Nat.rec 1) (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n)))
+; Truncated subtraction. The elaborator only applies it under a proof that it is exact.
+(def Nat.sub (-> Nat Nat Nat)
+  (fun ((m Nat) (n Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Nat) m (fun ((k Nat) (ih Nat)) (Nat.pred ih)) n)))
+; Subtraction with its covering proof: `m - n` where `n <= m`.
+(def Nat.sub_covered (pi ((m Nat) (n Nat)) (-> (Nat.le n m) Nat))
+  (fun ((m Nat) (n Nat) (h (Nat.le n m))) (Nat.sub m n)))
+
+; A count that is not at least one is zero.
+(def below_one (pi ((n Nat)) (-> (Not (Nat.le one n)) (Nat.le n Nat.zero)))
+  (fun ((n Nat))
+    ((const Nat.rec 0) (fun ((k Nat)) (-> (Not (Nat.le one k)) (Nat.le k Nat.zero)))
+      (fun ((h (Not (Nat.le one Nat.zero)))) True.intro)
+      (fun ((k Nat) (ih (-> (Not (Nat.le one k)) (Nat.le k Nat.zero)))
+            (h (Not (Nat.le one (Nat.succ k)))))
+        (impossible (Nat.le (Nat.succ k) Nat.zero) (h True.intro)))
+      n)))

@@ -1,0 +1,711 @@
+//! Expressions: names, applications, arithmetic, comparisons, connectives and quantifiers.
+//!
+//! Elaboration is type-directed. Parameter and binder types that the spec leaves out become
+//! metavariables, solved by unification as the expression is elaborated (`apply(t)` learns
+//! that `t` is a `Transfer` from `key(t)`). Two value-indexed rules live here:
+//!
+//! * money in two currencies is never silently mixed: where the indices differ, a `where`
+//!   refinement equating them is looked for and the value is cast along it; otherwise it is an
+//!   error naming both types;
+//! * subtraction of never-negative values needs a proof that it is exact, found among the
+//!   action's guard conditions; otherwise it is an error naming the guard that would cover it.
+
+use crate::core::{self, Ex, E};
+use crate::elab::{Elab, NoteKind, StateKind, TypeKind};
+use crate::error::ElabError;
+use allium_surface::ast::*;
+use allium_surface::printer;
+
+/// What an expression is elaborated in.
+pub struct Cx {
+    /// The declaration, for messages: "action `apply`".
+    pub decl: String,
+    pub cfg: Option<u32>,
+    pub state: Option<u32>,
+    pub locals: Vec<(String, u32)>,
+    /// Guard conditions in force, as locals holding their proofs.
+    pub hyps: Vec<u32>,
+    /// In an action's guard: an unknown name inside an alternative (`ttl(w)`) binds it, and an
+    /// undeclared measure is unconstrained.
+    pub patterns: bool,
+    /// Values the guard binds that are not parameters of the action.
+    pub hidden: Vec<u32>,
+}
+
+impl Cx {
+    pub fn new(decl: &str) -> Cx {
+        Cx {
+            decl: decl.to_string(),
+            cfg: None,
+            state: None,
+            locals: Vec::new(),
+            hyps: Vec::new(),
+            patterns: false,
+            hidden: Vec::new(),
+        }
+    }
+
+    fn local(&self, x: &str) -> Option<u32> {
+        self.locals.iter().rev().find(|(n, _)| n == x).map(|(_, id)| *id)
+    }
+}
+
+type R<T> = Result<T, ElabError>;
+
+impl<'s> Elab<'s> {
+    fn e(&self, cx: &Cx, span: Span, msg: impl Into<String>) -> ElabError {
+        ElabError::at(span, Some(&cx.decl), msg)
+    }
+
+    /// A truth value.
+    pub(crate) fn prop_expr(&mut self, cx: &mut Cx, e: &Expr) -> Result<Ex, ()> {
+        match self.truth(cx, e) {
+            Ok(p) => Ok(p),
+            Err(err) => {
+                self.errors.push(err);
+                Err(())
+            }
+        }
+    }
+
+    pub(crate) fn truth(&mut self, cx: &mut Cx, e: &Expr) -> R<Ex> {
+        let (t, ty) = self.expr(cx, e)?;
+        if self.core.unify(&ty, &core::prop()) {
+            Ok(t)
+        } else {
+            let shown = self.render(&ty);
+            Err(self.e(
+                cx,
+                e.span,
+                format!("`{}` is {}, not a truth value", printer::expr(e), shown_type(&shown)),
+            ))
+        }
+    }
+
+    /// Elaborate an expression, giving the term and its type.
+    pub(crate) fn expr(&mut self, cx: &mut Cx, e: &Expr) -> R<(Ex, Ex)> {
+        match &e.kind {
+            ExprKind::Name(x) => self.name(cx, e, x, &[]),
+            ExprKind::Apply { function, args } => match &function.kind {
+                ExprKind::Name(f) => {
+                    for a in args {
+                        if let Some(l) = &a.label {
+                            return Err(self.e(
+                                cx,
+                                a.value.span,
+                                format!("labelled arguments (`{l}:`) are not yet supported here"),
+                            ));
+                        }
+                    }
+                    let args: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                    self.name(cx, e, f, &args)
+                }
+                _ => Err(self.e(cx, e.span, "only a name can be applied")),
+            },
+            ExprKind::Number(n) => match n.parse::<u64>() {
+                Ok(v) if v <= 64 => Ok((Elab::number_literal(v), core::cnst("Nat"))),
+                _ => Err(self.e(
+                    cx,
+                    e.span,
+                    format!("the number `{n}` is not yet supported (small whole numbers only)"),
+                )),
+            },
+            ExprKind::Not(x) => {
+                let p = self.truth(cx, x)?;
+                Ok((core::app(core::cnst("Not"), p), core::prop()))
+            }
+            ExprKind::Binary { op, left, right } => self.binary(cx, e, *op, left, right),
+            ExprKind::Quantified {
+                quantifier,
+                binders,
+                body,
+            } => self.quantified(cx, e, *quantifier, binders, body),
+            ExprKind::Quantity { .. } => Err(self.e(
+                cx,
+                e.span,
+                format!("quantities such as `{}` are not yet supported", printer::expr(e)),
+            )),
+            ExprKind::Field { .. } => Err(self.e(cx, e.span, "field access is not yet supported")),
+            ExprKind::At { .. } => Err(self.e(
+                cx,
+                e.span,
+                "`@` (a value in another context) is deferred",
+            )),
+            ExprKind::Placeholder(_) => Err(self.e(cx, e.span, "a placeholder cannot be elaborated")),
+        }
+    }
+
+    fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
+        // A local: parameter, binder, pattern variable.
+        if let Some(id) = cx.local(x) {
+            if !args.is_empty() {
+                return Err(self.e(cx, e.span, format!("`{x}` is a value, not a function")));
+            }
+            let ty = self.core.local_info(id).ty.clone();
+            return Ok((core::local(id), ty));
+        }
+        // A setting: its value in the configuration under consideration.
+        if let Some(i) = self.settings.iter().position(|s| s.name == x) {
+            if !args.is_empty() {
+                return Err(self.e(cx, e.span, format!("the setting `{x}` takes no arguments")));
+            }
+            let Some(cfg) = cx.cfg else {
+                return Err(self.e(cx, e.span, format!("the setting `{x}` cannot be used here")));
+            };
+            let kty = self.settings[i].kty.clone();
+            return Ok((
+                core::app(core::cnst(&self.k(x)), core::local(cfg)),
+                core::cnst(&kty),
+            ));
+        }
+        // An alternative of a setting's choice.
+        if let Some(&(si, ai)) = self.alts.get(x) {
+            let alt = self.settings[si].alts[ai].clone();
+            if args.len() != alt.payload.len() {
+                return Err(self.e(
+                    cx,
+                    e.span,
+                    format!("`{x}` carries {} value(s), found {}", alt.payload.len(), args.len()),
+                ));
+            }
+            let mut t = core::cnst(&alt.kname);
+            for (a, pty) in args.iter().zip(&alt.payload) {
+                let v = match &a.kind {
+                    ExprKind::Name(n) if cx.patterns && self.is_unbound(cx, n) => {
+                        // A pattern: `dedup_memory = ttl(w)` binds w.
+                        let id = self.core.fresh_local(n, pty.clone());
+                        cx.locals.push((n.clone(), id));
+                        cx.hidden.push(id);
+                        core::local(id)
+                    }
+                    _ => {
+                        let (v, vty) = self.expr(cx, a)?;
+                        self.coerce(cx, v, &vty, pty, a.span, a)?
+                    }
+                };
+                t = core::app(t, v);
+            }
+            let ty = core::cnst(&self.settings[si].kty);
+            return Ok((t, ty));
+        }
+        // State: its value in the state under consideration.
+        if let Some(i) = self.states.iter().position(|s| s.name == x) {
+            let Some(s) = cx.state else {
+                return Err(self.e(
+                    cx,
+                    e.span,
+                    format!("the state `{x}` cannot be used here (no state is in view)"),
+                ));
+            };
+            let st = self.states[i].clone();
+            if args.len() != st.params.len() {
+                return Err(self.e(
+                    cx,
+                    e.span,
+                    format!("`{x}` takes {} argument(s), found {}", st.params.len(), args.len()),
+                ));
+            }
+            let mut t = core::app(core::local(st.stub), core::local(s));
+            let mut result = st.result.clone();
+            for (a, p) in args.iter().zip(&st.params) {
+                let (v, vty) = self.expr(cx, a)?;
+                let pty = self.core.local_info(*p).ty.clone();
+                let v = self.coerce(cx, v, &vty, &pty, a.span, a)?;
+                result = self.core.subst(&result, *p, &v);
+                t = core::app(t, v);
+            }
+            return Ok((t, result));
+        }
+        // A given function or constant.
+        if let Some(g) = self.givens.get(x).cloned() {
+            if args.len() != g.nparams {
+                return Err(self.e(
+                    cx,
+                    e.span,
+                    format!("`{x}` takes {} argument(s), found {}", g.nparams, args.len()),
+                ));
+            }
+            let mut t = core::cnst(&g.kname);
+            let mut ty = self.core.infer(&t).map_err(|m| self.e(cx, e.span, m))?;
+            for a in args {
+                let E::Pi(y, dom, cod) = &*ty.clone() else { unreachable!() };
+                let (v, vty) = self.expr(cx, a)?;
+                let v = self.coerce(cx, v, &vty, dom, a.span, a)?;
+                ty = self.core.subst(cod, *y, &v);
+                t = core::app(t, v);
+            }
+            return Ok((t, ty));
+        }
+        // An undeclared measure of time since a state became true: `steps_since_seen(k)`.
+        if let Some(st) = x.strip_prefix("steps_since_") {
+            if let Some(i) = self
+                .states
+                .iter()
+                .position(|s| s.name == st && s.kind == StateKind::Predicate)
+            {
+                if !cx.patterns {
+                    return Err(self.e(
+                        cx,
+                        e.span,
+                        format!("`{x}` is not declared, and can stand in only in an action's guard"),
+                    ));
+                }
+                let st = self.states[i].clone();
+                if args.len() != st.params.len() {
+                    return Err(self.e(cx, e.span, format!("`{x}` takes the arguments of `{}`", st.name)));
+                }
+                for (a, p) in args.iter().zip(&st.params) {
+                    let (v, vty) = self.expr(cx, a)?;
+                    let pty = self.core.local_info(*p).ty.clone();
+                    self.coerce(cx, v, &vty, &pty, a.span, a)?;
+                }
+                let id = self.core.fresh_local(x, core::cnst("Nat"));
+                cx.hidden.push(id);
+                self.note(
+                    NoteKind::Assumed,
+                    e.span,
+                    format!(
+                        "`{}` is not declared; in {} it is elaborated as unconstrained (any number of steps). \
+                         This allows more runs than the spec intends: proofs stay sound, but a counterexample \
+                         through it may be spurious",
+                        printer::expr(e),
+                        cx.decl
+                    ),
+                );
+                return Ok((core::local(id), core::cnst("Nat")));
+            }
+        }
+        Err(self.e(cx, e.span, format!("unknown name `{x}`")))
+    }
+
+    fn is_unbound(&self, cx: &Cx, n: &str) -> bool {
+        cx.local(n).is_none()
+            && !self.settings.iter().any(|s| s.name == n)
+            && !self.alts.contains_key(n)
+            && !self.states.iter().any(|s| s.name == n)
+            && !self.givens.contains_key(n)
+    }
+
+    /// The dimension a type belongs to, with its index, if it is one.
+    fn dim_of(&mut self, ty: &Ex) -> Option<(usize, Ex)> {
+        let w = self.core.whnf(ty);
+        let (head, args) = core::spine(&w);
+        let name = core::const_name(&head)?;
+        let i = self.dims.iter().position(|d| d.kname == name)?;
+        (args.len() == 1).then(|| (i, args[0].clone()))
+    }
+
+    fn is_number(&mut self, ty: &Ex) -> bool {
+        let w = self.core.whnf(ty);
+        core::const_name(&w) == Some("Nat")
+    }
+
+    /// Make `v : actual` usable at `expected`: by unification, or, for a dimension whose index
+    /// differs, by casting along a `where` refinement that equates the indices.
+    pub(crate) fn coerce(
+        &mut self,
+        cx: &Cx,
+        v: Ex,
+        actual: &Ex,
+        expected: &Ex,
+        span: Span,
+        src: &Expr,
+    ) -> R<Ex> {
+        if self.core.unify(actual, expected) {
+            return Ok(v);
+        }
+        if let (Some((da, ia)), Some((db, ib))) = (self.dim_of(actual), self.dim_of(expected)) {
+            if da == db {
+                if let Some(cast) = self.cast_index(da, &v, &ia, &ib) {
+                    return Ok(cast);
+                }
+                let (dn, ia_s, ib_s) = (
+                    self.dims[da].name.clone(),
+                    self.render(&ia),
+                    self.render(&ib),
+                );
+                return Err(self.e(
+                    cx,
+                    span,
+                    format!(
+                        "`{}` is `{dn}({ia_s})` but `{dn}({ib_s})` is needed here, and nothing in the spec \
+                         says `{ia_s} = {ib_s}`",
+                        printer::expr(src)
+                    ),
+                ));
+            }
+        }
+        let (a, x) = (self.render(actual), self.render(expected));
+        Err(self.e(
+            cx,
+            span,
+            format!(
+                "`{}` is {}, but {} is needed here",
+                printer::expr(src),
+                shown_type(&a),
+                shown_type(&x)
+            ),
+        ))
+    }
+
+    /// Cast `v : D(from)` to `D(to)` along a refinement `from = to` (or `to = from`).
+    fn cast_index(&mut self, dim: usize, v: &Ex, from: &Ex, to: &Ex) -> Option<Ex> {
+        let k = self.dims[dim].kname.clone();
+        for eqn in self.equations.clone() {
+            for flipped in [false, true] {
+                let ax = core::cnst(&eqn.axiom);
+                let mut ty = self.core.infer(&ax).ok()?;
+                let mut p = ax;
+                while let E::Pi(y, dom, cod) = &*ty.clone() {
+                    let m = self.core.new_meta(dom.clone(), "an argument of a refinement");
+                    ty = self.core.subst(cod, *y, &m);
+                    p = core::app(p, m);
+                }
+                let (head, args) = core::spine(&ty);
+                if core::const_name(&head) != Some("Eq") || args.len() != 3 {
+                    break;
+                }
+                let (ity, l, r) = (args[0].clone(), args[1].clone(), args[2].clone());
+                let pair = if flipped {
+                    core::apps(core::cnst("Eq"), [ity.clone(), to.clone(), from.clone()])
+                } else {
+                    core::apps(core::cnst("Eq"), [ity.clone(), from.clone(), to.clone()])
+                };
+                let stated = core::apps(core::cnst("Eq"), [ity.clone(), l, r]);
+                if !self.core.unify(&stated, &pair) {
+                    continue;
+                }
+                let proof = if flipped {
+                    core::apps(core::cnst("Eq.symm"), [ity.clone(), to.clone(), from.clone(), p])
+                } else {
+                    p
+                };
+                let x = self.core.fresh_local("c", ity.clone());
+                let family = self.core.lam(x, core::app(core::cnst(&k), core::local(x)));
+                return Some(core::apps(
+                    core::cnst("Eq.cast"),
+                    [ity, family, from.clone(), to.clone(), proof, v.clone()],
+                ));
+            }
+        }
+        None
+    }
+
+    fn binary(&mut self, cx: &mut Cx, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr) -> R<(Ex, Ex)> {
+        match op {
+            BinaryOp::And | BinaryOp::Or => {
+                let a = self.truth(cx, l)?;
+                let b = self.truth(cx, r)?;
+                let c = if op == BinaryOp::And { "And" } else { "Or" };
+                Ok((core::apps(core::cnst(c), [a, b]), core::prop()))
+            }
+            BinaryOp::Implies => {
+                let a = self.truth(cx, l)?;
+                let b = self.truth(cx, r)?;
+                Ok((self.core.arrow(a, b), core::prop()))
+            }
+            BinaryOp::Eq | BinaryOp::NotEq => {
+                let (a, aty) = self.expr(cx, l)?;
+                let (b, bty) = self.expr(cx, r)?;
+                let b = self.coerce(cx, b, &bty, &aty, r.span, r)?;
+                // Truth values agree (`=` between truth values); an unknown type is not taken
+                // to be one.
+                let aty = self.core.zonk(&aty);
+                let is_truth = matches!(&*self.core.whnf(&aty), E::Sort(l) if l.is_zero().unwrap_or(false));
+                let eq = if is_truth {
+                    core::apps(core::cnst("Iff"), [a, b])
+                } else {
+                    core::apps(core::cnst("Eq"), [aty, a, b])
+                };
+                let eq = if op == BinaryOp::NotEq {
+                    core::app(core::cnst("Not"), eq)
+                } else {
+                    eq
+                };
+                Ok((eq, core::prop()))
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                let (a, aty) = self.expr(cx, l)?;
+                let (b, bty) = self.expr(cx, r)?;
+                let (a, b) = self.numeric_pair(cx, e, "compare", (a, aty, l), (b, bty, r))?;
+                let (a, b) = (a.0, b.0);
+                let le = |x: Ex, y: Ex| core::apps(core::cnst("Nat.le"), [x, y]);
+                let lt = |x: Ex, y: Ex| core::apps(core::cnst("Nat.lt"), [x, y]);
+                let t = match op {
+                    BinaryOp::Le => le(a, b),
+                    BinaryOp::Lt => lt(a, b),
+                    BinaryOp::Ge => le(b, a),
+                    _ => lt(b, a),
+                };
+                Ok((t, core::prop()))
+            }
+            BinaryOp::Add | BinaryOp::Sub => {
+                let (a, aty) = self.expr(cx, l)?;
+                let (b, bty) = self.expr(cx, r)?;
+                let what = if op == BinaryOp::Add { "add" } else { "subtract" };
+                let (x, y) = self.numeric_pair(cx, e, what, (a, aty.clone(), l), (b, bty, r))?;
+                let dim = self.dim_of(&aty);
+                if op == BinaryOp::Add {
+                    return Ok(match dim {
+                        Some((d, ix)) => {
+                            let k = self.dims[d].kname.clone();
+                            (
+                                core::apps(core::cnst(&format!("{k}.add")), [ix, x.1, y.1]),
+                                aty,
+                            )
+                        }
+                        None => (core::apps(core::cnst("Nat.add"), [x.0, y.0]), aty),
+                    });
+                }
+                // Subtraction: exact only where a guard shows the subtrahend is covered.
+                let need = core::apps(core::cnst("Nat.le"), [y.0.clone(), x.0.clone()]);
+                let Some(h) = self.covering_hyp(cx, &need) else {
+                    let what = match dim {
+                        Some((d, _)) => format!("`{}` is never negative", self.dims[d].name),
+                        None => "a count is never negative".to_string(),
+                    };
+                    return Err(self.e(
+                        cx,
+                        e.span,
+                        format!(
+                            "`{}` may be negative, and {what}: the guard must show `{} >= {}`",
+                            printer::expr(e),
+                            printer::expr(l),
+                            printer::expr(r)
+                        ),
+                    ));
+                };
+                Ok(match dim {
+                    Some((d, ix)) => {
+                        let k = self.dims[d].kname.clone();
+                        (
+                            core::apps(core::cnst(&format!("{k}.sub")), [ix, x.1, y.1, h]),
+                            aty,
+                        )
+                    }
+                    None => (
+                        core::apps(core::cnst("Nat.sub_covered"), [x.0, y.0, h]),
+                        aty,
+                    ),
+                })
+            }
+            BinaryOp::Within | BinaryOp::Over => Err(self.e(
+                cx,
+                e.span,
+                format!("`{}` is deferred", op.symbol()),
+            )),
+            _ => Err(self.e(
+                cx,
+                e.span,
+                format!("the operator `{}` is not yet supported", op.symbol()),
+            )),
+        }
+    }
+
+    /// Two operands of an arithmetic or comparison operator: both numbers, or both values of
+    /// one dimension at one index. Gives, for each, its number (the carrier) and its value
+    /// after any cast.
+    #[allow(clippy::type_complexity)]
+    fn numeric_pair(
+        &mut self,
+        cx: &mut Cx,
+        e: &Expr,
+        what: &str,
+        a: (Ex, Ex, &Expr),
+        b: (Ex, Ex, &Expr),
+    ) -> R<((Ex, Ex), (Ex, Ex))> {
+        let (av, aty, ae) = a;
+        let (bv, bty, be) = b;
+        if let Some((d, ix)) = self.dim_of(&aty) {
+            let bv = match self.coerce(cx, bv.clone(), &bty, &aty, be.span, be) {
+                Ok(v) => v,
+                Err(_) => {
+                    let dn = self.dims[d].name.clone();
+                    let ixs = self.render(&ix);
+                    let bshown = match self.dim_of(&bty) {
+                        Some((_, jx)) => format!("`{dn}({})`", self.render(&jx)),
+                        None => shown_type(&self.render(&bty)),
+                    };
+                    let jx = self.dim_of(&bty).map(|(_, j)| self.render(&j));
+                    let why = match jx {
+                        Some(j) => format!(", and nothing in the spec says `{ixs} = {j}`"),
+                        None => String::new(),
+                    };
+                    return Err(self.e(
+                        cx,
+                        e.span,
+                        format!(
+                            "cannot {what} `{}` and `{}`: `{}` is `{dn}({ixs})` but `{}` is {bshown}{why}",
+                            printer::expr(ae),
+                            printer::expr(be),
+                            printer::expr(ae),
+                            printer::expr(be)
+                        ),
+                    ));
+                }
+            };
+            let k = self.dims[d].kname.clone();
+            let val = |x: &Ex| core::apps(core::cnst(&format!("{k}.value")), [ix.clone(), x.clone()]);
+            return Ok(((val(&av), av), (val(&bv), bv)));
+        }
+        if self.is_number(&aty) {
+            let bv = self.coerce(cx, bv, &bty, &core::cnst("Nat"), be.span, be)?;
+            return Ok(((av.clone(), av), (bv.clone(), bv)));
+        }
+        // The left side's type is unknown: let the right side decide.
+        if self.is_number(&bty) && self.core.unify(&aty, &core::cnst("Nat")) {
+            return Ok(((av.clone(), av), (bv.clone(), bv)));
+        }
+        let shown = self.render(&aty);
+        Err(self.e(
+            cx,
+            e.span,
+            format!("cannot {what} `{}`: it is {}", printer::expr(ae), shown_type(&shown)),
+        ))
+    }
+
+    /// A guard condition that proves `need`, if one is in force.
+    fn covering_hyp(&mut self, cx: &Cx, need: &Ex) -> Option<Ex> {
+        for h in cx.hyps.iter().rev() {
+            let ty = self.core.local_info(*h).ty.clone();
+            if self.core.unify(&ty, need) {
+                return Some(core::local(*h));
+            }
+        }
+        None
+    }
+
+    fn quantified(
+        &mut self,
+        cx: &mut Cx,
+        e: &Expr,
+        q: Quantifier,
+        binders: &[Param],
+        body: &Expr,
+    ) -> R<(Ex, Ex)> {
+        let mark = cx.locals.len();
+        let mut ids = Vec::new();
+        for b in binders {
+            let ty = match &b.ty {
+                Some(t) => self.type_expr(cx, t).map_err(|_| {
+                    self.errors.pop().unwrap_or_else(|| self.e(cx, e.span, "bad type"))
+                })?,
+                None => self.core.new_meta(
+                    core::type0(),
+                    &format!("the type of `{}` in `{}`", b.name.text, printer::expr(e)),
+                ),
+            };
+            let id = self.core.fresh_local(&b.name.text, ty);
+            cx.locals.push((b.name.text.clone(), id));
+            ids.push(id);
+        }
+        let p = self.truth(cx, body);
+        cx.locals.truncate(mark);
+        let p = p?;
+        let t = match q {
+            Quantifier::Every => self.core.pis(&ids, p),
+            Quantifier::Some | Quantifier::No => {
+                let mut t = p;
+                for id in ids.iter().rev() {
+                    let ty = self.core.local_info(*id).ty.clone();
+                    let f = self.core.lam(*id, t);
+                    t = core::apps(core::cnst("Exists"), [ty, f]);
+                }
+                if q == Quantifier::No {
+                    core::app(core::cnst("Not"), t)
+                } else {
+                    t
+                }
+            }
+        };
+        Ok((t, core::prop()))
+    }
+
+    /// A term or type as the spec would write it. Never shows kernel vocabulary: anything the
+    /// surface cannot write is described in words.
+    pub(crate) fn render(&mut self, e: &Ex) -> String {
+        let e = self.core.zonk(e);
+        self.render_in(&e)
+    }
+
+    fn render_in(&mut self, e: &Ex) -> String {
+        if let Some(n) = nat_literal(e) {
+            return n.to_string();
+        }
+        let (head, args) = core::spine(e);
+        let prefix = format!("{}.", self.comp);
+        match &*head {
+            E::Sort(l) if l.is_zero().unwrap_or(false) => "@truth".into(),
+            E::Sort(_) => "@type".into(),
+            E::Meta(_) => "@unknown".into(),
+            E::Local(id) => {
+                let name = self.core.local_info(*id).name.clone();
+                let args: Vec<&Ex> = if self.stubs.contains(id) {
+                    args.iter().skip(1).collect()
+                } else {
+                    args.iter().collect()
+                };
+                self.call(&name, &args)
+            }
+            E::Const(n, _) => {
+                let n = n.as_str();
+                if n == "Nat" && args.is_empty() {
+                    return "@number".into();
+                }
+                // value/add on a dimension, and setting projections, read as the surface writes them.
+                if let Some(d) = self.dims.iter().find(|d| n.starts_with(&d.kname)).cloned() {
+                    let rest = &n[d.kname.len()..];
+                    if rest == ".value" && args.len() == 2 {
+                        return self.render_in(&args[1]);
+                    }
+                    if rest == ".add" && args.len() == 3 {
+                        return format!("{} + {}", self.render_in(&args[1]), self.render_in(&args[2]));
+                    }
+                }
+                let short = n.strip_prefix(&prefix).unwrap_or(n).to_string();
+                let short = short.rsplit('.').next().unwrap_or(&short).to_string();
+                if self.settings.iter().any(|s| s.name == short) && args.len() == 1 {
+                    return short;
+                }
+                let args: Vec<&Ex> = args.iter().collect();
+                self.call(&short, &args)
+            }
+            _ => "@statement".into(),
+        }
+    }
+
+    fn call(&mut self, f: &str, args: &[&Ex]) -> String {
+        if args.is_empty() {
+            f.to_string()
+        } else {
+            let parts: Vec<String> = args.iter().map(|a| self.render_in(a)).collect();
+            format!("{f}({})", parts.join(", "))
+        }
+    }
+}
+
+fn nat_literal(e: &Ex) -> Option<u64> {
+    match &**e {
+        E::Const(n, _) if n.as_str() == "Nat.zero" => Some(0),
+        E::App(f, a) if core::const_name(f) == Some("Nat.succ") => nat_literal(a).map(|n| n + 1),
+        _ => None,
+    }
+}
+
+/// A rendered type as a phrase: "a number", "a truth value", or "`Money(ccy(a))`".
+pub(crate) fn shown_type(s: &str) -> String {
+    match s {
+        "@truth" => "a truth value".into(),
+        "@type" => "a type".into(),
+        "@number" => "a number".into(),
+        "@unknown" => "of a type not yet known".into(),
+        "@statement" => "a value the surface cannot show".into(),
+        _ => format!("`{s}`"),
+    }
+}
+
+impl TypeKind {
+    pub(crate) fn _is_number(&self) -> bool {
+        matches!(self, TypeKind::Number)
+    }
+}

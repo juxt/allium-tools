@@ -22,6 +22,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "allium-elab"
+version = "3.6.0"
+dependencies = [
+ "allium-kernel",
+ "allium-surface",
+]
+
+[[package]]
 name = "allium-kernel"
 version = "3.6.0"
 

@@ -1,0 +1,840 @@
+//! The elaborator's state, and the world: types, dimensions, givens and settings.
+
+use crate::core::{self, Core, Ex, E};
+use crate::error::ElabError;
+use allium_kernel::{Decl, InductiveDecl, InductiveType, Name, Term};
+use allium_surface::ast::*;
+use std::collections::{HashMap, HashSet};
+
+/// Something the elaborator recorded instead of elaborating, or assumed, or found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub kind: NoteKind,
+    pub line: u32,
+    pub column: u32,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoteKind {
+    /// A part of the spec this increment does not elaborate (watches, statistical claims).
+    NotElaborated,
+    /// A placeholder, or a construct the surface cannot yet say precisely.
+    NotYetExpressible,
+    /// Deferred to a later piece of work (`within`, `@ initial`, sums).
+    Deferred,
+    /// An assumption the elaborator made where the spec is silent. Reported, never silent.
+    Assumed,
+    /// Something about the spec the elaborator noticed while elaborating it.
+    Finding,
+}
+
+impl NoteKind {
+    pub fn heading(self) -> &'static str {
+        match self {
+            NoteKind::NotElaborated => "not elaborated",
+            NoteKind::NotYetExpressible => "not yet expressible",
+            NoteKind::Deferred => "deferred",
+            NoteKind::Assumed => "assumed where the spec is silent",
+            NoteKind::Finding => "noticed while elaborating",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TypeKind {
+    /// An open type, an entity or a setting's choice: a declared constant.
+    Const(Ex),
+    /// `Count`, `Steps`: natural numbers.
+    Number,
+    Dim(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DimInfo {
+    pub name: String,
+    pub kname: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GivenInfo {
+    pub kname: String,
+    pub nparams: usize,
+}
+
+/// A `where` refinement that equates two values: usable to cast along.
+#[derive(Clone, Debug)]
+pub(crate) struct Equation {
+    pub axiom: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SettingInfo {
+    pub name: String,
+    pub kty: String,
+    pub alts: Vec<AltInfo>,
+    pub shown: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AltInfo {
+    pub name: String,
+    pub kname: String,
+    pub payload: Vec<Ex>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateKind {
+    /// A truth value per parameter: `state seen(k : IdempotencyKey)`.
+    Predicate,
+    Number,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StateInfo {
+    pub name: String,
+    pub params: Vec<u32>,
+    pub result: Ex,
+    pub kind: StateKind,
+    /// The stand-in for the projection, a local of type `State → field type`, replaced by the
+    /// generated projection once the state record is declared.
+    pub stub: u32,
+    pub span: Span,
+    /// Provided by a `requires` contract rather than declared by the spec.
+    pub from: Option<String>,
+}
+
+pub struct Elab<'s> {
+    pub core: Core,
+    pub comp: String,
+    pub(crate) component: &'s Component,
+    pub(crate) spec: &'s Spec,
+    pub errors: Vec<ElabError>,
+    pub notes: Vec<Note>,
+    pub(crate) types: HashMap<String, TypeKind>,
+    pub(crate) dims: Vec<DimInfo>,
+    pub(crate) givens: HashMap<String, GivenInfo>,
+    pub(crate) equations: Vec<Equation>,
+    pub(crate) settings: Vec<SettingInfo>,
+    pub(crate) alts: HashMap<String, (usize, usize)>,
+    pub(crate) states: Vec<StateInfo>,
+    pub(crate) state_stub: u32,
+    /// The one configuration every action, step and claim is elaborated under.
+    pub(crate) cfg_local: u32,
+    pub(crate) stubs: HashSet<u32>,
+    pub(crate) decided: HashSet<String>,
+    /// Spec names to the kernel constants generated for them, for proofs to refer to.
+    pub aliases: HashMap<String, String>,
+    /// World declarations the claims rest on, in the spec's words.
+    pub world: Vec<String>,
+    pub(crate) declared: HashSet<String>,
+}
+
+/// Names the elaborator generates inside a component's namespace.
+pub(crate) const RESERVED: &[&str] = &[
+    "State", "Settings", "Action", "Environment", "start", "system", "relies", "fires", "happens",
+];
+
+impl<'s> Elab<'s> {
+    pub fn new(core: Core, spec: &'s Spec, component: &'s Component) -> Elab<'s> {
+        let mut core = core;
+        let state_stub = core.fresh_local("State", core::type0());
+        let cfg_local = core.fresh_local(
+            "cfg",
+            core::cnst(&format!("{}.Settings", component.name.text)),
+        );
+        Elab {
+            core,
+            comp: component.name.text.clone(),
+            component,
+            spec,
+            errors: Vec::new(),
+            notes: Vec::new(),
+            types: HashMap::new(),
+            dims: Vec::new(),
+            givens: HashMap::new(),
+            equations: Vec::new(),
+            settings: Vec::new(),
+            alts: HashMap::new(),
+            states: Vec::new(),
+            state_stub,
+            cfg_local,
+            stubs: HashSet::new(),
+            decided: HashSet::new(),
+            aliases: HashMap::new(),
+            world: Vec::new(),
+            declared: HashSet::new(),
+        }
+    }
+
+    /// The kernel name for a spec-level name.
+    pub fn k(&self, name: &str) -> String {
+        format!("{}.{}", self.comp, name)
+    }
+
+    pub(crate) fn note(&mut self, kind: NoteKind, span: Span, text: impl Into<String>) {
+        self.notes.push(Note {
+            kind,
+            line: span.line,
+            column: span.column,
+            text: text.into(),
+        });
+    }
+
+    pub(crate) fn err(&mut self, span: Span, decl: &str, msg: impl Into<String>) {
+        self.errors
+            .push(ElabError::at(span, Some(decl), msg.into()));
+    }
+
+    /// Register a spec name, rejecting duplicates and the elaborator's reserved names.
+    pub(crate) fn claim_name(&mut self, name: &allium_surface::ast::Name, decl: &str) -> bool {
+        if RESERVED.contains(&name.text.as_str()) {
+            self.err(
+                name.span,
+                decl,
+                format!(
+                    "the name `{}` is used by the elaborator for now; choose another",
+                    name.text
+                ),
+            );
+            return false;
+        }
+        if !self.declared.insert(name.text.clone()) {
+            self.err(name.span, decl, format!("`{}` is declared twice", name.text));
+            return false;
+        }
+        true
+    }
+
+    /// Add a declaration the elaborator built. A rejection is a bug in the elaborator, not in
+    /// the spec, and is reported as one.
+    pub(crate) fn add_decl(&mut self, span: Span, what: &str, decl: Decl) -> bool {
+        match self.core.env.add(decl) {
+            Ok(()) => true,
+            Err(e) => {
+                self.errors.push(ElabError {
+                    line: span.line,
+                    column: span.column,
+                    declaration: Some(what.to_string()),
+                    message: "internal error: the elaborator produced something the proof checker \
+                              rejected (a bug in the elaborator, not in the spec)"
+                        .to_string(),
+                    internal: Some(e.to_string()),
+                });
+                false
+            }
+        }
+    }
+
+    pub(crate) fn add_axiom(&mut self, span: Span, what: &str, name: &str, ty: &Ex) -> bool {
+        let ty = self.core.to_kernel(ty);
+        self.add_decl(
+            span,
+            what,
+            Decl::Axiom {
+                name: Name::new(name),
+                ty,
+            },
+        )
+    }
+
+    pub(crate) fn add_def(&mut self, span: Span, what: &str, name: &str, ty: &Ex, value: &Ex) -> bool {
+        let ty = self.core.to_kernel(ty);
+        let value = self.core.to_kernel(value);
+        self.add_decl(
+            span,
+            what,
+            Decl::Definition {
+                name: Name::new(name),
+                ty,
+                value,
+            },
+        )
+    }
+
+    // ---- The world ------------------------------------------------------------------------
+
+    pub(crate) fn members(&self) -> &'s [Member] {
+        &self.component.members
+    }
+
+    pub(crate) fn elaborate_world(&mut self) {
+        self.types.insert("Count".into(), TypeKind::Number);
+        self.types.insert("Steps".into(), TypeKind::Number);
+        let members = self.members();
+        for m in members {
+            match m {
+                Member::Type(t) => self.type_decl(t),
+                Member::Entity(en) => {
+                    let decl = format!("entity `{}`", en.name.text);
+                    if self.claim_name(&en.name, &decl) {
+                        self.open_type(&en.name.text, en.span, &decl);
+                        self.world.push(format!("entity {} (any number of them)", en.name.text));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for m in members {
+            if let Member::Dimension(d) = m {
+                self.dimension(d);
+            }
+        }
+        for m in members {
+            if let Member::Setting(s) = m {
+                self.setting_type(s);
+            }
+        }
+        self.settings_record();
+        self.givens_in_order();
+    }
+
+    fn open_type(&mut self, name: &str, span: Span, decl: &str) {
+        let k = self.k(name);
+        if self.add_axiom(span, decl, &k, &core::type0()) {
+            self.types.insert(name.to_string(), TypeKind::Const(core::cnst(&k)));
+            self.aliases.insert(name.to_string(), k);
+        }
+    }
+
+    fn type_decl(&mut self, t: &TypeDecl) {
+        let decl = format!("type `{}`", t.name.text);
+        if !self.claim_name(&t.name, &decl) {
+            return;
+        }
+        match &t.definition {
+            None => {
+                self.open_type(&t.name.text, t.span, &decl);
+                self.world.push(format!("type {} (open: any set of values)", t.name.text));
+            }
+            Some(def) => self.err(
+                def.span,
+                &decl,
+                "a type defined as another type is not yet supported by the elaborator",
+            ),
+        }
+    }
+
+    fn dimension(&mut self, d: &Dimension) {
+        let decl = format!("dimension `{}`", d.name.text);
+        if !self.claim_name(&d.name, &decl) {
+            return;
+        }
+        if d.params.len() != 1 {
+            self.err(
+                d.span,
+                &decl,
+                "a dimension with other than one index is not yet supported by the elaborator",
+            );
+            return;
+        }
+        // The carrier: `decimal(n)` with a non-negativity refinement is a natural number of
+        // minor units.
+        let carrier = &d.carrier;
+        if carrier.name.text != "decimal" {
+            self.err(
+                carrier.span,
+                &decl,
+                format!(
+                    "the carrier `{}` is not yet supported; only `decimal(n)` is",
+                    allium_surface::printer::type_expr(carrier)
+                ),
+            );
+            return;
+        }
+        let non_negative = matches!(&d.where_clause, Some(Expr { kind: ExprKind::Binary { op: BinaryOp::Ge, right, .. }, .. })
+            if matches!(&right.kind, ExprKind::Number(n) if n == "0"));
+        if !non_negative {
+            self.err(
+                d.span,
+                &decl,
+                "a dimension whose values may be negative is not yet supported; add `where amount >= 0`",
+            );
+            return;
+        }
+        let p = &d.params[0];
+        let Some(pty) = &p.ty else {
+            self.err(p.name.span, &decl, format!("the index `{}` needs a type", p.name.text));
+            return;
+        };
+        let mut cx = crate::expr::Cx::new(&decl);
+        let Ok(pty) = self.type_expr(&mut cx, pty) else { return };
+        let k = self.k(&d.name.text);
+        let of = format!("{k}.of");
+        let pname = Name::new(&p.name.text);
+        let pty_k = self.core.to_kernel(&pty);
+        let ind = InductiveDecl {
+            params: vec![(pname.clone(), pty_k)],
+            types: vec![InductiveType {
+                name: Name::new(&k),
+                ty: Term::type_(0),
+                ctors: vec![(
+                    Name::new(&of),
+                    Term::arrow(
+                        Term::constant("Nat", vec![]),
+                        Term::app(Term::constant(k.as_str(), vec![]), Term::var(0)),
+                    ),
+                )],
+            }],
+        };
+        if !self.add_decl(d.span, &decl, Decl::Inductive(ind)) {
+            return;
+        }
+        // value, add, sub: the operations the surface's `+`, `-` and comparisons use.
+        let src = format!(
+            "(kernel-format 1)
+(def {k}.value (pi ((c {pt})) (-> ({k} c) Nat))
+  (fun ((c {pt}) (m ({k} c))) ((const {k}.rec 1) c (fun ((_ ({k} c))) Nat) (fun ((n Nat)) n) m)))
+(def {k}.add (pi ((c {pt})) (-> ({k} c) ({k} c) ({k} c)))
+  (fun ((c {pt}) (x ({k} c)) (y ({k} c))) ({of} c (Nat.add ({k}.value c x) ({k}.value c y)))))
+(def {k}.sub (pi ((c {pt}) (x ({k} c)) (y ({k} c))) (-> (Nat.le ({k}.value c y) ({k}.value c x)) ({k} c)))
+  (fun ((c {pt}) (x ({k} c)) (y ({k} c)) (h (Nat.le ({k}.value c y) ({k}.value c x))))
+    ({of} c (Nat.sub_covered ({k}.value c x) ({k}.value c y) h))))",
+            pt = allium_kernel::print_term(&self.core.to_kernel(&pty), &[]),
+        );
+        if let Err(e) = self.core.env.add_source(&src) {
+            self.errors.push(ElabError {
+                line: d.span.line,
+                column: d.span.column,
+                declaration: Some(decl.clone()),
+                message: "internal error: the elaborator produced something the proof checker rejected"
+                    .into(),
+                internal: Some(e.to_string()),
+            });
+            return;
+        }
+        self.dims.push(DimInfo {
+            name: d.name.text.clone(),
+            kname: k.clone(),
+        });
+        self.types
+            .insert(d.name.text.clone(), TypeKind::Dim(self.dims.len() - 1));
+        self.aliases.insert(d.name.text.clone(), k);
+        self.world.push(format!(
+            "dimension {}({} : {}): a natural number of minor units (decimal({}) scale not modelled), never negative",
+            d.name.text,
+            p.name.text,
+            allium_surface::printer::type_expr(p.ty.as_ref().unwrap()),
+            carrier.args.first().map(allium_surface::printer::expr).unwrap_or_default()
+        ));
+    }
+
+    fn setting_type(&mut self, s: &Setting) {
+        let decl = format!("setting `{}`", s.name.text);
+        if !self.claim_name(&s.name, &decl) {
+            return;
+        }
+        if s.alternatives.is_empty() {
+            self.err(
+                s.span,
+                &decl,
+                "a setting without a finite choice of alternatives is not yet supported",
+            );
+            return;
+        }
+        let ty_name = s.ty.name.text.clone();
+        let kty = self.k(&ty_name);
+        let mut alts = Vec::new();
+        let mut ctors = Vec::new();
+        let mut cx = crate::expr::Cx::new(&decl);
+        for a in &s.alternatives {
+            if self.alts.contains_key(&a.name.text) {
+                self.err(
+                    a.name.span,
+                    &decl,
+                    format!("the alternative `{}` is declared twice", a.name.text),
+                );
+                return;
+            }
+            let mut payload = Vec::new();
+            for p in &a.payload {
+                let Some(t) = &p.ty else {
+                    self.err(p.name.span, &decl, format!("`{}` needs a type", p.name.text));
+                    return;
+                };
+                let Ok(t) = self.type_expr(&mut cx, t) else { return };
+                payload.push(t);
+            }
+            let kname = format!("{kty}.{}", a.name.text);
+            let mut cty = Term::constant(kty.as_str(), vec![]);
+            for t in payload.iter().rev() {
+                cty = Term::arrow(self.core.to_kernel(t), cty);
+            }
+            ctors.push((Name::new(&kname), cty));
+            alts.push(AltInfo {
+                name: a.name.text.clone(),
+                kname,
+                payload,
+            });
+        }
+        let ind = InductiveDecl {
+            params: vec![],
+            types: vec![InductiveType {
+                name: Name::new(&kty),
+                ty: Term::type_(0),
+                ctors,
+            }],
+        };
+        if !self.add_decl(s.span, &decl, Decl::Inductive(ind)) {
+            return;
+        }
+        let idx = self.settings.len();
+        for (j, a) in alts.iter().enumerate() {
+            self.alts.insert(a.name.clone(), (idx, j));
+            self.aliases.insert(a.name.clone(), a.kname.clone());
+        }
+        self.types
+            .insert(ty_name.clone(), TypeKind::Const(core::cnst(&kty)));
+        self.aliases.insert(ty_name.clone(), kty.clone());
+        self.settings.push(SettingInfo {
+            name: s.name.text.clone(),
+            kty,
+            alts,
+            shown: s
+                .alternatives
+                .iter()
+                .map(|a| {
+                    if a.payload.is_empty() {
+                        a.name.text.clone()
+                    } else {
+                        let ps: Vec<&str> = a.payload.iter().map(|p| p.name.text.as_str()).collect();
+                        format!("{}({})", a.name.text, ps.join(", "))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+        });
+    }
+
+    /// One record holds every setting; the system is a function of it.
+    fn settings_record(&mut self) {
+        let k = self.k("Settings");
+        let mk = format!("{k}.mk");
+        let mut cty = Term::constant(k.as_str(), vec![]);
+        for s in self.settings.iter().rev() {
+            cty = Term::pi(s.name.as_str(), Term::constant(s.kty.as_str(), vec![]), cty);
+        }
+        let ind = InductiveDecl {
+            params: vec![],
+            types: vec![InductiveType {
+                name: Name::new(&k),
+                ty: Term::type_(0),
+                ctors: vec![(Name::new(&mk), cty)],
+            }],
+        };
+        let span = self.component.span;
+        if !self.add_decl(span, "the settings", Decl::Inductive(ind)) {
+            return;
+        }
+        let n = self.settings.len();
+        for i in 0..n {
+            let s = self.settings[i].clone();
+            let binders: Vec<String> = self
+                .settings
+                .iter()
+                .map(|t| format!("({} {})", t.name, t.kty))
+                .collect();
+            let src = format!(
+                "(kernel-format 1)\n(def {pn} (-> {k} {ty}) (fun ((cfg {k})) ((const {k}.rec 1) (fun ((_ {k})) {ty}) (fun ({b}) {field}) cfg)))",
+                pn = self.k(&s.name),
+                ty = s.kty,
+                b = binders.join(" "),
+                field = s.name,
+            );
+            let src = if n == 0 { String::new() } else { src };
+            if let Err(e) = self.core.env.add_source(&src) {
+                self.errors.push(ElabError {
+                    line: span.line,
+                    column: span.column,
+                    declaration: Some(format!("setting `{}`", s.name)),
+                    message: "internal error: the elaborator produced something the proof checker rejected".into(),
+                    internal: Some(e.to_string()),
+                });
+            }
+            self.aliases.insert(s.name.clone(), self.k(&s.name));
+        }
+        self.aliases.insert("Settings".into(), k.clone());
+        self.aliases.insert("Settings.mk".into(), mk);
+    }
+
+    fn givens_in_order(&mut self) {
+        let givens: Vec<&'s Given> = self
+            .members()
+            .iter()
+            .filter_map(|m| match m {
+                Member::Given(g) => Some(g),
+                _ => None,
+            })
+            .collect();
+        let names: HashSet<String> = givens.iter().map(|g| g.name.text.clone()).collect();
+        let mut done: HashSet<String> = HashSet::new();
+        let mut pending: Vec<&Given> = givens.clone();
+        loop {
+            let before = pending.len();
+            let mut rest = Vec::new();
+            for g in pending {
+                let mut deps = HashSet::new();
+                for p in g.params.iter().flatten() {
+                    if let Some(t) = &p.ty {
+                        type_mentions(t, &mut deps);
+                    }
+                }
+                type_mentions(&g.result, &mut deps);
+                deps.remove(&g.name.text);
+                if deps.iter().all(|d| !names.contains(d) || done.contains(d)) {
+                    self.given_signature(g);
+                    done.insert(g.name.text.clone());
+                } else {
+                    rest.push(g);
+                }
+            }
+            pending = rest;
+            if pending.is_empty() {
+                break;
+            }
+            if pending.len() == before {
+                for g in &pending {
+                    self.err(
+                        g.span,
+                        &format!("given `{}`", g.name.text),
+                        "its type refers to itself through other givens",
+                    );
+                }
+                break;
+            }
+        }
+        for g in givens {
+            if let Some(w) = &g.where_clause {
+                self.given_where(g, w);
+            }
+        }
+    }
+
+    fn given_signature(&mut self, g: &Given) {
+        let decl = format!("given `{}`", g.name.text);
+        if !self.claim_name(&g.name, &decl) {
+            return;
+        }
+        let mut cx = crate::expr::Cx::new(&decl);
+        let mut ids = Vec::new();
+        for p in g.params.iter().flatten() {
+            let Some(t) = &p.ty else {
+                self.err(p.name.span, &decl, format!("the parameter `{}` needs a type", p.name.text));
+                return;
+            };
+            let Ok(t) = self.type_expr(&mut cx, t) else { return };
+            let id = self.core.fresh_local(&p.name.text, t);
+            cx.locals.push((p.name.text.clone(), id));
+            ids.push(id);
+        }
+        let Ok(r) = self.type_expr(&mut cx, &g.result) else { return };
+        let ty = self.core.pis(&ids, r);
+        let k = self.k(&g.name.text);
+        if self.add_axiom(g.span, &decl, &k, &ty) {
+            self.givens.insert(
+                g.name.text.clone(),
+                GivenInfo {
+                    kname: k.clone(),
+                    nparams: ids.len(),
+                },
+            );
+            self.aliases.insert(g.name.text.clone(), k);
+            self.world.push(format!(
+                "given {}{} : {}",
+                g.name.text,
+                params_text(g.params.as_deref()),
+                allium_surface::printer::type_expr(&g.result)
+            ));
+        }
+    }
+
+    fn given_where(&mut self, g: &Given, w: &Expr) {
+        let decl = format!("given `{}`", g.name.text);
+        if !self.givens.contains_key(&g.name.text) {
+            return;
+        }
+        let mut cx = crate::expr::Cx::new(&decl);
+        let mut ids = Vec::new();
+        for p in g.params.iter().flatten() {
+            let Some(t) = &p.ty else { return };
+            let Ok(t) = self.type_expr(&mut cx, t) else { return };
+            let id = self.core.fresh_local(&p.name.text, t);
+            cx.locals.push((p.name.text.clone(), id));
+            ids.push(id);
+        }
+        let Ok(body) = self.prop_expr(&mut cx, w) else { return };
+        if !self.all_solved(&cx, &body, w.span) {
+            return;
+        }
+        let ty = self.core.pis(&ids, body.clone());
+        let k = format!("{}.where", self.k(&g.name.text));
+        if self.add_axiom(w.span, &decl, &k, &ty) {
+            self.aliases
+                .insert(format!("{}.where", g.name.text), k.clone());
+            self.world.push(format!(
+                "  where {}",
+                allium_surface::printer::expr(w)
+            ));
+            // An equation can be cast along.
+            let (head, args) = core::spine(&self.core.whnf(&body));
+            if core::const_name(&head) == Some("Eq") && args.len() == 3 {
+                self.equations.push(Equation { axiom: k });
+            }
+        }
+    }
+
+    /// The kernel type for a type as written.
+    pub(crate) fn type_expr(&mut self, cx: &mut crate::expr::Cx, t: &TypeExpr) -> Result<Ex, ()> {
+        let name = &t.name.text;
+        let kind = match self.types.get(name) {
+            Some(k) => k.clone(),
+            None => {
+                // Undeclared: an open type, declared here and reported.
+                if t.args.is_empty() && name.chars().next().is_some_and(char::is_uppercase) {
+                    let decl = cx.decl.clone();
+                    self.open_type(name, t.span, &decl);
+                    self.note(
+                        NoteKind::Assumed,
+                        t.span,
+                        format!("type `{name}` is not declared; elaborated as an open type (any set of values)"),
+                    );
+                    self.world.push(format!("type {name} (undeclared; open)"));
+                    match self.types.get(name) {
+                        Some(k) => k.clone(),
+                        None => return Err(()),
+                    }
+                } else {
+                    let decl = cx.decl.clone();
+                    self.err(t.span, &decl, format!("unknown type `{name}`"));
+                    return Err(());
+                }
+            }
+        };
+        let arity = match kind {
+            TypeKind::Dim(_) => 1,
+            _ => 0,
+        };
+        if t.args.len() != arity {
+            let decl = cx.decl.clone();
+            self.err(
+                t.span,
+                &decl,
+                format!("`{name}` takes {arity} argument(s), found {}", t.args.len()),
+            );
+            return Err(());
+        }
+        match kind {
+            TypeKind::Const(c) => Ok(c),
+            TypeKind::Number => Ok(core::cnst("Nat")),
+            TypeKind::Dim(i) => {
+                let k = self.dims[i].kname.clone();
+                let dty = self.core.infer(&core::cnst(&k)).map_err(|_| ())?;
+                let E::Pi(_, ity, _) = &*dty else { return Err(()) };
+                let ity = ity.clone();
+                let (ix, ixty) = self.expr(cx, &t.args[0]).map_err(|e| self.errors.push(e))?;
+                let ix = self
+                    .coerce(cx, ix, &ixty, &ity, t.args[0].span, &t.args[0])
+                    .map_err(|e| self.errors.push(e))?;
+                Ok(core::app(core::cnst(&k), ix))
+            }
+        }
+    }
+
+    /// Every metavariable in `e` solved, or an error naming what could not be worked out.
+    pub(crate) fn all_solved(&mut self, cx: &crate::expr::Cx, e: &Ex, span: Span) -> bool {
+        match self.core.has_unsolved(e) {
+            None => true,
+            Some(m) => {
+                let what = self.core.meta_info(m).what.clone();
+                self.err(span, &cx.decl, format!("cannot work out {what}"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn number_literal(n: u64) -> Ex {
+        let mut e = core::cnst("Nat.zero");
+        for _ in 0..n {
+            e = core::app(core::cnst("Nat.succ"), e);
+        }
+        e
+    }
+
+    pub(crate) fn decide_axiom(&mut self, sort: &Ex, span: Span, decl: &str) -> Option<Ex> {
+        let sort = self.core.zonk(sort);
+        let E::Const(n, _) = &*sort else {
+            self.err(
+                span,
+                decl,
+                "updating one value of this state needs its parameter's type to be a declared type",
+            );
+            return None;
+        };
+        let name = format!("{n}.decide");
+        if !self.decided.contains(&name) {
+            let x = self.core.fresh_local("x", sort.clone());
+            let y = self.core.fresh_local("y", sort.clone());
+            let eq = core::apps(core::cnst("Eq"), [sort.clone(), core::local(x), core::local(y)]);
+            let ty = self.core.pis(&[x, y], core::app(core::cnst("Decision"), eq));
+            if !self.add_axiom(span, decl, &name, &ty) {
+                return None;
+            }
+            self.decided.insert(name.clone());
+            let short = n.as_str().strip_prefix(&format!("{}.", self.comp)).unwrap_or(n.as_str());
+            self.aliases.insert(format!("{short}.decide"), name.clone());
+            self.world.push(format!(
+                "any two values of {short} can be told apart (needed to update one of them at a time)"
+            ));
+        }
+        Some(core::cnst(&name))
+    }
+}
+
+fn type_mentions(t: &TypeExpr, out: &mut HashSet<String>) {
+    for a in &t.args {
+        expr_mentions(a, out);
+    }
+}
+
+pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Name(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Apply { function, args } => {
+            expr_mentions(function, out);
+            for a in args {
+                expr_mentions(&a.value, out);
+            }
+        }
+        ExprKind::Field { target, .. } => expr_mentions(target, out),
+        ExprKind::At { expr, context } => {
+            expr_mentions(expr, out);
+            expr_mentions(context, out);
+        }
+        ExprKind::Not(x) => expr_mentions(x, out),
+        ExprKind::Binary { left, right, .. } => {
+            expr_mentions(left, out);
+            expr_mentions(right, out);
+        }
+        ExprKind::Quantified { body, .. } => expr_mentions(body, out),
+        ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_) => {}
+    }
+}
+
+pub(crate) fn params_text(params: Option<&[Param]>) -> String {
+    match params {
+        None => String::new(),
+        Some(ps) => format!(
+            "({})",
+            ps.iter()
+                .map(|p| match &p.ty {
+                    Some(t) => format!("{} : {}", p.name.text, allium_surface::printer::type_expr(t)),
+                    None => p.name.text.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}

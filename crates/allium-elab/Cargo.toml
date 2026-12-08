@@ -1,0 +1,11 @@
+[package]
+name = "allium-elab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Elaborates Allium's surface specs into proof-kernel terms (provisional)"
+
+[dependencies]
+allium-surface = { path = "../allium-surface" }
+allium-kernel = { path = "../allium-kernel" }
