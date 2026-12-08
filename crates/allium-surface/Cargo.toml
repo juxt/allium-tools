@@ -1,0 +1,9 @@
+[package]
+name = "allium-surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Parser and printer for Allium's new surface syntax (provisional)"
+
+[dependencies]

@@ -1,0 +1,171 @@
+//! Tokens for the new surface. Whitespace and line breaks only separate tokens; nothing
+//! downstream sees them. Comments run from `--` to the end of the line.
+
+use crate::ast::Span;
+use crate::error::ParseError;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tok {
+    /// A name or keyword; the parser decides which.
+    Ident(String),
+    Number(String),
+    /// `<placeholder: ...>`, carrying the whitespace-normalised text after the colon.
+    Placeholder(String),
+    Sym(&'static str),
+    Eof,
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+}
+
+/// Words reserved by the subset this crate reads. They cannot be used as names.
+pub const KEYWORDS: &[&str] = &[
+    "component", "deploy", "end", "requires", "type", "dimension", "entity", "given", "state",
+    "setting", "action", "hazard", "rely", "guarantee", "watch", "when", "then", "becomes",
+    "where", "withdraws", "by", "tolerates", "assuming", "within", "over", "every", "some", "no",
+    "not", "and", "or", "implies",
+];
+
+pub fn is_keyword(s: &str) -> bool {
+    KEYWORDS.contains(&s)
+}
+
+const PLACEHOLDER_OPEN: &str = "<placeholder:";
+
+const SYMBOLS: &[&str] = &[
+    "<>", "<=", ">=", "..", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/", ".", "@", "|",
+];
+
+pub fn lex(src: &str) -> (Vec<Token>, Vec<ParseError>) {
+    let mut lx = Lexer { src, pos: 0, line: 1, column: 1, tokens: Vec::new(), errors: Vec::new() };
+    lx.run();
+    (lx.tokens, lx.errors)
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    pos: usize,
+    line: u32,
+    column: u32,
+    tokens: Vec<Token>,
+    errors: Vec<ParseError>,
+}
+
+impl<'a> Lexer<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += 1;
+        }
+        Some(c)
+    }
+
+    fn span_from(&self, start: usize, line: u32, column: u32) -> Span {
+        Span { start, end: self.pos, line, column }
+    }
+
+    fn push(&mut self, tok: Tok, start: usize, line: u32, column: u32) {
+        let span = self.span_from(start, line, column);
+        self.tokens.push(Token { tok, span });
+    }
+
+    fn run(&mut self) {
+        loop {
+            let (start, line, column) = (self.pos, self.line, self.column);
+            let Some(c) = self.peek() else {
+                self.push(Tok::Eof, start, line, column);
+                return;
+            };
+            if c.is_whitespace() {
+                self.bump();
+            } else if self.rest().starts_with("--") {
+                while let Some(c) = self.peek() {
+                    if c == '\n' {
+                        break;
+                    }
+                    self.bump();
+                }
+            } else if self.rest().starts_with(PLACEHOLDER_OPEN) {
+                self.placeholder(start, line, column);
+            } else if c.is_ascii_alphabetic() || c == '_' {
+                while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == '_') {
+                    self.bump();
+                }
+                let text = self.src[start..self.pos].to_string();
+                self.push(Tok::Ident(text), start, line, column);
+            } else if c.is_ascii_digit() {
+                while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                    self.bump();
+                }
+                // A decimal point only when a digit follows, so `1..3` stays a range.
+                let mut ahead = self.rest().chars();
+                if ahead.next() == Some('.') && matches!(ahead.next(), Some(d) if d.is_ascii_digit()) {
+                    self.bump();
+                    while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+                        self.bump();
+                    }
+                }
+                let text = self.src[start..self.pos].to_string();
+                self.push(Tok::Number(text), start, line, column);
+            } else if let Some(sym) = SYMBOLS.iter().find(|s| self.rest().starts_with(**s)) {
+                for _ in 0..sym.len() {
+                    self.bump();
+                }
+                self.push(Tok::Sym(sym), start, line, column);
+            } else {
+                self.bump();
+                self.errors.push(ParseError {
+                    line,
+                    column,
+                    declaration: None,
+                    message: format!("unexpected character `{c}`"),
+                });
+            }
+        }
+    }
+
+    fn placeholder(&mut self, start: usize, line: u32, column: u32) {
+        for _ in 0..PLACEHOLDER_OPEN.len() {
+            self.bump();
+        }
+        let body_start = self.pos;
+        while let Some(c) = self.peek() {
+            if c == '>' {
+                let text = normalise(&self.src[body_start..self.pos]);
+                self.bump();
+                self.push(Tok::Placeholder(text), start, line, column);
+                return;
+            }
+            self.bump();
+        }
+        self.errors.push(ParseError {
+            line,
+            column,
+            declaration: None,
+            message: "this placeholder is never closed: expected `>` to end `<placeholder: ...`"
+                .to_string(),
+        });
+        let text = normalise(&self.src[body_start..self.pos]);
+        self.push(Tok::Placeholder(text), start, line, column);
+    }
+}
+
+/// Collapse every run of whitespace (line breaks included) to one space.
+pub fn normalise(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
