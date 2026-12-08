@@ -345,6 +345,14 @@ fn parse_trace(trace: &str) -> Vec<Event> {
             match k {
                 "t" => t = v.to_string(),
                 "entity" => entity = v.to_string(),
+                // Numbers first, so a numeric field of `0`/`1` is a value, not a boolean; only genuine
+                // T/F/true/false become boolean predicates. Mirrors the schedule-world parser, which
+                // already parses numbers before booleans for exactly this reason. Without this, a numeric
+                // column holding 0 or 1 is miscategorised as a boolean and drops out of arithmetic
+                // comparisons (the operand reads as absent, so inequalities pass vacuously).
+                _ if v.parse::<f64>().is_ok() => {
+                    st.vals.insert(k.to_string(), v.to_string());
+                }
                 _ => match is_bool_lit(v) {
                     Some(b) => {
                         st.bools.insert(k.to_string(), b);
