@@ -62,10 +62,13 @@ pub(crate) struct GivenInfo {
     pub nparams: usize,
 }
 
-/// A `where` refinement that equates two values: usable to cast along.
+/// One conjunct of a `where` refinement, found by following `path` through its `and`s
+/// (`false` the left side, `true` the right). An equation is usable to cast along; a `<>` shows
+/// two values differ.
 #[derive(Clone, Debug)]
 pub(crate) struct Equation {
     pub axiom: String,
+    pub path: Vec<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +106,8 @@ pub(crate) struct StateInfo {
     pub span: Span,
     /// Provided by a `requires` contract rather than declared by the spec.
     pub from: Option<String>,
+    /// Kept by the contract for its own behaviour; the spec cannot name it.
+    pub internal: bool,
 }
 
 pub struct Elab<'s> {
@@ -116,6 +121,7 @@ pub struct Elab<'s> {
     pub(crate) dims: Vec<DimInfo>,
     pub(crate) givens: HashMap<String, GivenInfo>,
     pub(crate) equations: Vec<Equation>,
+    pub(crate) distinctions: Vec<Equation>,
     pub(crate) settings: Vec<SettingInfo>,
     pub(crate) alts: HashMap<String, (usize, usize)>,
     pub(crate) states: Vec<StateInfo>,
@@ -155,6 +161,7 @@ impl<'s> Elab<'s> {
             dims: Vec::new(),
             givens: HashMap::new(),
             equations: Vec::new(),
+            distinctions: Vec::new(),
             settings: Vec::new(),
             alts: HashMap::new(),
             states: Vec::new(),
@@ -390,7 +397,7 @@ impl<'s> Elab<'s> {
   (fun ((c {pt}) (x ({k} c)) (y ({k} c))) ({of} c (Nat.add ({k}.value c x) ({k}.value c y)))))
 (def {k}.sub (pi ((c {pt}) (x ({k} c)) (y ({k} c))) (-> (Nat.le ({k}.value c y) ({k}.value c x)) ({k} c)))
   (fun ((c {pt}) (x ({k} c)) (y ({k} c)) (h (Nat.le ({k}.value c y) ({k}.value c x))))
-    ({of} c (Nat.sub_covered ({k}.value c x) ({k}.value c y) h))))",
+    ({of} c (Nat.sub-covered ({k}.value c x) ({k}.value c y) h))))",
             pt = allium_kernel::print_term(&self.core.to_kernel(&pty), &[]),
         );
         if let Err(e) = self.core.env.add_source(&src) {
@@ -673,13 +680,26 @@ impl<'s> Elab<'s> {
             self.aliases
                 .insert(format!("{}.where", g.name.text), k.clone());
             self.world.push(format!(
-                "  where {}",
+                "given {} where {}",
+                g.name.text,
                 allium_surface::printer::expr(w)
             ));
-            // An equation can be cast along.
-            let (head, args) = core::spine(&self.core.whnf(&body));
-            if core::const_name(&head) == Some("Eq") && args.len() == 3 {
-                self.equations.push(Equation { axiom: k });
+            // An equation can be cast along, and a `<>` shows two values differ, also as one
+            // side of an `and`.
+            for (path, c) in conjuncts(&self.core.zonk(&body)) {
+                let (head, args) = core::spine(&c);
+                match core::const_name(&head) {
+                    Some("Eq") if args.len() == 3 => {
+                        self.equations.push(Equation { axiom: k.clone(), path });
+                    }
+                    Some("Not") if args.len() == 1 => {
+                        let (h, a) = core::spine(&args[0]);
+                        if core::const_name(&h) == Some("Eq") && a.len() == 3 {
+                            self.distinctions.push(Equation { axiom: k.clone(), path });
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -788,6 +808,72 @@ impl<'s> Elab<'s> {
             ));
         }
         Some(core::cnst(&name))
+    }
+}
+
+/// The conjuncts of a statement, each with its path through the `and`s.
+pub(crate) fn conjuncts(e: &Ex) -> Vec<(Vec<bool>, Ex)> {
+    let (head, args) = core::spine(e);
+    if core::const_name(&head) == Some("And") && args.len() == 2 {
+        let mut out = Vec::new();
+        for (side, a) in [(false, &args[0]), (true, &args[1])] {
+            for (mut p, c) in conjuncts(a) {
+                p.insert(0, side);
+                out.push((p, c));
+            }
+        }
+        out
+    } else {
+        vec![(Vec::new(), e.clone())]
+    }
+}
+
+impl<'s> Elab<'s> {
+    /// A `where` fact with its parameters left to unification, followed along `path`: the
+    /// proof term and what it proves.
+    pub(crate) fn fact(&mut self, eqn: &Equation) -> Option<(Ex, Ex)> {
+        let ax = core::cnst(&eqn.axiom);
+        let mut ty = self.core.infer(&ax).ok()?;
+        let mut p = ax;
+        while let E::Pi(y, dom, cod) = &*ty.clone() {
+            let m = self.core.new_meta(dom.clone(), "an argument of a refinement");
+            ty = self.core.subst(cod, *y, &m);
+            p = core::app(p, m);
+        }
+        for right in &eqn.path {
+            let (head, args) = core::spine(&ty);
+            if core::const_name(&head) != Some("And") || args.len() != 2 {
+                return None;
+            }
+            let (a, b) = (args[0].clone(), args[1].clone());
+            let proj = if *right { "And.right" } else { "And.left" };
+            p = core::apps(core::cnst(proj), [a.clone(), b.clone(), p]);
+            ty = if *right { b } else { a };
+        }
+        Some((p, ty))
+    }
+
+    /// Does a `where` fact show that `a` and `b` differ? The fact's given, if so.
+    pub(crate) fn distinct_by_where(&mut self, a: &Ex, b: &Ex) -> Option<String> {
+        for d in self.distinctions.clone() {
+            for flipped in [false, true] {
+                let Some((_, ty)) = self.fact(&d) else { continue };
+                let (_, args) = core::spine(&ty);
+                let Some(eq) = args.first() else { continue };
+                let (_, sides) = core::spine(eq);
+                if sides.len() != 3 {
+                    continue;
+                }
+                let (x, y) = if flipped { (b, a) } else { (a, b) };
+                let want = core::apps(core::cnst("Eq"), [sides[0].clone(), x.clone(), y.clone()]);
+                if self.core.unify(eq, &want) {
+                    let comp = format!("{}.", self.comp);
+                    let g = d.axiom.strip_prefix(&comp).unwrap_or(&d.axiom);
+                    return Some(g.strip_suffix(".where").unwrap_or(g).to_string());
+                }
+            }
+        }
+        None
     }
 }
 

@@ -13,7 +13,8 @@
 //! | `relies`, `system` | the conjunction of the relies; the library `System` for a configuration |
 //! | one predicate per claim | `lockstep cfg s` |
 //! | `obligation.G.n` | each proof obligation of guarantee G |
-//! | `G.holds_if` | the generated proof: the obligations give `always (system cfg) G` |
+//! | `G.in-claim`, `G.system` | where G does not tolerate some hazard: the environment steps its claim covers, and the system limited to them |
+//! | `G.holds-if` | the generated proof: the obligations give `always (system cfg) G` (or `G.system`) |
 
 use crate::behaviour::{ClaimInfo, ClaimRole, Origin, Transition};
 use crate::core::{self, Ex};
@@ -44,6 +45,11 @@ pub struct GuaranteeInfo {
     /// Claims in the closure with an `assuming` clause, in the order `holds_if` takes them.
     pub assumptions: Vec<(String, usize)>,
     pub holds_if: String,
+    /// The system it is claimed for, a function of the settings: the whole system, or the
+    /// system without the hazards it does not tolerate.
+    pub system: String,
+    /// The hazards it does not tolerate: its claim leaves out every run in which one occurs.
+    pub excluded: Vec<String>,
 }
 
 impl<'s> Elab<'s> {
@@ -362,7 +368,87 @@ impl<'s> Elab<'s> {
         core::apps(core::cnst(&self.k(c)), [core::local(self.cfg_local), s])
     }
 
-    /// The obligations of every guarantee, and for each the generated `holds_if`.
+    /// Does claim `c` cover runs that take step `t`? Every action and every step of a
+    /// contract, and a hazard only if `c` tolerates it (decision 6, provisional): a guarantee
+    /// without `tolerates H` is claimed only for runs in which H never occurs.
+    fn admits(c: &ClaimInfo, t: &Transition) -> bool {
+        match t.origin {
+            Origin::Action | Origin::Contract { .. } => true,
+            Origin::Hazard | Origin::Raised { .. } => c.tolerates.contains(&t.name),
+        }
+    }
+
+    /// `by` and `tolerates` must name what exists, and a guarantee may rest only on guarantees
+    /// that tolerate at least the hazards it tolerates.
+    fn check_by_and_tolerates(&mut self, env: &[Transition], guarantees: &[&ClaimInfo]) -> bool {
+        let mut valid = true;
+        let hazards: Vec<&str> = env
+            .iter()
+            .filter(|t| matches!(t.origin, Origin::Hazard | Origin::Raised { .. }))
+            .map(|t| t.name.as_str())
+            .collect();
+        for c in guarantees {
+            let decl = format!("guarantee `{}`", c.name);
+            for b in &c.by {
+                if !guarantees.iter().any(|g| &g.name == b) {
+                    self.err(
+                        c.span,
+                        &decl,
+                        format!("`by {b}`: `{b}` is not a guarantee this increment elaborates"),
+                    );
+                    valid = false;
+                }
+            }
+            for h in &c.tolerates {
+                if hazards.contains(&h.as_str()) {
+                    continue;
+                }
+                let msg = match env.iter().find(|t| &t.name == h) {
+                    Some(Transition { origin: Origin::Contract { boundary, .. }, .. }) => format!(
+                        "`tolerates {h}`: `{h}` is how `{boundary}` normally behaves, not a hazard"
+                    ),
+                    _ => format!("`tolerates {h}`: there is no hazard `{h}`"),
+                };
+                self.err(c.span, &decl, msg);
+                valid = false;
+            }
+        }
+        if !valid {
+            return false;
+        }
+        for c in guarantees {
+            for b in &c.by {
+                let Some(bc) = guarantees.iter().find(|g| &g.name == b) else { continue };
+                let missing: Vec<&String> =
+                    c.tolerates.iter().filter(|h| !bc.tolerates.contains(h)).collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let (hs, them) = if missing.len() == 1 {
+                    (format!("`{}`", missing[0]), "it")
+                } else {
+                    (
+                        and_list(&missing.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>()),
+                        "them",
+                    )
+                };
+                let add = missing.iter().map(|h| h.as_str()).collect::<Vec<_>>().join(", ");
+                self.err(
+                    c.span,
+                    &format!("guarantee `{}`", c.name),
+                    format!(
+                        "`{}` tolerates {hs} but rests on `{b}`, which does not: add `tolerates {add}` to `{b}`, \
+                         or drop {them} from `{}`",
+                        c.name, c.name
+                    ),
+                );
+                valid = false;
+            }
+        }
+        valid
+    }
+
+    /// The obligations of every guarantee, and for each the generated `holds-if`.
     pub(crate) fn obligations(
         &mut self,
         actions: &[Transition],
@@ -377,44 +463,16 @@ impl<'s> Elab<'s> {
             .collect();
         let guarantees: Vec<&ClaimInfo> =
             claims.iter().filter(|c| c.role == ClaimRole::Guarantee).collect();
-        let hazards: Vec<String> = env
-            .iter()
-            .filter(|t| t.origin != Origin::Action)
-            .map(|t| t.name.clone())
-            .collect();
-        // `by` and `tolerates` must name what exists.
-        let mut valid = true;
-        for c in &guarantees {
-            for b in &c.by {
-                if !guarantees.iter().any(|g| &g.name == b) {
-                    self.err(
-                        c.span,
-                        &format!("guarantee `{}`", c.name),
-                        format!("`by {b}`: `{b}` is not a guarantee this increment elaborates"),
-                    );
-                    valid = false;
-                }
-            }
-            for h in &c.tolerates {
-                if !hazards.contains(h) {
-                    self.err(
-                        c.span,
-                        &format!("guarantee `{}`", c.name),
-                        format!("`tolerates {h}`: there is no hazard `{h}`"),
-                    );
-                    valid = false;
-                }
-            }
-        }
-        if !valid {
+        if !self.check_by_and_tolerates(env, &guarantees) {
             return (Vec::new(), Vec::new());
         }
         let cfg = self.cfg_local;
         let state = core::cnst(&self.k("State"));
         let mut obligations = Vec::new();
-        let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+        // Each claim's obligations by step: 0 initially, then the actions, then the environment.
+        let mut index: HashMap<String, HashMap<usize, usize>> = HashMap::new();
         for c in &guarantees {
-            let mut mine = Vec::new();
+            let mut mine: HashMap<usize, usize> = HashMap::new();
             // Assumptions are hypotheses of every obligation.
             let asm: Vec<u32> = c
                 .assuming
@@ -430,9 +488,14 @@ impl<'s> Elab<'s> {
                 let stmt = self.claim_at(&c.name, core::cnst(&self.k("start")));
                 let stmt = self.core.pis(&asm, stmt);
                 let headline = format!("`{}` holds initially", c.name);
-                mine.push(self.add_obligation(c, headline, details_common.clone(), stmt));
+                let o = self.add_obligation(c, headline, details_common.clone(), stmt);
+                mine.insert(0, obligations.len());
+                obligations.push(o);
             }
-            for t in actions.iter().chain(env) {
+            for (k, t) in actions.iter().chain(env).enumerate() {
+                if !Self::admits(c, t) {
+                    continue;
+                }
                 let mut binders = asm.clone();
                 binders.extend(Self::transition_locals(t));
                 let after = self.after_term(t);
@@ -474,32 +537,49 @@ impl<'s> Elab<'s> {
                         "environment step `{}` (raised by `{binding}`)",
                         t.signature
                     ),
-                    Origin::Hazard => {
-                        if c.tolerates.contains(&t.name) {
-                            format!("hazard `{}` (tolerated)", t.name)
-                        } else {
-                            format!("hazard `{}` (not in `tolerates`)", t.name)
-                        }
-                    }
+                    Origin::Hazard => format!("hazard `{}`", t.name),
                 };
                 let headline = format!("{what} preserves `{}`", c.name);
-                mine.push(self.add_obligation(c, headline, details, stmt));
+                let o = self.add_obligation(c, headline, details, stmt);
+                mine.insert(1 + k, obligations.len());
+                obligations.push(o);
             }
-            obligations.extend(mine);
-        }
-        // Each guarantee's obligations, by position: initially, then actions, then steps.
-        let per = 1 + actions.len() + env.len();
-        for (i, c) in guarantees.iter().enumerate() {
-            index.insert(c.name.clone(), (i * per..(i + 1) * per).collect());
+            index.insert(c.name.clone(), mine);
         }
         // For each guarantee, the proof that its obligations (and those of what it rests on)
-        // give it in every reachable state.
+        // give it in every reachable state of the runs it is claimed for.
         let mut infos = Vec::new();
         for c in &guarantees {
             let closure = closure_of(&c.name, &guarantees);
+            let steps: Vec<usize> = std::iter::once(0)
+                .chain(
+                    actions
+                        .iter()
+                        .chain(env)
+                        .enumerate()
+                        .filter(|(_, t)| Self::admits(c, t))
+                        .map(|(k, _)| 1 + k),
+                )
+                .collect();
             let mut obls = Vec::new();
+            let mut missing = false;
             for m in &closure {
-                obls.extend(index[m].iter().copied());
+                for k in &steps {
+                    match index[m].get(k) {
+                        Some(o) => obls.push(*o),
+                        None => missing = true,
+                    }
+                }
+            }
+            if missing {
+                // The tolerance check above makes this impossible; report it as a bug if not.
+                self.err(
+                    c.span,
+                    &format!("guarantee `{}`", c.name),
+                    "internal error: a guarantee it rests on has no obligation for a step it is claimed for \
+                     (a bug in the elaborator, not in the spec)",
+                );
+                continue;
             }
             let mut asms = Vec::new();
             for m in &closure {
@@ -508,19 +588,120 @@ impl<'s> Elab<'s> {
                     asms.push((m.clone(), i));
                 }
             }
-            let name = format!("{}.holds_if", self.k(&c.name));
-            if self.holds_if(&name, c, &closure, &obls, &asms, &obligations, actions, env, &guarantees, &state, has_relies) {
-                self.aliases.insert(format!("{}.holds_if", c.name), name.clone());
+            let excluded: Vec<String> = env
+                .iter()
+                .filter(|t| !Self::admits(c, t))
+                .map(|t| t.name.clone())
+                .collect();
+            let Some((system, in_claim)) = self.system_for(c, env, &excluded) else {
+                continue;
+            };
+            let name = format!("{}.holds-if", self.k(&c.name));
+            let ok = self.holds_if(HoldsIf {
+                name: &name,
+                g: c,
+                closure: &closure,
+                steps: &steps,
+                obls: &obls,
+                asms: &asms,
+                all: &obligations,
+                actions,
+                env,
+                guarantees: &guarantees,
+                state: &state,
+                has_relies,
+                system: &system,
+                in_claim: in_claim.as_deref(),
+            });
+            if ok {
+                self.aliases.insert(format!("{}.holds-if", c.name), name.clone());
                 infos.push(GuaranteeInfo {
                     name: c.name.clone(),
                     closure,
                     obligations: obls,
                     assumptions: asms,
                     holds_if: name,
+                    system,
+                    excluded,
                 });
             }
         }
         (obligations, infos)
+    }
+
+    /// The system a guarantee is claimed for: the whole system, or, where it does not tolerate
+    /// some hazard, the system whose environment never takes that hazard. Gives the system (a
+    /// function of the settings) and, in the second case, the predicate on environment steps
+    /// that says which it takes.
+    fn system_for(&mut self, g: &ClaimInfo, env: &[Transition], excluded: &[String]) -> Option<(String, Option<String>)> {
+        if excluded.is_empty() {
+            return Some((self.k("system"), None));
+        }
+        let fam = self.k("Environment");
+        let settings = core::cnst(&self.k("Settings"));
+        let state = core::cnst(&self.k("State"));
+        // in-claim e: true for the steps the claim covers, false for the hazards it leaves out.
+        let any = self.core.fresh_local("_", core::cnst(&fam));
+        let motive = self.core.lam(any, core::prop());
+        let mut rec = core::apps(core::cnst_l(&format!("{fam}.rec"), 1), [motive]);
+        for t in env {
+            let fresh: Vec<u32> = t
+                .params
+                .iter()
+                .map(|p| {
+                    let info = self.core.local_info(*p).clone();
+                    self.core.fresh_local(&info.name, info.ty)
+                })
+                .collect();
+            let v = if excluded.contains(&t.name) { "False" } else { "True" };
+            rec = core::app(rec, self.core.lams(&fresh, core::cnst(v)));
+        }
+        let e = self.core.fresh_local("e", core::cnst(&fam));
+        let value = self.core.lam(e, core::app(rec, core::local(e)));
+        let ty = self.core.arrow(core::cnst(&fam), core::prop());
+        let in_claim = format!("{}.in-claim", self.k(&g.name));
+        if !self.add_def(g.span, &format!("guarantee `{}`", g.name), &in_claim, &ty, &value) {
+            return None;
+        }
+        // The system with its environment's steps limited to those.
+        let cfg = self.cfg_local;
+        let (e, s, t) = (
+            self.core.fresh_local("e", core::cnst(&fam)),
+            self.core.fresh_local("s", state.clone()),
+            self.core.fresh_local("t", state.clone()),
+        );
+        let limited = core::apps(
+            core::cnst("And"),
+            [
+                core::apps(
+                    core::cnst(&self.k("happens")),
+                    [core::local(cfg), core::local(e), core::local(s), core::local(t)],
+                ),
+                core::app(core::cnst(&in_claim), core::local(e)),
+            ],
+        );
+        let happens = self.core.lams(&[e, s, t], limited);
+        let sys = core::apps(
+            core::cnst("make_system"),
+            [
+                state.clone(),
+                core::cnst(&self.k("Action")),
+                core::cnst(&fam),
+                core::apps(core::cnst("starts_at"), [state.clone(), core::cnst(&self.k("start"))]),
+                core::app(core::cnst(&self.k("fires")), core::local(cfg)),
+                happens,
+                core::app(core::cnst(&self.k("relies")), core::local(cfg)),
+            ],
+        );
+        let value = self.core.lam(cfg, sys);
+        let ty = self.core.arrow(settings, core::cnst("System"));
+        let name = format!("{}.system", self.k(&g.name));
+        if !self.add_def(g.span, &format!("guarantee `{}`", g.name), &name, &ty, &value) {
+            return None;
+        }
+        self.aliases.insert(format!("{}.in-claim", g.name), in_claim.clone());
+        self.aliases.insert(format!("{}.system", g.name), name.clone());
+        Some((name, Some(in_claim)))
     }
 
     fn add_obligation(&mut self, c: &ClaimInfo, headline: String, details: Vec<String>, stmt: Ex) -> Obligation {
@@ -544,24 +725,11 @@ impl<'s> Elab<'s> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn holds_if(
-        &mut self,
-        name: &str,
-        g: &ClaimInfo,
-        closure: &[String],
-        obls: &[usize],
-        asms: &[(String, usize)],
-        all: &[Obligation],
-        actions: &[Transition],
-        env: &[Transition],
-        guarantees: &[&ClaimInfo],
-        state: &Ex,
-        has_relies: bool,
-    ) -> bool {
+    fn holds_if(&mut self, h: HoldsIf<'_>) -> bool {
+        let HoldsIf { name, g, closure, steps, obls, asms, all, actions, env, guarantees, state, has_relies, system, in_claim } = h;
         let cfg = self.cfg_local;
         let cfg_e = core::local(cfg);
-        let sys = core::app(core::cnst(&self.k("system")), cfg_e.clone());
+        let sys = core::app(core::cnst(system), cfg_e.clone());
         // Binders: the assumptions, then the obligations.
         let mut asm_locals: HashMap<(String, usize), u32> = HashMap::new();
         let mut binders = vec![cfg];
@@ -571,13 +739,19 @@ impl<'s> Elab<'s> {
             asm_locals.insert((c.clone(), *i), id);
             binders.push(id);
         }
-        let mut obl_locals: HashMap<usize, u32> = HashMap::new();
-        for o in obls {
-            let ty = core::app(core::cnst(&all[*o].kname), cfg_e.clone());
-            let id = self.core.fresh_local("obligation", ty);
-            obl_locals.insert(*o, id);
-            binders.push(id);
+        // The obligation of claim `c` for step `k` (0 = initially, then actions, then env).
+        let mut obl_locals: HashMap<(String, usize), u32> = HashMap::new();
+        let mut it = obls.iter();
+        for c in closure {
+            for k in steps {
+                let o = *it.next().unwrap();
+                let ty = core::app(core::cnst(&all[o].kname), cfg_e.clone());
+                let id = self.core.fresh_local("obligation", ty);
+                obl_locals.insert((c.clone(), *k), id);
+                binders.push(id);
+            }
         }
+        let obl_of = |c: &str, k: usize| -> u32 { obl_locals[&(c.to_string(), k)] };
         let props_at = |this: &Elab<'s>, s: &Ex| -> Vec<Ex> {
             closure.iter().map(|c| this.claim_at(c, s.clone())).collect()
         };
@@ -591,12 +765,6 @@ impl<'s> Elab<'s> {
                 .map(|i| core::local(asm_locals[&(c.to_string(), i)]))
                 .collect()
         };
-        // The obligation of claim `c` for transition `k` (0 = initially, then actions, then env).
-        let obl_of = |c: &str, k: usize| -> u32 {
-            let ci = closure.iter().position(|x| x == c).unwrap();
-            let per = 1 + actions.len() + env.len();
-            obl_locals[&obls[ci * per + k]]
-        };
         // Initially.
         let start = core::cnst(&self.k("start"));
         let init_props = props_at(self, &start);
@@ -608,12 +776,23 @@ impl<'s> Elab<'s> {
             core::cnst("holds_at_start"),
             [state.clone(), start.clone(), inv.clone(), conj_intro(&init_props, &init_proofs)],
         );
-        // One minor premise per transition.
-        let minor = |this: &mut Elab<'s>, t: &Transition, k: usize, with_rely: bool| -> Ex {
+        let in_claim_of = |e: Ex| -> Option<Ex> { in_claim.map(|ic| core::app(core::cnst(ic), e)) };
+        // One minor premise per transition. An environment step the guarantee is not claimed
+        // for is ruled out by `in-claim`, which is false for it.
+        let minor = |this: &mut Elab<'s>, t: &Transition, k: usize, is_env: bool| -> Ex {
             let pre = props_at(this, &core::local(t.s));
             let post = props_at(this, &this.after_term(t));
+            let label = core::apps(
+                core::cnst(&format!("{}.{}", this.k("Environment"), t.name)),
+                t.params.iter().map(|p| core::local(*p)),
+            );
+            let adm = if is_env {
+                in_claim_of(label).map(|ty| this.core.fresh_local("in-claim", ty))
+            } else {
+                None
+            };
             let h = this.core.fresh_local("before", conj(&pre));
-            let r = if with_rely {
+            let r = if is_env {
                 let rt = core::apps(
                     core::cnst(&this.k("relies")),
                     [cfg_e.clone(), core::local(t.s), this.after_term(t)],
@@ -622,30 +801,34 @@ impl<'s> Elab<'s> {
             } else {
                 None
             };
-            let proofs: Vec<Ex> = closure
-                .iter()
-                .map(|c| {
-                    let gc = guarantees.iter().find(|x| &x.name == c).unwrap();
-                    let mut args = asm_args(c);
-                    args.extend(Self::transition_locals(t).into_iter().map(core::local));
-                    if t.origin != Origin::Action && has_relies {
-                        args.push(core::local(r.unwrap()));
-                    }
-                    for b in &gc.by {
-                        let bi = closure.iter().position(|x| x == b).unwrap();
-                        args.push(proj(&pre, bi, core::local(h)));
-                    }
-                    let ci = closure.iter().position(|x| x == c).unwrap();
-                    args.push(proj(&pre, ci, core::local(h)));
-                    core::apps(core::local(obl_of(c, k)), args)
-                })
-                .collect();
-            let body = conj_intro(&post, &proofs);
+            let admitted = !is_env || steps.contains(&k);
+            let body = if admitted {
+                let proofs: Vec<Ex> = closure
+                    .iter()
+                    .map(|c| {
+                        let gc = guarantees.iter().find(|x| &x.name == c).unwrap();
+                        let mut args = asm_args(c);
+                        args.extend(Self::transition_locals(t).into_iter().map(core::local));
+                        if t.origin != Origin::Action && has_relies {
+                            args.push(core::local(r.unwrap()));
+                        }
+                        for b in &gc.by {
+                            let bi = closure.iter().position(|x| x == b).unwrap();
+                            args.push(proj(&pre, bi, core::local(h)));
+                        }
+                        let ci = closure.iter().position(|x| x == c).unwrap();
+                        args.push(proj(&pre, ci, core::local(h)));
+                        core::apps(core::local(obl_of(c, k)), args)
+                    })
+                    .collect();
+                conj_intro(&post, &proofs)
+            } else {
+                core::apps(core::cnst("impossible"), [conj(&post), core::local(adm.unwrap())])
+            };
             let mut lam_binders = Self::transition_locals(t);
+            lam_binders.extend(adm);
             lam_binders.push(h);
-            if let Some(r) = r {
-                lam_binders.push(r);
-            }
+            lam_binders.extend(r);
             this.core.lams(&lam_binders, body)
         };
         // Actions.
@@ -700,7 +883,12 @@ impl<'s> Elab<'s> {
         let s = self.core.fresh_local("s", state.clone());
         let t = self.core.fresh_local("t", state.clone());
         let h = self.core.fresh_local("h", core::app(inv.clone(), core::local(s)));
-        let o = self.core.fresh_local("o", happens(e, s, t, self));
+        // The step taken: `happens`, and, for a limited system, that the claim covers it.
+        let o_ty = match in_claim_of(core::local(e)) {
+            None => happens(e, s, t, self),
+            Some(ic) => core::apps(core::cnst("And"), [happens(e, s, t, self), ic]),
+        };
+        let o = self.core.fresh_local("o", o_ty);
         let r = self.core.fresh_local("r", relies(s, t, self));
         let (me, ms, mt) = (
             self.core.fresh_local("e", fam_e.clone()),
@@ -709,24 +897,31 @@ impl<'s> Elab<'s> {
         );
         let mo = self.core.fresh_local("_", happens(me, ms, mt, self));
         let inner = self.core.arrow(relies(ms, mt, self), core::app(inv.clone(), core::local(mt)));
-        let mbody = self.core.arrow(core::app(inv.clone(), core::local(ms)), inner);
+        let mut mbody = self.core.arrow(core::app(inv.clone(), core::local(ms)), inner);
+        if let Some(ic) = in_claim_of(core::local(me)) {
+            mbody = self.core.arrow(ic, mbody);
+        }
         let motive = self.core.lams(&[me, ms, mt, mo], mbody);
         let mut rec = core::apps(core::cnst(&format!("{}.rec", self.k("happens"))), [cfg_e.clone(), motive]);
         for (i, tr) in env.iter().enumerate() {
             let m = minor(self, tr, 1 + actions.len() + i, true);
             rec = core::app(rec, m);
         }
-        let rec = core::apps(
-            rec,
-            [
-                core::local(e),
-                core::local(s),
-                core::local(t),
-                core::local(o),
-                core::local(h),
-                core::local(r),
-            ],
-        );
+        let rec = match in_claim_of(core::local(e)) {
+            None => core::apps(
+                rec,
+                [core::local(e), core::local(s), core::local(t), core::local(o), core::local(h), core::local(r)],
+            ),
+            Some(ic) => {
+                let hp = happens(e, s, t, self);
+                let left = core::apps(core::cnst("And.left"), [hp.clone(), ic.clone(), core::local(o)]);
+                let right = core::apps(core::cnst("And.right"), [hp, ic, core::local(o)]);
+                core::apps(
+                    rec,
+                    [core::local(e), core::local(s), core::local(t), left, right, core::local(h), core::local(r)],
+                )
+            }
+        };
         let envs = self.core.lams(&[e, s, t, h, o, r], rec);
         // Put together with the library's rules.
         let keep = core::apps(core::cnst("preserved_by_cases"), [sys.clone(), inv.clone(), acts, envs]);
@@ -744,6 +939,34 @@ impl<'s> Elab<'s> {
         let concl = core::apps(core::cnst("always"), [sys, g_pred]);
         let ty = self.core.pis(&binders, concl);
         self.add_def(g.span, &format!("guarantee `{}`", g.name), name, &ty, &value)
+    }
+}
+
+/// What `holds_if` needs to build one guarantee's generated proof.
+struct HoldsIf<'a> {
+    name: &'a str,
+    g: &'a ClaimInfo,
+    closure: &'a [String],
+    /// The steps the guarantee is claimed for: 0 initially, then actions and environment steps.
+    steps: &'a [usize],
+    obls: &'a [usize],
+    asms: &'a [(String, usize)],
+    all: &'a [Obligation],
+    actions: &'a [Transition],
+    env: &'a [Transition],
+    guarantees: &'a [&'a ClaimInfo],
+    state: &'a Ex,
+    has_relies: bool,
+    system: &'a str,
+    in_claim: Option<&'a str>,
+}
+
+/// `a`, `a and b`, `a, b and c`.
+pub fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

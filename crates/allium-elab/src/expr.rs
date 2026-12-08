@@ -236,8 +236,8 @@ impl<'s> Elab<'s> {
             }
             return Ok((t, ty));
         }
-        // An undeclared measure of time since a state became true: `steps_since_seen(k)`.
-        if let Some(st) = x.strip_prefix("steps_since_") {
+        // An undeclared measure of time since a state became true: `steps-since-seen(k)`.
+        if let Some(st) = x.strip_prefix("steps-since-") {
             if let Some(i) = self
                 .states
                 .iter()
@@ -275,7 +275,52 @@ impl<'s> Elab<'s> {
                 return Ok((core::local(id), core::cnst("Nat")));
             }
         }
+        // Names may contain `-`, so `a-b` is one name. Where it is unknown but its parts are
+        // known, the author most likely meant a subtraction.
+        if let Some(parts) = self.hyphen_split(cx, x) {
+            let meant = parts.join(" - ");
+            let shown = printer::expr(e).replacen(x, &meant, 1);
+            return Err(self.e(
+                cx,
+                e.span,
+                format!(
+                    "unknown name `{x}`: did you mean `{shown}`? names may contain `-`, so subtraction needs spaces"
+                ),
+            ));
+        }
         Err(self.e(cx, e.span, format!("unknown name `{x}`")))
+    }
+
+    /// A name the spec could mean on its own: in scope, declared, or a whole number.
+    fn is_known(&self, cx: &Cx, n: &str) -> bool {
+        (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) || !self.is_unbound(cx, n)
+    }
+
+    /// `a-b-c` split at its hyphens into two or more parts, each a known name or number, if
+    /// there is such a split (the first found, preferring longer leading parts).
+    fn hyphen_split(&self, cx: &Cx, x: &str) -> Option<Vec<String>> {
+        let words: Vec<&str> = x.split('-').collect();
+        if words.len() < 2 || words.iter().any(|w| w.is_empty()) {
+            return None;
+        }
+        fn go(this: &Elab, cx: &Cx, words: &[&str], first: bool) -> Option<Vec<String>> {
+            if words.is_empty() {
+                return Some(Vec::new());
+            }
+            // The whole remainder is not tried as the first part: that is the unknown name.
+            let longest = if first { words.len() - 1 } else { words.len() };
+            for n in (1..=longest).rev() {
+                let part = words[..n].join("-");
+                if this.is_known(cx, &part) {
+                    if let Some(mut rest) = go(this, cx, &words[n..], false) {
+                        rest.insert(0, part);
+                        return Some(rest);
+                    }
+                }
+            }
+            None
+        }
+        go(self, cx, &words, true)
     }
 
     fn is_unbound(&self, cx: &Cx, n: &str) -> bool {
@@ -353,14 +398,7 @@ impl<'s> Elab<'s> {
         let k = self.dims[dim].kname.clone();
         for eqn in self.equations.clone() {
             for flipped in [false, true] {
-                let ax = core::cnst(&eqn.axiom);
-                let mut ty = self.core.infer(&ax).ok()?;
-                let mut p = ax;
-                while let E::Pi(y, dom, cod) = &*ty.clone() {
-                    let m = self.core.new_meta(dom.clone(), "an argument of a refinement");
-                    ty = self.core.subst(cod, *y, &m);
-                    p = core::app(p, m);
-                }
+                let Some((p, ty)) = self.fact(&eqn) else { break };
                 let (head, args) = core::spine(&ty);
                 if core::const_name(&head) != Some("Eq") || args.len() != 3 {
                     break;
@@ -484,7 +522,7 @@ impl<'s> Elab<'s> {
                         )
                     }
                     None => (
-                        core::apps(core::cnst("Nat.sub_covered"), [x.0, y.0, h]),
+                        core::apps(core::cnst("Nat.sub-covered"), [x.0, y.0, h]),
                         aty,
                     ),
                 })

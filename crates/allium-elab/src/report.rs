@@ -27,7 +27,14 @@ impl Elaborated {
         for w in &self.world {
             let _ = writeln!(o, "  {w}");
         }
-        let _ = writeln!(o, "\nstate: {}", self.state.join(", "));
+        let state: Vec<&str> = self
+            .state
+            .iter()
+            .zip(&self.internal_state)
+            .filter(|(_, internal)| !**internal)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let _ = writeln!(o, "\nstate: {}", state.join(", "));
         let settings: Vec<String> = self
             .settings
             .iter()
@@ -53,6 +60,14 @@ impl Elaborated {
             }
             if !c.assuming_text.is_empty() {
                 extra.push(format!("assuming {}", c.assuming_text.join(", ")));
+            }
+            if let Some(g) = self.guarantees.iter().find(|g| g.name == c.name) {
+                if !g.excluded.is_empty() {
+                    extra.push(format!(
+                        "claimed only for runs without {}",
+                        crate::system::and_list(&g.excluded.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>())
+                    ));
+                }
             }
             let extra = if extra.is_empty() {
                 String::new()

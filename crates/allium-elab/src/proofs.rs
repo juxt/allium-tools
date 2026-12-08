@@ -4,11 +4,11 @@
 //! value of them), may state lemmas, and gives a proof for each obligation that needs an
 //! argument, by the obligation's printed headline. Every other obligation is left to the
 //! small search. When all of a guarantee's obligations are discharged, the generated
-//! `holds_if` turns them into the verdict, which the kernel checks.
+//! `holds-if` turns them into the verdict, which the kernel checks.
 //!
 //! ```text
 //! (proofs
-//!   (settings (dedup_memory forever))           ; ack_point stays open
+//!   (settings (dedup-memory forever))           ; ack-point stays open
 //!   (lemma NAME TYPE PROOF)                      ; optional, any number
 //!   (prove "action `apply(t)` preserves `lockstep`" PROOF))
 //! ```
@@ -91,7 +91,7 @@ pub enum Discharge {
 #[derive(Clone, Debug)]
 pub struct Verdict {
     pub guarantee: String,
-    /// The settings covered, in the spec's words: "dedup_memory = forever, any ack_point".
+    /// The settings covered, in the spec's words: "dedup-memory = forever, any ack-point".
     pub covers: String,
     pub obligations: Vec<(String, Discharge)>,
     /// The kernel-checked verdict, if every obligation was discharged.
@@ -283,7 +283,8 @@ impl Elaborated {
             let mut rests_on = Vec::new();
             if all {
                 let name = format!("{}.{g}.verdict.{tag}", self.component);
-                let sys = core::app(core::cnst(&format!("{}.system", self.component)), cfg.clone());
+                // The system the guarantee is claimed for (without the hazards it does not tolerate).
+                let sys = core::app(core::cnst(&info.system), cfg.clone());
                 let pred = core::app(core::cnst(&format!("{}.{g}", self.component)), cfg.clone());
                 let concl = core::apps(core::cnst("always"), [sys, pred]);
                 let ty = self.core.pis(&opens, concl);

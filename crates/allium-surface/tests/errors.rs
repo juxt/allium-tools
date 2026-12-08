@@ -51,13 +51,13 @@ end
 #[test]
 fn missing_alternative_in_setting() {
     let src = "component C
-  setting ack_point : AckPoint = on_delivery |
+  setting ack-point : AckPoint = on-delivery |
   action ack(t) = then acked(t)
 end
 ";
     assert_eq!(
         errors(src),
-        ["3:3: expected an alternative after `|` in setting `ack_point`, found `action`"]
+        ["3:3: expected an alternative after `|` in setting `ack-point`, found `action`"]
     );
 }
 
@@ -200,9 +200,9 @@ fn recovery_on_the_fixture() {
     assert_eq!(
         errors(&broken),
         [
-            "45:23: expected `then` after the guard of action `apply`, found `not`",
-            "70:22: expected `:` after the name of guarantee `lockstep`, found `every`",
-            "104:10: expected `=` after the boundary `source` in deploy `PaymentIntake`, found `Kafka`",
+            "52:23: expected `then` after the guard of action `apply`, found `not`",
+            "91:22: expected `:` after the name of guarantee `lockstep`, found `every`",
+            "126:10: expected `=` after the boundary `source` in deploy `PaymentIntake`, found `Kafka`",
         ]
     );
 }

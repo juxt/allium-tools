@@ -1,15 +1,15 @@
-; Proofs for PaymentIntakeDurable.allium: lockstep and exactly_once, with the dedup record kept
-; forever, for either ack_point, for every number of accounts, transfers and keys. Adapted from the
+; Proofs for PaymentIntakeDurable.allium: lockstep and exactly-once, with the dedup record kept
+; forever, for either ack-point, for every number of accounts, transfers and keys. Adapted from the
 ; hand-written proofs in allium-kernel/tests/payment_intake.kf (apply_keeps_lockstep,
 ; apply_keeps_exactly_once). Every other obligation is bookkeeping and is left to the elaborator.
 (proofs
-  (settings (dedup_memory forever))
+  (settings (dedup-memory forever))
 
   ; ARGUMENT. apply keeps lockstep: the key it records is the key of the transfer it counts, and
   ; keys are unique.
   (prove "action `apply(t)` preserves `lockstep`"
-    (fun (ack_point t s delivered unseen covered lockstep u)
-      (by_cases (Transfer.decide u t)
+    (fun (ack-point t s delivered unseen covered lockstep u)
+      (by-cases (Transfer.decide u t)
         (fun (same)
           (And.intro (fun (_) True.intro) (fun (_) (Or.inr (Eq.congr key same)))))
         (fun (other)
@@ -18,10 +18,10 @@
                        (fun (e) (impossible (other (key.where t u e))))))
             (fun (x) (Or.inl (And.right (lockstep u) x))))))))
 
-  ; ARGUMENT. apply keeps exactly_once: it fires only on an unseen key, and by lockstep an unseen
+  ; ARGUMENT. apply keeps exactly-once: it fires only on an unseen key, and by lockstep an unseen
   ; key's transfer has not been applied, so this application is its first.
-  (prove "action `apply(t)` preserves `exactly_once`"
-    (fun (ack_point t s delivered unseen covered lockstep once u)
-      (by_cases (Transfer.decide u t)
-        (fun (same) (below_one (fun (x) (unseen (And.right (lockstep t) x)))))
+  (prove "action `apply(t)` preserves `exactly-once`"
+    (fun (ack-point t s delivered unseen covered lockstep once u)
+      (by-cases (Transfer.decide u t)
+        (fun (same) (below-one (fun (x) (unseen (And.right (lockstep t) x)))))
         (fun (other) (once u))))))

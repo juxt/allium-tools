@@ -1,5 +1,9 @@
 //! Tokens for the new surface. Whitespace and line breaks only separate tokens; nothing
 //! downstream sees them. Comments run from `--` to the end of the line.
+//!
+//! Names are kebab-case (decision of the authority, 2026-12-08): a name may contain `-`
+//! between letters or digits, so `steps-since-seen` is one name and `a - b` (with spaces) is
+//! a subtraction.
 
 use crate::ast::Span;
 use crate::error::ParseError;
@@ -103,8 +107,19 @@ impl<'a> Lexer<'a> {
             } else if self.rest().starts_with(PLACEHOLDER_OPEN) {
                 self.placeholder(start, line, column);
             } else if c.is_ascii_alphabetic() || c == '_' {
-                while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == '_') {
-                    self.bump();
+                // A name may contain `-` between letters or digits (`ack-point`, `on-delivery`).
+                // So `a-b` is one name, and subtraction needs spaces: `a - b`. A `-` that ends
+                // the name, or starts `--`, is not part of it.
+                loop {
+                    match self.peek() {
+                        Some(c) if c.is_ascii_alphanumeric() || c == '_' => {
+                            self.bump();
+                        }
+                        Some('-') if matches!(self.rest()[1..].chars().next(), Some(d) if d.is_ascii_alphanumeric()) => {
+                            self.bump();
+                        }
+                        _ => break,
+                    }
                 }
                 let text = self.src[start..self.pos].to_string();
                 self.push(Tok::Ident(text), start, line, column);

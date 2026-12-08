@@ -71,6 +71,8 @@ pub struct CellOutcome {
     pub explorations: u64,
     pub states: u64,
     pub transitions: u64,
+    /// States explored again for guarantees claimed only for runs without some hazard.
+    pub restricted_states: u64,
     /// The longest run explored hit the step bound with states still unexplored.
     pub bounded: bool,
     pub capped: Vec<String>,
@@ -393,6 +395,7 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
                 explorations: 0,
                 states: 0,
                 transitions: 0,
+                restricted_states: 0,
                 bounded: false,
                 capped: Vec::new(),
                 errors: BTreeSet::new(),
@@ -402,6 +405,23 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
         }
     }
     let step_codes: Vec<Rc<Code>> = m.steps.iter().map(|s| m.prog.type_code(s.ctor).unwrap()).collect();
+    // The runs each guarantee is claimed for (decision 6, provisional): the whole system, and
+    // once more for each set of hazards some guarantee does not tolerate, without them. The
+    // first pass also counts the steps and the hazards' effects.
+    let mut passes: Vec<(Vec<bool>, Vec<bool>)> = vec![(vec![false; m.steps.len()], vec![false; m.claims.len()])];
+    for (i, c) in m.claims.iter().enumerate() {
+        if c.role != ClaimRole::Guarantee {
+            continue;
+        }
+        match passes.iter_mut().find(|(x, _)| *x == c.excluded) {
+            Some((_, check)) => check[i] = true,
+            None => {
+                let mut check = vec![false; m.claims.len()];
+                check[i] = true;
+                passes.push((c.excluded.clone(), check));
+            }
+        }
+    }
     let mut timed_out = None;
     for (ii, inst) in insts.iter().enumerate() {
         if Instant::now() > deadline {
@@ -435,8 +455,11 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
             let t0 = Instant::now();
             let cfg = mach.from_data(cfg_d);
             let settings_text = render::settings(m, cfg_d);
-            if let Err(e) = bfs(&cx, &mut mach, inst, &cfg, &settings_text, &inst_text, scope, cell) {
-                cell.errors.insert(e);
+            for (k, (excluded, check)) in passes.iter().enumerate() {
+                let pass = Pass { excluded, check, stats: k == 0 };
+                if let Err(e) = bfs(&cx, &mut mach, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
+                    cell.errors.insert(e);
+                }
             }
             cell.explorations += 1;
             cell.elapsed += t0.elapsed();
@@ -452,6 +475,14 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
     }
 }
 
+/// One search of an instance: the steps left out, the guarantees checked, and whether to count
+/// steps and hazards (only on the search of the whole system).
+struct Pass<'a> {
+    excluded: &'a [bool],
+    check: &'a [bool],
+    stats: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bfs(
     cx: &Ctx,
@@ -462,6 +493,7 @@ fn bfs(
     instance: &str,
     scope: &Scope,
     cell: &mut CellOutcome,
+    pass: &Pass,
 ) -> R<()> {
     let m = cx.m;
     let rank = crate::instance::coincidences(inst);
@@ -476,7 +508,7 @@ fn bfs(
     // Which guarantees are claimed under these settings.
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
-        if c.role != ClaimRole::Guarantee {
+        if c.role != ClaimRole::Guarantee || !pass.check[i] {
             continue;
         }
         let mut ok = true;
@@ -558,6 +590,9 @@ fn bfs(
             continue;
         }
         for (si, step) in m.steps.iter().enumerate() {
+            if pass.excluded[si] {
+                continue;
+            }
             let mut refused_here = false;
             let mut kept_here: Option<(Vec<Data>, Vec<Data>)> = None;
             let fs = firings(
@@ -582,7 +617,7 @@ fn bfs(
                         mach.apply(f, pv)
                     };
                     let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
-                    if step.hazard {
+                    if step.hazard && pass.stats {
                         let h = &mut cell.hazards[si];
                         let seen = &mut hazard_seen[si];
                         let len = depth as usize + 1;
@@ -614,8 +649,10 @@ fn bfs(
                         continue;
                     }
                 }
-                cell.fired[si] += 1;
-                cell.transitions += 1;
+                if pass.stats {
+                    cell.fired[si] += 1;
+                    cell.transitions += 1;
+                }
                 let pd = Rc::new(pd);
                 if index.contains_key(&pd) {
                     continue;
@@ -625,7 +662,7 @@ fn bfs(
                     if !cell.capped.contains(&msg) {
                         cell.capped.push(msg);
                     }
-                    cell.states += states.len() as u64;
+                    count_states(cell, pass, states.len());
                     return Ok(());
                 }
                 let nid = states.len() as u32;
@@ -634,7 +671,7 @@ fn bfs(
                 nodes.push(Node { parent: id, step: si as u16, args: args_d, depth: depth + 1 });
                 queue.push_back(nid);
             }
-            if let (true, Some((args, after))) = (refused_here, kept_here) {
+            if let (true, true, Some((args, after))) = (pass.stats, refused_here, kept_here) {
                 let h = &mut cell.hazards[si];
                 if better(&h.example_kept, depth as usize + 1, rank) {
                     h.example_kept = Some(trace_to(&states, &nodes, id, Some((si, args, after))));
@@ -642,6 +679,14 @@ fn bfs(
             }
         }
     }
-    cell.states += states.len() as u64;
+    count_states(cell, pass, states.len());
     Ok(())
+}
+
+fn count_states(cell: &mut CellOutcome, pass: &Pass, n: usize) {
+    if pass.stats {
+        cell.states += n as u64;
+    } else {
+        cell.restricted_states += n as u64;
+    }
 }

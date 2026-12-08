@@ -14,14 +14,6 @@ fn variant(src: &str, from: &str, to: &str) -> String {
     src.replacen(from, to, 1)
 }
 
-fn unique(src: &str) -> String {
-    variant(
-        src,
-        "given key(t : Transfer)    : IdempotencyKey\n",
-        "given key(t : Transfer)    : IdempotencyKey where every u. key(u) = key(t) implies u = t\n",
-    )
-}
-
 fn small() -> Scope {
     Scope { numbers: 1, steps: 4, ..Scope::default() }
 }
@@ -48,22 +40,23 @@ fn verdict(l: &Ledger, g: &str, ack: &str, dedup: &str, rely: bool) -> (Word, Op
 
 #[test]
 fn the_runs_follow_the_elaborated_guard() {
-    // Without the dedup guard, a redelivered transfer is applied again even under the rely.
-    let src = variant(&unique(FIXTURE), "when delivered(t), not seen(key(t)), balance", "when delivered(t), balance");
+    // Without the dedup guard, a redelivered transfer is applied again even under the rely
+    // (applying takes the delivery, so the second application needs the redelivery).
+    let src = variant(FIXTURE, "when delivered(t), not seen(key(t)), balance", "when delivered(t), balance");
     let l = ledger(&src, small());
-    let (w, n, s) = verdict(&l, "exactly_once", "on_applied", "forever", true);
-    assert_eq!((w, n), (Word::Fails, Some(3)));
-    assert_eq!(s, "deliver(t1), apply(t1), apply(t1)");
+    let (w, n, s) = verdict(&l, "exactly-once", "on-applied", "forever", true);
+    assert_eq!((w, n), (Word::Fails, Some(4)));
+    assert_eq!(s, "deliver(t1), apply(t1), redelivery(t1), apply(t1)");
     // With the guard, the same scope finds nothing.
-    let l = ledger(&unique(FIXTURE), small());
-    assert_eq!(verdict(&l, "exactly_once", "on_applied", "forever", true).0, Word::NoViolationWithin);
+    let l = ledger(FIXTURE, small());
+    assert_eq!(verdict(&l, "exactly-once", "on-applied", "forever", true).0, Word::NoViolationWithin);
 }
 
 #[test]
 fn a_rely_that_lets_the_hazard_lose_something_is_not_vacuous() {
     // This rely constrains counts, not the dedup record, so a crash may still lose seen(k1).
     let src = variant(
-        &unique(FIXTURE),
+        FIXTURE,
         "    every t. seen(key(t)) = (applied(t) >= 1)      -- must still hold after a crash",
         "    every t. applied(t) <= 1",
     );
@@ -71,23 +64,25 @@ fn a_rely_that_lets_the_hazard_lose_something_is_not_vacuous() {
     let h = l.hazard_checks.iter().find(|h| h.hazard == "crash").unwrap();
     assert_ne!(h.word, Word::Vacuous);
     assert!(h.per_cell.iter().all(|(_, changing, _, _)| *changing > 0));
-    // And so exactly_once, which tolerates the crash, carries no ⚠ under it.
-    let e = l.entries.iter().find(|e| e.name == "exactly_once").unwrap();
-    assert!(e.cells.iter().all(|v| !v.warnings.iter().any(|w| w.starts_with('⚠'))));
+    // And so exactly-once and lockstep, which tolerate the crash, carry no ⚠ under it.
+    for g in ["exactly-once", "lockstep"] {
+        let e = l.entries.iter().find(|e| e.name == g).unwrap();
+        assert!(e.cells.iter().all(|v| !v.warnings.iter().any(|w| w.starts_with('⚠'))));
+    }
 }
 
 #[test]
 fn caps_are_reported_never_silent() {
     let scope = Scope { state_cap: 3, ..small() };
-    let l = ledger(&unique(FIXTURE), scope);
+    let l = ledger(FIXTURE, scope);
     assert!(l.tool.iter().any(|t| t.contains("the state cap (3) was hit")), "{:?}", l.tool);
     // Where nothing was found before the cap, the verdict is unknown, not "no violation".
-    assert_eq!(verdict(&l, "exactly_once", "on_applied", "forever", true).0, Word::UnknownWithin);
+    assert_eq!(verdict(&l, "exactly-once", "on-applied", "forever", true).0, Word::UnknownWithin);
     let scope = Scope { time_cap: Duration::ZERO, ..small() };
-    let l = ledger(&unique(FIXTURE), scope);
+    let l = ledger(FIXTURE, scope);
     assert!(l.tool.iter().any(|t| t.contains("the time cap (0 s) was hit")), "{:?}", l.tool);
     assert!(l.tool.iter().any(|t| t.contains("explorations not run")), "{:?}", l.tool);
-    assert_eq!(verdict(&l, "lockstep", "on_applied", "forever", true).0, Word::UnknownWithin);
+    assert_eq!(verdict(&l, "lockstep", "on-applied", "forever", true).0, Word::UnknownWithin);
 }
 
 #[test]
@@ -110,8 +105,8 @@ fn symmetry_reduction_changes_no_verdict() {
 fn a_claim_the_explorer_cannot_run_is_reported() {
     let src = variant(
         FIXTURE,
-        "  guarantee acked_means_applied : every t. acked(t) implies applied(t) >= 1",
-        "  guarantee acked_means_applied : every t. acked(t) implies applied(t) >= 1\n  guarantee numbers : every n. n >= 1",
+        "  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1",
+        "  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1\n  guarantee numbers : every n. n >= 1",
     );
     let l = ledger(&src, Scope { steps: 2, ..small() });
     let e = l.entries.iter().find(|e| e.name == "numbers").unwrap();
@@ -119,4 +114,22 @@ fn a_claim_the_explorer_cannot_run_is_reported() {
         assert_eq!(v.word, Word::UnknownWithin);
         assert!(v.warnings.iter().any(|w| w.contains("quantifies over every number")), "{:?}", v.warnings);
     }
+}
+
+#[test]
+fn a_hazard_not_tolerated_is_left_out_of_the_runs_searched() {
+    // Decision 6: drop both `tolerates` lines. `lockstep` and `exactly-once` are then claimed only
+    // for runs with no crash and no redelivery, and in those runs nothing breaks them, rely or no
+    // rely; the ledger says what the claim leaves out.
+    let src = variant(FIXTURE, "    tolerates crash, redelivery                    -- decision 6\n", "");
+    let src = variant(&src, "    tolerates crash, redelivery                    -- decision 6: `redelivery` added\n", "");
+    let l = ledger(&src, small());
+    for g in ["lockstep", "exactly-once"] {
+        assert_eq!(verdict(&l, g, "on-applied", "forever", false).0, Word::NoViolationWithin, "{g}");
+        let e = l.entries.iter().find(|e| e.name == g).unwrap();
+        assert!(e.lines[0].contains("only the runs in which `redelivery` and `crash` never occur"), "{:?}", e.lines);
+    }
+    // The hazards still occur in the design space: the steps are counted on the whole system.
+    let crash = l.steps.iter().find(|s| s.step == "crash").unwrap();
+    assert!(crash.fired.iter().all(|(_, n)| *n > 0));
 }

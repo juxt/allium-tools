@@ -91,6 +91,9 @@ pub struct Elaborated {
     pub guarantees: Vec<GuaranteeInfo>,
     pub settings: Vec<SettingView>,
     pub state: Vec<String>,
+    /// For each state component: kept by a contract for its own behaviour, not nameable by the
+    /// spec (a `MessageSource`'s record of what it has delivered).
+    pub internal_state: Vec<bool>,
     /// The configuration local every obligation is stated over.
     pub cfg_local: u32,
     /// The proof checker's own messages when it rejects a proof, for developers only.
@@ -171,6 +174,7 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
         })
         .collect();
     let state = el.states.iter().map(|s| s.name.clone()).collect();
+    let internal_state = el.states.iter().map(|s| s.internal).collect();
     let cfg_local = el.cfg_local;
     Ok(Elaborated {
         component: el.comp.clone(),
@@ -185,6 +189,7 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
         guarantees,
         settings,
         state,
+        internal_state,
         cfg_local,
         internal: Vec::new(),
     })

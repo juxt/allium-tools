@@ -89,6 +89,7 @@ impl<'s> Elab<'s> {
         cx
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_state(
         &mut self,
         name: &str,
@@ -97,6 +98,7 @@ impl<'s> Elab<'s> {
         kind: StateKind,
         span: Span,
         from: Option<String>,
+        internal: bool,
     ) {
         let field_ty = self.core.pis(&params, result.clone());
         let stub_ty = self.core.arrow(core::local(self.state_stub), field_ty);
@@ -110,6 +112,7 @@ impl<'s> Elab<'s> {
             stub,
             span,
             from,
+            internal,
         });
     }
 
@@ -145,7 +148,7 @@ impl<'s> Elab<'s> {
             core::type0(),
             &format!("what `{}` delivers (nothing uses `delivered`)", r.name.text),
         );
-        let m = self.core.fresh_local("m", msg);
+        let m = self.core.fresh_local("m", msg.clone());
         self.add_state(
             "delivered",
             vec![m],
@@ -153,13 +156,27 @@ impl<'s> Elab<'s> {
             StateKind::Predicate,
             r.span,
             Some(r.name.text.clone()),
+            false,
+        );
+        // The contract's own record of what it has delivered, so that it delivers each message
+        // once. Its name has a `.`, which the surface cannot write: the spec cannot refer to it.
+        let m2 = self.core.fresh_local("m", msg);
+        self.add_state(
+            &format!("{}.{HISTORY}", r.name.text),
+            vec![m2],
+            core::prop(),
+            StateKind::Predicate,
+            r.span,
+            Some(r.name.text.clone()),
+            true,
         );
         self.note(
             NoteKind::Assumed,
             r.span,
             format!(
-                "`{}` (a `MessageSource`) provides `delivered(m)`: m has reached the component. Nothing in \
-                 the spec takes a delivered message, so `delivered(m)` stays true once set",
+                "`{}` (a `MessageSource`) provides `delivered(m)`: m has reached the component and waits there \
+                 until the component takes it (`not delivered(m)`). It delivers each message once, keeping its \
+                 own record of what it has delivered (not visible to the spec)",
                 r.name.text
             ),
         );
@@ -194,7 +211,7 @@ impl<'s> Elab<'s> {
                 (r, kind)
             }
         };
-        self.add_state(&st.name.text, ids, result, kind, st.span, None);
+        self.add_state(&st.name.text, ids, result, kind, st.span, None, false);
     }
 
     // ---- Actions ------------------------------------------------------------------------
@@ -279,6 +296,7 @@ impl<'s> Elab<'s> {
             .map(|st| core::app(core::local(st.stub), core::local(s)))
             .collect();
         let mut writes: Vec<Vec<String>> = vec![Vec::new(); self.states.len()];
+        let mut written: Vec<Vec<Vec<Ex>>> = vec![Vec::new(); self.states.len()];
         let mut ok = true;
         for eff in effects {
             let (target, value, truth) = match eff {
@@ -306,14 +324,21 @@ impl<'s> Elab<'s> {
                 continue;
             };
             let st = self.states[i].clone();
+            // The component may take a delivered message (`not delivered(t)`), nothing more.
             if let Some(owner) = &st.from {
-                self.err(
-                    target.span,
-                    &cx.decl,
-                    format!("`{}` belongs to `{owner}`; the component cannot change it", st.name),
-                );
-                ok = false;
-                continue;
+                if value.is_some() || truth || st.internal {
+                    self.err(
+                        target.span,
+                        &cx.decl,
+                        format!(
+                            "`{}` belongs to `{owner}`; the component can only take a message from it (`not {}`)",
+                            st.name,
+                            printer::expr(target)
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
             }
             if args.len() != st.params.len() {
                 self.err(
@@ -377,6 +402,7 @@ impl<'s> Elab<'s> {
                 }
             };
             writes[i].push(printer::expr(target));
+            written[i].push(argv.clone());
             match self.update(&st, &fields[i], &argv, new, target.span, &cx.decl) {
                 Some(f) => fields[i] = f,
                 None => ok = false,
@@ -385,12 +411,38 @@ impl<'s> Elab<'s> {
         for (i, w) in writes.iter().enumerate() {
             if w.len() > 1 {
                 let shown: Vec<String> = w.iter().map(|x| format!("`{x}`")).collect();
+                // Where a `where` says every pair of written values differ, nothing is lost.
+                let mut why = Vec::new();
+                let mut all = true;
+                let args = &written[i];
+                for a in 0..args.len() {
+                    for b in a + 1..args.len() {
+                        let shown_by = match (args[a].as_slice(), args[b].as_slice()) {
+                            ([x], [y]) => self.distinct_by_where(x, y),
+                            _ => None,
+                        };
+                        match shown_by {
+                            Some(g) if !why.contains(&g) => why.push(g),
+                            Some(_) => {}
+                            None => all = false,
+                        }
+                    }
+                }
+                let tail = if all {
+                    format!(
+                        "; they never name the same value: the `where` of {} says so",
+                        why.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>().join(", ")
+                    )
+                } else {
+                    "; the changes apply in the order written, so where they name the same value the later \
+                     one wins and the earlier is lost"
+                        .to_string()
+                };
                 self.note(
                     NoteKind::Finding,
                     span,
                     format!(
-                        "{} changes `{}` {} times ({}); the changes apply in the order written, so where \
-                         they name the same value the later one wins and the earlier is lost",
+                        "{} changes `{}` {} times ({}){tail}",
                         cx.decl,
                         self.states[i].name,
                         w.len(),
@@ -494,14 +546,16 @@ impl<'s> Elab<'s> {
     pub(crate) fn elaborate_environment(&mut self) -> Vec<Transition> {
         let mut out = Vec::new();
         // The contract: a message is delivered (once, by itself).
-        if let Some(i) = self.states.iter().position(|s| s.from.is_some()) {
+        let delivered = self.states.iter().position(|s| s.from.is_some() && !s.internal);
+        let history = self.states.iter().position(|s| s.from.is_some() && s.internal);
+        if let (Some(i), Some(hi)) = (delivered, history) {
             let st = self.states[i].clone();
             let boundary = st.from.clone().unwrap();
             let origin = Origin::Contract {
                 boundary: boundary.clone(),
                 contract: "MessageSource".into(),
             };
-            if let Some(t) = self.delivery_step(&st, i, "deliver", origin, false) {
+            if let Some(t) = self.delivery_step(&st, i, hi, "deliver", origin, false) {
                 out.push(t);
             }
             // The deployment: binding the boundary to an at-least-once provider raises redelivery.
@@ -525,6 +579,7 @@ impl<'s> Elab<'s> {
                     if let Some(t) = self.delivery_step(
                         &st,
                         i,
+                        hi,
                         p.hazard,
                         Origin::Raised { binding },
                         true,
@@ -544,12 +599,13 @@ impl<'s> Elab<'s> {
         out
     }
 
-    /// `deliver(m)`: m was not delivered and now is. `redelivery(m)`: m was delivered and is
-    /// delivered again, which changes no state the spec can see.
+    /// `deliver(m)`: m, never delivered before, reaches the component. `redelivery(m)`: m,
+    /// delivered before and not waiting now, reaches the component again.
     fn delivery_step(
         &mut self,
         st: &StateInfo,
         i: usize,
+        hi: usize,
         name: &str,
         origin: Origin,
         again: bool,
@@ -557,23 +613,28 @@ impl<'s> Elab<'s> {
         let decl = format!("the environment step `{name}`");
         let mut cx = self.new_state_cx(&decl);
         let s = cx.state.unwrap();
+        let hist = self.states[hi].clone();
         let mty = self.core.zonk(&self.core.local_info(st.params[0]).ty.clone());
         let m = self.core.fresh_local("m", mty);
         let now = core::apps(core::local(st.stub), [core::local(s), core::local(m)]);
-        let guard = if again {
-            now.clone()
+        let before = core::apps(core::local(hist.stub), [core::local(s), core::local(m)]);
+        let guards = if again {
+            vec![before, core::app(core::cnst("Not"), now)]
         } else {
-            core::app(core::cnst("Not"), now.clone())
+            vec![core::app(core::cnst("Not"), before)]
         };
-        let h = self.core.fresh_local("when1", guard);
-        cx.hyps.push(h);
+        for (k, g) in guards.into_iter().enumerate() {
+            let h = self.core.fresh_local(&format!("when{}", k + 1), g);
+            cx.hyps.push(h);
+        }
         let mut fields: Vec<Ex> = self
             .states
             .iter()
             .map(|x| core::app(core::local(x.stub), core::local(s)))
             .collect();
+        fields[i] = self.update(st, &fields[i], &[core::local(m)], Update::Truth(true), st.span, &decl)?;
         if !again {
-            fields[i] = self.update(st, &fields[i], &[core::local(m)], Update::Truth(true), st.span, &decl)?;
+            fields[hi] = self.update(&hist, &fields[hi], &[core::local(m)], Update::Truth(true), st.span, &decl)?;
         }
         Some(Transition {
             name: name.to_string(),
@@ -586,11 +647,11 @@ impl<'s> Elab<'s> {
             hyps: cx.hyps,
             fields,
             signature: format!("{name}(m)"),
-            guard_text: vec![if again {
-                "delivered(m)".into()
+            guard_text: if again {
+                vec!["m was delivered before".into(), "not delivered(m)".into()]
             } else {
-                "not delivered(m)".into()
-            }],
+                vec!["m was never delivered before".into()]
+            },
         })
     }
 
@@ -642,7 +703,7 @@ impl<'s> Elab<'s> {
             // After the hazard, each record of `n` survives or is lost: the step chooses which.
             let pty = self.core.zonk(&self.core.local_info(st.params[0]).ty.clone());
             let keep_ty = self.core.arrow(pty.clone(), core::prop());
-            let keep = self.core.fresh_local(&format!("kept_{n}"), keep_ty);
+            let keep = self.core.fresh_local(&format!("kept-{n}"), keep_ty);
             let y = self.core.fresh_local("x", pty);
             let body = core::apps(
                 core::cnst("And"),
@@ -826,6 +887,9 @@ impl<'s> Elab<'s> {
         })
     }
 }
+
+/// The name, after `boundary.`, of a contract's record of what it has delivered.
+pub(crate) const HISTORY: &str = "was-delivered";
 
 pub(crate) enum Update {
     Value(Ex),

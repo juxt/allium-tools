@@ -46,7 +46,7 @@ pub fn data(m: &Model, d: &Data) -> String {
     }
 }
 
-/// The settings value, as `ack_point = on_delivery, dedup_memory = ttl(0)`.
+/// The settings value, as `ack-point = on-delivery, dedup-memory = ttl(0)`.
 pub fn settings(m: &Model, cfg: &Data) -> String {
     let Data::Ctor(_, args) = cfg else { return "?".into() };
     m.settings
@@ -96,7 +96,7 @@ pub fn instance(m: &Model, inst: &Instance) -> String {
 pub fn diff(m: &Model, before: &[Data], after: &[Data], hazard: bool) -> Vec<String> {
     let mut out = Vec::new();
     for (i, (b, a)) in before.iter().zip(after).enumerate() {
-        if b == a {
+        if b == a || m.hidden_fields.get(i).copied().unwrap_or(false) {
             continue;
         }
         let name = &m.fields[i];

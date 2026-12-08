@@ -1,18 +1,18 @@
-; Proofs for the unchanged PaymentIntake.allium: acked_means_applied when ack_point = on_applied,
-; for every dedup_memory. The ledger's verdict for these cells is "holds".
+; Proofs for PaymentIntake.allium: acked-means-applied when ack-point = on-applied, for every
+; dedup-memory. The ledger's verdict for these cells is "holds".
 (proofs
-  (settings (ack_point on_applied))
+  (settings (ack-point on-applied))
 
   ; apply only ever increases a transfer's count.
-  (prove "action `apply(t)` preserves `acked_means_applied`"
-    (fun (cfg_dedup t s delivered unseen covered acked_applied u acked)
-      (by_cases (Transfer.decide u t)
+  (prove "action `apply(t)` preserves `acked-means-applied`"
+    (fun (cfg-dedup t s delivered unseen covered acked-applied u acked)
+      (by-cases (Transfer.decide u t)
         (fun (same) True.intro)
-        (fun (other) (acked_applied u acked)))))
+        (fun (other) (acked-applied u acked)))))
 
   ; acknowledging t after it has been applied: either u was acknowledged already, or u is t.
-  (prove "action `ack_on_applied(t)` preserves `acked_means_applied`"
-    (fun (cfg_dedup t s on_applied applied acked_applied u acked)
+  (prove "action `ack-on-applied(t)` preserves `acked-means-applied`"
+    (fun (cfg-dedup t s on-applied applied acked-applied u acked)
       (Or.elim acked
-        (acked_applied u)
+        (acked-applied u)
         (fun (same) (Eq.subst (Eq.symm same) applied))))))

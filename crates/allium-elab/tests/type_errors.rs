@@ -3,8 +3,8 @@
 mod common;
 use common::*;
 
-const TO: &str = "given to(t : Transfer)     : Account where ccy(to(t)) = ccy(from(t))";
-const TO_ANY: &str = "given to(t : Transfer)     : Account";
+const TO: &str = "where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)";
+const TO_ANY: &str = "where to(t) <> from(t)";
 const AMOUNT: &str = "given amount(t : Transfer) : Money(ccy(from(t)))";
 const GUARD: &str = "when delivered(t), not seen(key(t)), balance(from(t)) >= amount(t)";
 
@@ -15,7 +15,7 @@ fn a_transfer_to_an_account_in_another_currency_does_not_type_check() {
     let src = variant(FIXTURE, TO, TO_ANY);
     assert_eq!(
         errors(&src),
-        ["47:35: in action `apply`: cannot add `balance(to(t))` and `amount(t)`: `balance(to(t))` is \
+        ["54:35: in action `apply`: cannot add `balance(to(t))` and `amount(t)`: `balance(to(t))` is \
           `Money(ccy(to(t)))` but `amount(t)` is `Money(ccy(from(t)))`, and nothing in the spec says \
           `ccy(to(t)) = ccy(from(t))`"]
     );
@@ -26,7 +26,7 @@ fn an_amount_in_the_wrong_currency_does_not_type_check() {
     let src = variant(&variant(FIXTURE, TO, TO_ANY), AMOUNT, "given amount(t : Transfer) : Money(ccy(to(t)))");
     assert_eq!(
         errors(&src),
-        ["45:42: in action `apply`: cannot compare `balance(from(t))` and `amount(t)`: `balance(from(t))` \
+        ["52:42: in action `apply`: cannot compare `balance(from(t))` and `amount(t)`: `balance(from(t))` \
           is `Money(ccy(from(t)))` but `amount(t)` is `Money(ccy(to(t)))`, and nothing in the spec says \
           `ccy(from(t)) = ccy(to(t))`"]
     );
@@ -50,7 +50,7 @@ fn an_unguarded_debit_does_not_type_check() {
     let src = variant(FIXTURE, GUARD, "when delivered(t), not seen(key(t))");
     assert_eq!(
         errors(&src),
-        ["46:35: in action `apply`: `balance(from(t)) - amount(t)` may be negative, and `Money` is never \
+        ["53:35: in action `apply`: `balance(from(t)) - amount(t)` may be negative, and `Money` is never \
           negative: the guard must show `balance(from(t)) >= amount(t)`"]
     );
 }
@@ -64,35 +64,59 @@ fn a_debit_under_the_wrong_guard_does_not_type_check() {
     );
     assert_eq!(
         errors(&src),
-        ["46:35: in action `apply`: `balance(from(t)) - amount(t)` may be negative, and `Money` is never \
+        ["53:35: in action `apply`: `balance(from(t)) - amount(t)` may be negative, and `Money` is never \
           negative: the guard must show `balance(from(t)) >= amount(t)`"]
     );
 }
 
 #[test]
+fn the_refinement_is_found_inside_an_and() {
+    // Decision 3 puts `to(t) <> from(t)` beside the currency equation, joined by `and`; the
+    // equation is still found and cast along, by its side of the `and`.
+    let e = elaborate(FIXTURE);
+    let after = allium_kernel::Name::new("PaymentIntake.apply.after");
+    let info = e.core.env.get(&after).unwrap();
+    let allium_kernel::env::ConstantKind::Definition { value, .. } = &info.kind else { panic!() };
+    assert!(value.mentions(&allium_kernel::Name::new("And.left")));
+    // Without `to(t) <> from(t)` the double write is reported as before.
+    let src = variant(FIXTURE, TO, "where ccy(to(t)) = ccy(from(t))");
+    let report = elaborate(&src).report();
+    assert!(report.contains(
+        "action `apply` changes `balance` 2 times (`balance(from(t))`, `balance(to(t))`); the changes apply in \
+         the order written, so where they name the same value the later one wins and the earlier is lost"
+    ), "{report}");
+}
+
+#[test]
 fn other_mistakes_read_in_the_spec_s_terms() {
     assert_eq!(
-        errors(&variant(FIXTURE, "tolerates crash", "tolerates fire")),
-        ["72:3: in guarantee `exactly_once`: `tolerates fire`: there is no hazard `fire`"]
+        errors(&variant(FIXTURE, "tolerates crash, redelivery                    -- decision 6:", "tolerates fire, redelivery -- ")),
+        ["94:3: in guarantee `exactly-once`: `tolerates fire`: there is no hazard `fire`"]
     );
     assert_eq!(
         errors(&variant(
             FIXTURE,
-            "guarantee exactly_once : every t. applied(t) <= 1",
-            "guarantee exactly_once : every t. seen(key(t)) <= 1"
+            "guarantee exactly-once : every t. applied(t) <= 1",
+            "guarantee exactly-once : every t. seen(key(t)) <= 1"
         )),
-        ["72:37: in guarantee `exactly_once`: cannot compare `seen(key(t))`: it is a truth value"]
+        ["94:37: in guarantee `exactly-once`: cannot compare `seen(key(t))`: it is a truth value"]
     );
     assert_eq!(
         errors(&variant(
             FIXTURE,
-            "then acked(t)\n  action ack_on_applied",
-            "then ackd(t)\n  action ack_on_applied"
+            "then acked(t)\n  action ack-on-applied",
+            "then ackd(t)\n  action ack-on-applied"
         )),
-        ["51:81: in action `ack_on_delivery`: `ackd(t)` is not state, so it cannot change"]
+        ["64:81: in action `ack-on-delivery`: `ackd(t)` is not state, so it cannot change"]
     );
     assert_eq!(
         errors(&variant(FIXTURE, "    by lockstep\n", "    by lockstp\n")),
-        ["72:3: in guarantee `exactly_once`: `by lockstp`: `lockstp` is not a guarantee this increment elaborates"]
+        ["94:3: in guarantee `exactly-once`: `by lockstp`: `lockstp` is not a guarantee this increment elaborates"]
+    );
+    // Decision 4: the component may take a delivered message, and nothing more.
+    assert_eq!(
+        errors(&variant(FIXTURE, "then not delivered(t)\n", "then delivered(t)\n")),
+        ["62:57: in action `skip`: `delivered` belongs to `source`; the component can only take a message from it \
+          (`not delivered(t)`)"]
     );
 }

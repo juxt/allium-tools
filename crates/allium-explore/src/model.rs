@@ -48,7 +48,10 @@ pub struct StepInfo {
     pub is_action: bool,
     pub name: String,
     pub signature: String,
+    /// A hazard the spec declares.
     pub hazard: bool,
+    /// A hazard a `deploy` binding raises (`redelivery`).
+    pub raised: bool,
     /// Where the step comes from, in the spec's words.
     pub origin: String,
     pub n_params: usize,
@@ -72,6 +75,8 @@ pub struct ClaimModel {
     pub tolerates: Vec<String>,
     /// `assuming` clauses, each under `[cfg]`.
     pub assuming: Vec<(String, Rc<Code>)>,
+    /// Per step: left out of the runs the claim is made for (a hazard it does not tolerate).
+    pub excluded: Vec<bool>,
 }
 
 pub struct Model {
@@ -84,6 +89,8 @@ pub struct Model {
     /// Axioms the explorer cannot interpret, by name (reported).
     pub unread: Vec<String>,
     pub fields: Vec<String>,
+    /// Per field: kept by a contract for its own behaviour; not shown in traces.
+    pub hidden_fields: Vec<bool>,
     pub state_mk: Cid,
     pub settings_ty: Cid,
     pub settings: Vec<(String, Vec<(String, Cid)>)>,
@@ -207,6 +214,7 @@ impl Model {
                     name: t.name.clone(),
                     signature: t.signature.clone(),
                     hazard: t.origin == Origin::Hazard,
+                    raised: matches!(t.origin, Origin::Raised { .. }),
                     origin,
                     n_params: t.params.len(),
                     n_hidden: t.hidden.len(),
@@ -228,6 +236,13 @@ impl Model {
                 .zip(&c.assuming_text)
                 .map(|(a, txt)| (txt.clone(), prog.compile(&e.core.to_kernel_under(a, &[c.cfg]))))
                 .collect();
+            let left_out: Vec<String> = e
+                .guarantees
+                .iter()
+                .find(|g| g.name == c.name)
+                .map(|g| g.excluded.clone())
+                .unwrap_or_default();
+            let excluded = steps.iter().map(|s| !s.is_action && left_out.contains(&s.name)).collect();
             claims.push(ClaimModel {
                 name: c.name.clone(),
                 role: c.role,
@@ -238,6 +253,7 @@ impl Model {
                 by: c.by.clone(),
                 tolerates: c.tolerates.clone(),
                 assuming,
+                excluded,
             });
         }
         let settings = e
@@ -261,6 +277,7 @@ impl Model {
             deciders,
             unread,
             fields: e.state.clone(),
+            hidden_fields: e.internal_state.clone(),
             state_mk,
             settings_ty,
             settings,

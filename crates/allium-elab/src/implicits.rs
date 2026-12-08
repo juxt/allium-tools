@@ -28,8 +28,8 @@ pub fn install(core: &mut Core) {
         ("impossible", &[I, X]),
         ("yes", &[I, X]),
         ("no", &[I, X]),
-        ("by_cases", &[I, ArgKind::Motive { abstracts: 2 }, X, X, X]),
-        ("below_one", &[I, X]),
+        ("by-cases", &[I, ArgKind::Motive { abstracts: 2 }, X, X, X]),
+        ("below-one", &[I, X]),
         // The verification library: the system and the property are found from the goal.
         ("inductive_invariant_rule", &[I, I, X, X]),
         ("preserved_by_cases", &[I, I, X, X]),

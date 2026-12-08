@@ -267,6 +267,23 @@ pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
     Ok(assemble(&first, designs, rely_names, opts, tool))
 }
 
+/// What runs a guarantee is claimed for (decision 6, provisional): every run, or the runs in
+/// which no hazard it leaves out of `tolerates` occurs.
+fn claimed_for(e: &Elaborated, g: &str) -> String {
+    let tolerates = e.claims.iter().find(|c| c.name == g).map(|c| c.tolerates.clone()).unwrap_or_default();
+    let excluded = e.guarantees.iter().find(|x| x.name == g).map(|x| x.excluded.clone()).unwrap_or_default();
+    let quoted = |xs: &[String]| allium_elab::system::and_list(&xs.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>());
+    match (excluded.is_empty(), tolerates.is_empty()) {
+        (true, true) => "claimed for: every run (the spec has no hazard)".into(),
+        (true, false) => format!("claimed for: every run (it tolerates {})", quoted(&tolerates)),
+        (false, _) => format!(
+            "claimed for: only the runs in which {} never {} (not in its `tolerates`); every verdict below is about those runs",
+            quoted(&excluded),
+            if excluded.len() == 1 { "occurs" } else { "occur" }
+        ),
+    }
+}
+
 fn cell_label(settings: &[(String, Vec<String>)], relies: &[String], c: &Cell) -> String {
     let mut parts: Vec<String> = settings.iter().zip(&c.alts).map(|((n, _), a)| format!("{n} = {a}")).collect();
     for (r, on) in relies.iter().zip(&c.relies) {
@@ -522,7 +539,7 @@ fn assemble(first: &Elaborated, designs: Vec<Design>, rely_names: Vec<String>, o
             text: c.text.clone(),
             cells: vs,
             word: None,
-            lines: Vec::new(),
+            lines: vec![claimed_for(first, &c.name)],
         });
     }
     // Relies: their own entries.
@@ -556,9 +573,13 @@ fn assemble(first: &Elaborated, designs: Vec<Design>, rely_names: Vec<String>, o
             NoteKind::Finding => assumed.push(format!("{}:{}  noticed: {}", n.line, n.column, n.text)),
         }
     }
+    let measure = if first.notes.iter().any(|n| n.text.contains("elaborated as unconstrained")) {
+        format!(", and an undeclared measure as any number up to {}", opts.scope.numbers)
+    } else {
+        String::new()
+    };
     assumed.push(format!(
-        "the explorer reads opening values and givens as part of each instance (every value within the scope), and an undeclared measure as any number up to {}",
-        opts.scope.numbers
+        "the explorer reads opening values and givens as part of each instance (every value within the scope){measure}"
     ));
     // ---- Steps -------------------------------------------------------------------------
     let mut steps = Vec::new();
@@ -583,6 +604,12 @@ fn assemble(first: &Elaborated, designs: Vec<Design>, rely_names: Vec<String>, o
         } else {
             rely_names.iter().zip(&d.relies).map(|(n, o)| format!("{n} {}", if *o { "on" } else { "off" })).collect::<Vec<_>>().join(", ")
         };
+        let again: u64 = x.cells.iter().map(|c| c.restricted_states).sum();
+        if again > 0 {
+            performance.push(format!(
+                "{tag}: {again} further states explored for the guarantees claimed only for runs without some hazard"
+            ));
+        }
         performance.push(format!(
             "{tag}: {} instances ({} interpretations, {} refused by a `where`); {:.1} s",
             x.instances,
@@ -679,8 +706,8 @@ impl Ledger {
         cell_label(&self.settings, &self.relies, c)
     }
 
-    /// A group of cells, as briefly as the spec's settings allow: `dedup_memory = forever,
-    /// crash_preserves_lockstep on (any ack_point)`.
+    /// A group of cells, as briefly as the spec's settings allow: `dedup-memory = forever,
+    /// crash-preserves-lockstep on (any ack-point)`.
     fn group_label(&self, cs: &[&Cell]) -> String {
         let mut dims: Vec<(String, Vec<String>, BTreeSet<String>)> = Vec::new();
         for (i, (n, alts)) in self.settings.iter().enumerate() {
@@ -745,10 +772,19 @@ impl Ledger {
         }
         let _ = writeln!(o, "\n⚠ = the guarantee tolerates a hazard, and the rely in force is vacuous for that hazard: the tolerance is assumed, not shown");
         let _ = writeln!(o, "† = the verdict needs a rely that is vacuous for a hazard: with the rely off, the same settings fail");
+        let _ = writeln!(o, "a guarantee is claimed only for runs in which no hazard missing from its `tolerates` occurs (provisional):");
+        for e in self.entries.iter().filter(|e| e.kind == "guarantee") {
+            if let Some(l) = e.lines.first() {
+                let _ = writeln!(o, "  {}: {}", e.name, l.trim_start_matches("claimed for: "));
+            }
+        }
         // Per guarantee.
         let _ = writeln!(o, "\n== guarantees ==");
         for e in self.entries.iter().filter(|e| e.kind == "guarantee") {
             let _ = writeln!(o, "\nguarantee {} : {}", e.name, e.text);
+            for l in &e.lines {
+                let _ = writeln!(o, "  {l}");
+            }
             let mut groups: Vec<(String, Vec<&CellVerdict>)> = Vec::new();
             for v in &e.cells {
                 let key = self.cell_body(v, false);

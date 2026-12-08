@@ -5,6 +5,10 @@
 -- <placeholder: ...>; each one is an item on the design agenda (frontier/showcase/AGENDA.md).
 -- The verdicts this spec would produce are in frontier/showcase/allium/LEDGER.md, computed today by stand-in
 -- engines (Lean and Veil), not by an Allium tool.
+--
+-- Revised 2026-12-08 for the authority's decisions 1-6 (frontier/increments/increment-1-results/
+-- after-decisions.txt). Decision 1 (names are kebab-case) applies throughout; each other change is
+-- marked where it is made.
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -17,23 +21,26 @@ component PaymentIntake
   entity Account
   given ccy(a : Account) : Currency          -- fixed when the account is opened
 
-  -- A transfer moves money between two accounts of ONE currency. The amount's type is indexed by the
-  -- source account's currency, and the destination must share it: a cross-currency transfer is not a
-  -- transfer that fails a check, it is a transfer that cannot be written down.
+  -- A transfer moves money between two different accounts of ONE currency. The amount's type is indexed
+  -- by the source account's currency, and the destination must share it: a cross-currency transfer is not
+  -- a transfer that fails a check, it is a transfer that cannot be written down.
   entity Transfer
   given key(t : Transfer)    : IdempotencyKey
+    where every u. key(u) = key(t) implies u = t            -- decision 2: no two transfers share a key
   given from(t : Transfer)   : Account
-  given to(t : Transfer)     : Account where ccy(to(t)) = ccy(from(t))
+  given to(t : Transfer)     : Account
+    where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)    -- decision 3: never to the account it debits
   given amount(t : Transfer) : Money(ccy(from(t)))
 
   state balance(a : Account) : Money(ccy(a))  -- durable: survives crashes
   state seen(k : IdempotencyKey)              -- the dedup record: NOT durable (see the crash hazard below)
+  state steps-since-seen(k : IdempotencyKey) : Steps   -- decision 5: the age of the dedup record
   state applied(t : Transfer) : Count         -- how many times t's effect hit the balances
   state acked(t : Transfer)                   -- the client has been told it succeeded
 
   -- The two open design choices, as settings. A setting is part of the design space the tool explores.
-  setting ack_point    : AckPoint     = on_delivery | on_applied
-  setting dedup_memory : DedupMemory  = forever | ttl(window : Steps)
+  setting ack-point    : AckPoint     = on-delivery | on-applied
+  setting dedup-memory : DedupMemory  = forever | ttl(window : Steps)
 
 -- ── THE BEHAVIOUR ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -46,13 +53,23 @@ component PaymentIntake
     then balance(from(t)) becomes balance(from(t)) - amount(t),
          balance(to(t))   becomes balance(to(t))   + amount(t),     -- same currency: the types guarantee it
          applied(t)       becomes applied(t) + 1,
-         seen(key(t))
+         seen(key(t)),
+         steps-since-seen(key(t)) becomes 0,                         -- decision 5: the record's age starts
+         not delivered(t)                                            -- decision 4: applying takes the delivery
 
-  action ack_on_delivery(t) = when ack_point = on_delivery, delivered(t)   then acked(t)
-  action ack_on_applied(t)  = when ack_point = on_applied,  applied(t) >= 1 then acked(t)
+  -- Decision 4: a delivery whose key is already recorded is taken and dropped, so a redelivered
+  -- duplicate does not wait for ever.
+  action skip(t) = when delivered(t), seen(key(t)) then not delivered(t)
+
+  action ack-on-delivery(t) = when ack-point = on-delivery, delivered(t)   then acked(t)
+  action ack-on-applied(t)  = when ack-point = on-applied,  applied(t) >= 1 then acked(t)
+
+  -- Decision 5: a step passes for a recorded key. One key at a time, because an effect changes one
+  -- value; keys may therefore age at different rates, which only adds runs.
+  action tick(k) = when seen(k) then steps-since-seen(k) becomes steps-since-seen(k) + 1
 
   action forget(k) =
-    when dedup_memory = ttl(w), seen(k), steps_since_seen(k) > w
+    when dedup-memory = ttl(w), seen(k), steps-since-seen(k) > w
     then not seen(k)
 
   -- The environment. Redelivery is raised by binding `source` to an at-least-once channel (deploy below);
@@ -62,35 +79,40 @@ component PaymentIntake
 -- ── THE INTENT ─────────────────────────────────────────────────────────────────────────────────────────
 
   -- The designers' stated assumption about the platform (SYSTEM.md), carried as written.
-  rely crash_preserves_lockstep :
+  rely crash-preserves-lockstep :
     every t. seen(key(t)) = (applied(t) >= 1)      -- must still hold after a crash
 
   -- The argument, named so a reader (or an AI explaining the spec) can see WHY exactly-once holds:
   -- the dedup record and the debit move together.
+  -- Decision 6: a guarantee is claimed only for runs in which a hazard it does not tolerate never
+  -- occurs, and may rest only on guarantees that tolerate at least what it does. So `lockstep`
+  -- tolerates what `exactly-once` tolerates, and both name `redelivery`, without which they would
+  -- say nothing about a redelivered transfer.
   guarantee lockstep : every t. seen(key(t)) = (applied(t) >= 1)
+    tolerates crash, redelivery                    -- decision 6
 
-  guarantee exactly_once : every t. applied(t) <= 1
+  guarantee exactly-once : every t. applied(t) <= 1
     by lockstep
-    tolerates crash
+    tolerates crash, redelivery                    -- decision 6: `redelivery` added
 
   -- Conservation needs no proof obligation about currencies: balances, amounts and transfers are typed by
   -- currency, so money cannot move between currencies.
   guarantee conserved : every c. total(balance, c) = total(balance, c) @ initial
 
-  guarantee acked_means_applied : every t. acked(t) implies applied(t) >= 1
+  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1
 
   -- Latency. The system controls steps, so a bound in steps is proved; wall-clock is the world's, so the
   -- business expectation is watched, with the chain it rests on stated by the author (the N1 carve-out).
-  guarantee prompt_ack : every t. delivered(t) implies acked(t) within 2 steps
-    assuming ack_point = on_applied
-  rely step_time : p99(step_duration over 1h) < 80ms            -- an assumption about the platform, monitored
-  watch ack_latency : p99(ack_latency over 1h) < 200ms
-    <placeholder: cite what a watch rests on — `because prompt_ack, step_time`>
+  guarantee prompt-ack : every t. delivered(t) implies acked(t) within 2 steps
+    assuming ack-point = on-applied
+  rely step-time : p99(step-duration over 1h) < 80ms            -- an assumption about the platform, monitored
+  watch ack-latency : p99(ack-latency over 1h) < 200ms
+    <placeholder: cite what a watch rests on — `because prompt-ack, step-time`>
 
 -- ── WHAT THE DESIGNER ASKS ─────────────────────────────────────────────────────────────────────────────
 
-  <placeholder: design-space query — "for every combination of ack_point and dedup_memory, and with and
-   without crash_preserves_lockstep, which guarantees hold?" Answered by the tool as a table, strongest
+  <placeholder: design-space query — "for every combination of ack-point and dedup-memory, and with and
+   without crash-preserves-lockstep, which guarantees hold?" Answered by the tool as a table, strongest
    verdict per cell: proved for all sizes, or a counterexample, or no violation up to a stated scope>
 
   <placeholder: instance query — "show me a run in which a crash changes what the consumer remembers">
