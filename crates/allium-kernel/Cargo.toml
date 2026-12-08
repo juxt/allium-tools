@@ -1,0 +1,9 @@
+[package]
+name = "allium-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Allium proof kernel: a small dependent type checker (trusted base)"
+
+[dependencies]

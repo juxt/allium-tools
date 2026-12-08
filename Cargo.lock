@@ -22,6 +22,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "allium-kernel"
+version = "3.6.0"
+
+[[package]]
 name = "allium-parser"
 version = "3.6.0"
 dependencies = [
