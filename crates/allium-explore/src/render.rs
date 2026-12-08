@@ -1,0 +1,140 @@
+//! Instances, values and steps in the spec's terms: elements named by role and position
+//! (`a1`, `t2`, `k1`), steps by the spec's own names, and only what changed.
+
+use crate::exec::{Data, Entry};
+use crate::instance::Instance;
+use crate::model::Model;
+
+pub fn elem(m: &Model, c: u16, i: u32) -> String {
+    match m.carriers.get(c as usize) {
+        Some(k) => format!("{}{}", k.prefix, i + 1),
+        None => format!("?{}", i + 1),
+    }
+}
+
+/// A value as the spec would write it.
+pub fn data(m: &Model, d: &Data) -> String {
+    match d {
+        Data::Truth(b) => if *b { "true" } else { "false" }.into(),
+        Data::Nat(n) => n.to_string(),
+        Data::Elem(c, i) => elem(m, *c, *i),
+        Data::Proof => "(proof)".into(),
+        Data::Fun(pairs) => {
+            let parts: Vec<String> = pairs.iter().map(|(k, v)| format!("{} ↦ {}", data(m, k), data(m, v))).collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Data::Ctor(c, args) => {
+            let Entry::Ctor { ind, nparams, .. } = &m.prog.entries[*c as usize] else {
+                return "?".into();
+            };
+            let fields = &args[(*nparams).min(args.len())..];
+            let one_ctor = matches!(&m.prog.entries[*ind as usize], Entry::Ind { ctors, .. } if ctors.len() == 1);
+            let shown: Vec<String> = fields.iter().map(|f| data(m, f)).collect();
+            if one_ctor {
+                // A dimension's value, or a record: its fields.
+                shown.join(", ")
+            } else {
+                let name = m.prog.name(*c);
+                let short = name.rsplit('.').next().unwrap_or(name);
+                if shown.is_empty() {
+                    short.to_string()
+                } else {
+                    format!("{short}({})", shown.join(", "))
+                }
+            }
+        }
+    }
+}
+
+/// The settings value, as `ack_point = on_delivery, dedup_memory = ttl(0)`.
+pub fn settings(m: &Model, cfg: &Data) -> String {
+    let Data::Ctor(_, args) = cfg else { return "?".into() };
+    m.settings
+        .iter()
+        .zip(args)
+        .map(|((n, _), v)| format!("{n} = {}", data(m, v)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The instance, element by element: `a1 (ccy c1, balance at start 2); t1 (key k1, ...)`.
+pub fn instance(m: &Model, inst: &Instance) -> String {
+    let mut parts = Vec::new();
+    for (c, carrier) in m.carriers.iter().enumerate() {
+        let n = inst.sizes[c];
+        let mut elems = Vec::new();
+        let mut any = false;
+        for i in 0..n {
+            let me = Data::Elem(c as u16, i);
+            let mut attrs = Vec::new();
+            for (a, v) in m.interpreted.iter().zip(&inst.values) {
+                if let Data::Fun(pairs) = v {
+                    if let Some((_, x)) = pairs.iter().find(|(k, _)| *k == me) {
+                        attrs.push(format!("{} {}", a.shown, data(m, x)));
+                    }
+                }
+            }
+            any |= !attrs.is_empty();
+            let name = elem(m, c as u16, i);
+            elems.push(if attrs.is_empty() { name } else { format!("{name} ({})", attrs.join(", ")) });
+        }
+        if any {
+            parts.push(elems.join(", "));
+        } else {
+            parts.push(format!("{} {}", carrier.name, elems.join(", ")));
+        }
+    }
+    for (a, v) in m.interpreted.iter().zip(&inst.values) {
+        if !matches!(v, Data::Fun(_)) {
+            parts.push(format!("{} = {}", a.shown, data(m, v)));
+        }
+    }
+    parts.join("; ")
+}
+
+/// What one step changed, field by field.
+pub fn diff(m: &Model, before: &[Data], after: &[Data], hazard: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, (b, a)) in before.iter().zip(after).enumerate() {
+        if b == a {
+            continue;
+        }
+        let name = &m.fields[i];
+        match (b, a) {
+            (Data::Fun(bp), Data::Fun(ap)) => {
+                for ((k, x), (_, y)) in bp.iter().zip(ap) {
+                    if x != y {
+                        out.push(change(m, &format!("{name}({})", data(m, k)), x, y, hazard));
+                    }
+                }
+            }
+            _ => out.push(change(m, name, b, a, hazard)),
+        }
+    }
+    out
+}
+
+fn change(m: &Model, what: &str, x: &Data, y: &Data, hazard: bool) -> String {
+    match (x, y) {
+        (Data::Truth(false), Data::Truth(true)) => format!("{what} set"),
+        (Data::Truth(true), Data::Truth(false)) => {
+            if hazard {
+                format!("{what} lost")
+            } else {
+                format!("{what} unset")
+            }
+        }
+        _ => format!("{what} {}→{}", data(m, x), data(m, y)),
+    }
+}
+
+/// A step as the spec names it, with its arguments: `apply(t1)`, `crash`.
+pub fn label(m: &Model, step: usize, args: &[Data]) -> String {
+    let s = &m.steps[step];
+    if args.is_empty() {
+        s.name.clone()
+    } else {
+        let a: Vec<String> = args.iter().map(|d| data(m, d)).collect();
+        format!("{}({})", s.name, a.join(", "))
+    }
+}

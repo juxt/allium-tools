@@ -1,9 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-elab"]
+members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-elab", "crates/allium-explore"]
 
 [workspace.package]
 version = "3.6.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/juxt/allium-tools"
+
+# The explorer's tests run the gate at its default scope; unoptimised, that takes minutes.
+[profile.dev.package.allium-explore]
+opt-level = 3

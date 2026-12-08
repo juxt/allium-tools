@@ -1,0 +1,305 @@
+//! Instances: every interpretation of the world within a scope, up to renaming.
+//!
+//! An instance fixes a size for every open type (each from 1 up to the scope's size), and a
+//! value for every `given` and every opening value, drawn from the finite carriers and from
+//! numbers up to the scope's bound. Interpretations are built in the order the elaborator
+//! declared them (a given's type may mention earlier givens: `amount(t) : Money(ccy(from(t)))`),
+//! and a `where` refinement is checked as soon as everything it mentions is fixed.
+//!
+//! **Symmetry reduction.** The spec cannot name an element of an open type, so renaming the
+//! elements of any carrier maps runs to runs and verdicts to verdicts. Of every class of
+//! instances that differ only by such a renaming, only the least (in a fixed order on
+//! interpretations) is explored. Nothing else is merged: two instances that differ in any value
+//! are both explored.
+
+use crate::exec::{Data, Env, Machine, Purpose, V};
+use crate::model::Model;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// Engine configuration, kept apart from the spec.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    /// Largest size of each open type, by name; others take `default_size`.
+    pub sizes: BTreeMap<String, u32>,
+    pub default_size: u32,
+    /// Every number an instance or a step chooses (amounts in minor units, opening balances,
+    /// windows, undeclared measures) is at most this.
+    pub numbers: u64,
+    /// Runs are explored up to this many steps.
+    pub steps: u32,
+    /// Most states kept in one exploration (one instance, one choice of settings).
+    pub state_cap: usize,
+    /// Wall-clock limit for the whole search.
+    pub time_cap: Duration,
+    /// Explore one instance per class of renamings (on by default; off only to check it).
+    pub symmetry: bool,
+}
+
+impl Default for Scope {
+    fn default() -> Scope {
+        Scope {
+            sizes: BTreeMap::new(),
+            default_size: 2,
+            numbers: 2,
+            steps: 5,
+            state_cap: 20_000,
+            time_cap: Duration::from_secs(300),
+            symmetry: true,
+        }
+    }
+}
+
+impl Scope {
+    pub fn size_of(&self, ty: &str) -> u32 {
+        self.sizes.get(ty).copied().unwrap_or(self.default_size)
+    }
+
+    pub fn describe(&self, m: &Model) -> String {
+        let sizes: Vec<String> = m
+            .carriers
+            .iter()
+            .map(|c| format!("{} {}", self.size_of(&c.name), c.name))
+            .collect();
+        format!(
+            "every instance up to {}; numbers up to {}; runs up to {} steps",
+            sizes.join(", "),
+            self.numbers,
+            self.steps
+        )
+    }
+}
+
+/// One instance: carrier sizes and the interpretation of every interpreted axiom.
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub sizes: Vec<u32>,
+    pub values: Vec<Data>,
+}
+
+/// Install an instance in the machine.
+pub fn install(m: &Model, mach: &mut Machine, inst: &Instance) {
+    mach.reset_definitions();
+    mach.carrier_sizes = inst.sizes.clone();
+    for (i, c) in m.carriers.iter().enumerate() {
+        mach.axioms[c.cid as usize] = Some(V::Carrier(i as u16));
+    }
+    for r in &m.refinements {
+        mach.axioms[r.cid as usize] = Some(V::Proof);
+    }
+    for d in &m.deciders {
+        mach.deciders[*d as usize] = true;
+    }
+    for (a, v) in m.interpreted.iter().zip(&inst.values) {
+        mach.axioms[a.cid as usize] = Some(mach.from_data(v));
+    }
+}
+
+/// What enumeration found, besides the instances.
+#[derive(Default, Debug)]
+pub struct Census {
+    pub interpretations: usize,
+    pub rejected_by_where: usize,
+    pub canonical: usize,
+    pub errors: Vec<String>,
+}
+
+/// Every instance within the scope, up to renaming, in a fixed order: smaller sizes first.
+pub fn instances(m: &Model, mach: &mut Machine, scope: &Scope) -> (Vec<Instance>, Census) {
+    let mut census = Census::default();
+    let mut out = Vec::new();
+    let maxes: Vec<u32> = m.carriers.iter().map(|c| scope.size_of(&c.name)).collect();
+    let mut vectors: Vec<Vec<u32>> = vec![vec![]];
+    for mx in &maxes {
+        let mut next = Vec::new();
+        for v in &vectors {
+            for s in 1..=*mx {
+                let mut w = v.clone();
+                w.push(s);
+                next.push(w);
+            }
+        }
+        vectors = next;
+    }
+    vectors.sort_by_key(|v| (v.iter().sum::<u32>(), v.clone()));
+    for sizes in vectors {
+        let base = Instance { sizes: sizes.clone(), values: Vec::new() };
+        install(m, mach, &base);
+        let mut values = Vec::new();
+        let mut checked = vec![false; m.refinements.len()];
+        enumerate(m, mach, &sizes, scope.symmetry, 0, &mut values, &mut checked, &mut out, &mut census);
+    }
+    (out, census)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enumerate(
+    m: &Model,
+    mach: &mut Machine,
+    sizes: &[u32],
+    symmetry: bool,
+    i: usize,
+    values: &mut Vec<Data>,
+    checked: &mut Vec<bool>,
+    out: &mut Vec<Instance>,
+    census: &mut Census,
+) {
+    if i == m.interpreted.len() {
+        census.interpretations += 1;
+        let inst = Instance { sizes: sizes.to_vec(), values: values.clone() };
+        if !symmetry || is_canonical(m, &inst) {
+            census.canonical += 1;
+            out.push(inst);
+        }
+        return;
+    }
+    let a = &m.interpreted[i];
+    let code = m.prog.type_code(a.cid).unwrap();
+    mach.reset_definitions();
+    let ty = mach.eval(&code, &Env::default());
+    let choices = match mach.values_of(&ty, Purpose::Choice) {
+        Ok(c) => c,
+        Err(e) => {
+            census.errors.push(format!("cannot list the values of `{}`: {e}", a.name));
+            return;
+        }
+    };
+    for v in choices {
+        let d = match mach.to_data_untyped(&v) {
+            Ok(d) => d,
+            Err(e) => {
+                census.errors.push(format!("`{}`: {e}", a.name));
+                continue;
+            }
+        };
+        mach.axioms[a.cid as usize] = Some(v);
+        mach.reset_definitions();
+        // Check every refinement whose constants are now all fixed.
+        let fixed = |cid: u32| -> bool {
+            m.interpreted[..=i].iter().any(|x| x.cid == cid)
+                || !m.interpreted.iter().any(|x| x.cid == cid)
+        };
+        let mut newly = Vec::new();
+        let mut ok = true;
+        for (r, refn) in m.refinements.iter().enumerate() {
+            if checked[r] || !refn.deps.iter().all(|c| fixed(*c)) {
+                continue;
+            }
+            let code = m.prog.type_code(refn.cid).unwrap();
+            let p = mach.eval(&code, &Env::default());
+            match mach.decide(&p) {
+                Ok(true) => {
+                    checked[r] = true;
+                    newly.push(r);
+                }
+                Ok(false) => {
+                    ok = false;
+                    break;
+                }
+                Err(e) => {
+                    census.errors.push(format!("cannot check `{}`: {e}", refn.name));
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            values.push(d);
+            enumerate(m, mach, sizes, symmetry, i + 1, values, checked, out, census);
+            values.pop();
+        } else {
+            census.rejected_by_where += 1;
+        }
+        for r in newly {
+            checked[r] = false;
+        }
+    }
+    mach.axioms[a.cid as usize] = None;
+}
+
+fn permutations(n: u32) -> Vec<Vec<u32>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for p in permutations(n - 1) {
+        for pos in 0..=p.len() {
+            let mut q = p.clone();
+            q.insert(pos, n - 1);
+            out.push(q);
+        }
+    }
+    out
+}
+
+pub fn rename(d: &Data, perm: &[Vec<u32>]) -> Data {
+    match d {
+        Data::Elem(c, i) => Data::Elem(*c, perm[*c as usize][*i as usize]),
+        Data::Ctor(k, args) => Data::Ctor(*k, args.iter().map(|a| rename(a, perm)).collect()),
+        Data::Fun(pairs) => {
+            let mut v: Vec<(Data, Data)> = pairs.iter().map(|(k, x)| (rename(k, perm), rename(x, perm))).collect();
+            v.sort();
+            Data::Fun(v)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Is this instance the least of its renamings?
+fn is_canonical(_m: &Model, inst: &Instance) -> bool {
+    let per: Vec<Vec<Vec<u32>>> = inst.sizes.iter().map(|n| permutations(*n)).collect();
+    let mut idx = vec![0usize; per.len()];
+    loop {
+        let perm: Vec<Vec<u32>> = per.iter().zip(&idx).map(|(ps, i)| ps[*i].clone()).collect();
+        let renamed: Vec<Data> = inst.values.iter().map(|d| rename(d, &perm)).collect();
+        if renamed < inst.values {
+            return false;
+        }
+        let mut j = 0;
+        loop {
+            if j == per.len() {
+                return true;
+            }
+            idx[j] += 1;
+            if idx[j] < per[j].len() {
+                break;
+            }
+            idx[j] = 0;
+            j += 1;
+        }
+    }
+}
+
+/// How degenerate an instance is, for choosing which of several equally short runs to show:
+/// the number of elements two of whose attributes coincide (`from(t1) = to(t1)`), plus the
+/// number of zeros among the values it chooses. A presentation preference only: it never
+/// prefers a longer run, and no verdict depends on it.
+pub fn coincidences(inst: &Instance) -> u32 {
+    fn zeros(d: &Data) -> u32 {
+        match d {
+            Data::Nat(0) => 1,
+            Data::Ctor(_, a) => a.iter().map(zeros).sum(),
+            Data::Fun(p) => p.iter().map(|(_, v)| zeros(v)).sum(),
+            _ => 0,
+        }
+    }
+    let mut n: u32 = inst.values.iter().map(zeros).sum();
+    let mut attrs: BTreeMap<Data, Vec<&Data>> = BTreeMap::new();
+    for v in &inst.values {
+        if let Data::Fun(pairs) = v {
+            for (k, x) in pairs {
+                attrs.entry(k.clone()).or_default().push(x);
+            }
+        }
+    }
+    for xs in attrs.values() {
+        for i in 0..xs.len() {
+            for j in i + 1..xs.len() {
+                if xs[i] == xs[j] && matches!(xs[i], Data::Elem(..)) {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}

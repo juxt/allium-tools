@@ -1,0 +1,647 @@
+//! Explicit-state search of every instance within a scope, for every choice of settings.
+//!
+//! For each instance (up to renaming) and each value of the settings record, the search runs
+//! breadth first from `start`, so the first violation it meets is a shortest one for that
+//! instance. A step is a case of `fires` or `happens` whose guard holds; an environment step
+//! counts only where `relies cfg s t` holds, exactly as the verification library's `step`
+//! says. Every state reached is checked against every guarantee. Along the way the search
+//! records, per choice of the spec's settings (a cell): the shortest violation of each
+//! guarantee, the shortest run that exercises it, how often each step fired, and for each
+//! hazard whether it ever changed the state while the rely held.
+
+use crate::exec::{Code, Data, Env, Machine, Purpose, R, V};
+use crate::instance::{install, instances, Census, Instance, Scope};
+use crate::model::Model;
+use crate::render;
+use allium_elab::ClaimRole;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct Trace {
+    pub settings: String,
+    pub instance: String,
+    /// One line per step: the step and what it changed.
+    pub steps: Vec<String>,
+    /// The run in one line, in the spec's terms.
+    pub summary: String,
+    pub note: String,
+    pub len: usize,
+    /// How degenerate the instance is (see [`crate::instance::coincidences`]); among runs of one
+    /// length, the least degenerate is shown.
+    pub coincidences: u32,
+    /// Assumptions the elaborator made where the spec is silent, on steps this run takes.
+    pub assumed: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ClaimOutcome {
+    /// Explorations in which the claim was made (its `assuming` held).
+    pub claimed: u64,
+    pub not_claimed: u64,
+    pub violation: Option<Trace>,
+    pub exercised: Option<Trace>,
+    pub errors: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HazardOutcome {
+    /// Firings the rely permitted that changed the state.
+    pub changing: u64,
+    /// Firings the rely permitted that changed nothing.
+    pub unchanged: u64,
+    /// Firings that would have changed the state, refused by the rely.
+    pub refused: u64,
+    pub example_unchanged: Option<Trace>,
+    /// A firing that changed nothing, in a state where the rely refused a firing of the same
+    /// hazard that would have changed something: the rely at work.
+    pub example_kept: Option<Trace>,
+    pub example_changing: Option<Trace>,
+    pub example_refused: Option<Trace>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CellOutcome {
+    /// The alternative chosen for each setting, by name.
+    pub alts: Vec<String>,
+    pub claims: Vec<ClaimOutcome>,
+    pub fired: Vec<u64>,
+    pub hazards: Vec<HazardOutcome>,
+    pub explorations: u64,
+    pub states: u64,
+    pub transitions: u64,
+    /// The longest run explored hit the step bound with states still unexplored.
+    pub bounded: bool,
+    pub capped: Vec<String>,
+    pub errors: BTreeSet<String>,
+    pub elapsed: Duration,
+    pub not_run: u64,
+}
+
+impl CellOutcome {
+    pub fn complete(&self) -> bool {
+        self.capped.is_empty() && self.errors.is_empty() && self.not_run == 0
+    }
+}
+
+pub struct Exploration {
+    pub cells: Vec<CellOutcome>,
+    pub census: Census,
+    pub instances: usize,
+    pub timed_out: Option<String>,
+    pub elapsed: Duration,
+    pub errors: Vec<String>,
+}
+
+struct Ctx<'a> {
+    m: &'a Model,
+    step_codes: Vec<Rc<Code>>,
+    field_tys: Vec<V>,
+}
+
+impl<'a> Ctx<'a> {
+    fn state_data(&self, mach: &mut Machine, v: &V) -> R<Vec<Data>> {
+        let V::Head(k, sp) = v else {
+            return Err(format!("a state that is not a `State.mk` record: {}", describe(v)));
+        };
+        if *k != self.m.state_mk || sp.len() != self.field_tys.len() {
+            return Err("a state that is not a `State.mk` record".into());
+        }
+        let mut out = Vec::with_capacity(sp.len());
+        for (f, ty) in sp.iter().zip(&self.field_tys) {
+            out.push(mach.to_data(f, ty)?);
+        }
+        Ok(out)
+    }
+
+    fn state_value(&self, mach: &Machine, d: &[Data]) -> V {
+        V::Head(self.m.state_mk, Rc::new(d.iter().map(|x| mach.from_data(x)).collect()))
+    }
+}
+
+fn describe(v: &V) -> String {
+    match v {
+        V::Stuck(r) => r.to_string(),
+        _ => "an unexpected value".into(),
+    }
+}
+
+/// Every firing of step `code` from state `s`: its arguments and the state after.
+fn firings(
+    mach: &mut Machine,
+    code: &Rc<Code>,
+    n_choices: usize,
+    n_params: usize,
+    n_hyps: usize,
+    cfg: &V,
+    s: &V,
+) -> R<Vec<(Vec<V>, V)>> {
+    let ty = mach.eval(code, &Env::default());
+    let V::Pi(_, clo) = ty else { return Err("a step that is not a rule (an explorer bug)".into()) };
+    let ty = mach.inst(&clo, cfg.clone());
+    let mut partial: Vec<(Vec<V>, V)> = vec![(Vec::new(), ty)];
+    for _ in 0..n_choices {
+        let mut next = Vec::new();
+        for (args, t) in partial {
+            let V::Pi(dom, clo) = t else { return Err("a step with fewer choices than expected".into()) };
+            for x in mach.values_of(&dom, Purpose::Choice)? {
+                let mut a = args.clone();
+                a.push(x.clone());
+                next.push((a, mach.inst(&clo, x)));
+            }
+        }
+        partial = next;
+    }
+    let mut out = Vec::new();
+    'each: for (args, t) in partial {
+        let V::Pi(_, clo) = t else { return Err("a step without a state".into()) };
+        let mut t = mach.inst(&clo, s.clone());
+        for _ in 0..n_hyps {
+            let V::Pi(dom, clo) = t else { return Err("a step with fewer guard conditions than expected".into()) };
+            if !mach.decide(&dom)? {
+                continue 'each;
+            }
+            t = mach.inst(&clo, V::Proof);
+        }
+        let V::Head(_, sp) = &t else { return Err("a step whose result is not a transition".into()) };
+        if sp.len() != 4 {
+            return Err("a step whose result is not a transition".into());
+        }
+        out.push((args[..n_params].to_vec(), sp[3].clone()));
+    }
+    Ok(out)
+}
+
+/// Is the claim exercised in this state: does it hold for a reason other than an empty premise?
+/// An `every` needs some element that exercises it; an implication, a true premise; an
+/// agreement of two truth values, both true; a bound `x <= n`, the bound reached.
+fn exercised(mach: &mut Machine, code: &Rc<Code>, env: &Env) -> R<bool> {
+    match &**code {
+        Code::Pi(d, b) => {
+            let dv = mach.eval(d, env);
+            if mach.is_prop(&dv)? {
+                if !mach.decide(&dv)? {
+                    return Ok(false);
+                }
+                exercised(mach, b, &env.push(V::Proof))
+            } else {
+                for x in mach.values_of(&dv, Purpose::Quantifier)? {
+                    if exercised(mach, b, &env.push(x))? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+        _ => {
+            let mut args = Vec::new();
+            let mut h = code.clone();
+            while let Code::App(f, a) = &*h.clone() {
+                args.push(a.clone());
+                h = f.clone();
+            }
+            args.reverse();
+            let name = match &*h {
+                Code::Const(k) => mach.prog.name(*k).to_string(),
+                _ => String::new(),
+            };
+            match (name.as_str(), args.len()) {
+                ("Iff", 2) => {
+                    let a = mach.eval(&args[0], env);
+                    let b = mach.eval(&args[1], env);
+                    Ok(mach.decide(&a)? && mach.decide(&b)?)
+                }
+                ("Nat.le", 2) => {
+                    let a = mach.eval(&args[0], env);
+                    let b = mach.eval(&args[1], env);
+                    mach.equal(&a, &b)
+                }
+                ("Nat.lt", 2) => {
+                    let a = mach.eval(&args[0], env);
+                    let b = mach.eval(&args[1], env);
+                    match (a, b) {
+                        (V::Nat(x), V::Nat(y)) => Ok(x + 1 == y),
+                        _ => Err("a comparison of values that are not numbers".into()),
+                    }
+                }
+                ("And", 2) => Ok(exercised(mach, &args[0], env)? && exercised(mach, &args[1], env)?),
+                ("Or", 2) => Ok(exercised(mach, &args[0], env)? || exercised(mach, &args[1], env)?),
+                _ => {
+                    let p = mach.eval(code, env);
+                    mach.decide(&p)
+                }
+            }
+        }
+    }
+}
+
+/// The elements for which a failing `every` claim fails: `t = t1`.
+fn witness(m: &Model, mach: &mut Machine, mut v: V, binders: &[String]) -> String {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let V::Pi(dom, clo) = v.clone() {
+        if mach.is_prop(&dom).unwrap_or(true) {
+            break;
+        }
+        let Ok(xs) = mach.values_of(&dom, Purpose::Quantifier) else { break };
+        let mut found = None;
+        for x in xs {
+            let body = mach.inst(&clo, x.clone());
+            if mach.decide(&body) == Ok(false) {
+                found = Some((x, body));
+                break;
+            }
+        }
+        let Some((x, body)) = found else { break };
+        let name = binders.get(i).cloned().unwrap_or_else(|| "x".into());
+        let d = mach.to_data_untyped(&x).map(|d| render::data(m, &d)).unwrap_or_default();
+        out.push(format!("{name} = {d}"));
+        v = body;
+        i += 1;
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("fails for {}", out.join(", "))
+    }
+}
+
+struct Node {
+    parent: u32,
+    step: u16,
+    args: Vec<Data>,
+    depth: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_to(
+    m: &Model,
+    states: &[Rc<Vec<Data>>],
+    nodes: &[Node],
+    mut at: u32,
+    extra: Option<(usize, Vec<Data>, Vec<Data>)>,
+    settings: &str,
+    instance: &str,
+) -> Trace {
+    let mut path = Vec::new();
+    while at != 0 {
+        path.push(at);
+        at = nodes[at as usize].parent;
+    }
+    path.reverse();
+    let mut steps = Vec::new();
+    let mut summary = Vec::new();
+    let mut assumed = BTreeSet::new();
+    let mut prev = states[0].clone();
+    let mut push = |step: usize, args: &[Data], before: &[Data], after: &[Data]| {
+        let s = &m.steps[step];
+        let lbl = render::label(m, step, args);
+        let changes = render::diff(m, before, after, s.hazard);
+        let ch = if changes.is_empty() { "nothing changes".to_string() } else { changes.join(", ") };
+        steps.push(format!("{:<20} {ch}", lbl));
+        summary.push(if s.hazard {
+            let lost: Vec<&String> = changes.iter().filter(|c| c.ends_with(" lost")).collect();
+            if lost.is_empty() {
+                format!("{lbl} (loses nothing)")
+            } else {
+                format!(
+                    "{lbl} loses {}",
+                    lost.iter().map(|c| c.trim_end_matches(" lost")).collect::<Vec<_>>().join(", ")
+                )
+            }
+        } else {
+            lbl
+        });
+        for a in &s.assumed {
+            assumed.insert(a.clone());
+        }
+    };
+    for id in &path {
+        let n = &nodes[*id as usize];
+        let cur = states[*id as usize].clone();
+        push(n.step as usize, &n.args, &prev, &cur);
+        prev = cur;
+    }
+    if let Some((step, args, after)) = &extra {
+        push(*step, args, &prev, after);
+    }
+    let len = steps.len();
+    Trace {
+        settings: settings.to_string(),
+        instance: instance.to_string(),
+        steps,
+        summary: summary.join(", "),
+        note: String::new(),
+        len,
+        coincidences: 0,
+        assumed,
+    }
+}
+
+/// Shorter first; among equally short runs, the instance with fewer coincidences.
+fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
+    old.as_ref().is_none_or(|t| (len, rank) < (t.len, t.coincidences))
+}
+
+/// Explore every instance in scope, every value of the settings, and fold the results into one
+/// outcome per cell (a choice of alternative for each setting).
+pub fn explore(m: &Model, scope: &Scope) -> Exploration {
+    let started = Instant::now();
+    let deadline = started + scope.time_cap;
+    let mut mach = Machine::new(&m.prog, scope.numbers);
+    let (insts, census) = instances(m, &mut mach, scope);
+    let mut errors = Vec::new();
+    // Every value of the settings record.
+    let settings_vals = {
+        mach.reset_definitions();
+        let ty = mach.named(&format!("{}.Settings", m.component));
+        match mach.values_of(&ty, Purpose::Choice) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("cannot list the settings: {e}"));
+                Vec::new()
+            }
+        }
+    };
+    let alt_name = |d: &Data| -> String {
+        match d {
+            Data::Ctor(c, _) => {
+                let n = m.prog.name(*c);
+                n.rsplit('.').next().unwrap_or(n).to_string()
+            }
+            _ => "?".into(),
+        }
+    };
+    let mut cfgs: Vec<(Data, Vec<String>)> = Vec::new();
+    for v in &settings_vals {
+        let Ok(d) = mach.to_data_untyped(v) else { continue };
+        let alts = match &d {
+            Data::Ctor(_, args) => args.iter().map(&alt_name).collect(),
+            _ => vec![],
+        };
+        cfgs.push((d, alts));
+    }
+    let mut cells: Vec<CellOutcome> = Vec::new();
+    for (_, alts) in &cfgs {
+        if !cells.iter().any(|c| &c.alts == alts) {
+            cells.push(CellOutcome {
+                alts: alts.clone(),
+                claims: vec![ClaimOutcome::default(); m.claims.len()],
+                fired: vec![0; m.steps.len()],
+                hazards: vec![HazardOutcome::default(); m.steps.len()],
+                explorations: 0,
+                states: 0,
+                transitions: 0,
+                bounded: false,
+                capped: Vec::new(),
+                errors: BTreeSet::new(),
+                elapsed: Duration::ZERO,
+                not_run: 0,
+            });
+        }
+    }
+    let step_codes: Vec<Rc<Code>> = m.steps.iter().map(|s| m.prog.type_code(s.ctor).unwrap()).collect();
+    let mut timed_out = None;
+    for (ii, inst) in insts.iter().enumerate() {
+        if Instant::now() > deadline {
+            timed_out = Some(format!(
+                "the time cap ({} s) was hit after {ii} of {} instances",
+                scope.time_cap.as_secs(),
+                insts.len()
+            ));
+            for (_, alts) in &cfgs {
+                let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
+                cell.not_run += (insts.len() - ii) as u64;
+            }
+            break;
+        }
+        install(m, &mut mach, inst);
+        // Field types for this instance.
+        let field_tys = {
+            let code = m.prog.type_code(m.state_mk).unwrap();
+            let mut t = mach.eval(&code, &Env::default());
+            let mut tys = Vec::new();
+            while let V::Pi(d, clo) = t {
+                tys.push((*d).clone());
+                t = mach.inst(&clo, V::stuck("a field"));
+            }
+            tys
+        };
+        let cx = Ctx { m, step_codes: step_codes.clone(), field_tys };
+        let inst_text = render::instance(m, inst);
+        for (cfg_d, alts) in &cfgs {
+            let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
+            let t0 = Instant::now();
+            let cfg = mach.from_data(cfg_d);
+            let settings_text = render::settings(m, cfg_d);
+            if let Err(e) = bfs(&cx, &mut mach, inst, &cfg, &settings_text, &inst_text, scope, cell) {
+                cell.errors.insert(e);
+            }
+            cell.explorations += 1;
+            cell.elapsed += t0.elapsed();
+        }
+    }
+    Exploration {
+        cells,
+        census,
+        instances: insts.len(),
+        timed_out,
+        elapsed: started.elapsed(),
+        errors,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bfs(
+    cx: &Ctx,
+    mach: &mut Machine,
+    inst: &Instance,
+    cfg: &V,
+    settings: &str,
+    instance: &str,
+    scope: &Scope,
+    cell: &mut CellOutcome,
+) -> R<()> {
+    let m = cx.m;
+    let rank = crate::instance::coincidences(inst);
+    let trace_to = |states: &[Rc<Vec<Data>>], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
+        let mut t = trace_to(m, states, nodes, at, extra, settings, instance);
+        t.coincidences = rank;
+        t
+    };
+    let start_v = mach.named(&format!("{}.start", m.component));
+    let start = Rc::new(cx.state_data(mach, &start_v)?);
+    let relies_v = mach.named(&format!("{}.relies", m.component));
+    // Which guarantees are claimed under these settings.
+    let mut claimed = vec![false; m.claims.len()];
+    for (i, c) in m.claims.iter().enumerate() {
+        if c.role != ClaimRole::Guarantee {
+            continue;
+        }
+        let mut ok = true;
+        for (_, a) in &c.assuming {
+            let p = mach.eval(a, &Env::default().push(cfg.clone()));
+            match mach.decide(&p) {
+                Ok(b) => ok &= b,
+                Err(e) => {
+                    cell.claims[i].errors.insert(format!("cannot read its `assuming`: {e}"));
+                    ok = false;
+                }
+            }
+        }
+        claimed[i] = ok;
+        if ok {
+            cell.claims[i].claimed += 1;
+        } else {
+            cell.claims[i].not_claimed += 1;
+        }
+    }
+    let claim_vals: Vec<V> = m.claims.iter().map(|c| mach.constant(c.cid)).collect();
+    let mut states: Vec<Rc<Vec<Data>>> = vec![start.clone()];
+    let mut index: HashMap<Rc<Vec<Data>>, u32> = HashMap::new();
+    index.insert(start, 0);
+    let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0 }];
+    let mut queue = VecDeque::from([0u32]);
+    let mut found = vec![false; m.claims.len()];
+    let mut exer = vec![false; m.claims.len()];
+    let mut hazard_seen = vec![(false, false, false); m.steps.len()];
+    while let Some(id) = queue.pop_front() {
+        let sd = states[id as usize].clone();
+        let depth = nodes[id as usize].depth;
+        let sv = cx.state_value(mach, &sd);
+        // The guarantees, in this state.
+        for (i, c) in m.claims.iter().enumerate() {
+            if !claimed[i] || found[i] && exer[i] {
+                continue;
+            }
+            let p = {
+                let f = mach.apply(claim_vals[i].clone(), cfg.clone());
+                mach.apply(f, sv.clone())
+            };
+            match mach.decide(&p) {
+                Ok(false) if !found[i] => {
+                    found[i] = true;
+                    if better(&cell.claims[i].violation, depth as usize, rank) {
+                        let mut t = trace_to(&states, &nodes, id, None);
+                        t.note = witness(m, mach, p, &c.binders);
+                        cell.claims[i].violation = Some(t);
+                    }
+                }
+                Ok(true) if !exer[i] => {
+                    let env = Env::default().push(cfg.clone()).push(sv.clone());
+                    match exercised(mach, &c.body, &env) {
+                        Ok(true) => {
+                            exer[i] = true;
+                            if better(&cell.claims[i].exercised, depth as usize, rank) {
+                                cell.claims[i].exercised =
+                                    Some(trace_to(&states, &nodes, id, None));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            cell.claims[i].errors.insert(e);
+                            exer[i] = true;
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    cell.claims[i].errors.insert(format!("cannot run it: {e}"));
+                    found[i] = true;
+                    exer[i] = true;
+                }
+            }
+        }
+        if depth >= scope.steps {
+            cell.bounded = true;
+            continue;
+        }
+        for (si, step) in m.steps.iter().enumerate() {
+            let mut refused_here = false;
+            let mut kept_here: Option<(Vec<Data>, Vec<Data>)> = None;
+            let fs = firings(
+                mach,
+                &cx.step_codes[si],
+                step.n_params + step.n_hidden,
+                step.n_params,
+                step.n_hyps,
+                cfg,
+                &sv,
+            )
+            .map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+            for (args, post) in fs {
+                let pd = cx.state_data(mach, &post).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+                let args_d: Vec<Data> = args.iter().map(|a| mach.to_data_untyped(a)).collect::<R<_>>()?;
+                let changed = pd != *sd;
+                if !step.is_action {
+                    let pv = cx.state_value(mach, &pd);
+                    let r = {
+                        let f = mach.apply(relies_v.clone(), cfg.clone());
+                        let f = mach.apply(f, sv.clone());
+                        mach.apply(f, pv)
+                    };
+                    let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
+                    if step.hazard {
+                        let h = &mut cell.hazards[si];
+                        let seen = &mut hazard_seen[si];
+                        let len = depth as usize + 1;
+                        if !permitted && changed {
+                            refused_here = true;
+                            h.refused += 1;
+                            if !seen.2 && better(&h.example_refused, len, rank) {
+                                seen.2 = true;
+                                h.example_refused = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                            }
+                        } else if permitted && changed {
+                            h.changing += 1;
+                            if !seen.1 && better(&h.example_changing, len, rank) {
+                                seen.1 = true;
+                                h.example_changing = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                            }
+                        } else if permitted {
+                            if kept_here.is_none() {
+                                kept_here = Some((args_d.clone(), pd.clone()));
+                            }
+                            h.unchanged += 1;
+                            if !seen.0 && better(&h.example_unchanged, len, rank) {
+                                seen.0 = true;
+                                h.example_unchanged = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                            }
+                        }
+                    }
+                    if !permitted {
+                        continue;
+                    }
+                }
+                cell.fired[si] += 1;
+                cell.transitions += 1;
+                let pd = Rc::new(pd);
+                if index.contains_key(&pd) {
+                    continue;
+                }
+                if states.len() >= scope.state_cap {
+                    let msg = format!("the state cap ({}) was hit in an exploration", scope.state_cap);
+                    if !cell.capped.contains(&msg) {
+                        cell.capped.push(msg);
+                    }
+                    cell.states += states.len() as u64;
+                    return Ok(());
+                }
+                let nid = states.len() as u32;
+                states.push(pd.clone());
+                index.insert(pd, nid);
+                nodes.push(Node { parent: id, step: si as u16, args: args_d, depth: depth + 1 });
+                queue.push_back(nid);
+            }
+            if let (true, Some((args, after))) = (refused_here, kept_here) {
+                let h = &mut cell.hazards[si];
+                if better(&h.example_kept, depth as usize + 1, rank) {
+                    h.example_kept = Some(trace_to(&states, &nodes, id, Some((si, args, after))));
+                }
+            }
+        }
+    }
+    cell.states += states.len() as u64;
+    Ok(())
+}
