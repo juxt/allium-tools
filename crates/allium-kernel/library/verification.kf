@@ -1,0 +1,241 @@
+(kernel-format 1)
+; The verification library, first cut (2026-12-08). Loaded after std.kf (the kernel's internal
+; logic library). Every name declared here is PROVISIONAL: the list, with meanings, is in
+; allium-rnd/frontier/increments/provisional-names.md, for the language authority to rule on.
+;
+; A system is a state type, an initial-state predicate, the system's own named actions, and the
+; environment's steps (hazards, channel behaviour), which a rely may restrict. The system's
+; behaviour is its actions plus the environment steps the rely permits. Reachable states are an
+; inductive family. The proof rules are the inductive-invariant rule of the Floyd/Hoare, TLA+ and
+; Ivy tradition, with and without a supporting invariant, and its decomposition into one
+; obligation per action and one per environment step.
+;
+; Generated recursors (`X.rec`) are used inside the proofs below and never appear in the
+; statements a library author or user reads.
+
+; ---- Systems ------------------------------------------------------------------------------
+
+(inductive System () (Type 1)
+  (make_system
+    (pi ((state (Type 0))
+         (action (Type 0))
+         (environment (Type 0))
+         (initial (-> state Prop))
+         (fires (-> action state state Prop))
+         (happens (-> environment state state Prop))
+         (rely (-> state state Prop)))
+      System)))
+
+; The type of the system's states.
+(def state_of (-> System (Type 0))
+  (fun ((sys System))
+    ((const System.rec 2) (fun ((_ System)) (Type 0))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        S)
+      sys)))
+
+; The type of the system's action names, with their parameters: `apply t`, `ack t`.
+(def action_of (-> System (Type 0))
+  (fun ((sys System))
+    ((const System.rec 2) (fun ((_ System)) (Type 0))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        A)
+      sys)))
+
+; The type of the environment's step names: `deliver t`, `crash k`.
+(def environment_of (-> System (Type 0))
+  (fun ((sys System))
+    ((const System.rec 2) (fun ((_ System)) (Type 0))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        E)
+      sys)))
+
+; `initial sys s`: s is a state the system may start in.
+(def initial (pi ((sys System)) (-> (state_of sys) Prop))
+  (fun ((sys System))
+    ((const System.rec 1) (fun ((sys System)) (-> (state_of sys) Prop))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        i)
+      sys)))
+
+; `fires sys a s t`: action a can fire in state s and leads to state t.
+(def fires (pi ((sys System)) (-> (action_of sys) (state_of sys) (state_of sys) Prop))
+  (fun ((sys System))
+    ((const System.rec 1)
+      (fun ((sys System)) (-> (action_of sys) (state_of sys) (state_of sys) Prop))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        f)
+      sys)))
+
+; `happens sys e s t`: environment step e can happen in state s and leads to state t.
+(def happens (pi ((sys System)) (-> (environment_of sys) (state_of sys) (state_of sys) Prop))
+  (fun ((sys System))
+    ((const System.rec 1)
+      (fun ((sys System)) (-> (environment_of sys) (state_of sys) (state_of sys) Prop))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        h)
+      sys)))
+
+; `rely sys s t`: the system's assumption about environment steps. An environment step from s
+; to t counts only if the rely permits it.
+(def rely (pi ((sys System)) (-> (state_of sys) (state_of sys) Prop))
+  (fun ((sys System))
+    ((const System.rec 1) (fun ((sys System)) (-> (state_of sys) (state_of sys) Prop))
+      (fun ((S (Type 0)) (A (Type 0)) (E (Type 0)) (i (-> S Prop)) (f (-> A S S Prop))
+            (h (-> E S S Prop)) (r (-> S S Prop)))
+        r)
+      sys)))
+
+; A rely that permits every environment step.
+(def no_rely (pi ((S (Type 0))) (-> S S Prop))
+  (fun ((S (Type 0)) (s S) (t S)) True))
+
+; The initial-state predicate of a system with exactly one start state.
+(def starts_at (pi ((S (Type 0))) (-> S S Prop))
+  (fun ((S (Type 0)) (start S) (s S)) (Eq S start s)))
+
+; A closed system: no environment steps at all.
+(inductive Nothing () (Type 0))
+(def closed_system
+  (pi ((S (Type 0)) (A (Type 0))) (-> (-> S Prop) (-> A S S Prop) System))
+  (fun ((S (Type 0)) (A (Type 0)) (i (-> S Prop)) (f (-> A S S Prop)))
+    (make_system S A Nothing i f (fun ((e Nothing) (s S) (t S)) False) (no_rely S))))
+
+; ---- Behaviour ----------------------------------------------------------------------------
+
+; One step of the system: an action fired, or an environment step the rely permits happened.
+(inductive step ((sys System)) (-> (state_of sys) (state_of sys) Prop)
+  (action_step
+    (pi ((a (action_of sys)) (s (state_of sys)) (t (state_of sys)))
+      (-> (fires sys a s t) (step sys s t))))
+  (environment_step
+    (pi ((e (environment_of sys)) (s (state_of sys)) (t (state_of sys)))
+      (-> (happens sys e s t) (rely sys s t) (step sys s t)))))
+
+; The states a system can reach: it starts there, or one step leads there from a reachable state.
+(inductive reachable ((sys System)) (-> (state_of sys) Prop)
+  (reachable_initially
+    (pi ((s (state_of sys))) (-> (initial sys s) (reachable sys s))))
+  (reachable_by_step
+    (pi ((s (state_of sys)) (t (state_of sys)))
+      (-> (reachable sys s) (step sys s t) (reachable sys t)))))
+
+; ---- Statements about a property g of states ----------------------------------------------
+
+; g holds in every reachable state.
+(def always (pi ((sys System)) (-> (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (g (-> (state_of sys) Prop)))
+    (pi ((s (state_of sys))) (-> (reachable sys s) (g s)))))
+
+; g holds in every initial state.
+(def holds_initially (pi ((sys System)) (-> (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (g (-> (state_of sys) Prop)))
+    (pi ((s (state_of sys))) (-> (initial sys s) (g s)))))
+
+; Every step from a state where g holds leads to a state where g holds.
+(def preserved_by_every_step (pi ((sys System)) (-> (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (g (-> (state_of sys) Prop)))
+    (pi ((s (state_of sys)) (t (state_of sys))) (-> (g s) (step sys s t) (g t)))))
+
+; Every action preserves g.
+(def preserved_by_every_action (pi ((sys System)) (-> (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (g (-> (state_of sys) Prop)))
+    (pi ((a (action_of sys)) (s (state_of sys)) (t (state_of sys)))
+      (-> (g s) (fires sys a s t) (g t)))))
+
+; Every environment step the rely permits preserves g.
+(def preserved_by_the_environment (pi ((sys System)) (-> (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (g (-> (state_of sys) Prop)))
+    (pi ((e (environment_of sys)) (s (state_of sys)) (t (state_of sys)))
+      (-> (g s) (happens sys e s t) (rely sys s t) (g t)))))
+
+; In every state, p implies g.
+(def implies (pi ((sys System)) (-> (-> (state_of sys) Prop) (-> (state_of sys) Prop) Prop))
+  (fun ((sys System) (p (-> (state_of sys) Prop)) (g (-> (state_of sys) Prop)))
+    (pi ((s (state_of sys))) (-> (p s) (g s)))))
+
+; ---- Proof rules --------------------------------------------------------------------------
+
+; The inductive-invariant rule: if g holds initially and every step preserves it, g holds in
+; every reachable state.
+(def inductive_invariant_rule
+  (pi ((sys System) (g (-> (state_of sys) Prop)))
+    (-> (holds_initially sys g) (preserved_by_every_step sys g) (always sys g)))
+  (fun ((sys System) (g (-> (state_of sys) Prop))
+        (base (holds_initially sys g)) (keep (preserved_by_every_step sys g))
+        (s (state_of sys)) (r (reachable sys s)))
+    (reachable.rec sys (fun ((s (state_of sys)) (_ (reachable sys s))) (g s))
+      base
+      (fun ((s (state_of sys)) (t (state_of sys)) (rs (reachable sys s)) (st (step sys s t))
+            (gs (g s)))
+        (keep s t gs st))
+      s r)))
+
+; A step preserves g if every action and every permitted environment step does.
+(def preserved_by_cases
+  (pi ((sys System) (g (-> (state_of sys) Prop)))
+    (-> (preserved_by_every_action sys g) (preserved_by_the_environment sys g)
+        (preserved_by_every_step sys g)))
+  (fun ((sys System) (g (-> (state_of sys) Prop))
+        (acts (preserved_by_every_action sys g)) (env (preserved_by_the_environment sys g))
+        (s (state_of sys)) (t (state_of sys)) (gs (g s)) (st (step sys s t)))
+    (step.rec sys (fun ((s (state_of sys)) (t (state_of sys)) (_ (step sys s t))) (-> (g s) (g t)))
+      (fun ((a (action_of sys)) (s (state_of sys)) (t (state_of sys)) (f (fires sys a s t))
+            (gs (g s)))
+        (acts a s t gs f))
+      (fun ((e (environment_of sys)) (s (state_of sys)) (t (state_of sys))
+            (h (happens sys e s t)) (r (rely sys s t)) (gs (g s)))
+        (env e s t gs h r))
+      s t st gs)))
+
+; The inductive-invariant rule with the step obligation split per action and per environment
+; step.
+(def invariant_by_cases
+  (pi ((sys System) (g (-> (state_of sys) Prop)))
+    (-> (holds_initially sys g) (preserved_by_every_action sys g)
+        (preserved_by_the_environment sys g) (always sys g)))
+  (fun ((sys System) (g (-> (state_of sys) Prop))
+        (base (holds_initially sys g)) (acts (preserved_by_every_action sys g))
+        (env (preserved_by_the_environment sys g)))
+    (inductive_invariant_rule sys g base (preserved_by_cases sys g acts env))))
+
+; If g holds in every reachable state and g implies h, h does too.
+(def always_implies
+  (pi ((sys System) (g (-> (state_of sys) Prop)) (h (-> (state_of sys) Prop)))
+    (-> (always sys g) (implies sys g h) (always sys h)))
+  (fun ((sys System) (g (-> (state_of sys) Prop)) (h (-> (state_of sys) Prop))
+        (ag (always sys g)) (gh (implies sys g h)) (s (state_of sys)) (r (reachable sys s)))
+    (gh s (ag s r))))
+
+; The rule with a supporting invariant: if a stronger property inv is inductive and implies
+; the guarantee g, g holds in every reachable state.
+(def supporting_invariant_rule
+  (pi ((sys System) (inv (-> (state_of sys) Prop)) (g (-> (state_of sys) Prop)))
+    (-> (holds_initially sys inv) (preserved_by_every_step sys inv) (implies sys inv g)
+        (always sys g)))
+  (fun ((sys System) (inv (-> (state_of sys) Prop)) (g (-> (state_of sys) Prop))
+        (base (holds_initially sys inv)) (keep (preserved_by_every_step sys inv))
+        (strong (implies sys inv g)))
+    (always_implies sys inv g (inductive_invariant_rule sys inv base keep) strong)))
+
+; ---- Small rules for common shapes --------------------------------------------------------
+
+; In a system with one start state, g holds initially if it holds at the start.
+(def holds_at_start
+  (pi ((S (Type 0)) (start S) (g (-> S Prop))) (-> (g start) (pi ((s S)) (-> (starts_at S start s) (g s)))))
+  (fun ((S (Type 0)) (start S) (g (-> S Prop)) (gs (g start)) (s S) (e (starts_at S start s)))
+    ((const Eq.rec 0) S start (fun ((x S) (_ (Eq S start x))) (g x)) gs s e)))
+
+; A closed system has no environment steps, so they preserve anything.
+(def closed_environment_preserves
+  (pi ((S (Type 0)) (A (Type 0)) (i (-> S Prop)) (f (-> A S S Prop)) (g (-> S Prop)))
+    (preserved_by_the_environment (closed_system S A i f) g))
+  (fun ((S (Type 0)) (A (Type 0)) (i (-> S Prop)) (f (-> A S S Prop)) (g (-> S Prop))
+        (e Nothing) (s S) (t S) (gs (g s)) (no False) (r True))
+    ((const False.rec 0) (fun ((_ False)) (g t)) no)))

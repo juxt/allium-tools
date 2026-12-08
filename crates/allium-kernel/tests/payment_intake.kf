@@ -1,0 +1,319 @@
+(kernel-format 1)
+; The payment intake (allium-rnd frontier/showcase/allium/PaymentIntake.allium), written by hand
+; as a system of the verification library, as ground truth for the elaborator. Loaded after
+; std.kf and library/verification.kf.
+;
+; Scope: one currency (money is a natural number of minor units); idempotency keys; delivered,
+; seen, applied and acked state; actions apply, skip and ack (acknowledge after apply);
+; environment steps deliver (any number of times: redelivery) and crash (loses the deliveries
+; in flight and, if the dedup store is volatile, a dedup record). Dedup records are kept
+; forever (no TTL). Encoding choices follow the stand-in (three-queries/ThreeQueries/Intake.lean):
+;   * `applied(t) : Count` is kept as two predicates, applied at least once and applied at least
+;     twice. The guarantees only compare the count with 1, so nothing is lost.
+;   * `delivered t` means a delivered copy of t is waiting for the consumer (the stand-in's
+;     inbox). apply and skip take the copy; deliver adds one; a crash loses them all.
+;   * The dedup store is a setting: volatile (the spec as written) or durable (design D1: the
+;     record is written in the same step as the balances and survives a crash).
+
+; ---- Small helpers (would belong in a standard library) -----------------------------------
+
+(inductive Bool () (Type 0) (true Bool) (false Bool))
+(def choose (-> Bool Nat Nat Nat)
+  (fun ((b Bool) (x Nat) (y Nat)) ((const Bool.rec 1) (fun ((_ Bool)) Nat) x y b)))
+(def Nat.pred (-> Nat Nat)
+  (fun ((n Nat)) ((const Nat.rec 1) (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n)))
+; Truncated subtraction; only ever used under a guard that makes it exact.
+(def Nat.sub (-> Nat Nat Nat)
+  (fun ((m Nat) (n Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Nat) m (fun ((k Nat) (ih Nat)) (Nat.pred ih)) n)))
+(def at_most (-> Nat Nat Prop)
+  (fun ((m Nat) (n Nat)) (Exists Nat (fun ((k Nat)) (Eq Nat (Nat.add m k) n)))))
+(def and_left (pi ((a Prop) (b Prop)) (-> (And a b) a))
+  (fun ((a Prop) (b Prop) (h (And a b)))
+    ((const And.rec 0) a b (fun ((_ (And a b))) a) (fun ((x a) (y b)) x) h)))
+(def and_right (pi ((a Prop) (b Prop)) (-> (And a b) b))
+  (fun ((a Prop) (b Prop) (h (And a b)))
+    ((const And.rec 0) a b (fun ((_ (And a b))) b) (fun ((x a) (y b)) y) h)))
+
+; ---- The world (the spec's `given`s): open sorts, declared, so the proof holds for every size --
+
+(axiom Account (Type 0))
+(axiom Transfer (Type 0))
+(axiom Key (Type 0))
+(axiom key (-> Transfer Key))
+(axiom source (-> Transfer Account))
+(axiom destination (-> Transfer Account))
+(axiom amount (-> Transfer Nat))
+(axiom opening_balance (-> Account Nat))
+; Accounts can be told apart (needed to update one balance). The lockstep and exactly-once
+; proofs do not use the second axiom; conservation would.
+(axiom same_account (-> Account Account Bool))
+(axiom same_account_decides
+  (pi ((a Account) (b Account))
+    (And (-> (Eq Bool (same_account a b) true) (Eq Account a b))
+         (-> (Eq Account a b) (Eq Bool (same_account a b) true)))))
+
+; The ledger's "assumes: idempotency keys are unique", as a hypothesis of the theorems.
+(def keys_unique Prop
+  (pi ((u Transfer) (t Transfer)) (-> (Eq Key (key u) (key t)) (Eq Transfer u t))))
+
+; ---- State --------------------------------------------------------------------------------
+
+(inductive Intake () (Type 0)
+  (intake
+    (pi ((balance (-> Account Nat))
+         (delivered (-> Transfer Prop))
+         (seen (-> Key Prop))
+         (applied_once (-> Transfer Prop))
+         (applied_twice (-> Transfer Prop))
+         (acked (-> Transfer Prop)))
+      Intake)))
+
+(def balance (-> Intake Account Nat)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Account Nat))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) b)
+      s)))
+(def delivered (-> Intake Transfer Prop)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Transfer Prop))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) d)
+      s)))
+(def seen (-> Intake Key Prop)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Key Prop))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) n)
+      s)))
+(def applied_once (-> Intake Transfer Prop)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Transfer Prop))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) a1)
+      s)))
+(def applied_twice (-> Intake Transfer Prop)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Transfer Prop))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) a2)
+      s)))
+(def acked (-> Intake Transfer Prop)
+  (fun ((s Intake))
+    ((const Intake.rec 1) (fun ((_ Intake)) (-> Transfer Prop))
+      (fun ((b (-> Account Nat)) (d (-> Transfer Prop)) (n (-> Key Prop)) (a1 (-> Transfer Prop))
+            (a2 (-> Transfer Prop)) (k (-> Transfer Prop))) k)
+      s)))
+
+(def start Intake
+  (intake opening_balance
+    (fun ((t Transfer)) False) (fun ((k Key)) False)
+    (fun ((t Transfer)) False) (fun ((t Transfer)) False) (fun ((t Transfer)) False)))
+
+; ---- Effects ------------------------------------------------------------------------------
+
+; Change one account's balance by f.
+(def adjust (-> Account (-> Nat Nat) (-> Account Nat) Account Nat)
+  (fun ((a Account) (f (-> Nat Nat)) (b (-> Account Nat)) (x Account))
+    (choose (same_account x a) (f (b x)) (b x))))
+
+; apply t: debit the source, then credit the destination; take the delivered copy; record the
+; key; count the application.
+(def after_apply (-> Transfer Intake Intake)
+  (fun ((t Transfer) (s Intake))
+    (intake
+      (adjust (destination t) (fun ((n Nat)) (Nat.add n (amount t)))
+        (adjust (source t) (fun ((n Nat)) (Nat.sub n (amount t))) (balance s)))
+      (fun ((u Transfer)) (And (delivered s u) (Not (Eq Transfer u t))))
+      (fun ((k Key)) (Or (seen s k) (Eq Key k (key t))))
+      (fun ((u Transfer)) (Or (applied_once s u) (Eq Transfer u t)))
+      (fun ((u Transfer)) (Or (applied_twice s u) (And (Eq Transfer u t) (applied_once s t))))
+      (acked s))))
+
+; skip t: the key is already seen, so the delivered copy is taken and nothing else changes.
+(def after_skip (-> Transfer Intake Intake)
+  (fun ((t Transfer) (s Intake))
+    (intake (balance s)
+      (fun ((u Transfer)) (And (delivered s u) (Not (Eq Transfer u t))))
+      (seen s) (applied_once s) (applied_twice s) (acked s))))
+
+(def after_ack (-> Transfer Intake Intake)
+  (fun ((t Transfer) (s Intake))
+    (intake (balance s) (delivered s) (seen s) (applied_once s) (applied_twice s)
+      (fun ((u Transfer)) (Or (acked s u) (Eq Transfer u t))))))
+
+(def after_deliver (-> Transfer Intake Intake)
+  (fun ((t Transfer) (s Intake))
+    (intake (balance s)
+      (fun ((u Transfer)) (Or (delivered s u) (Eq Transfer u t)))
+      (seen s) (applied_once s) (applied_twice s) (acked s))))
+
+; The dedup store setting.
+(inductive Store () (Type 0) (volatile Store) (durable Store))
+
+; crash k: deliveries in flight are lost; a volatile store also loses the record for k.
+(def after_crash (-> Store Key Intake Intake)
+  (fun ((store Store) (k Key) (s Intake))
+    (intake (balance s)
+      (fun ((u Transfer)) False)
+      ((const Store.rec 1) (fun ((_ Store)) (-> Key Prop))
+        (fun ((j Key)) (And (seen s j) (Not (Eq Key j k))))
+        (seen s)
+        store)
+      (applied_once s) (applied_twice s) (acked s))))
+
+; ---- Actions and environment steps --------------------------------------------------------
+
+(inductive IntakeAction () (Type 0)
+  (apply (-> Transfer IntakeAction))
+  (skip (-> Transfer IntakeAction))
+  (ack (-> Transfer IntakeAction)))
+
+(inductive intake_fires () (-> IntakeAction Intake Intake Prop)
+  (apply_fires
+    (pi ((t Transfer) (s Intake))
+      (-> (delivered s t) (Not (seen s (key t))) (at_most (amount t) (balance s (source t)))
+          (intake_fires (apply t) s (after_apply t s)))))
+  (skip_fires
+    (pi ((t Transfer) (s Intake))
+      (-> (delivered s t) (seen s (key t)) (intake_fires (skip t) s (after_skip t s)))))
+  ; acknowledge after apply
+  (ack_fires
+    (pi ((t Transfer) (s Intake))
+      (-> (applied_once s t) (Not (acked s t)) (intake_fires (ack t) s (after_ack t s))))))
+
+(inductive IntakeEvent () (Type 0)
+  (deliver (-> Transfer IntakeEvent))
+  (crash (-> Key IntakeEvent)))
+
+(inductive intake_happens ((store Store)) (-> IntakeEvent Intake Intake Prop)
+  (deliver_happens
+    (pi ((t Transfer) (s Intake)) (intake_happens store (deliver t) s (after_deliver t s))))
+  (crash_happens
+    (pi ((k Key) (s Intake)) (intake_happens store (crash k) s (after_crash store k s)))))
+
+; The design space this model covers: the dedup store, and the rely on environment steps.
+(def payment_intake (-> Store (-> Intake Intake Prop) System)
+  (fun ((store Store) (r (-> Intake Intake Prop)))
+    (make_system Intake IntakeAction IntakeEvent (starts_at Intake start) intake_fires
+      (intake_happens store) r)))
+
+; Design D1: durable dedup record, kept forever, ack after apply, rely off.
+(def durable_design System (payment_intake durable (no_rely Intake)))
+
+; ---- Guarantees ---------------------------------------------------------------------------
+
+; lockstep : every t. seen(key(t)) = (applied(t) >= 1)
+(def lockstep (-> Intake Prop)
+  (fun ((s Intake))
+    (pi ((t Transfer))
+      (And (-> (seen s (key t)) (applied_once s t)) (-> (applied_once s t) (seen s (key t)))))))
+
+; exactly_once : every t. applied(t) <= 1
+(def exactly_once (-> Intake Prop)
+  (fun ((s Intake)) (pi ((t Transfer)) (Not (applied_twice s t)))))
+
+; The supporting invariant: exactly_once by lockstep.
+(def lockstep_and_exactly_once (-> Intake Prop)
+  (fun ((s Intake)) (And (lockstep s) (exactly_once s))))
+
+; ---- The proof ----------------------------------------------------------------------------
+
+; ARGUMENT. apply keeps lockstep: the key it records is the key of the transfer it counts, and
+; keys are unique.
+(def apply_keeps_lockstep
+  (pi ((uniq keys_unique) (t Transfer) (s Intake)) (-> (lockstep s) (lockstep (after_apply t s))))
+  (fun ((uniq keys_unique) (t Transfer) (s Intake) (h (lockstep s)) (u Transfer))
+    (And.intro
+      (-> (Or (seen s (key u)) (Eq Key (key u) (key t))) (Or (applied_once s u) (Eq Transfer u t)))
+      (-> (Or (applied_once s u) (Eq Transfer u t)) (Or (seen s (key u)) (Eq Key (key u) (key t))))
+      (fun ((o (Or (seen s (key u)) (Eq Key (key u) (key t)))))
+        (Or.rec (seen s (key u)) (Eq Key (key u) (key t))
+          (fun ((_ (Or (seen s (key u)) (Eq Key (key u) (key t))))) (Or (applied_once s u) (Eq Transfer u t)))
+          (fun ((x (seen s (key u))))
+            (Or.inl (applied_once s u) (Eq Transfer u t)
+              (and_left (-> (seen s (key u)) (applied_once s u)) (-> (applied_once s u) (seen s (key u))) (h u) x)))
+          (fun ((e (Eq Key (key u) (key t))))
+            (Or.inr (applied_once s u) (Eq Transfer u t) (uniq u t e)))
+          o))
+      (fun ((o (Or (applied_once s u) (Eq Transfer u t))))
+        (Or.rec (applied_once s u) (Eq Transfer u t)
+          (fun ((_ (Or (applied_once s u) (Eq Transfer u t)))) (Or (seen s (key u)) (Eq Key (key u) (key t))))
+          (fun ((x (applied_once s u)))
+            (Or.inl (seen s (key u)) (Eq Key (key u) (key t))
+              (and_right (-> (seen s (key u)) (applied_once s u)) (-> (applied_once s u) (seen s (key u))) (h u) x)))
+          (fun ((e (Eq Transfer u t)))
+            (Or.inr (seen s (key u)) (Eq Key (key u) (key t)) (Eq.congr Transfer Key key u t e)))
+          o)))))
+
+; ARGUMENT. apply keeps exactly_once: it fires only on an unseen key, and by lockstep an unseen
+; key's transfer has not been applied, so this application is its first.
+(def apply_keeps_exactly_once
+  (pi ((t Transfer) (s Intake))
+    (-> (Not (seen s (key t))) (lockstep s) (exactly_once s) (exactly_once (after_apply t s))))
+  (fun ((t Transfer) (s Intake) (unseen (Not (seen s (key t)))) (h (lockstep s)) (once (exactly_once s))
+        (u Transfer) (twice (Or (applied_twice s u) (And (Eq Transfer u t) (applied_once s t)))))
+    (Or.rec (applied_twice s u) (And (Eq Transfer u t) (applied_once s t))
+      (fun ((_ (Or (applied_twice s u) (And (Eq Transfer u t) (applied_once s t))))) False)
+      (fun ((x (applied_twice s u))) (once u x))
+      (fun ((y (And (Eq Transfer u t) (applied_once s t))))
+        (unseen
+          (and_right (-> (seen s (key t)) (applied_once s t)) (-> (applied_once s t) (seen s (key t))) (h t)
+            (and_right (Eq Transfer u t) (applied_once s t) y))))
+      twice)))
+
+; BOOKKEEPING. Both hold at the start: nothing is seen or applied.
+(def start_is_safe (lockstep_and_exactly_once start)
+  (And.intro (lockstep start) (exactly_once start)
+    (fun ((t Transfer)) (And.intro (-> False False) (-> False False) (fun ((x False)) x) (fun ((x False)) x)))
+    (fun ((t Transfer) (x False)) x)))
+
+; Case analysis over the actions. apply carries the argument; skip and ack leave seen and
+; applied alone, so the invariant carries over unchanged (by computation).
+(def actions_preserve
+  (pi ((uniq keys_unique)) (preserved_by_every_action durable_design lockstep_and_exactly_once))
+  (fun ((uniq keys_unique) (a IntakeAction) (s Intake) (s2 Intake)
+        (h (lockstep_and_exactly_once s)) (f (intake_fires a s s2)))
+    (intake_fires.rec
+      (fun ((a IntakeAction) (s Intake) (s2 Intake) (_ (intake_fires a s s2)))
+        (-> (lockstep_and_exactly_once s) (lockstep_and_exactly_once s2)))
+      (fun ((t Transfer) (s Intake) (d (delivered s t)) (unseen (Not (seen s (key t))))
+            (covered (at_most (amount t) (balance s (source t)))) (h (lockstep_and_exactly_once s)))
+        (And.intro (lockstep (after_apply t s)) (exactly_once (after_apply t s))
+          (apply_keeps_lockstep uniq t s (and_left (lockstep s) (exactly_once s) h))
+          (apply_keeps_exactly_once t s unseen
+            (and_left (lockstep s) (exactly_once s) h) (and_right (lockstep s) (exactly_once s) h))))
+      (fun ((t Transfer) (s Intake) (d (delivered s t)) (old (seen s (key t))) (h (lockstep_and_exactly_once s))) h)
+      (fun ((t Transfer) (s Intake) (once (applied_once s t)) (fresh (Not (acked s t))) (h (lockstep_and_exactly_once s))) h)
+      a s s2 f h)))
+
+; Case analysis over the environment. Delivery touches neither seen nor applied. A crash on the
+; durable store leaves seen alone: THIS is where the design is used, by computation (the volatile
+; branch of after_crash is never taken).
+(def environment_preserves
+  (preserved_by_the_environment durable_design lockstep_and_exactly_once)
+  (fun ((e IntakeEvent) (s Intake) (s2 Intake) (h (lockstep_and_exactly_once s))
+        (o (intake_happens durable e s s2)) (r True))
+    (intake_happens.rec durable
+      (fun ((e IntakeEvent) (s Intake) (s2 Intake) (_ (intake_happens durable e s s2)))
+        (-> (lockstep_and_exactly_once s) (lockstep_and_exactly_once s2)))
+      (fun ((t Transfer) (s Intake) (h (lockstep_and_exactly_once s))) h)
+      (fun ((k Key) (s Intake) (h (lockstep_and_exactly_once s))) h)
+      e s s2 o h)))
+
+; ---- The verdicts -------------------------------------------------------------------------
+
+(def lockstep_holds (pi ((uniq keys_unique)) (always durable_design lockstep))
+  (fun ((uniq keys_unique))
+    (supporting_invariant_rule durable_design lockstep_and_exactly_once lockstep
+      (holds_at_start Intake start lockstep_and_exactly_once start_is_safe)
+      (preserved_by_cases durable_design lockstep_and_exactly_once (actions_preserve uniq) environment_preserves)
+      (fun ((s Intake)) (and_left (lockstep s) (exactly_once s))))))
+
+(def exactly_once_holds (pi ((uniq keys_unique)) (always durable_design exactly_once))
+  (fun ((uniq keys_unique))
+    (supporting_invariant_rule durable_design lockstep_and_exactly_once exactly_once
+      (holds_at_start Intake start lockstep_and_exactly_once start_is_safe)
+      (preserved_by_cases durable_design lockstep_and_exactly_once (actions_preserve uniq) environment_preserves)
+      (fun ((s Intake)) (and_right (lockstep s) (exactly_once s))))))
