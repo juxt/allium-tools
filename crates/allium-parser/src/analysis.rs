@@ -7522,6 +7522,12 @@ fn collect_bound_names<'a>(expr: &'a Expr, out: &mut HashSet<&'a str>) {
                     CallArg::Positional(Expr::Ident(id)) => {
                         out.insert(&id.name);
                     }
+                    // An optional param (`details?`) parses as `TypeOptional`.
+                    CallArg::Positional(Expr::TypeOptional { inner, .. }) => {
+                        if let Expr::Ident(id) = inner.as_ref() {
+                            out.insert(&id.name);
+                        }
+                    }
                     // A named/typed param (`account: Account`) is an invalid
                     // trigger form, reported separately by
                     // `first_named_trigger_param`. Still bind the name so the
@@ -10442,6 +10448,16 @@ rule ShowsError {
             .collect();
         names.sort();
         assert_eq!(names, vec!["command_args", "flags", "options"]);
+    }
+
+    #[test]
+    fn optional_trigger_param_is_bound() {
+        // `when: Requested(details?)`: an optional trigger parameter is a
+        // binding like a bare one, through member access and method calls.
+        let ds = analyze_src(
+            "entity Order { status: open | closed }\n\nrule Close {\n  when: CloseRequested(order, reasons?)\n  requires: reasons = null or reasons.any(r => r = \"x\")\n  requires: reasons.count < 3\n  ensures: order.status = closed\n}\n",
+        );
+        assert!(!has_code(&ds, "allium.rule.undefinedBinding"));
     }
 
     #[test]

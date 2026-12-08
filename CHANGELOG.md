@@ -2,6 +2,10 @@
 
 Behaviour changes worth knowing before you upgrade. Releases ship from a single version tag, see `docs/releasing.md`.
 
+## Unreleased
+
+An optional trigger parameter (`when: Requested(details?)`) is now a binding of the rule, as a bare one is. 3.10.0 reported `allium.rule.undefinedBinding` for it when the body used it through a method call (`details.any(...)`) or member access (`details.count`), because the parser reads `details?` as an optional type and only bare names were collected.
+
 ## 3.10.0
 
 `allium check` reports `allium.rule.undefinedBinding` for an unbound name used only through a method call (`command_args.contains(...)`), not just through member access (`flags.size`). Six specs under `docs/project/specs/` relied on the gap and now take `command_args` as a trigger parameter. (#142)
