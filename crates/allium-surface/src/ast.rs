@@ -1,7 +1,7 @@
 //! The typed syntax tree for Allium's new surface.
 //!
-//! Node names follow the surface's own words (`action`, `guard`, `becomes`, `withdraws`,
-//! `tolerates`, ...). Every node that a later tool may want to point at carries a [`Span`].
+//! Node names follow the surface's own words (`action`, `guard`, `becomes`, `requires`,
+//! `satisfies`, ...). Every node that a later tool may want to point at carries a [`Span`].
 //!
 //! Spans are deliberately ignored by equality: two trees are equal when they have the same
 //! structure, wherever their parts sit in the source. This is what lets the tests compare the
@@ -38,7 +38,8 @@ pub struct Name {
     pub span: Span,
 }
 
-/// A whole file: components, deployments and placeholders, in source order.
+/// A whole file: components, contracts, deployments, reopenings and placeholders, in source
+/// order.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Spec {
     pub items: Vec<Item>,
@@ -46,9 +47,32 @@ pub struct Spec {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
+    /// `component ... end` or `contract ... end` (see [`Component::kind`]).
     Component(Component),
     Deploy(Deploy),
     Placeholder(Placeholder),
+    /// `library store version 1` (provisional): the file is a library with one integer version.
+    Library(Library),
+    /// `reopen VolatileStore version 1 ... end` (provisional): a team's own additions to a provider.
+    Reopen(Reopen),
+}
+
+/// `library store version 1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Library {
+    pub name: Name,
+    pub version: u32,
+    pub span: Span,
+}
+
+/// `reopen Provider version N ... end`: claims a team adds to a provider, made against the
+/// provider's library version `N`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reopen {
+    pub provider: Name,
+    pub version: u32,
+    pub members: Vec<Member>,
+    pub span: Span,
 }
 
 /// `<placeholder: text>`: something the surface cannot yet express. The text has its runs of
@@ -59,10 +83,28 @@ pub struct Placeholder {
     pub span: Span,
 }
 
-/// `component Name ... end`.
+/// Which container: a component (behaviour) or a contract (what any provider of it guarantees).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComponentKind {
+    Component,
+    Contract,
+}
+
+impl ComponentKind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            ComponentKind::Component => "component",
+            ComponentKind::Contract => "contract",
+        }
+    }
+}
+
+/// `component Name [satisfies Contract] ... end`, or `contract Name ... end`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
+    pub kind: ComponentKind,
     pub name: Name,
+    pub satisfies: Option<Name>,
     pub members: Vec<Member>,
     pub span: Span,
 }
@@ -77,13 +119,13 @@ pub enum Member {
     State(State),
     Setting(Setting),
     Action(Action),
-    Hazard(Hazard),
     Claim(Claim),
     Placeholder(Placeholder),
 }
 
-/// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`. Arguments are
-/// expressions, so a type may be indexed by a value.
+/// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`, `source.Record`.
+/// Arguments are expressions, so a type may be indexed by a value. A qualified type
+/// (`source.Record`, a type of what `source` is bound to) keeps its dot in `name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
     pub name: Name,
@@ -142,9 +184,11 @@ pub struct Given {
 }
 
 /// `state balance(a : Account) : Money(ccy(a))`; the result type is optional
-/// (`state seen(k : IdempotencyKey)`).
+/// (`state seen(k : IdempotencyKey)`). `ghost state` (provisional) marks bookkeeping state: it
+/// exists for the claims, is never stored, and so is never placed and survives every restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
+    pub ghost: bool,
     pub name: Name,
     pub params: Option<Vec<Param>>,
     pub result: Option<TypeExpr>,
@@ -168,15 +212,27 @@ pub struct Alternative {
     pub payload: Vec<Param>,
 }
 
-/// `action name(args) = when g1, g2 then e1, e2`.
+/// `action name(args) with source.hand(...) when g1, g2 then e1, e2`. No `=` follows the
+/// name (decided 2026-12-08): an action is a list of keyword-led clauses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     pub name: Name,
     pub params: Vec<Param>,
+    /// `with source.hand(me, carried-by(t))` (provisional): a provider's action this one happens
+    /// together with.
+    pub with: Option<Expr>,
     /// The guard: comma-separated conditions, all of which must hold. Empty when `when` is omitted.
     pub guard: Vec<Expr>,
-    pub effects: Vec<Effect>,
+    /// `None` when there is no `then`; `Some(vec![])` for `then nothing changes`.
+    pub effects: Option<Vec<Effect>>,
     pub span: Span,
+}
+
+impl Action {
+    /// The effects, or none.
+    pub fn effect_list(&self) -> &[Effect] {
+        self.effects.as_deref().unwrap_or(&[])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,44 +241,36 @@ pub enum Effect {
     Becomes { target: Expr, value: Expr },
     /// A bare atom (`seen(key(t))`, "becomes true") or its negation (`not seen(k)`).
     Bare(Expr),
-}
-
-/// `hazard crash withdraws persistence(seen)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hazard {
-    pub name: Name,
-    pub params: Vec<Param>,
-    pub withdraws: Expr,
-    pub span: Span,
+    /// `every k. not held(k)`: the inner effect for every value of the binders.
+    Every { binders: Vec<Param>, effect: Box<Effect> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimKind {
-    Rely,
     Guarantee,
+    /// `guarantees`, in a contract: what every provider of the contract promises.
+    Guarantees,
     Watch,
 }
 
 impl ClaimKind {
     pub fn keyword(self) -> &'static str {
         match self {
-            ClaimKind::Rely => "rely",
             ClaimKind::Guarantee => "guarantee",
+            ClaimKind::Guarantees => "guarantees",
             ClaimKind::Watch => "watch",
         }
     }
 }
 
-/// `guarantee name : body` with its trailing clauses `by`, `tolerates`, `assuming`.
-/// The same shape serves `rely` and `watch`.
+/// `guarantee name : body`, with `by`. The body is absent where a provider keeps a guarantee of
+/// the contract it satisfies as the contract states it (`guarantee in-order`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     pub kind: ClaimKind,
     pub name: Name,
-    pub body: Expr,
+    pub body: Option<Expr>,
     pub by: Vec<Name>,
-    pub tolerates: Vec<Name>,
-    pub assuming: Vec<Expr>,
     pub span: Span,
 }
 
@@ -240,11 +288,13 @@ pub enum DeployMember {
     Placeholder(Placeholder),
 }
 
-/// `source = Kafka(retention: 7d)`: a boundary bound to a provider.
+/// A binding: `source = Kafka-3-7-1(acks: all)`, `balance, seen = db`,
+/// `db = VolatileStore | DurableStore`, `intake = process(waiting, db)`. Several names share
+/// one right-hand side; alternatives after `|` are explored as the design space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
-    pub boundary: Name,
-    pub provider: Expr,
+    pub names: Vec<Name>,
+    pub alternatives: Vec<Expr>,
     pub span: Span,
 }
 
@@ -272,6 +322,9 @@ pub enum ExprKind {
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
     /// `every t. P`, `some q. P`, `no v1 v2. P`.
     Quantified { quantifier: Quantifier, binders: Vec<Param>, body: Box<Expr> },
+    /// `answer before frame passes bound`: a bound in a frame (PRIN-8). `answer` must hold
+    /// before `frame` moves past `bound`.
+    Before { answer: Box<Expr>, frame: Box<Expr>, bound: Box<Expr> },
     Placeholder(String),
 }
 
@@ -304,7 +357,8 @@ pub enum BinaryOp {
     Implies,
     Or,
     And,
-    /// `P within W`: some instant of the window (also the subset operator on sets).
+    /// `P within W`: some instant of the window (also the subset operator on sets). Withdrawn
+    /// as a bound in steps (PRIN-8); still read so it can be reported.
     Within,
     /// `X over W`: the samples of X in the window, or P throughout it.
     Over,
@@ -332,6 +386,8 @@ pub enum Assoc {
 
 /// Binding strength of prefix `not`: looser than comparison, tighter than `and`.
 pub const NOT_LEVEL: u8 = 4;
+/// Binding strength of `before ... passes ...` (with `within` and `over`).
+pub const BEFORE_LEVEL: u8 = 5;
 /// Binding strength of application, field access and `@`.
 pub const POSTFIX_LEVEL: u8 = 10;
 

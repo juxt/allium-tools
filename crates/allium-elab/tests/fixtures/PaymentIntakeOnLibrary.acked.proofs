@@ -1,18 +1,19 @@
-; Proofs for PaymentIntake.allium: acked-means-applied when ack-point = on-applied, for every
-; dedup-memory. The ledger's verdict for these cells is "holds".
+; Proofs for PaymentIntakeOnLibrary.allium composed with the library: acked-means-applied when
+; ack-point = on-applied, whichever store is bound. Adapted from PaymentIntake.acked.proofs (the
+; open setting is now `source.acks`, fixed by the deployment).
 (proofs
   (settings (ack-point on-applied))
 
   ; apply only ever increases a transfer's count.
   (prove "action `apply(t)` preserves `acked-means-applied`"
-    (fun (cfg-dedup t s delivered unseen covered acked-applied u acked)
+    (fun (acks t s waiting unseen covered acked-applied u acked)
       (by-cases (Transfer.decide u t)
         (fun (same) True.intro)
         (fun (other) (acked-applied u acked)))))
 
   ; acknowledging t after it has been applied: either u was acknowledged already, or u is t.
   (prove "action `ack-on-applied(t)` preserves `acked-means-applied`"
-    (fun (cfg-dedup t s on-applied applied acked-applied u acked)
+    (fun (acks t s on-applied applied acked-applied u acked)
       (Or.elim acked
         (acked-applied u)
         (fun (same) (Eq.subst (Eq.symm same) applied))))))

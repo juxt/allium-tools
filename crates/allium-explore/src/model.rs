@@ -48,12 +48,13 @@ pub struct StepInfo {
     pub is_action: bool,
     pub name: String,
     pub signature: String,
-    /// A hazard the spec declares.
+    /// Always false since the claim semantics of 2026-12-08 (no hazards); kept for the search's
+    /// counting of a step's effects.
     pub hazard: bool,
-    /// A hazard a `deploy` binding raises (`redelivery`).
-    pub raised: bool,
     /// Where the step comes from, in the spec's words.
     pub origin: String,
+    /// A generated step that reads as another: `db.write-lands(balance(a1))`.
+    pub label: Option<(String, String)>,
     pub n_params: usize,
     pub n_hidden: usize,
     pub n_hyps: usize,
@@ -72,9 +73,12 @@ pub struct ClaimModel {
     /// Leading `every` binders, by name.
     pub binders: Vec<String>,
     pub by: Vec<String>,
-    pub tolerates: Vec<String>,
-    /// `assuming` clauses, each under `[cfg]`.
+    /// Conditions on settings stated in the body, each under `[cfg]`.
     pub assuming: Vec<(String, Rc<Code>)>,
+    /// `(...) @ after X`: checked just after each occurrence of this step only.
+    pub after: Option<usize>,
+    /// A field that witnesses the claim is exercised (some value true), where it has one.
+    pub witness: Option<usize>,
     /// Per step: left out of the runs the claim is made for (a hazard it does not tolerate).
     pub excluded: Vec<bool>,
 }
@@ -96,7 +100,8 @@ pub struct Model {
     pub settings: Vec<(String, Vec<(String, Cid)>)>,
     pub steps: Vec<StepInfo>,
     pub claims: Vec<ClaimModel>,
-    pub has_relies: bool,
+    /// Settings the deployment fixes: (setting index, the alternative's constructor).
+    pub pinned: Vec<(usize, Cid)>,
 }
 
 fn strip_lams(t: &Term, n: usize) -> Option<Term> {
@@ -122,7 +127,7 @@ fn leading_binders(t: &Term) -> Vec<String> {
     out
 }
 
-/// `IdempotencyKey` → `k`: the initial of the last word, lower case.
+/// `IdempotencyKey` → `k`: the initial of the last word, lower case. `source.Record` → `r`.
 fn prefix_of(name: &str) -> String {
     let last = name
         .char_indices()
@@ -175,11 +180,24 @@ impl Model {
                 interpreted.push(Interpreted { cid, name: s, shown });
             }
         }
-        // Element prefixes must differ.
+        // Element prefixes must differ: where two types share an initial, each takes as many
+        // letters of its last word as it needs (`currency` and `consumer`: `cu`, `co`).
+        let last_word = |n: &str| -> String {
+            let n = n.rsplit('.').next().unwrap_or(n);
+            let i = n.char_indices().filter(|(_, c)| c.is_uppercase()).map(|(i, _)| i).next_back().unwrap_or(0);
+            n[i..].to_lowercase()
+        };
+        let words: Vec<String> = carriers.iter().map(|c| last_word(&c.name)).collect();
         for i in 0..carriers.len() {
-            let clash = carriers.iter().enumerate().any(|(j, c)| j != i && c.prefix == carriers[i].prefix);
-            if clash {
-                carriers[i].prefix = carriers[i].name.to_lowercase();
+            let mut len = 1;
+            while (0..carriers.len()).any(|j| {
+                j != i && words[j].chars().take(len).collect::<String>() == words[i].chars().take(len).collect::<String>()
+            }) && len < words[i].chars().count()
+            {
+                len += 1;
+            }
+            if len > 1 {
+                carriers[i].prefix = words[i].chars().take(len).collect();
             }
         }
         let id = |n: &str| prog.id(&format!("{comp}.{n}")).ok_or_else(|| format!("the elaboration has no `{n}`"));
@@ -197,9 +215,8 @@ impl Model {
             for (c, t) in ctors.iter().zip(list.iter()) {
                 let origin = match &t.origin {
                     Origin::Action => "action".to_string(),
-                    Origin::Contract { boundary, contract } => format!("from `{boundary} : {contract}`"),
-                    Origin::Raised { binding } => format!("raised by `{binding}`"),
-                    Origin::Hazard => "hazard".to_string(),
+                    Origin::With(w) => format!("action, {w}"),
+                    Origin::Environment(d) => d.clone(),
                 };
                 let what = if is_action { format!("action `{}`", t.name) } else { format!("`{}`", t.name) };
                 let assumed = e
@@ -213,9 +230,9 @@ impl Model {
                     is_action,
                     name: t.name.clone(),
                     signature: t.signature.clone(),
-                    hazard: t.origin == Origin::Hazard,
-                    raised: matches!(t.origin, Origin::Raised { .. }),
+                    hazard: false,
                     origin,
+                    label: t.label.clone(),
                     n_params: t.params.len(),
                     n_hidden: t.hidden.len(),
                     n_hyps: t.hyps.len(),
@@ -236,13 +253,8 @@ impl Model {
                 .zip(&c.assuming_text)
                 .map(|(a, txt)| (txt.clone(), prog.compile(&e.core.to_kernel_under(a, &[c.cfg]))))
                 .collect();
-            let left_out: Vec<String> = e
-                .guarantees
-                .iter()
-                .find(|g| g.name == c.name)
-                .map(|g| g.excluded.clone())
-                .unwrap_or_default();
-            let excluded = steps.iter().map(|s| !s.is_action && left_out.contains(&s.name)).collect();
+            let excluded = steps.iter().map(|_| false).collect();
+            let after = c.after.as_ref().and_then(|x| steps.iter().position(|s| &s.name == x));
             claims.push(ClaimModel {
                 name: c.name.clone(),
                 role: c.role,
@@ -251,8 +263,9 @@ impl Model {
                 body: prog.compile(&body_t),
                 binders: leading_binders(&body_t),
                 by: c.by.clone(),
-                tolerates: c.tolerates.clone(),
                 assuming,
+                after,
+                witness: c.witness.as_ref().and_then(|w| e.state.iter().position(|x| x == w)),
                 excluded,
             });
         }
@@ -268,7 +281,16 @@ impl Model {
                 (s.name.clone(), alts)
             })
             .collect();
-        let has_relies = e.claims.iter().any(|c| c.role == ClaimRole::Rely);
+        let mut pinned = Vec::new();
+        for (setting, alt) in &e.pinned {
+            let Some(i) = e.settings.iter().position(|s| &s.name == setting) else {
+                return Err(format!("the deployment fixes `{setting}`, which is not a setting"));
+            };
+            let Some((_, k)) = e.settings[i].alternatives.iter().find(|(a, _)| a == alt) else {
+                return Err(format!("`{alt}` is not an alternative of `{setting}`"));
+            };
+            pinned.push((i, prog.id(k).ok_or("an alternative was not declared")?));
+        }
         Ok(Model {
             component: comp,
             carriers,
@@ -283,7 +305,7 @@ impl Model {
             settings,
             steps,
             claims,
-            has_relies,
+            pinned,
             prog,
         })
     }

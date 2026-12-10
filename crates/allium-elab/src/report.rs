@@ -10,11 +10,8 @@ use std::fmt::Write;
 fn step_line(t: &Transition) -> String {
     match &t.origin {
         Origin::Action => format!("action {}", t.signature),
-        Origin::Contract { boundary, contract } => {
-            format!("{} (from `{boundary} : {contract}`)", t.signature)
-        }
-        Origin::Raised { binding } => format!("{} (raised by `{binding}`)", t.signature),
-        Origin::Hazard => format!("hazard {}", t.signature),
+        Origin::With(w) => format!("action {} ({w})", t.signature),
+        Origin::Environment(d) => format!("{} (environment: {d})", t.signature),
     }
 }
 
@@ -48,18 +45,18 @@ impl Elaborated {
         let _ = writeln!(o, "\nclaims");
         for c in &self.claims {
             let role = match c.role {
-                ClaimRole::Rely => "rely",
+                ClaimRole::Asserted => "asserted by this team",
                 ClaimRole::Guarantee => "guarantee",
             };
             let mut extra = Vec::new();
             if !c.by.is_empty() {
                 extra.push(format!("by {}", c.by.join(", ")));
             }
-            if !c.tolerates.is_empty() {
-                extra.push(format!("tolerates {}", c.tolerates.join(", ")));
+            if let Some(x) = &c.after {
+                extra.push(format!("after every `{x}`"));
             }
             if !c.assuming_text.is_empty() {
-                extra.push(format!("assuming {}", c.assuming_text.join(", ")));
+                extra.push(format!("claimed only where {}", c.assuming_text.join(", ")));
             }
             if let Some(g) = self.guarantees.iter().find(|g| g.name == c.name) {
                 if !g.excluded.is_empty() {

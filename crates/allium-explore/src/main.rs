@@ -1,6 +1,7 @@
 //! `allium-explore SPEC [options]`: print the spec's verdict ledger.
 //!
 //! Options (engine configuration, kept apart from the spec):
+//!   --library PATH    a library file, or a directory of them (`*.allium`); any number
 //!   --proofs FILE      a proof file for the elaborator (any number)
 //!   --size N           largest size of every open type (default 2)
 //!   --size Type=N      largest size of one open type
@@ -13,12 +14,12 @@
 
 #![forbid(unsafe_code)]
 
-use allium_explore::ledger::{run, Options, ProofSource};
+use allium_explore::ledger::{run, LibrarySource, Options, ProofSource};
 use std::process::ExitCode;
 use std::time::Duration;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--proofs FILE]... [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
     ExitCode::from(2)
 }
 
@@ -37,6 +38,39 @@ fn main() -> ExitCode {
         match a {
             "--json" => json = true,
             "--no-symmetry" => opts.scope.symmetry = false,
+            "--library" => {
+                let Some(p) = value() else { return usage() };
+                let path = std::path::Path::new(&p);
+                let mut files = Vec::new();
+                if path.is_dir() {
+                    match std::fs::read_dir(path) {
+                        Ok(rd) => {
+                            for e in rd.flatten() {
+                                let f = e.path();
+                                if f.extension().is_some_and(|x| x == "allium") {
+                                    files.push(f);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("cannot read {p}: {e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                    files.sort();
+                } else {
+                    files.push(path.to_path_buf());
+                }
+                for f in files {
+                    match std::fs::read_to_string(&f) {
+                        Ok(text) => opts.libraries.push(LibrarySource { name: f.display().to_string(), text }),
+                        Err(e) => {
+                            eprintln!("cannot read {}: {e}", f.display());
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+            }
             "--proofs" => {
                 let Some(p) = value() else { return usage() };
                 match std::fs::read_to_string(&p) {
@@ -97,7 +131,11 @@ fn main() -> ExitCode {
         }
         Err(errs) => {
             for e in errs {
-                eprintln!("{spec}:{e}");
+                if e.starts_with("note: ") {
+                    eprintln!("{e}");
+                } else {
+                    eprintln!("{spec}:{e}");
+                }
             }
             ExitCode::FAILURE
         }

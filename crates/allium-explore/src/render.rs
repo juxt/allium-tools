@@ -100,18 +100,29 @@ pub fn diff(m: &Model, before: &[Data], after: &[Data], hazard: bool) -> Vec<Str
             continue;
         }
         let name = &m.fields[i];
-        match (b, a) {
-            (Data::Fun(bp), Data::Fun(ap)) => {
-                for ((k, x), (_, y)) in bp.iter().zip(ap) {
-                    if x != y {
-                        out.push(change(m, &format!("{name}({})", data(m, k)), x, y, hazard));
-                    }
-                }
-            }
-            _ => out.push(change(m, name, b, a, hazard)),
-        }
+        diff_value(m, name, &mut Vec::new(), b, a, hazard, &mut out);
     }
     out
+}
+
+/// What changed in one value, descending into functions of several arguments:
+/// `source.position(co1, p1) 0→1`.
+fn diff_value(m: &Model, name: &str, args: &mut Vec<String>, b: &Data, a: &Data, hazard: bool, out: &mut Vec<String>) {
+    match (b, a) {
+        (Data::Fun(bp), Data::Fun(ap)) if bp.len() == ap.len() => {
+            for ((k, x), (_, y)) in bp.iter().zip(ap) {
+                if x != y {
+                    args.push(data(m, k));
+                    diff_value(m, name, args, x, y, hazard, out);
+                    args.pop();
+                }
+            }
+        }
+        _ => {
+            let what = if args.is_empty() { name.to_string() } else { format!("{name}({})", args.join(", ")) };
+            out.push(change(m, &what, b, a, hazard));
+        }
+    }
 }
 
 fn change(m: &Model, what: &str, x: &Data, y: &Data, hazard: bool) -> String {
@@ -128,13 +139,37 @@ fn change(m: &Model, what: &str, x: &Data, y: &Data, hazard: bool) -> String {
     }
 }
 
-/// A step as the spec names it, with its arguments: `apply(t1)`, `crash`.
+/// A step as the spec names it, with its arguments: `apply(t1)`, `intake.restarts`, and a
+/// generated landing as the store's own action: `db.write-lands(balance(a1))`.
 pub fn label(m: &Model, step: usize, args: &[Data]) -> String {
     let s = &m.steps[step];
-    if args.is_empty() {
-        s.name.clone()
-    } else {
-        let a: Vec<String> = args.iter().map(|d| data(m, d)).collect();
-        format!("{}({})", s.name, a.join(", "))
+    let a: Vec<String> = args.iter().map(|d| data(m, d)).collect();
+    let call = |f: &str| if a.is_empty() { f.to_string() } else { format!("{f}({})", a.join(", ")) };
+    match &s.label {
+        Some((name, wrap)) => format!("{name}({})", call(wrap)),
+        None => call(&s.name),
     }
+}
+
+/// The fields a step changed, and for each whether every change set it to false or zero.
+pub fn changed_fields(m: &Model, before: &[Data], after: &[Data]) -> Vec<(String, bool)> {
+    fn empty(d: &Data) -> bool {
+        match d {
+            Data::Truth(false) | Data::Nat(0) => true,
+            Data::Ctor(_, args) => args.last().is_some_and(empty),
+            _ => false,
+        }
+    }
+    let mut out = Vec::new();
+    for (i, (b, a)) in before.iter().zip(after).enumerate() {
+        if b == a || m.hidden_fields.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let emptied = match (b, a) {
+            (Data::Fun(bp), Data::Fun(ap)) => bp.iter().zip(ap).filter(|((_, x), (_, y))| x != y).all(|(_, (_, y))| empty(y)),
+            (_, y) => empty(y),
+        };
+        out.push((m.fields[i].clone(), emptied));
+    }
+    out
 }

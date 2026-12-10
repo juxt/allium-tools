@@ -17,6 +17,12 @@ pub fn print(spec: &Spec) -> String {
                 out.push_str(&placeholder(p));
                 out.push('\n');
             }
+            Item::Library(l) => out.push_str(&format!("library {} version {}\n", l.name.text, l.version)),
+            Item::Reopen(r) => {
+                out.push_str(&format!("reopen {} version {}\n", r.provider.text, r.version));
+                members(&r.members, &mut out);
+                out.push_str("end\n");
+            }
         }
     }
     out
@@ -33,16 +39,25 @@ fn group(m: &Member) -> u8 {
         Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Given(_) => 1,
         Member::State(_) => 2,
         Member::Setting(_) => 3,
-        Member::Action(_) | Member::Hazard(_) => 4,
+        Member::Action(_) => 4,
         Member::Claim(_) => 5,
         Member::Placeholder(_) => 6,
     }
 }
 
 fn component(c: &Component, out: &mut String) {
-    out.push_str(&format!("component {}\n", c.name.text));
+    out.push_str(&format!("{} {}", c.kind.keyword(), c.name.text));
+    if let Some(x) = &c.satisfies {
+        out.push_str(&format!(" satisfies {}", x.text));
+    }
+    out.push('\n');
+    members(&c.members, out);
+    out.push_str("end\n");
+}
+
+fn members(ms: &[Member], out: &mut String) {
     let mut prev: Option<(u8, bool)> = None;
-    for m in &c.members {
+    for m in ms {
         let g = group(m);
         // Actions span several lines, so each stands in its own paragraph.
         let is_action = matches!(m, Member::Action(_));
@@ -56,7 +71,6 @@ fn component(c: &Component, out: &mut String) {
         out.push_str(&member(m));
         out.push('\n');
     }
-    out.push_str("end\n");
 }
 
 fn deploy(d: &Deploy, out: &mut String) {
@@ -65,7 +79,9 @@ fn deploy(d: &Deploy, out: &mut String) {
         out.push_str("  ");
         match m {
             DeployMember::Binding(b) => {
-                out.push_str(&format!("{} = {}", b.boundary.text, expr(&b.provider)));
+                let names: Vec<&str> = b.names.iter().map(|n| n.text.as_str()).collect();
+                let alts: Vec<String> = b.alternatives.iter().map(expr).collect();
+                out.push_str(&format!("{} = {}", names.join(", "), alts.join(" | ")));
             }
             DeployMember::Placeholder(p) => out.push_str(&placeholder(p)),
         }
@@ -101,7 +117,7 @@ fn member(m: &Member) -> String {
             s
         }
         Member::State(st) => {
-            let mut s = format!("state {}", st.name.text);
+            let mut s = format!("{}state {}", if st.ghost { "ghost " } else { "" }, st.name.text);
             if let Some(ps) = &st.params {
                 s.push_str(&params(ps));
             }
@@ -129,14 +145,6 @@ fn member(m: &Member) -> String {
             s
         }
         Member::Action(a) => action(a),
-        Member::Hazard(h) => {
-            let mut s = format!("hazard {}", h.name.text);
-            if !h.params.is_empty() {
-                s.push_str(&params(&h.params));
-            }
-            s.push_str(&format!(" withdraws {}", expr(&h.withdraws)));
-            s
-        }
         Member::Claim(c) => claim(c),
         Member::Placeholder(p) => placeholder(p),
     }
@@ -147,37 +155,43 @@ fn action(a: &Action) -> String {
     if !a.params.is_empty() {
         s.push_str(&params(&a.params));
     }
-    s.push_str(" =");
     let list = |keyword: &str, items: Vec<String>| -> String {
         let sep = ",\n         ";
         format!("\n    {keyword} {}", items.join(sep))
     };
+    if let Some(w) = &a.with {
+        s.push_str(&format!("\n    with {}", expr(w)));
+    }
     if !a.guard.is_empty() {
         s.push_str(&list("when", a.guard.iter().map(expr).collect()));
     }
-    let effects = a
-        .effects
-        .iter()
-        .map(|e| match e {
-            Effect::Becomes { target, value } => format!("{} becomes {}", expr(target), expr(value)),
-            Effect::Bare(e) => expr(e),
-        })
-        .collect();
-    s.push_str(&list("then", effects));
+    match &a.effects {
+        None => {}
+        Some(es) if es.is_empty() => s.push_str("\n    then nothing changes"),
+        Some(es) => s.push_str(&list("then", es.iter().map(effect).collect())),
+    }
     s
 }
 
+pub fn effect(e: &Effect) -> String {
+    match e {
+        Effect::Becomes { target, value } => format!("{} becomes {}", expr(target), expr(value)),
+        Effect::Bare(e) => expr(e),
+        Effect::Every { binders, effect: inner } => {
+            let bs: Vec<&str> = binders.iter().map(|b| b.name.text.as_str()).collect();
+            format!("every {}. {}", bs.join(" "), effect(inner))
+        }
+    }
+}
+
 fn claim(c: &Claim) -> String {
-    let mut s = format!("{} {} : {}", c.kind.keyword(), c.name.text, expr(&c.body));
+    let mut s = match &c.body {
+        Some(b) => format!("{} {} : {}", c.kind.keyword(), c.name.text, expr(b)),
+        None => format!("{} {}", c.kind.keyword(), c.name.text),
+    };
     let names = |ns: &[Name]| ns.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join(", ");
     if !c.by.is_empty() {
         s.push_str(&format!("\n    by {}", names(&c.by)));
-    }
-    if !c.tolerates.is_empty() {
-        s.push_str(&format!("\n    tolerates {}", names(&c.tolerates)));
-    }
-    for a in &c.assuming {
-        s.push_str(&format!("\n    assuming {}", expr(a)));
     }
     s
 }
@@ -217,6 +231,7 @@ fn precedence(e: &Expr) -> u8 {
     match &e.kind {
         ExprKind::Binary { op, .. } => op.level(),
         ExprKind::Not(_) => NOT_LEVEL,
+        ExprKind::Before { .. } => BEFORE_LEVEL,
         ExprKind::Quantified { .. } => 0,
         _ => POSTFIX_LEVEL,
     }
@@ -248,10 +263,22 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         ExprKind::Field { target, field } => {
             format!("{}.{field}", expr_at(target, POSTFIX_LEVEL, false))
         }
-        ExprKind::At { expr: inner, context } => format!(
-            "{} @ {}",
-            expr_at(inner, POSTFIX_LEVEL, false),
-            expr_at(context, POSTFIX_LEVEL, false)
+        ExprKind::At { expr: inner, context } => {
+            let ctx = match &context.kind {
+                ExprKind::Apply { function, args }
+                    if matches!(&function.kind, ExprKind::Name(n) if n == "after") && args.len() == 1 =>
+                {
+                    format!("after {}", expr_at(&args[0].value, POSTFIX_LEVEL, false))
+                }
+                _ => expr_at(context, POSTFIX_LEVEL, false),
+            };
+            format!("{} @ {ctx}", expr_at(inner, POSTFIX_LEVEL, false))
+        }
+        ExprKind::Before { answer, frame, bound } => format!(
+            "{} before {} passes {}",
+            expr_at(answer, BEFORE_LEVEL + 1, false),
+            expr_at(frame, BEFORE_LEVEL + 1, false),
+            expr_at(bound, BEFORE_LEVEL + 1, tail)
         ),
         ExprKind::Not(inner) => format!("not {}", expr_at(inner, NOT_LEVEL + 1, tail)),
         ExprKind::Binary { op, left, right } => {

@@ -1,4 +1,4 @@
-//! Allium's explorer, rely-against-hazard check and verdict ledger (increment 1, provisional).
+//! Allium's explorer and verdict ledger (provisional).
 //!
 //! The explorer runs the definitions the proof kernel checked (VISION.md element 2, growth
 //! check 6 of `kernel-design.md`: one term language for proof and execution). It reads an
@@ -6,7 +6,9 @@
 //! (engine configuration, kept apart from the spec), and searches every reachable state of each
 //! instance for every choice of the spec's settings. The ledger combines what the search found
 //! with what the elaborator's proofs establish for every size, one entry per claim, with
-//! nothing silent.
+//! nothing silent. A composed spec (a component with the providers its deployment binds) is
+//! explored as the flat component [`allium_elab::compose`] makes of it, one per point of the
+//! deployment's design space.
 //!
 //! Module map:
 //! * [`exec`]: the executable reading of kernel terms (compiled code, a call-by-value machine,
@@ -14,8 +16,9 @@
 //! * [`model`]: what the explorer reads from an elaborated spec.
 //! * [`instance`]: the scope and every instance within it, up to renaming.
 //! * [`explore`]: explicit-state search per instance and settings value, folded per cell.
-//! * [`ledger`]: the design-space table, the rely-against-hazard check and the ledger, in the
-//!   spec's words and as JSON.
+//! * [`ledger`]: the design-space table and the ledger (what each verdict depends on and fails
+//!   under, the providers' guarantees, a team's asserted additions), in the spec's words and as
+//!   JSON.
 //! * [`render`]: values, instances and steps in the spec's terms.
 
 #![forbid(unsafe_code)]

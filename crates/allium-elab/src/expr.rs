@@ -30,6 +30,8 @@ pub struct Cx {
     pub patterns: bool,
     /// Values the guard binds that are not parameters of the action.
     pub hidden: Vec<u32>,
+    /// The guarantee being elaborated, if any (a frame bound becomes a marker named after it).
+    pub claim: Option<String>,
 }
 
 impl Cx {
@@ -42,6 +44,7 @@ impl Cx {
             hyps: Vec::new(),
             patterns: false,
             hidden: Vec::new(),
+            claim: None,
         }
     }
 
@@ -125,17 +128,45 @@ impl<'s> Elab<'s> {
                 e.span,
                 format!("quantities such as `{}` are not yet supported", printer::expr(e)),
             )),
-            ExprKind::Field { .. } => Err(self.e(cx, e.span, "field access is not yet supported")),
-            ExprKind::At { .. } => Err(self.e(
+            ExprKind::Field { target, field } => Err(self.e(
                 cx,
                 e.span,
-                "`@` (a value in another context) is deferred",
+                format!(
+                    "`{}`: only a provider the component requires can be named this way (`{}.{field}` where `{}` is a `requires`)",
+                    printer::expr(e),
+                    printer::expr(target),
+                    printer::expr(target)
+                ),
             )),
+            ExprKind::At { expr, context } => match &context.kind {
+                ExprKind::Name(n) if n == "initial" => {
+                    if cx.state.is_none() {
+                        return Err(self.e(cx, e.span, "`@ initial` reads state, and no state is in view here"));
+                    }
+                    let saved = cx.state;
+                    cx.state = Some(self.initial_local);
+                    let r = self.expr(cx, expr);
+                    cx.state = saved;
+                    r
+                }
+                _ => Err(self.e(
+                    cx,
+                    e.span,
+                    format!(
+                        "`@ {}` is supported only as `@ initial`, or as `(...) @ after X` around a whole claim",
+                        printer::expr(context)
+                    ),
+                )),
+            },
+            ExprKind::Before { answer, frame, bound } => self.frame_bound(cx, e, answer, frame, bound),
             ExprKind::Placeholder(_) => Err(self.e(cx, e.span, "a placeholder cannot be elaborated")),
         }
     }
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
+        if x == "total" && args.len() == 2 && cx.local(x).is_none() && !self.givens.contains_key(x) {
+            return self.total(cx, e, args);
+        }
         // A local: parameter, binder, pattern variable.
         if let Some(id) = cx.local(x) {
             if !args.is_empty() {
@@ -288,7 +319,123 @@ impl<'s> Elab<'s> {
                 ),
             ));
         }
+        // A name of a provider the component requires, written without the binding.
+        let qualified: Vec<String> = self
+            .states
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(self.givens.keys().cloned())
+            .filter(|n| n.rsplit_once('.').is_some_and(|(b, m)| m == x && !b.contains('.') && !n.contains(".landed-")))
+            .collect();
+        if let [q] = qualified.as_slice() {
+            let b = q.split_once('.').unwrap().0;
+            return Err(self.e(
+                cx,
+                e.span,
+                format!("unknown name `{x}`: did you mean `{q}`? `{x}` belongs to what `{b}` is bound to, so the component names it through `{b}`"),
+            ));
+        }
         Err(self.e(cx, e.span, format!("unknown name `{x}`")))
+    }
+
+    /// `total(balance, c)`: the sum of a dimension-valued state over every value of its
+    /// parameter whose index is `c`. A whole number of minor units.
+    fn total(&mut self, cx: &mut Cx, e: &Expr, args: &[&Expr]) -> R<(Ex, Ex)> {
+        let Some(s) = cx.state else {
+            return Err(self.e(cx, e.span, "`total` reads state, and no state is in view here"));
+        };
+        let ExprKind::Name(f) = &args[0].kind else {
+            return Err(self.e(cx, args[0].span, "the first argument of `total` is a state with one parameter, such as `balance`"));
+        };
+        let Some(i) = self.states.iter().position(|x| &x.name == f) else {
+            return Err(self.e(cx, args[0].span, format!("`{f}` is not state; `total` adds up a state's values")));
+        };
+        let st = self.states[i].clone();
+        if st.params.len() != 1 {
+            return Err(self.e(cx, args[0].span, format!("`total` adds up a state with one parameter; `{f}` has {}", st.params.len())));
+        }
+        let p = st.params[0];
+        let pty = self.core.zonk(&self.core.local_info(p).ty.clone());
+        let Some((d, ix)) = self.dim_of(&st.result) else {
+            return Err(self.e(cx, args[0].span, format!("`total` adds up values of a dimension, such as money; `{f}` is not one")));
+        };
+        let ixty = self.core.infer(&ix).map_err(|m| self.e(cx, e.span, m))?;
+        let (c, cty) = self.expr(cx, args[1])?;
+        let c = self.coerce(cx, c, &cty, &ixty, args[1].span, args[1])?;
+        let a = self.core.fresh_local("a", pty.clone());
+        let ix_a = self.core.subst(&ix, p, &core::local(a));
+        let k = self.dims[d].kname.clone();
+        let read = core::apps(core::local(st.stub), [core::local(s), core::local(a)]);
+        let val = core::apps(core::cnst(&format!("{k}.value")), [ix_a.clone(), read]);
+        let eq = core::apps(core::cnst("Eq"), [ixty.clone(), ix_a.clone(), c.clone()]);
+        let decide = self
+            .decide_axiom(&ixty, e.span, &cx.decl.clone())
+            .ok_or_else(|| self.e(cx, e.span, "cannot decide equality of the index"))?;
+        let dvar = self.core.fresh_local("_", core::app(core::cnst("Decision"), eq.clone()));
+        let motive = self.core.lam(dvar, core::cnst("Nat"));
+        let h = self.core.fresh_local("same", eq.clone());
+        let yes = self.core.lam(h, val);
+        let n = self.core.fresh_local("other", core::app(core::cnst("Not"), eq.clone()));
+        let no = self.core.lam(n, core::cnst("Nat.zero"));
+        let term = core::apps(core::cnst_l("Decision.rec", 1), [eq, motive, yes, no, core::apps(decide, [ix_a, c])]);
+        let sum = core::apps(core::cnst("finite-sum"), [pty, self.core.lam(a, term)]);
+        Ok((sum, core::cnst("Nat")))
+    }
+
+    /// `answer before frame passes bound` (PRIN-8): a hidden marker records a step that moves
+    /// the frame from at most the bound to past it while the answer does not hold; the claim
+    /// is that no such step happens. The marker is indexed by the claim's binders in scope.
+    fn frame_bound(&mut self, cx: &mut Cx, e: &Expr, answer: &Expr, frame: &Expr, bound: &Expr) -> R<(Ex, Ex)> {
+        let (Some(s), Some(claim)) = (cx.state, cx.claim.clone()) else {
+            return Err(self.e(cx, e.span, "a bound in a frame (`before ... passes ...`) can only be a guarantee's"));
+        };
+        if s == self.initial_local {
+            return Err(self.e(cx, e.span, "a bound in a frame cannot be read `@ initial`"));
+        }
+        let p = self.truth(cx, answer)?;
+        let (f, fty) = self.expr(cx, frame)?;
+        let f = self.coerce(cx, f, &fty, &core::cnst("Nat"), frame.span, frame).map_err(|_| {
+            self.e(cx, frame.span, format!("the frame `{}` must be a position (a whole number, such as an offset)", printer::expr(frame)))
+        })?;
+        let (b, bty) = self.expr(cx, bound)?;
+        let b = self.coerce(cx, b, &bty, &core::cnst("Nat"), bound.span, bound).map_err(|_| {
+            self.e(cx, bound.span, format!("the bound `{}` must be a position in the frame's units", printer::expr(bound)))
+        })?;
+        let binders: Vec<u32> = cx.locals.iter().map(|(_, id)| *id).collect();
+        let mut params = Vec::new();
+        for id in &binders {
+            let info = self.core.local_info(*id).clone();
+            params.push(self.core.fresh_local(&info.name, info.ty));
+        }
+        let n = self.markers.iter().filter(|m| self.states[m.state].name.starts_with(&format!("{claim}."))).count();
+        let name = if n == 0 { format!("{claim}.missed") } else { format!("{claim}.missed-{}", n + 1) };
+        let mut met_params = Vec::new();
+        for id in &binders {
+            let info = self.core.local_info(*id).clone();
+            met_params.push(self.core.fresh_local(&info.name, info.ty));
+        }
+        self.add_marker_state(&name, params, e.span);
+        let state = self.states.len() - 1;
+        let met_name = name.replace(".missed", ".met");
+        self.add_marker_state(&met_name, met_params, e.span);
+        let met = self.states.len() - 1;
+        self.witnesses.insert(claim.clone(), met_name);
+        self.markers.push(crate::elab::Marker { state, met, s, binders: binders.clone(), answer: p, frame: f, bound: b });
+        self.note(
+            NoteKind::Assumed,
+            e.span,
+            format!(
+                "{}: `{}` is checked as a safety property in the frame's own terms: a hidden record marks any step that moves `{}` past `{}` while `{}` does not hold, and the guarantee is that none does",
+                cx.decl,
+                printer::expr(e),
+                printer::expr(frame),
+                printer::expr(bound),
+                printer::expr(answer)
+            ),
+        );
+        let st = self.states[state].stub;
+        let read = core::apps(core::app(core::local(st), core::local(s)), binders.iter().map(|x| core::local(*x)));
+        Ok((core::app(core::cnst("Not"), read), core::prop()))
     }
 
     /// A name the spec could mean on its own: in scope, declared, or a whole number.
@@ -358,6 +505,13 @@ impl<'s> Elab<'s> {
     ) -> R<Ex> {
         if self.core.unify(actual, expected) {
             return Ok(v);
+        }
+        // A whole-number literal is a value of a dimension in minor units: `0` money.
+        if let (ExprKind::Number(_), Some((d, ix))) = (&src.kind, self.dim_of(expected)) {
+            if self.is_number(actual) {
+                let k = self.dims[d].kname.clone();
+                return Ok(core::apps(core::cnst(&format!("{k}.of")), [ix, v]));
+            }
         }
         if let (Some((da, ia)), Some((db, ib))) = (self.dim_of(actual), self.dim_of(expected)) {
             if da == db {

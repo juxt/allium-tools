@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Allium's explorer, rely-against-hazard check and verdict ledger (provisional)"
+description = "Allium's explorer and verdict ledger over composed designs (provisional)"
 
 [dependencies]
 allium-kernel = { path = "../allium-kernel" }

@@ -18,6 +18,8 @@
 //!   evaluator, and first-order unification.
 //! * [`preterm`]: proofs as written, with holes and implicit arguments; [`implicits`] says which.
 //! * `auto`: the small proof search for bookkeeping obligations.
+//! * [`compose`]: a component, the providers its deployment binds, its state placement and its
+//!   processes flattened into one component, one per point of the design space.
 //! * [`elab`], [`expr`], [`behaviour`], [`system`]: the spec, from the world to the obligations.
 //! * [`proofs`]: discharging obligations for a choice of settings, and the verdicts.
 //! * [`report`]: the elaboration printed in the spec's words.
@@ -26,6 +28,7 @@
 
 mod auto;
 pub mod behaviour;
+pub mod compose;
 pub mod core;
 pub mod elab;
 pub mod error;
@@ -91,13 +94,27 @@ pub struct Elaborated {
     pub guarantees: Vec<GuaranteeInfo>,
     pub settings: Vec<SettingView>,
     pub state: Vec<String>,
-    /// For each state component: kept by a contract for its own behaviour, not nameable by the
-    /// spec (a `MessageSource`'s record of what it has delivered).
+    /// For each state component: kept by the composition for its own working (what a store
+    /// has landed, a frame bound's record), not shown in traces.
     pub internal_state: Vec<bool>,
+    /// For each state component: ghost (bookkeeping) state.
+    pub ghost_state: Vec<bool>,
+    /// Settings the deployment fixes: only these values are explored.
+    pub pinned: Vec<(String, String)>,
+    /// The composition this was flattened from, if any.
+    pub composition: Option<compose::Composition>,
     /// The configuration local every obligation is stated over.
     pub cfg_local: u32,
     /// The proof checker's own messages when it rejects a proof, for developers only.
     pub internal: Vec<String>,
+}
+
+/// Elaborate one point of a composed design.
+pub fn elaborate_composition(c: &compose::Composition) -> Result<Elaborated, Vec<ElabError>> {
+    let mut e = elaborate_with(&c.flat, Some(c))?;
+    e.pinned = c.pinned.clone();
+    e.composition = Some(c.clone());
+    Ok(e)
 }
 
 /// Parse and elaborate.
@@ -117,12 +134,17 @@ pub fn elaborate_source(src: &str) -> Result<Elaborated, Vec<ElabError>> {
     }
 }
 
+/// Elaborate a spec of one standalone component (one that requires no providers).
 pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
+    elaborate_with(spec, None)
+}
+
+fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<Elaborated, Vec<ElabError>> {
     let comps: Vec<_> = spec
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Component(c) => Some(c),
+            Item::Component(c) if c.kind == allium_surface::ast::ComponentKind::Component => Some(c),
             _ => None,
         })
         .collect();
@@ -133,19 +155,27 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
             "the elaborator reads a spec with exactly one component for now",
         )]);
     };
-    let mut el = elab::Elab::new(base_core(), spec, comp);
+    let mut el = elab::Elab::new(base_core(), spec, comp, info);
+    if let Some(c) = info {
+        for (kind, span, text) in &c.notes {
+            el.note(*kind, *span, text.clone());
+        }
+    }
     el.elaborate_world();
     if !el.errors.is_empty() {
         return Err(el.errors);
     }
     el.elaborate_state();
-    let mut actions = el.elaborate_actions();
+    let mut actions = el.elaborate_actions(false);
+    let mut env = el.elaborate_actions(true);
     let mut claims = el.elaborate_claims();
-    let mut env = el.elaborate_environment();
     if !el.errors.is_empty() {
         return Err(el.errors);
     }
-    if !el.check_solved(&actions, &claims) {
+    el.apply_markers(&mut actions);
+    el.apply_markers(&mut env);
+    let all: Vec<Transition> = actions.iter().chain(&env).cloned().collect();
+    if !el.check_solved(&all, &claims) {
         return Err(el.errors);
     }
     let Some(map) = el.declare_state() else {
@@ -175,6 +205,7 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
         .collect();
     let state = el.states.iter().map(|s| s.name.clone()).collect();
     let internal_state = el.states.iter().map(|s| s.internal).collect();
+    let ghost_state = el.states.iter().map(|s| s.ghost).collect();
     let cfg_local = el.cfg_local;
     Ok(Elaborated {
         component: el.comp.clone(),
@@ -190,6 +221,9 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
         settings,
         state,
         internal_state,
+        ghost_state,
+        pinned: Vec::new(),
+        composition: None,
         cfg_local,
         internal: Vec::new(),
     })

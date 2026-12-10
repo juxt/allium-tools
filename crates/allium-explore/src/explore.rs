@@ -7,13 +7,13 @@
 //! says. Every state reached is checked against every guarantee. Along the way the search
 //! records, per choice of the spec's settings (a cell): the shortest violation of each
 //! guarantee, the shortest run that exercises it, how often each step fired, and for each
-//! hazard whether it ever changed the state while the rely held.
+//! hazard whether it ever changed the state while the rely held (inert since the claim semantics
+//! of 2026-12-08: no step is a hazard and the rely is `True`).
 
 use crate::exec::{Code, Data, Env, Machine, Purpose, R, V};
 use crate::instance::{install, instances, Census, Instance, Scope};
 use crate::model::Model;
 use crate::render;
-use allium_elab::ClaimRole;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -33,6 +33,11 @@ pub struct Trace {
     pub coincidences: u32,
     /// Assumptions the elaborator made where the spec is silent, on steps this run takes.
     pub assumed: BTreeSet<String>,
+    /// The steps taken, by index into the model's steps.
+    pub step_ids: Vec<usize>,
+    /// What the last step changed: each field, and whether every change emptied it (set to
+    /// false or zero).
+    pub last_changed: Vec<(String, bool)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -238,6 +243,15 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, env: &Env) -> R<bool> {
     }
 }
 
+/// Is any value of this (possibly nested) truth-valued function true?
+fn any_true(d: &Data) -> bool {
+    match d {
+        Data::Truth(b) => *b,
+        Data::Fun(ps) => ps.iter().any(|(_, v)| any_true(v)),
+        _ => false,
+    }
+}
+
 /// The elements for which a failing `every` claim fails: `t = t1`.
 fn witness(m: &Model, mach: &mut Machine, mut v: V, binders: &[String]) -> String {
     let mut out = Vec::new();
@@ -295,12 +309,23 @@ fn trace_to(
     let mut steps = Vec::new();
     let mut summary = Vec::new();
     let mut assumed = BTreeSet::new();
+    let mut step_ids = Vec::new();
+    let mut last_changed = Vec::new();
     let mut prev = states[0].clone();
     let mut push = |step: usize, args: &[Data], before: &[Data], after: &[Data]| {
         let s = &m.steps[step];
+        step_ids.push(step);
+        last_changed = render::changed_fields(m, before, after);
         let lbl = render::label(m, step, args);
         let changes = render::diff(m, before, after, s.hazard);
-        let ch = if changes.is_empty() { "nothing changes".to_string() } else { changes.join(", ") };
+        let ch = if !changes.is_empty() {
+            changes.join(", ")
+        } else if s.label.is_some() {
+            // A store landing a write: what it changes is what survives a restart.
+            "the write lands: it now survives a restart".to_string()
+        } else {
+            "nothing changes".to_string()
+        };
         steps.push(format!("{:<20} {ch}", lbl));
         summary.push(if s.hazard {
             let lost: Vec<&String> = changes.iter().filter(|c| c.ends_with(" lost")).collect();
@@ -338,6 +363,8 @@ fn trace_to(
         len,
         coincidences: 0,
         assumed,
+        step_ids,
+        last_changed,
     }
 }
 
@@ -378,6 +405,12 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
     let mut cfgs: Vec<(Data, Vec<String>)> = Vec::new();
     for v in &settings_vals {
         let Ok(d) = mach.to_data_untyped(v) else { continue };
+        // Only the values the deployment fixes.
+        if let Data::Ctor(_, args) = &d {
+            if m.pinned.iter().any(|(i, k)| !matches!(args.get(*i), Some(Data::Ctor(c, _)) if c == k)) {
+                continue;
+            }
+        }
         let alts = match &d {
             Data::Ctor(_, args) => args.iter().map(&alt_name).collect(),
             _ => vec![],
@@ -410,9 +443,6 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
     // first pass also counts the steps and the hazards' effects.
     let mut passes: Vec<(Vec<bool>, Vec<bool>)> = vec![(vec![false; m.steps.len()], vec![false; m.claims.len()])];
     for (i, c) in m.claims.iter().enumerate() {
-        if c.role != ClaimRole::Guarantee {
-            continue;
-        }
         match passes.iter_mut().find(|(x, _)| *x == c.excluded) {
             Some((_, check)) => check[i] = true,
             None => {
@@ -508,7 +538,7 @@ fn bfs(
     // Which guarantees are claimed under these settings.
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
-        if c.role != ClaimRole::Guarantee || !pass.check[i] {
+        if !pass.check[i] {
             continue;
         }
         let mut ok = true;
@@ -544,7 +574,7 @@ fn bfs(
         let sv = cx.state_value(mach, &sd);
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
-            if !claimed[i] || found[i] && exer[i] {
+            if !claimed[i] || found[i] && exer[i] || c.after.is_some() {
                 continue;
             }
             let p = {
@@ -562,7 +592,11 @@ fn bfs(
                 }
                 Ok(true) if !exer[i] => {
                     let env = Env::default().push(cfg.clone()).push(sv.clone());
-                    match exercised(mach, &c.body, &env) {
+                    let ex = match c.witness {
+                        Some(w) => Ok(any_true(&sd[w])),
+                        None => exercised(mach, &c.body, &env),
+                    };
+                    match ex {
                         Ok(true) => {
                             exer[i] = true;
                             if better(&cell.claims[i].exercised, depth as usize, rank) {
@@ -652,6 +686,43 @@ fn bfs(
                 if pass.stats {
                     cell.fired[si] += 1;
                     cell.transitions += 1;
+                }
+                // Claims about the state just after this step.
+                for (i, c) in m.claims.iter().enumerate() {
+                    if c.after != Some(si) || !claimed[i] || found[i] && exer[i] {
+                        continue;
+                    }
+                    let pv = cx.state_value(mach, &pd);
+                    let p = {
+                        let f = mach.apply(claim_vals[i].clone(), cfg.clone());
+                        mach.apply(f, pv.clone())
+                    };
+                    let len = depth as usize + 1;
+                    match mach.decide(&p) {
+                        Ok(false) if !found[i] => {
+                            found[i] = true;
+                            if better(&cell.claims[i].violation, len, rank) {
+                                let mut t = trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone())));
+                                t.note = witness(m, mach, p, &c.binders);
+                                cell.claims[i].violation = Some(t);
+                            }
+                        }
+                        Ok(true) if !exer[i] => {
+                            let env = Env::default().push(cfg.clone()).push(pv);
+                            if let Ok(true) = exercised(mach, &c.body, &env) {
+                                exer[i] = true;
+                                if better(&cell.claims[i].exercised, len, rank) {
+                                    cell.claims[i].exercised = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            cell.claims[i].errors.insert(format!("cannot run it: {e}"));
+                            found[i] = true;
+                            exer[i] = true;
+                        }
+                    }
                 }
                 let pd = Rc::new(pd);
                 if index.contains_key(&pd) {

@@ -269,14 +269,14 @@ impl Elaborated {
                         Err(e) => Discharge::Open(e),
                     },
                     None => Discharge::Open(format!(
-                        "these settings do not meet `assuming {}`",
+                        "these settings do not meet its condition `{}`",
                         claim.assuming_text[*i]
                     )),
                 };
                 if matches!(how, Discharge::Open(_)) {
                     all = false;
                 }
-                report.push((format!("`{c}` assuming {}", claim.assuming_text[*i]), how));
+                report.push((format!("`{c}` is claimed only where {}", claim.assuming_text[*i]), how));
                 asm_proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
             }
             let mut checked = None;

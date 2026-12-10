@@ -70,6 +70,8 @@ pub struct Program {
     pub exists: Cid,
     pub dec_yes: Cid,
     pub dec_no: Cid,
+    /// `finite-sum`: a sum over a finite carrier, computed (an axiom to the kernel).
+    pub finite_sum: Option<Cid>,
 }
 
 impl Program {
@@ -123,6 +125,7 @@ impl Program {
             exists: id("Exists"),
             dec_yes: id("yes"),
             dec_no: id("no"),
+            finite_sum: ids.get(&Name::new("finite-sum")).copied(),
             names,
             ids,
             entries,
@@ -328,7 +331,7 @@ impl<'p> Machine<'p> {
             Entry::Ctor { .. } if k == prog.nat_zero => V::Nat(0),
             Entry::Ind { .. } | Entry::Ctor { .. } | Entry::Rec { .. } => V::head(k),
             Entry::Axiom { .. } => {
-                if self.deciders[k as usize] {
+                if self.deciders[k as usize] || Some(k) == prog.finite_sum {
                     return V::head(k);
                 }
                 match &self.axioms[k as usize] {
@@ -356,6 +359,22 @@ impl<'p> Machine<'p> {
                         Some(v) => v,
                         None => V::Head(k, Rc::new(sp)),
                     },
+                    Entry::Axiom { .. } if Some(k) == prog.finite_sum && sp.len() == 2 => {
+                        // The sum over every element of a finite carrier.
+                        let xs = match self.values_of(&sp[0], Purpose::Quantifier) {
+                            Ok(xs) => xs,
+                            Err(e) => return V::Stuck(Rc::from(e.as_str())),
+                        };
+                        let mut total = 0u64;
+                        for x in xs {
+                            match self.apply(sp[1].clone(), x) {
+                                V::Nat(n) => total += n,
+                                V::Stuck(r) => return V::Stuck(r),
+                                _ => return V::stuck("a sum of something that is not a number"),
+                            }
+                        }
+                        V::Nat(total)
+                    }
                     Entry::Axiom { .. } if self.deciders[k as usize] && sp.len() == 2 => {
                         match self.equal(&sp[0], &sp[1]) {
                             Ok(true) => V::Head(prog.dec_yes, Rc::new(vec![V::Proof, V::Proof])),

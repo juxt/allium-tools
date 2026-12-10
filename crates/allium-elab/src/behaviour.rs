@@ -1,28 +1,38 @@
-//! The behaviour: state, the `requires` contract, actions, hazards, the deployment and claims.
+//! The behaviour: state, actions, the environment's steps and claims.
 //!
 //! Everything here is elaborated against stand-ins for the state record and its projections
 //! (locals), because the record's field types are only fully known once every use has been
-//! elaborated (the type of message `source` delivers is learnt from `delivered(t)` and
-//! `key(t)`). [`crate::assemble`] then declares the record and swaps the stand-ins for the
-//! generated constants.
+//! elaborated (an action parameter's type is learnt from how the action uses it).
+//! [`crate::system`] then declares the record and swaps the stand-ins for the generated
+//! constants.
+//!
+//! A composed spec arrives flat ([`crate::compose`]): the environment's steps are the actions of
+//! the providers, the stores' landings and the processes' restarts, each an ordinary action of
+//! the flat component that the composition marks as the environment's.
 
 use crate::core::{self, Ex};
+use crate::compose::StepRole;
 use crate::elab::{Elab, NoteKind, StateInfo, StateKind};
 use crate::expr::Cx;
 use allium_surface::ast::*;
 use allium_surface::printer;
 
-/// Where an environment step comes from.
+/// Where a step comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// The component's own action.
     Action,
-    /// The behaviour a `requires` contract gives the environment (`deliver`).
-    Contract { boundary: String, contract: String },
-    /// A hazard raised by binding a boundary to a provider in `deploy`.
-    Raised { binding: String },
-    /// A hazard the spec declares.
-    Hazard,
+    /// The component's action, together with a provider's (described).
+    With(String),
+    /// A step of the environment: a provider's action, a store landing a write, a process
+    /// restarting (described).
+    Environment(String),
+}
+
+impl Origin {
+    pub fn is_action(&self) -> bool {
+        !matches!(self, Origin::Environment(_))
+    }
 }
 
 /// An action, or a step of the environment: a guarded transition from a state `s` to the
@@ -45,12 +55,16 @@ pub struct Transition {
     /// How the step reads in the spec: `apply(t)`.
     pub signature: String,
     pub guard_text: Vec<String>,
+    /// A generated step that reads as another with its argument wrapped:
+    /// `db.write-lands-balance(a1)` reads `db.write-lands(balance(a1))`.
+    pub label: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimRole {
-    Rely,
     Guarantee,
+    /// A team's own addition to a provider (a reopening): checked, never proved, never relied on.
+    Asserted,
 }
 
 #[derive(Clone, Debug)]
@@ -63,22 +77,15 @@ pub struct ClaimInfo {
     pub body: Ex,
     pub text: String,
     pub by: Vec<String>,
-    pub tolerates: Vec<String>,
+    /// A condition on settings stated in the body (`ack-point = on-applied implies ...`): the
+    /// claim is made only where it holds.
     pub assuming: Vec<Ex>,
     pub assuming_text: Vec<String>,
-}
-
-/// The hazard a provider raises when a boundary is bound to it.
-pub(crate) struct ProviderInfo {
-    pub hazard: &'static str,
-}
-
-pub(crate) fn provider(name: &str) -> Option<ProviderInfo> {
-    match name {
-        // At-least-once delivery: a delivered message may arrive again.
-        "Kafka" => Some(ProviderInfo { hazard: "redelivery" }),
-        _ => None,
-    }
+    /// `(...) @ after X`: the claim is about the state just after each step `X`.
+    pub after: Option<String>,
+    /// A hidden state that witnesses the claim is exercised (a frame bound met with the answer
+    /// given), where the claim has one.
+    pub witness: Option<String>,
 }
 
 impl<'s> Elab<'s> {
@@ -97,9 +104,10 @@ impl<'s> Elab<'s> {
         result: Ex,
         kind: StateKind,
         span: Span,
-        from: Option<String>,
         internal: bool,
     ) {
+        let role = self.info.and_then(|c| c.states.get(name)).cloned().unwrap_or_default();
+        let internal = internal || role.internal;
         let field_ty = self.core.pis(&params, result.clone());
         let stub_ty = self.core.arrow(core::local(self.state_stub), field_ty);
         let stub = self.core.fresh_local(name, stub_ty);
@@ -111,75 +119,91 @@ impl<'s> Elab<'s> {
             kind,
             stub,
             span,
-            from,
             internal,
+            ghost: role.ghost,
+            start_from: role.start_from.clone(),
         });
+    }
+
+    /// A hidden truth value per binding of `params`: a frame bound's record of a miss.
+    pub(crate) fn add_marker_state(&mut self, name: &str, params: Vec<u32>, span: Span) {
+        self.add_state(name, params, core::prop(), StateKind::Predicate, span, true);
+        let i = self.states.len() - 1;
+        self.states[i].ghost = true;
+    }
+
+    /// Every step updates every frame-bound marker: it is set where the step moves the frame
+    /// from at most the bound to past it while the answer does not hold (before the step).
+    pub(crate) fn apply_markers(&mut self, steps: &mut [Transition]) {
+        let markers = self.markers.clone();
+        for t in steps.iter_mut() {
+            for (j, st) in self.states.iter().enumerate() {
+                if t.fields.len() <= j {
+                    t.fields.push(core::app(core::local(st.stub), core::local(t.s)));
+                }
+            }
+            let stubs: std::collections::HashMap<u32, Ex> =
+                self.states.iter().zip(&t.fields).map(|(st, f)| (st.stub, f.clone())).collect();
+            for m in &markers {
+                let mut sub = std::collections::HashMap::new();
+                sub.insert(m.s, core::local(t.s));
+                let mut ys = Vec::new();
+                for b in &m.binders {
+                    let info = self.core.local_info(*b).clone();
+                    let ty = self.core.zonk(&info.ty);
+                    let y = self.core.fresh_local(&info.name, ty);
+                    sub.insert(*b, core::local(y));
+                    ys.push(y);
+                }
+                let answer = self.core.replace_locals(&self.core.zonk(&m.answer), &sub);
+                let frame = self.core.replace_locals(&self.core.zonk(&m.frame), &sub);
+                let bound = self.core.replace_locals(&self.core.zonk(&m.bound), &sub);
+                let frame_after = replace_reads(&frame, t.s, &stubs);
+                let passes = core::apps(
+                    core::cnst("And"),
+                    [
+                        core::apps(core::cnst("Nat.le"), [frame, bound.clone()]),
+                        core::apps(
+                            core::cnst("And"),
+                            [core::apps(core::cnst("Nat.lt"), [bound, frame_after]), core::app(core::cnst("Not"), answer)],
+                        ),
+                    ],
+                );
+                let stub = self.states[m.state].stub;
+                let old = core::apps(core::app(core::local(stub), core::local(t.s)), ys.iter().map(|y| core::local(*y)));
+                let body = core::apps(core::cnst("Or"), [old, passes]);
+                t.fields[m.state] = self.core.lams(&ys, body);
+                // The witness: the frame passes the bound with the answer given.
+                let frame_m = self.core.replace_locals(&self.core.zonk(&m.frame), &sub);
+                let bound_m = self.core.replace_locals(&self.core.zonk(&m.bound), &sub);
+                let answer_m = self.core.replace_locals(&self.core.zonk(&m.answer), &sub);
+                let after_m = replace_reads(&frame_m, t.s, &stubs);
+                let met = core::apps(
+                    core::cnst("And"),
+                    [
+                        core::apps(core::cnst("Nat.le"), [frame_m, bound_m.clone()]),
+                        core::apps(core::cnst("And"), [core::apps(core::cnst("Nat.lt"), [bound_m, after_m]), answer_m]),
+                    ],
+                );
+                let mstub = self.states[m.met].stub;
+                let mold = core::apps(core::app(core::local(mstub), core::local(t.s)), ys.iter().map(|y| core::local(*y)));
+                t.fields[m.met] = self.core.lams(&ys, core::apps(core::cnst("Or"), [mold, met]));
+            }
+        }
     }
 
     pub(crate) fn elaborate_state(&mut self) {
         for m in self.members() {
             match m {
-                Member::Requires(r) => self.requires(r),
+                Member::Requires(r) => self.err(
+                    r.span,
+                    &format!("requires `{}`", r.name.text),
+                    "a component that requires providers is read with its deployment and the providers' library files (allium-explore SPEC --library DIR)",
+                ),
                 Member::State(st) => self.state_decl(st),
                 _ => {}
             }
         }
-    }
-
-    fn requires(&mut self, r: &Requires) {
-        let decl = format!("requires `{}`", r.name.text);
-        if r.contract.name.text != "MessageSource" || !r.contract.args.is_empty() {
-            self.err(
-                r.contract.span,
-                &decl,
-                format!(
-                    "unknown contract `{}` (the library knows `MessageSource`)",
-                    printer::type_expr(&r.contract)
-                ),
-            );
-            return;
-        }
-        if !self.claim_name(&r.name, &decl) {
-            return;
-        }
-        // The contract: messages reach the component as `delivered(m)`. The type of message is
-        // learnt from how the spec uses `delivered`.
-        let msg = self.core.new_meta(
-            core::type0(),
-            &format!("what `{}` delivers (nothing uses `delivered`)", r.name.text),
-        );
-        let m = self.core.fresh_local("m", msg.clone());
-        self.add_state(
-            "delivered",
-            vec![m],
-            core::prop(),
-            StateKind::Predicate,
-            r.span,
-            Some(r.name.text.clone()),
-            false,
-        );
-        // The contract's own record of what it has delivered, so that it delivers each message
-        // once. Its name has a `.`, which the surface cannot write: the spec cannot refer to it.
-        let m2 = self.core.fresh_local("m", msg);
-        self.add_state(
-            &format!("{}.{HISTORY}", r.name.text),
-            vec![m2],
-            core::prop(),
-            StateKind::Predicate,
-            r.span,
-            Some(r.name.text.clone()),
-            true,
-        );
-        self.note(
-            NoteKind::Assumed,
-            r.span,
-            format!(
-                "`{}` (a `MessageSource`) provides `delivered(m)`: m has reached the component and waits there \
-                 until the component takes it (`not delivered(m)`). It delivers each message once, keeping its \
-                 own record of what it has delivered (not visible to the spec)",
-                r.name.text
-            ),
-        );
     }
 
     fn state_decl(&mut self, st: &State) {
@@ -211,16 +235,30 @@ impl<'s> Elab<'s> {
                 (r, kind)
             }
         };
-        self.add_state(&st.name.text, ids, result, kind, st.span, None, false);
+        self.add_state(&st.name.text, ids, result, kind, st.span, false);
     }
 
     // ---- Actions ------------------------------------------------------------------------
 
-    pub(crate) fn elaborate_actions(&mut self) -> Vec<Transition> {
+    /// The component's actions (`environment` false) or the environment's steps (true).
+    pub(crate) fn elaborate_actions(&mut self, environment: bool) -> Vec<Transition> {
         let mut out = Vec::new();
         for m in self.members() {
             if let Member::Action(a) = m {
-                if let Some(t) = self.action(a) {
+                let role = self.info.and_then(|c| c.steps.get(&a.name.text)).cloned();
+                let is_env = role.as_ref().is_some_and(|r| r.is_environment());
+                if is_env != environment {
+                    continue;
+                }
+                if let Some(mut t) = self.action(a) {
+                    t.origin = match &role {
+                        None | Some(StepRole::Action { with: None }) => Origin::Action,
+                        Some(StepRole::Action { with: Some(pa) }) => Origin::With(format!("together with {}", pa.describe())),
+                        Some(StepRole::Provider(pa)) => Origin::Environment(pa.describe()),
+                        Some(StepRole::Lands { action, field }) => Origin::Environment(format!("{} lands a write of `{field}`", action.describe())),
+                        Some(StepRole::Restart { process, .. }) => Origin::Environment(format!("process `{process}` restarts")),
+                    };
+                    t.label = self.info.and_then(|c| c.labels.get(&a.name.text)).cloned();
                     out.push(t);
                 }
             }
@@ -229,7 +267,11 @@ impl<'s> Elab<'s> {
     }
 
     fn action(&mut self, a: &Action) -> Option<Transition> {
-        let decl = format!("action `{}`", a.name.text);
+        let decl = if self.info.and_then(|c| c.steps.get(&a.name.text)).is_some_and(|r| r.is_environment()) {
+            format!("`{}`", a.name.text)
+        } else {
+            format!("action `{}`", a.name.text)
+        };
         if !self.claim_name(&a.name, &decl) {
             return None;
         }
@@ -266,7 +308,7 @@ impl<'s> Elab<'s> {
         if !ok {
             return None;
         }
-        let fields = self.effects(&mut cx, &a.effects, a.span)?;
+        let fields = self.effects(&mut cx, a.effect_list(), a.span)?;
         Some(Transition {
             name: a.name.text.clone(),
             origin: Origin::Action,
@@ -277,12 +319,17 @@ impl<'s> Elab<'s> {
             s: cx.state.unwrap(),
             hyps: cx.hyps.clone(),
             fields,
-            signature: format!(
-                "{}({})",
-                a.name.text,
-                a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>().join(", ")
-            ),
+            signature: if a.params.is_empty() {
+                a.name.text.clone()
+            } else {
+                format!(
+                    "{}({})",
+                    a.name.text,
+                    a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>().join(", ")
+                )
+            },
             guard_text: a.guard.iter().map(printer::expr).collect(),
+            label: None,
         })
     }
 
@@ -299,113 +346,8 @@ impl<'s> Elab<'s> {
         let mut written: Vec<Vec<Vec<Ex>>> = vec![Vec::new(); self.states.len()];
         let mut ok = true;
         for eff in effects {
-            let (target, value, truth) = match eff {
-                Effect::Becomes { target, value } => (target, Some(value), true),
-                Effect::Bare(e) => match &e.kind {
-                    ExprKind::Not(inner) => (&**inner, None, false),
-                    _ => (e, None, true),
-                },
-            };
-            let (name, args): (&str, Vec<&Expr>) = match &target.kind {
-                ExprKind::Name(n) => (n, Vec::new()),
-                ExprKind::Apply { function, args } => match &function.kind {
-                    ExprKind::Name(n) => (n, args.iter().map(|a| &a.value).collect()),
-                    _ => ("", Vec::new()),
-                },
-                _ => ("", Vec::new()),
-            };
-            let Some(i) = self.states.iter().position(|st| st.name == name) else {
-                self.err(
-                    target.span,
-                    &cx.decl,
-                    format!("`{}` is not state, so it cannot change", printer::expr(target)),
-                );
+            if !self.one_effect(cx, eff, &[], &mut fields, &mut writes, &mut written) {
                 ok = false;
-                continue;
-            };
-            let st = self.states[i].clone();
-            // The component may take a delivered message (`not delivered(t)`), nothing more.
-            if let Some(owner) = &st.from {
-                if value.is_some() || truth || st.internal {
-                    self.err(
-                        target.span,
-                        &cx.decl,
-                        format!(
-                            "`{}` belongs to `{owner}`; the component can only take a message from it (`not {}`)",
-                            st.name,
-                            printer::expr(target)
-                        ),
-                    );
-                    ok = false;
-                    continue;
-                }
-            }
-            if args.len() != st.params.len() {
-                self.err(
-                    target.span,
-                    &cx.decl,
-                    format!("`{}` takes {} argument(s)", st.name, st.params.len()),
-                );
-                ok = false;
-                continue;
-            }
-            let mut argv = Vec::new();
-            let mut result = st.result.clone();
-            for (a, p) in args.iter().zip(&st.params) {
-                let r = self.expr(cx, a).and_then(|(v, vty)| {
-                    let pty = self.core.local_info(*p).ty.clone();
-                    self.coerce(cx, v, &vty, &pty, a.span, a)
-                });
-                match r {
-                    Ok(v) => {
-                        result = self.core.subst(&result, *p, &v);
-                        argv.push(v);
-                    }
-                    Err(e) => {
-                        self.errors.push(e);
-                        ok = false;
-                    }
-                }
-            }
-            if argv.len() != args.len() {
-                continue;
-            }
-            let new = match value {
-                Some(v) => {
-                    let r = self.expr(cx, v).and_then(|(val, vty)| {
-                        self.coerce(cx, val, &vty, &result, v.span, v)
-                    });
-                    match r {
-                        Ok(x) => Update::Value(x),
-                        Err(e) => {
-                            self.errors.push(e);
-                            ok = false;
-                            continue;
-                        }
-                    }
-                }
-                None => {
-                    if st.kind != StateKind::Predicate {
-                        self.err(
-                            target.span,
-                            &cx.decl,
-                            format!(
-                                "`{}` is not a truth value; write `{} becomes ...`",
-                                st.name,
-                                printer::expr(target)
-                            ),
-                        );
-                        ok = false;
-                        continue;
-                    }
-                    Update::Truth(truth)
-                }
-            };
-            writes[i].push(printer::expr(target));
-            written[i].push(argv.clone());
-            match self.update(&st, &fields[i], &argv, new, target.span, &cx.decl) {
-                Some(f) => fields[i] = f,
-                None => ok = false,
             }
         }
         for (i, w) in writes.iter().enumerate() {
@@ -454,285 +396,230 @@ impl<'s> Elab<'s> {
         ok.then_some(fields)
     }
 
-    /// The new function for one state component after one write.
-    fn update(
+    /// One effect, possibly under `every` binders (locals that range over every value).
+    fn one_effect(
         &mut self,
-        st: &StateInfo,
-        old: &Ex,
-        args: &[Ex],
-        new: Update,
-        span: Span,
-        decl: &str,
-    ) -> Option<Ex> {
-        match st.params.len() {
-            0 => Some(match new {
+        cx: &mut Cx,
+        eff: &Effect,
+        binders: &[u32],
+        fields: &mut [Ex],
+        writes: &mut [Vec<String>],
+        written: &mut [Vec<Vec<Ex>>],
+    ) -> bool {
+        let (target, value, truth) = match eff {
+            Effect::Every { binders: bs, effect } => {
+                let mark = cx.locals.len();
+                let mut ids = binders.to_vec();
+                for b in bs {
+                    let ty = self.core.new_meta(
+                        core::type0(),
+                        &format!("the type of `{}` in `{}`", b.name.text, printer::effect(eff)),
+                    );
+                    let id = self.core.fresh_local(&b.name.text, ty);
+                    cx.locals.push((b.name.text.clone(), id));
+                    ids.push(id);
+                }
+                let r = self.one_effect(cx, effect, &ids, fields, writes, written);
+                cx.locals.truncate(mark);
+                return r;
+            }
+            Effect::Becomes { target, value } => (target, Some(value), true),
+            Effect::Bare(e) => match &e.kind {
+                ExprKind::Not(inner) => (&**inner, None, false),
+                _ => (e, None, true),
+            },
+        };
+        let (name, args): (&str, Vec<&Expr>) = match &target.kind {
+            ExprKind::Name(n) => (n, Vec::new()),
+            ExprKind::Apply { function, args } => match &function.kind {
+                ExprKind::Name(n) => (n, args.iter().map(|a| &a.value).collect()),
+                _ => ("", Vec::new()),
+            },
+            _ => ("", Vec::new()),
+        };
+        let Some(i) = self.states.iter().position(|st| st.name == name) else {
+            self.err(
+                target.span,
+                &cx.decl,
+                format!("`{}` is not state, so it cannot change", printer::expr(target)),
+            );
+            return false;
+        };
+        let st = self.states[i].clone();
+        if args.len() != st.params.len() {
+            self.err(target.span, &cx.decl, format!("`{}` takes {} argument(s)", st.name, st.params.len()));
+            return false;
+        }
+        // Each argument is a value, or one of the `every` binders (it ranges over all values).
+        let mut slots = Vec::new();
+        let mut result = st.result.clone();
+        for (a, p) in args.iter().zip(&st.params) {
+            let pty = self.core.local_info(*p).ty.clone();
+            let bound = match &a.kind {
+                ExprKind::Name(n) => cx.locals.iter().rev().find(|(x, _)| x == n).map(|(_, id)| *id).filter(|id| binders.contains(id)),
+                _ => None,
+            };
+            if let Some(b) = bound {
+                let bty = self.core.local_info(b).ty.clone();
+                if !self.core.unify(&bty, &pty) {
+                    self.err(a.span, &cx.decl, format!("`{}` ranges over another type than `{}`'s parameter", printer::expr(a), st.name));
+                    return false;
+                }
+                result = self.core.subst(&result, *p, &core::local(b));
+                slots.push(Slot::Every(b));
+                continue;
+            }
+            let r = self.expr(cx, a).and_then(|(v, vty)| self.coerce(cx, v, &vty, &pty, a.span, a));
+            match r {
+                Ok(v) => {
+                    result = self.core.subst(&result, *p, &v);
+                    slots.push(Slot::Fixed(v));
+                }
+                Err(e) => {
+                    self.errors.push(e);
+                    return false;
+                }
+            }
+        }
+        let new = match value {
+            Some(v) => {
+                let r = self.expr(cx, v).and_then(|(val, vty)| self.coerce(cx, val, &vty, &result, v.span, v));
+                match r {
+                    Ok(x) => Update::Value(x),
+                    Err(e) => {
+                        self.errors.push(e);
+                        return false;
+                    }
+                }
+            }
+            None => {
+                if st.kind != StateKind::Predicate {
+                    self.err(
+                        target.span,
+                        &cx.decl,
+                        format!("`{}` is not a truth value; write `{} becomes ...`", st.name, printer::expr(target)),
+                    );
+                    return false;
+                }
+                Update::Truth(truth)
+            }
+        };
+        if binders.is_empty() {
+            writes[i].push(printer::expr(target));
+            written[i].push(slots.iter().map(|x| match x { Slot::Fixed(v) => v.clone(), Slot::Every(b) => core::local(*b) }).collect());
+        } else {
+            // An effect on every value is not compared with the others.
+            writes[i].push(printer::expr(target));
+            written[i].push(Vec::new());
+        }
+        match self.update(&st, &fields[i], &slots, new, target.span, &cx.decl) {
+            Some(f) => {
+                fields[i] = f;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The new function for one state component after one write. Each parameter is either
+    /// fixed (`balance(from(t))`: only that value changes) or ranges over every value
+    /// (`every a. balance(a) becomes 0`).
+    fn update(&mut self, st: &StateInfo, old: &Ex, slots: &[Slot], new: Update, span: Span, decl: &str) -> Option<Ex> {
+        if st.params.is_empty() {
+            return Some(match new {
                 Update::Value(v) => v,
                 Update::Truth(true) => core::cnst("True"),
                 Update::Truth(false) => core::cnst("False"),
-            }),
-            1 => {
-                let p = st.params[0];
-                let pty = self.core.local_info(p).ty.clone();
-                let pty = self.core.zonk(&pty);
-                let y = self.core.fresh_local(&self.core.local_info(p).name.clone(), pty.clone());
-                let a = args[0].clone();
-                let old_y = core::app(old.clone(), core::local(y));
-                let eq = core::apps(core::cnst("Eq"), [pty.clone(), core::local(y), a.clone()]);
-                let body = match new {
-                    Update::Truth(true) => core::apps(core::cnst("Or"), [old_y, eq]),
-                    Update::Truth(false) => core::apps(
-                        core::cnst("And"),
-                        [old_y, core::app(core::cnst("Not"), eq)],
-                    ),
-                    Update::Value(v) => {
-                        let decide = self.decide_axiom(&pty, span, decl)?;
-                        // R[y]: the result type at y; a value of R[a] is cast to it along y = a.
-                        let r_y = self.core.subst(&st.result, p, &core::local(y));
-                        let d = self.core.fresh_local("_", core::app(core::cnst("Decision"), eq.clone()));
-                        let motive = self.core.lam(d, r_y.clone());
-                        let h = self.core.fresh_local("same", eq.clone());
-                        let at_y = if mentions(&st.result, p) {
-                            let z = self.core.fresh_local("z", pty.clone());
-                            let fam_body = self.core.subst(&st.result, p, &core::local(z));
-                            let family = self.core.lam(z, fam_body);
-                            let sym = core::apps(
-                                core::cnst("Eq.symm"),
-                                [pty.clone(), core::local(y), a.clone(), core::local(h)],
-                            );
-                            core::apps(
-                                core::cnst("Eq.cast"),
-                                [pty.clone(), family, a.clone(), core::local(y), sym, v],
-                            )
-                        } else {
-                            v
-                        };
-                        let yes = self.core.lam(h, at_y);
-                        let n = self.core.fresh_local(
-                            "other",
-                            core::app(core::cnst("Not"), eq.clone()),
-                        );
-                        let no = self.core.lam(n, old_y);
-                        let rec = core::cnst_l("Decision.rec", 1);
-                        core::apps(
-                            rec,
-                            [
-                                eq,
-                                motive,
-                                yes,
-                                no,
-                                core::apps(decide, [core::local(y), a]),
-                            ],
-                        )
-                    }
-                };
-                Some(self.core.lam(y, body))
-            }
-            _ => {
-                self.err(
-                    span,
-                    decl,
-                    format!(
-                        "changing `{}`, which has more than one parameter, is not yet supported",
-                        st.name
-                    ),
-                );
-                None
-            }
+            });
         }
-    }
-
-    // ---- Hazards, the contract's own behaviour, and the deployment ------------------------
-
-    pub(crate) fn elaborate_environment(&mut self) -> Vec<Transition> {
-        let mut out = Vec::new();
-        // The contract: a message is delivered (once, by itself).
-        let delivered = self.states.iter().position(|s| s.from.is_some() && !s.internal);
-        let history = self.states.iter().position(|s| s.from.is_some() && s.internal);
-        if let (Some(i), Some(hi)) = (delivered, history) {
-            let st = self.states[i].clone();
-            let boundary = st.from.clone().unwrap();
-            let origin = Origin::Contract {
-                boundary: boundary.clone(),
-                contract: "MessageSource".into(),
-            };
-            if let Some(t) = self.delivery_step(&st, i, hi, "deliver", origin, false) {
-                out.push(t);
-            }
-            // The deployment: binding the boundary to an at-least-once provider raises redelivery.
-            let spec = self.spec;
-            for item in &spec.items {
-                let Item::Deploy(d) = item else { continue };
-                if d.name.text != self.comp {
-                    continue;
-                }
-                for dm in &d.members {
-                    let DeployMember::Binding(b) = dm else { continue };
-                    if b.boundary.text != boundary {
-                        continue;
-                    }
-                    let pname = match &b.provider.kind {
-                        ExprKind::Apply { function, .. } => printer::expr(function),
-                        _ => printer::expr(&b.provider),
-                    };
-                    let Some(p) = provider(&pname) else { continue };
-                    let binding = format!("{} = {}", b.boundary.text, printer::expr(&b.provider));
-                    if let Some(t) = self.delivery_step(
-                        &st,
-                        i,
-                        hi,
-                        p.hazard,
-                        Origin::Raised { binding },
-                        true,
-                    ) {
-                        out.push(t);
-                    }
-                }
-            }
-        }
-        for m in self.members() {
-            if let Member::Hazard(h) = m {
-                if let Some(t) = self.hazard(h) {
-                    out.push(t);
-                }
-            }
-        }
-        out
-    }
-
-    /// `deliver(m)`: m, never delivered before, reaches the component. `redelivery(m)`: m,
-    /// delivered before and not waiting now, reaches the component again.
-    fn delivery_step(
-        &mut self,
-        st: &StateInfo,
-        i: usize,
-        hi: usize,
-        name: &str,
-        origin: Origin,
-        again: bool,
-    ) -> Option<Transition> {
-        let decl = format!("the environment step `{name}`");
-        let mut cx = self.new_state_cx(&decl);
-        let s = cx.state.unwrap();
-        let hist = self.states[hi].clone();
-        let mty = self.core.zonk(&self.core.local_info(st.params[0]).ty.clone());
-        let m = self.core.fresh_local("m", mty);
-        let now = core::apps(core::local(st.stub), [core::local(s), core::local(m)]);
-        let before = core::apps(core::local(hist.stub), [core::local(s), core::local(m)]);
-        let guards = if again {
-            vec![before, core::app(core::cnst("Not"), now)]
-        } else {
-            vec![core::app(core::cnst("Not"), before)]
+        // Fresh variables, one per parameter, and the substitution taking each binder to its own.
+        let mut ys = Vec::new();
+        let mut eqs = Vec::new();
+        let mut fixed = Vec::new();
+        let mut new_v = match &new {
+            Update::Value(v) => Some(v.clone()),
+            _ => None,
         };
-        for (k, g) in guards.into_iter().enumerate() {
-            let h = self.core.fresh_local(&format!("when{}", k + 1), g);
-            cx.hyps.push(h);
-        }
-        let mut fields: Vec<Ex> = self
-            .states
-            .iter()
-            .map(|x| core::app(core::local(x.stub), core::local(s)))
-            .collect();
-        fields[i] = self.update(st, &fields[i], &[core::local(m)], Update::Truth(true), st.span, &decl)?;
-        if !again {
-            fields[hi] = self.update(&hist, &fields[hi], &[core::local(m)], Update::Truth(true), st.span, &decl)?;
-        }
-        Some(Transition {
-            name: name.to_string(),
-            origin,
-            span: st.span,
-            cfg: cx.cfg.unwrap(),
-            params: vec![m],
-            hidden: vec![],
-            s,
-            hyps: cx.hyps,
-            fields,
-            signature: format!("{name}(m)"),
-            guard_text: if again {
-                vec!["m was delivered before".into(), "not delivered(m)".into()]
-            } else {
-                vec!["m was never delivered before".into()]
-            },
-        })
-    }
-
-    fn hazard(&mut self, h: &Hazard) -> Option<Transition> {
-        let decl = format!("hazard `{}`", h.name.text);
-        if !self.claim_name(&h.name, &decl) {
-            return None;
-        }
-        if !h.params.is_empty() {
-            self.err(h.span, &decl, "a hazard with parameters is not yet supported");
-            return None;
-        }
-        let ExprKind::Apply { function, args } = &h.withdraws.kind else {
-            self.err(h.withdraws.span, &decl, "expected `persistence(...)` after `withdraws`");
-            return None;
-        };
-        if printer::expr(function) != "persistence" {
-            self.err(
-                h.withdraws.span,
-                &decl,
-                format!("a hazard that withdraws `{}` is not yet supported (only `persistence`)", printer::expr(function)),
-            );
-            return None;
-        }
-        let mut cx = self.new_state_cx(&decl);
-        let s = cx.state.unwrap();
-        let mut fields: Vec<Ex> = self
-            .states
-            .iter()
-            .map(|x| core::app(core::local(x.stub), core::local(s)))
-            .collect();
-        let mut hidden = Vec::new();
-        let mut lost = Vec::new();
-        for a in args {
-            let n = printer::expr(&a.value);
-            let Some(i) = self.states.iter().position(|st| st.name == n) else {
-                self.err(a.value.span, &decl, format!("`{n}` is not state"));
-                return None;
-            };
-            let st = self.states[i].clone();
-            if st.kind != StateKind::Predicate || st.params.len() != 1 {
-                self.err(
-                    a.value.span,
-                    &decl,
-                    format!("withdrawing the persistence of `{n}` is not yet supported (only of a truth value with one parameter)"),
-                );
-                return None;
+        for (k, (p, slot)) in st.params.iter().zip(slots).enumerate() {
+            let pty = self.core.zonk(&self.core.local_info(*p).ty.clone());
+            let pname = self.core.local_info(*p).name.clone();
+            let y = self.core.fresh_local(&pname, pty.clone());
+            ys.push(y);
+            match slot {
+                Slot::Every(b) => {
+                    if let Some(v) = &new_v {
+                        new_v = Some(self.core.subst(v, *b, &core::local(y)));
+                    }
+                }
+                Slot::Fixed(a) => {
+                    eqs.push(core::apps(core::cnst("Eq"), [pty.clone(), core::local(y), a.clone()]));
+                    fixed.push((k, a.clone(), pty));
+                }
             }
-            // After the hazard, each record of `n` survives or is lost: the step chooses which.
-            let pty = self.core.zonk(&self.core.local_info(st.params[0]).ty.clone());
-            let keep_ty = self.core.arrow(pty.clone(), core::prop());
-            let keep = self.core.fresh_local(&format!("kept-{n}"), keep_ty);
-            let y = self.core.fresh_local("x", pty);
-            let body = core::apps(
-                core::cnst("And"),
-                [
-                    core::app(fields[i].clone(), core::local(y)),
-                    core::app(core::local(keep), core::local(y)),
-                ],
-            );
-            fields[i] = self.core.lam(y, body);
-            hidden.push(keep);
-            lost.push(n);
         }
-        cx.hidden = hidden.clone();
-        Some(Transition {
-            name: h.name.text.clone(),
-            origin: Origin::Hazard,
-            span: h.span,
-            cfg: cx.cfg.unwrap(),
-            params: vec![],
-            hidden,
-            s,
-            hyps: vec![],
-            fields,
-            signature: h.name.text.clone(),
-            guard_text: vec![format!(
-                "any record of {} may be lost",
-                lost.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
-            )],
-        })
+        let old_y = core::apps(old.clone(), ys.iter().map(|y| core::local(*y)));
+        let all_eq = crate::system::conj(&eqs);
+        let body = match new {
+            Update::Truth(t) if fixed.is_empty() => core::cnst(if t { "True" } else { "False" }),
+            Update::Truth(true) => core::apps(core::cnst("Or"), [old_y, all_eq]),
+            Update::Truth(false) => core::apps(core::cnst("And"), [old_y, core::app(core::cnst("Not"), all_eq)]),
+            Update::Value(_) if fixed.is_empty() => new_v.unwrap(),
+            Update::Value(_) => {
+                let v = new_v.unwrap();
+                // R[y]: the result type at the fresh variables.
+                let mut r_y = st.result.clone();
+                for (p, y) in st.params.iter().zip(&ys) {
+                    r_y = self.core.subst(&r_y, *p, &core::local(*y));
+                }
+                let dependent: Vec<usize> = fixed.iter().map(|(k, _, _)| *k).filter(|k| mentions(&st.result, st.params[*k])).collect();
+                // A value of R[a] is cast to R[y] along y = a, where R depends on that parameter.
+                let mut at_y = v;
+                if !dependent.is_empty() && (fixed.len() != 1 || st.params.len() != 1) {
+                    self.err(
+                        span,
+                        decl,
+                        format!(
+                            "changing one value of `{}`, whose type depends on a parameter, is supported only with one parameter",
+                            st.name
+                        ),
+                    );
+                    return None;
+                }
+                // Nested decisions, innermost first: if every fixed parameter matches, the new
+                // value; otherwise the old.
+                let mut hs = Vec::new();
+                for (k, a, pty) in &fixed {
+                    let eq = core::apps(core::cnst("Eq"), [pty.clone(), core::local(ys[*k]), a.clone()]);
+                    let h = self.core.fresh_local("same", eq);
+                    hs.push(h);
+                }
+                if let [(k, a, pty)] = fixed.as_slice() {
+                    if !dependent.is_empty() {
+                        let p = st.params[*k];
+                        let y = ys[*k];
+                        let z = self.core.fresh_local("z", pty.clone());
+                        let fam_body = self.core.subst(&st.result, p, &core::local(z));
+                        let family = self.core.lam(z, fam_body);
+                        let sym = core::apps(core::cnst("Eq.symm"), [pty.clone(), core::local(y), a.clone(), core::local(hs[0])]);
+                        at_y = core::apps(core::cnst("Eq.cast"), [pty.clone(), family, a.clone(), core::local(y), sym, at_y]);
+                    }
+                }
+                let mut body = at_y;
+                for ((k, a, pty), h) in fixed.iter().zip(&hs).rev() {
+                    let decide = self.decide_axiom(pty, span, decl)?;
+                    let eq = core::apps(core::cnst("Eq"), [pty.clone(), core::local(ys[*k]), a.clone()]);
+                    let d = self.core.fresh_local("_", core::app(core::cnst("Decision"), eq.clone()));
+                    let motive = self.core.lam(d, r_y.clone());
+                    let yes = self.core.lam(*h, body);
+                    let n = self.core.fresh_local("other", core::app(core::cnst("Not"), eq.clone()));
+                    let no = self.core.lam(n, old_y.clone());
+                    let rec = core::cnst_l("Decision.rec", 1);
+                    body = core::apps(rec, [eq, motive, yes, no, core::apps(decide, [core::local(ys[*k]), a.clone()])]);
+                }
+                body
+            }
+        };
+        Some(self.core.lams(&ys, body))
     }
 
     // ---- Claims ---------------------------------------------------------------------------
@@ -762,54 +649,12 @@ impl<'s> Elab<'s> {
                     p.span,
                     format!("<placeholder: {}>", p.text),
                 ),
-                Item::Deploy(d) => {
-                    for dm in &d.members {
-                        match dm {
-                            DeployMember::Placeholder(p) => self.note(
-                                NoteKind::NotYetExpressible,
-                                p.span,
-                                format!("<placeholder: {}>", p.text),
-                            ),
-                            DeployMember::Binding(b) => {
-                                if let ExprKind::Apply { args, .. } = &b.provider.kind {
-                                    for a in args {
-                                        let shown = match &a.label {
-                                            Some(l) => format!("{l}: {}", printer::expr(&a.value)),
-                                            None => printer::expr(&a.value),
-                                        };
-                                        self.note(
-                                            NoteKind::NotElaborated,
-                                            a.value.span,
-                                            format!(
-                                                "`{shown}` in `{} = {}`: provider configuration is recorded, not elaborated",
-                                                b.boundary.text,
-                                                printer::expr(&b.provider)
-                                            ),
-                                        );
-                                    }
-                                }
-                                let pname = match &b.provider.kind {
-                                    ExprKind::Apply { function, .. } => printer::expr(function),
-                                    _ => printer::expr(&b.provider),
-                                };
-                                if provider(&pname).is_none() {
-                                    self.err(
-                                        b.span,
-                                        &format!("deploy `{}`", d.name.text),
-                                        format!("unknown provider `{pname}` (the library knows `Kafka`)"),
-                                    );
-                                } else if !self.states.iter().any(|s| s.from.as_deref() == Some(b.boundary.text.as_str())) {
-                                    self.err(
-                                        b.boundary.span,
-                                        &format!("deploy `{}`", d.name.text),
-                                        format!("`{}` is not a boundary the component `requires`", b.boundary.text),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                Item::Component(_) => {}
+                Item::Deploy(d) if self.info.is_none() => self.err(
+                    d.span,
+                    &format!("deploy `{}`", d.name.text),
+                    "a deployment is read together with the providers' library files (allium-explore SPEC --library DIR)",
+                ),
+                _ => {}
             }
         }
         out
@@ -820,7 +665,11 @@ impl<'s> Elab<'s> {
         if !self.claim_name(&c.name, &decl) {
             return None;
         }
-        let text = printer::expr(&c.body);
+        let Some(body) = &c.body else {
+            self.err(c.span, &decl, "this claim has no body");
+            return None;
+        };
+        let text = printer::expr(body);
         if c.kind == ClaimKind::Watch {
             self.note(
                 NoteKind::NotElaborated,
@@ -829,74 +678,120 @@ impl<'s> Elab<'s> {
             );
             return None;
         }
-        if let Some(reason) = deferral(&c.body) {
-            let kind = if reason.contains("statistical") {
-                NoteKind::NotElaborated
-            } else {
-                NoteKind::Deferred
-            };
+        if let Some((kind, reason)) = deferral(body) {
             self.note(kind, c.span, format!("{decl} : {text}: {reason}"));
             return None;
         }
+        let role = match self.info.and_then(|i| i.claims.get(&c.name.text)) {
+            Some(crate::compose::ClaimOwner::Asserted { .. }) => ClaimRole::Asserted,
+            _ => ClaimRole::Guarantee,
+        };
+        // `(P) @ after X`: P just after every step X.
+        let (body, after) = match &body.kind {
+            ExprKind::At { expr, context } => match after_step(context) {
+                Some(x) => {
+                    if !self.members().iter().any(|m| matches!(m, Member::Action(a) if a.name.text == x)) {
+                        self.err(context.span, &decl, format!("`@ after {x}`: there is no step `{x}`"));
+                        return None;
+                    }
+                    (&**expr, Some(x))
+                }
+                None => (body, None),
+            },
+            _ => (body, None),
+        };
+        // A condition on settings stated first (`ack-point = on-applied implies ...`) says
+        // where the claim is made.
+        let mut assuming = Vec::new();
+        let mut assuming_text = Vec::new();
+        let mut body = body;
+        if let ExprKind::Binary { op: BinaryOp::Implies, left, right } = &body.kind {
+            let mut acx = Cx::new(&decl);
+            acx.cfg = Some(self.cfg_local);
+            let errs = self.errors.len();
+            match self.truth(&mut acx, left) {
+                Ok(p) => {
+                    assuming.push(p);
+                    assuming_text.push(printer::expr(left));
+                    body = right;
+                }
+                Err(_) => self.errors.truncate(errs),
+            }
+        }
         let mut cx = self.new_state_cx(&decl);
-        let body = match self.truth(&mut cx, &c.body) {
+        cx.claim = Some(c.name.text.clone());
+        let body = match self.truth(&mut cx, body) {
             Ok(b) => b,
             Err(e) => {
                 self.errors.push(e);
                 return None;
             }
         };
-        let mut assuming = Vec::new();
-        let mut assuming_text = Vec::new();
-        for a in &c.assuming {
-            let mut acx = Cx::new(&decl);
-            acx.cfg = cx.cfg;
-            match self.truth(&mut acx, a) {
-                Ok(p) => {
-                    assuming.push(p);
-                    assuming_text.push(printer::expr(a));
-                }
-                Err(mut e) => {
-                    if e.message.contains("no state is in view") {
-                        e.message = format!(
-                            "`assuming` may only mention settings for now: {}",
-                            e.message
-                        );
-                    }
-                    self.errors.push(e);
-                    return None;
-                }
-            }
-        }
         Some(ClaimInfo {
             name: c.name.text.clone(),
-            role: if c.kind == ClaimKind::Rely {
-                ClaimRole::Rely
-            } else {
-                ClaimRole::Guarantee
-            },
+            role,
             span: c.span,
             cfg: cx.cfg.unwrap(),
             s: cx.state.unwrap(),
             body,
             text,
             by: c.by.iter().map(|n| n.text.clone()).collect(),
-            tolerates: c.tolerates.iter().map(|n| n.text.clone()).collect(),
             assuming,
             assuming_text,
+            after,
+            witness: self.witnesses.get(&c.name.text).cloned(),
         })
     }
 }
 
-/// The name, after `boundary.`, of a contract's record of what it has delivered.
-pub(crate) const HISTORY: &str = "was-delivered";
+/// `after X` as a context: the step X.
+pub(crate) fn after_step(context: &Expr) -> Option<String> {
+    match &context.kind {
+        ExprKind::Apply { function, args }
+            if matches!(&function.kind, ExprKind::Name(n) if n == "after") && args.len() == 1 =>
+        {
+            match &args[0].value.kind {
+                ExprKind::Name(n) => Some(n.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Replace each read `stub s` of a state component by its value after a step.
+fn replace_reads(e: &Ex, s: u32, after: &std::collections::HashMap<u32, Ex>) -> Ex {
+    use crate::core::E;
+    use std::rc::Rc;
+    match &**e {
+        E::App(f, a) => {
+            if let (E::Local(stub), E::Local(x)) = (&**f, &**a) {
+                if *x == s {
+                    if let Some(v) = after.get(stub) {
+                        return v.clone();
+                    }
+                }
+            }
+            core::app(replace_reads(f, s, after), replace_reads(a, s, after))
+        }
+        E::Lam(x, t, b) => Rc::new(E::Lam(*x, replace_reads(t, s, after), replace_reads(b, s, after))),
+        E::Pi(x, t, b) => Rc::new(E::Pi(*x, replace_reads(t, s, after), replace_reads(b, s, after))),
+        _ => e.clone(),
+    }
+}
 
 pub(crate) enum Update {
     Value(Ex),
     Truth(bool),
 }
 
-fn mentions(e: &Ex, x: u32) -> bool {
+/// One parameter of a written state component: a value, or an `every` binder.
+pub(crate) enum Slot {
+    Fixed(Ex),
+    Every(u32),
+}
+
+pub(crate) fn mentions(e: &Ex, x: u32) -> bool {
     use crate::core::E;
     match &**e {
         E::Local(y) => *y == x,
@@ -906,32 +801,30 @@ fn mentions(e: &Ex, x: u32) -> bool {
     }
 }
 
-/// Why a claim is not elaborated in this increment, if it is not.
-fn deferral(e: &Expr) -> Option<String> {
+/// Why a claim is not elaborated, if it is not.
+fn deferral(e: &Expr) -> Option<(NoteKind, String)> {
     let mut found = None;
     walk(e, &mut |x| {
         let r = match &x.kind {
-            ExprKind::Binary { op: BinaryOp::Within, .. } => {
-                Some("`within N steps` is deferred (bounded response, not a state property)")
-            }
+            ExprKind::Binary { op: BinaryOp::Within, .. } => Some((
+                NoteKind::Deferred,
+                "`within N steps` is not supported: there is no global time (PRIN-8), so a bound names its frame: \
+                 `P before source.committed(me) passes source.offset(r)`",
+            )),
             ExprKind::Binary { op: BinaryOp::Over, .. } => {
-                Some("`over` a window is statistical (monitored), not elaborated")
+                Some((NoteKind::NotElaborated, "`over` a window is statistical (monitored), not elaborated"))
             }
-            ExprKind::At { .. } => Some("`@ initial` is deferred"),
             ExprKind::Apply { function, .. } => match &function.kind {
-                ExprKind::Name(n) if n == "total" => {
-                    Some("conservation is deferred (needs a finite sum over accounts)")
-                }
                 ExprKind::Name(n) if n == "p99" => {
-                    Some("percentiles are statistical (monitored), not elaborated")
+                    Some((NoteKind::NotElaborated, "percentiles are statistical (monitored), not elaborated"))
                 }
                 _ => None,
             },
-            ExprKind::Placeholder(_) => Some("contains a placeholder"),
+            ExprKind::Placeholder(_) => Some((NoteKind::NotYetExpressible, "contains a placeholder")),
             _ => None,
         };
         if found.is_none() {
-            found = r.map(str::to_string);
+            found = r.map(|(k, t)| (k, t.to_string()));
         }
     });
     found
@@ -957,6 +850,11 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk(right, f);
         }
         ExprKind::Quantified { body, .. } => walk(body, f),
+        ExprKind::Before { answer, frame, bound } => {
+            walk(answer, f);
+            walk(frame, f);
+            walk(bound, f);
+        }
         _ => {}
     }
 }

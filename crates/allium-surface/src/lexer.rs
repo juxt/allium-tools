@@ -25,13 +25,43 @@ pub struct Token {
     pub span: Span,
 }
 
-/// Words reserved by the subset this crate reads. They cannot be used as names.
+/// Words reserved by the subset this crate reads. They cannot be used as names. The withdrawn
+/// words (`hazard`, `rely`, `withdraws`, `tolerates`, `assuming`) stay reserved so that a spec
+/// using them gets an error that says where the behaviour now belongs.
 pub const KEYWORDS: &[&str] = &[
-    "component", "deploy", "end", "requires", "type", "dimension", "entity", "given", "state",
-    "setting", "action", "hazard", "rely", "guarantee", "watch", "when", "then", "becomes",
-    "where", "withdraws", "by", "tolerates", "assuming", "within", "over", "every", "some", "no",
-    "not", "and", "or", "implies",
+    "component", "contract", "deploy", "reopen", "end", "requires", "satisfies", "type",
+    "dimension", "entity", "given", "ghost", "state", "setting", "action", "guarantee",
+    "guarantees", "watch", "with", "when", "then", "becomes", "where", "by", "within", "over",
+    "before", "passes", "every", "some", "no", "not", "and", "or", "implies",
+    // withdrawn (claim semantics, 2026-12-08)
+    "hazard", "rely", "withdraws", "tolerates", "assuming",
 ];
+
+/// Withdrawn words, with where their content now lives.
+pub fn withdrawn(s: &str) -> Option<&'static str> {
+    Some(match s {
+        "hazard" | "withdraws" => {
+            "hazards are withdrawn (2026-12-08): a failure is an action of the provider that has it. \
+             Put it in that provider's spec (a store's `process-restarts`, a log's `consumer-restarts`) \
+             and bind the provider in `deploy`"
+        }
+        "rely" => {
+            "`rely` is withdrawn (2026-12-08): what a component may count on is a guarantee of a provider \
+             it `requires`. Find or write the provider that guarantees it, or reopen a provider version \
+             to add what your team knows about it"
+        }
+        "tolerates" => {
+            "`tolerates` is withdrawn (2026-12-08): what a guarantee survives or fails under is computed \
+             from the providers' actions and reported in the ledger"
+        }
+        "assuming" => {
+            "`assuming` is withdrawn (2026-12-08): state a condition on settings inside the guarantee \
+             (`guarantee g : ack-point = on-applied implies ...`); a condition on the environment is a \
+             guarantee of a provider the component requires"
+        }
+        _ => return None,
+    })
+}
 
 pub fn is_keyword(s: &str) -> bool {
     KEYWORDS.contains(&s)

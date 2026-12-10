@@ -1,0 +1,155 @@
+-- new syntax; read by allium-explore (allium-tools, branch v4-open) with the library files loaded:
+--   allium-explore PaymentIntakeOnLibrary.allium --library ../../library
+--
+-- Payment intake, re-expressed on the library (2026-12-08). Same system as PaymentIntake.allium, rewritten
+-- for the collapsed claim model (frontier/increments/claim-semantics.md): no hazards, no relies, no
+-- `tolerates`. The environment is the providers the intake requires, from frontier/library/. What can go
+-- wrong is whatever those providers are allowed to do. Constructs the surface cannot yet express are marked
+-- <placeholder: ...>. The outcomes the tool should report are at the end: they are the target for reworking
+-- the toolchain.
+
+component PaymentIntake
+  requires source : DurableLog         -- transfers arrive as records on a log (frontier/library/log.allium)
+
+  -- ── THE WORLD ────────────────────────────────────────────────────────────────────────────────────────
+
+  type Currency
+  dimension Money(ccy : Currency) = decimal(2) where amount >= 0
+
+  entity Account
+  given ccy(a : Account) : Currency
+
+  entity Transfer
+  given carried-by(t : Transfer) : source.Record      -- the log record that carries t
+  given key(t : Transfer)    : IdempotencyKey
+    where every u. key(u) = key(t) implies u = t      -- no two transfers share a key
+  given from(t : Transfer)   : Account
+  given to(t : Transfer)     : Account
+    where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)
+  given amount(t : Transfer) : Money(ccy(from(t)))
+
+  given me : source.Consumer                          -- the intake's place among the log's consumers
+
+  -- Where each piece of state lives is decided in the deployment (PRIN-4), not here.
+  state balance(a : Account) : Money(ccy(a))
+  state seen(k : IdempotencyKey)
+  state waiting(t : Transfer)                  -- taken from the log, not yet dealt with
+  state declined(t : Transfer)                 -- refused because the source could not cover it
+  ghost state applied(t : Transfer) : Count   -- bookkeeping: exists for the claims, never stored (provisional `ghost`)
+  state acked(t : Transfer)                    -- the client has been told it succeeded
+
+  setting ack-point : AckPoint = on-take | on-applied
+
+  -- ── THE BEHAVIOUR ────────────────────────────────────────────────────────────────────────────────────
+
+  -- Take a record when the log hands it over. A provider's state changes only through its own actions
+  -- (principle sweep, item 1): this action and Kafka's `hand` are one event.
+  action take(t)
+    with source.hand(me, carried-by(t))        -- provisional spelling of "together with"
+    then waiting(t)
+
+  action apply(t)
+    when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)
+    then balance(from(t)) becomes balance(from(t)) - amount(t),
+         balance(to(t))   becomes balance(to(t))   + amount(t),
+         applied(t)       becomes applied(t) + 1,
+         seen(key(t)),
+         not waiting(t)
+
+  -- The source cannot cover it: refuse it, and tell the client (a business decision, PRIN-6).
+  action decline(t)
+    when waiting(t), not seen(key(t)), balance(from(t)) < amount(t)
+    then declined(t), not waiting(t)
+
+  -- A transfer whose key is already recorded is a duplicate: drop it.
+  action skip(t)
+    when waiting(t), seen(key(t))
+    then not waiting(t)
+
+  -- Tell the log how far the intake has got, so a restart resumes from here (Kafka's own `commit`).
+  action commit(p)
+    with source.commit(me, p)
+
+  action ack-on-take(t)
+    when ack-point = on-take, waiting(t)
+    then acked(t)
+
+  action ack-on-applied(t)
+    when ack-point = on-applied, applied(t) >= 1
+    then acked(t)
+
+  -- ── THE INTENT ───────────────────────────────────────────────────────────────────────────────────────
+
+  -- Why exactly-once can hold: the dedup record and the debit move together.
+  guarantee lockstep : every t. seen(key(t)) = (applied(t) >= 1)
+
+  guarantee exactly-once : every t. applied(t) <= 1
+    by lockstep
+
+  guarantee conserved : every c. total(balance, c) = total(balance, c) @ initial
+
+  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1
+
+  -- A bound in the log's own frame (PRIN-8): no global steps. (`source.offset`, not `offset`: the
+  -- offset belongs to what `source` is bound to; the tool rejected the unqualified name, 2026-12-10.)
+  guarantee prompt-answer :
+    ack-point = on-applied implies
+      (every t. (acked(t) or declined(t)) before source.committed(me) passes source.offset(carried-by(t)))
+
+  watch ack-latency : p99(ack-latency over 1h) < 200ms
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+deploy PaymentIntake
+  -- Every line is a binding (PRIN-3): providers, stores, state and the process alike. Provisional shape.
+  source        = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)
+  db            = VolatileStore | DurableStore | TransactionalStore     -- explored as the design space
+  balance, seen = db                                                   -- where this state lives (PRIN-4)
+  waiting       = memory                                               -- process memory is a provider too
+  intake        = process(waiting, db, source.consumer(me))            -- what restarts together (PRIN-2)
+end
+
+-- ── WHAT THE DESIGNERS ORIGINALLY ASSUMED ──────────────────────────────────────────────────────────────
+
+-- In the first version, the designers assumed "a crash preserves lockstep". Under the new model there are
+-- no free-standing assumptions: they would have to reopen the store they deploy on and claim it of that
+-- store. Reopening VolatileStore with it contradicts the store's own spec, whose restart empties it.
+
+-- Provisional spelling of reopening a provider for this team, made against VolatileStore's library version 1.
+-- The parentheses matter: `@` binds tightly, so without them `@ after` would apply only to `(applied(t) >= 1)`.
+reopen VolatileStore version 1
+  guarantee crash-preserves-lockstep : (every t. seen(key(t)) = (applied(t) >= 1)) @ after process-restarts
+end
+
+-- ── WHAT THE TOOL SHOULD REPORT (the target for reworking the toolchain) ───────────────────────────────
+
+-- These are expected outcomes, worked out by hand, not tool output.
+--
+-- store = VolatileStore
+--   exactly-once        fails: take, apply, restart (balances and seen emptied, position back to the last
+--                       commit), take, apply again
+--   conserved           fails: a restart empties the balances
+--   acked-means-applied holds under on-applied (applied is not stored, so a restart does not undo it);
+--                       fails under on-take (ack before apply)
+--
+-- store = DurableStore
+--   exactly-once        fails: take, apply (balance writes land), restart before seen(k) lands, take,
+--                       apply again. The restart falls between the two writes of one action.
+--   conserved           fails: a restart can land the debit without the credit
+--
+-- store = TransactionalStore
+--   lockstep, exactly-once   hold for every size: apply's writes commit whole, so seen(k) survives with
+--                            the debit, and the re-taken transfer is skipped
+--   conserved                holds for every size
+--   acked-means-applied      holds under on-applied; fails under on-take
+--
+-- the reopened VolatileStore
+--   reported: "`crash-preserves-lockstep`, added by this team to VolatileStore, contradicts VolatileStore's
+--   own `process-restarts`, which empties `seen`"
+--
+-- prompt-answer: not claimed under on-take. Under on-applied it fails for every store: `commit(p)` has no
+-- guard, so the intake may commit its position past a record it has taken but not yet answered (append the
+-- record, take, commit). A restart in between does not break it: the position goes back to the last commit
+-- and the transfer is taken again. (Reconciled by hand, 2026-12-10, with the frame-based bound; the earlier
+-- "within 2 steps of being taken" counted global steps, which PRIN-8 withdraws.)

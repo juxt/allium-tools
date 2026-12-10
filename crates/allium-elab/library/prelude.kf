@@ -85,3 +85,10 @@
             (h (Not (Nat.le one (Nat.succ k)))))
         (impossible (Nat.le (Nat.succ k) Nat.zero) (h True.intro)))
       n)))
+
+; ---- Finite sums ----------------------------------------------------------------------------
+
+; The sum of a number over every value of a type: `total(balance, c)`. An axiom: proofs cannot
+; yet reason about it (no finiteness in the kernel); the explorer computes it over each
+; instance's finite carrier.
+(axiom finite-sum (pi ((T (Type 0))) (-> (-> T Nat) Nat)))

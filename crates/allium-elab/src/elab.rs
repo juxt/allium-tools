@@ -104,10 +104,28 @@ pub(crate) struct StateInfo {
     /// generated projection once the state record is declared.
     pub stub: u32,
     pub span: Span,
-    /// Provided by a `requires` contract rather than declared by the spec.
-    pub from: Option<String>,
-    /// Kept by the contract for its own behaviour; the spec cannot name it.
+    /// Kept by the composition for its own working; the spec cannot name it.
     pub internal: bool,
+    /// Bookkeeping state: exists for the claims, never stored.
+    pub ghost: bool,
+    /// Starts as the named state starts.
+    pub start_from: Option<String>,
+}
+
+/// A bound in a frame (`P before F passes B`), kept as a hidden marker state that records a
+/// miss: the frame moved past the bound while P did not hold.
+#[derive(Clone, Debug)]
+pub(crate) struct Marker {
+    /// The marker's index among the states.
+    pub state: usize,
+    /// Its witness: set where the frame passes the bound with the answer given (non-vacuity).
+    pub met: usize,
+    /// The claim's state local, and the binders the marker is indexed by.
+    pub s: u32,
+    pub binders: Vec<u32>,
+    pub answer: Ex,
+    pub frame: Ex,
+    pub bound: Ex,
 }
 
 pub struct Elab<'s> {
@@ -135,6 +153,14 @@ pub struct Elab<'s> {
     /// World declarations the claims rest on, in the spec's words.
     pub world: Vec<String>,
     pub(crate) declared: HashSet<String>,
+    /// The composition this spec was flattened from, if it was.
+    pub(crate) info: Option<&'s crate::compose::Composition>,
+    /// Stands for the start state in `e @ initial`; replaced by `start` once declared.
+    pub(crate) initial_local: u32,
+    pub(crate) markers: Vec<Marker>,
+    /// Per claim with a frame bound: the state that witnesses it is exercised.
+    pub(crate) witnesses: HashMap<String, String>,
+    pub(crate) offset_noted: bool,
 }
 
 /// Names the elaborator generates inside a component's namespace.
@@ -143,9 +169,10 @@ pub(crate) const RESERVED: &[&str] = &[
 ];
 
 impl<'s> Elab<'s> {
-    pub fn new(core: Core, spec: &'s Spec, component: &'s Component) -> Elab<'s> {
+    pub fn new(core: Core, spec: &'s Spec, component: &'s Component, info: Option<&'s crate::compose::Composition>) -> Elab<'s> {
         let mut core = core;
         let state_stub = core.fresh_local("State", core::type0());
+        let initial_local = core.fresh_local("initial", core::local(state_stub));
         let cfg_local = core.fresh_local(
             "cfg",
             core::cnst(&format!("{}.Settings", component.name.text)),
@@ -172,6 +199,11 @@ impl<'s> Elab<'s> {
             aliases: HashMap::new(),
             world: Vec::new(),
             declared: HashSet::new(),
+            info,
+            initial_local,
+            markers: Vec::new(),
+            witnesses: HashMap::new(),
+            offset_noted: false,
         }
     }
 
@@ -269,6 +301,8 @@ impl<'s> Elab<'s> {
     pub(crate) fn elaborate_world(&mut self) {
         self.types.insert("Count".into(), TypeKind::Number);
         self.types.insert("Steps".into(), TypeKind::Number);
+        // A position in a log (the library's `Offset`), not declared by any library yet.
+        self.types.insert("Offset".into(), TypeKind::Number);
         let members = self.members();
         for m in members {
             match m {
@@ -707,6 +741,14 @@ impl<'s> Elab<'s> {
     /// The kernel type for a type as written.
     pub(crate) fn type_expr(&mut self, cx: &mut crate::expr::Cx, t: &TypeExpr) -> Result<Ex, ()> {
         let name = &t.name.text;
+        if name == "Offset" && !self.offset_noted {
+            self.offset_noted = true;
+            self.note(
+                NoteKind::Assumed,
+                t.span,
+                "type `Offset` is not declared; read as a whole number from 0 (a position in a log)",
+            );
+        }
         let kind = match self.types.get(name) {
             Some(k) => k.clone(),
             None => {
@@ -905,6 +947,11 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
             expr_mentions(right, out);
         }
         ExprKind::Quantified { body, .. } => expr_mentions(body, out),
+        ExprKind::Before { answer, frame, bound } => {
+            expr_mentions(answer, out);
+            expr_mentions(frame, out);
+            expr_mentions(bound, out);
+        }
         ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_) => {}
     }
 }

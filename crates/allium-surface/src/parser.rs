@@ -10,7 +10,7 @@
 
 use crate::ast::*;
 use crate::error::ParseError;
-use crate::lexer::{is_keyword, lex, Tok, Token};
+use crate::lexer::{is_keyword, lex, withdrawn, Tok, Token};
 
 /// The result of a parse: the tree that could be built, and every problem found.
 #[derive(Debug)]
@@ -40,8 +40,10 @@ pub fn parse(src: &str) -> Result<Spec, Vec<ParseError>> {
 }
 
 const MEMBER_KEYWORDS: &[&str] = &[
-    "requires", "type", "dimension", "entity", "given", "state", "setting", "action", "hazard",
-    "rely", "guarantee", "watch",
+    "requires", "type", "dimension", "entity", "given", "ghost", "state", "setting", "action",
+    "guarantee", "guarantees", "watch",
+    // withdrawn: still recognised, so the error can say where the content now belongs
+    "hazard", "rely",
 ];
 
 /// Marker that an error has been recorded and the caller should recover.
@@ -127,7 +129,22 @@ impl Parser {
     }
 
     fn at_container_boundary(&self) -> bool {
-        self.at_kw("end") || self.at_kw("component") || self.at_kw("deploy") || *self.tok() == Tok::Eof
+        self.at_kw("end") || self.at_top_start() || *self.tok() == Tok::Eof
+    }
+
+    /// `component`, `contract`, `deploy`, `reopen`, or `library NAME version` (a contextual word).
+    fn at_top_start(&self) -> bool {
+        self.at_kw("component")
+            || self.at_kw("contract")
+            || self.at_kw("deploy")
+            || self.at_kw("reopen")
+            || self.at_library()
+    }
+
+    fn at_library(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if s == "library")
+            && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
+            && matches!(self.tok_at(2), Tok::Ident(s) if s == "version")
     }
 
     /// How the current token reads in a message.
@@ -193,10 +210,7 @@ impl Parser {
     }
 
     fn sync_top(&mut self) {
-        while !(self.at_kw("component")
-            || self.at_kw("deploy")
-            || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof))
-        {
+        while !(self.at_top_start() || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof)) {
             self.advance();
         }
     }
@@ -210,12 +224,27 @@ impl Parser {
             match self.tok().clone() {
                 Tok::Eof => break,
                 Tok::Placeholder(_) => items.push(Item::Placeholder(self.placeholder())),
-                Tok::Ident(s) if s == "component" => items.push(Item::Component(self.component())),
+                Tok::Ident(s) if s == "component" => {
+                    items.push(Item::Component(self.component(ComponentKind::Component)))
+                }
+                Tok::Ident(s) if s == "contract" => {
+                    items.push(Item::Component(self.component(ComponentKind::Contract)))
+                }
                 Tok::Ident(s) if s == "deploy" => items.push(Item::Deploy(self.deploy())),
+                Tok::Ident(s) if s == "reopen" => {
+                    if let Some(r) = self.reopen() {
+                        items.push(Item::Reopen(r));
+                    }
+                }
+                _ if self.at_library() => {
+                    if let Some(l) = self.library() {
+                        items.push(Item::Library(l));
+                    }
+                }
                 _ => {
                     let found = self.found();
                     self.fail(format!(
-                        "expected `component`, `deploy` or a placeholder at the top level, found {found}"
+                        "expected `component`, `contract`, `deploy`, `reopen`, `library` or a placeholder at the top level, found {found}"
                     ));
                     self.advance();
                     self.sync_top();
@@ -249,10 +278,76 @@ impl Parser {
         self.expected(&format!("`end` to close {what}"));
     }
 
-    fn component(&mut self) -> Component {
+    /// `version N` after a library or a reopened provider.
+    fn version(&mut self, what: &str) -> PResult<u32> {
+        if !matches!(self.tok(), Tok::Ident(s) if s == "version") {
+            return Err(self.expected(&format!("`version` and a whole number after {what}")));
+        }
+        self.advance();
+        match self.tok().clone() {
+            Tok::Number(n) if n.parse::<u32>().is_ok() => {
+                self.advance();
+                Ok(n.parse().unwrap())
+            }
+            _ => Err(self.expected(&format!("a whole number after `version` in {what}"))),
+        }
+    }
+
+    fn library(&mut self) -> Option<Library> {
         let start = self.advance().span;
-        let name = self.container_name("component");
-        let what = format!("component `{}`", name.text);
+        let name = self.container_name("library");
+        self.decl = Some(format!("library `{}`", name.text));
+        match self.version(&format!("`library {}`", name.text)) {
+            Ok(version) => Some(Library { name, version, span: self.span_from(start) }),
+            Err(Failed) => {
+                self.sync_top();
+                None
+            }
+        }
+    }
+
+    fn reopen(&mut self) -> Option<Reopen> {
+        let start = self.advance().span;
+        let provider = self.container_name("reopen");
+        let what = format!("the reopening of `{}`", provider.text);
+        self.decl = Some(what.clone());
+        let version = match self.version(&format!("`reopen {}`", provider.text)) {
+            Ok(v) => v,
+            Err(Failed) => {
+                self.sync_member();
+                0
+            }
+        };
+        let members = self.members(&what);
+        self.close_container(&what);
+        Some(Reopen { provider, version, members, span: self.span_from(start) })
+    }
+
+    fn component(&mut self, kind: ComponentKind) -> Component {
+        let start = self.advance().span;
+        let kw = kind.keyword();
+        let name = self.container_name(kw);
+        let what = format!("{kw} `{}`", name.text);
+        let satisfies = if self.eat_kw("satisfies") {
+            self.decl = Some(what.clone());
+            match self.name(&format!("a contract after `satisfies` in {what}")) {
+                Ok(n) => Some(n),
+                Err(Failed) => {
+                    self.sync_member();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let members = self.members(&what);
+        self.close_container(&what);
+        Component { kind, name, satisfies, members, span: self.span_from(start) }
+    }
+
+    /// Members up to the end of the container.
+    fn members(&mut self, what: &str) -> Vec<Member> {
+        let what = what.to_string();
         let mut members = Vec::new();
         let mut last: Option<String> = None;
         while !self.at_container_boundary() {
@@ -287,8 +382,7 @@ impl Parser {
                 }
             }
         }
-        self.close_container(&what);
-        Component { name, members, span: self.span_from(start) }
+        members
     }
 
     fn deploy(&mut self) -> Deploy {
@@ -307,9 +401,10 @@ impl Parser {
                     Ok(b)
                 } else {
                     let found = self.found();
+                    let names: Vec<&str> = b.names.iter().map(|n| n.text.as_str()).collect();
                     Err(self.fail(format!(
                         "expected a new binding or `end` after `{}` in {what}, found {found}",
-                        b.boundary.text
+                        names.join(", ")
                     )))
                 }
             });
@@ -331,28 +426,55 @@ impl Parser {
     fn at_binding_start(&self) -> bool {
         matches!(self.tok(), Tok::Placeholder(_))
             || (matches!(self.tok(), Tok::Ident(s) if !is_keyword(s))
-                && matches!(self.tok_at(1), Tok::Sym("=")))
+                && matches!(self.tok_at(1), Tok::Sym("=") | Tok::Sym(",")))
     }
 
     fn binding(&mut self, what: &str) -> PResult<Binding> {
         let start = self.span();
-        let boundary = self.name(&format!("a binding or `end` in {what}"))?;
-        self.expect_sym("=", &format!("`=` after the boundary `{}` in {what}", boundary.text))?;
-        // A provider is a value such as `Kafka(retention: 7d)`. It is read without top-level
-        // comparisons, so in `a = 3 b = X` the second `=` is an error, not a comparison.
-        let what_provider = format!("a provider after `=` for `{}` in {what}", boundary.text);
-        if !self.can_start_expr() {
-            return Err(self.expected(&what_provider));
+        let mut names = vec![self.name(&format!("a binding or `end` in {what}"))?];
+        while self.eat_sym(",") {
+            names.push(self.name(&format!("a name after `,` in a binding in {what}"))?);
         }
-        let provider = self.expr_level(BinaryOp::Range.level())?;
-        Ok(Binding { boundary, provider, span: self.span_from(start) })
+        let shown: Vec<&str> = names.iter().map(|n| n.text.as_str()).collect();
+        let shown = shown.join(", ");
+        self.expect_sym("=", &format!("`=` after `{shown}` in {what}"))?;
+        // A right-hand side is a value such as `Kafka(retention: 7d)`. It is read without
+        // top-level comparisons, so in `a = 3 b = X` the second `=` is an error, not a comparison.
+        let mut alternatives = Vec::new();
+        loop {
+            let what_rhs = format!("what `{shown}` is bound to, after `=` or `|`, in {what}");
+            if !self.can_start_expr() {
+                return Err(self.expected(&what_rhs));
+            }
+            alternatives.push(self.expr_level(BinaryOp::Range.level())?);
+            if !self.eat_sym("|") {
+                break;
+            }
+        }
+        Ok(Binding { names, alternatives, span: self.span_from(start) })
     }
 
     // ── component members ──────────────────────────────────────────────────────────────────
 
     fn member(&mut self) -> PResult<Member> {
-        let Tok::Ident(kw) = self.tok().clone() else { unreachable!() };
+        let Tok::Ident(mut kw) = self.tok().clone() else { unreachable!() };
+        if let Some(why) = withdrawn(&kw) {
+            self.decl = Some(format!("`{kw}`"));
+            let f = self.fail(why.to_string());
+            // Step past the word, so recovery moves on to the next declaration.
+            self.advance();
+            return Err(f);
+        }
         let start = self.advance().span;
+        let mut ghost = false;
+        if kw == "ghost" {
+            if !self.eat_kw("state") {
+                self.decl = Some("`ghost`".into());
+                return Err(self.expected("`state` after `ghost` (bookkeeping state)"));
+            }
+            ghost = true;
+            kw = "state".into();
+        }
         self.decl = Some(format!("`{kw}`"));
         let name = self.name(&format!("a name after `{kw}`"))?;
         self.decl = Some(format!("{kw} `{}`", name.text));
@@ -395,26 +517,12 @@ impl Parser {
                 } else {
                     None
                 };
-                Member::State(State { name, params, result, span: self.span_from(start) })
+                Member::State(State { ghost, name, params, result, span: self.span_from(start) })
             }
             "setting" => Member::Setting(self.setting(name, start)?),
             "action" => Member::Action(self.action(name, start)?),
-            "hazard" => {
-                let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
-                if !self.eat_kw("withdraws") {
-                    return Err(self.expected(&format!(
-                        "`withdraws` after the name of {}",
-                        self.decl_name()
-                    )));
-                }
-                let withdraws = self.expr(&format!(
-                    "what {} withdraws after `withdraws`",
-                    self.decl_name()
-                ))?;
-                Member::Hazard(Hazard { name, params, withdraws, span: self.span_from(start) })
-            }
-            "rely" => Member::Claim(self.claim(ClaimKind::Rely, name, start)?),
             "guarantee" => Member::Claim(self.claim(ClaimKind::Guarantee, name, start)?),
+            "guarantees" => Member::Claim(self.claim(ClaimKind::Guarantees, name, start)?),
             "watch" => Member::Claim(self.claim(ClaimKind::Watch, name, start)?),
             _ => unreachable!("not a member keyword: {kw}"),
         };
@@ -458,7 +566,13 @@ impl Parser {
 
     fn type_expr(&mut self, what: &str) -> PResult<TypeExpr> {
         let start = self.span();
-        let name = self.name(what)?;
+        let mut name = self.name(what)?;
+        // A qualified type: `source.Record`, a type of what `source` is bound to.
+        while self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+            self.advance();
+            let part = self.name("a type name after `.`")?;
+            name = Name { text: format!("{}.{}", name.text, part.text), span: self.span_from(name.span) };
+        }
         let mut args = Vec::new();
         if self.eat_sym("(") {
             loop {
@@ -502,27 +616,69 @@ impl Parser {
     fn action(&mut self, name: Name, start: Span) -> PResult<Action> {
         let d = self.decl_name();
         let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
-        self.expect_sym("=", &format!("`=` before the body of {d}"))?;
+        if self.at_sym("=") {
+            return Err(self.fail(format!(
+                "no `=` after the name of {d} (decided 2026-12-08): an action is its clauses, \
+                 `action {}{} when ... then ...`",
+                name.text,
+                if params.is_empty() { String::new() } else { format!("({})", params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>().join(", ")) }
+            )));
+        }
+        let with = if self.eat_kw("with") {
+            Some(self.expr(&format!("a provider's action after `with` in {d}"))?)
+        } else {
+            None
+        };
         let mut guard = Vec::new();
         if self.eat_kw("when") {
             guard.push(self.expr(&format!("a condition after `when` in {d}"))?);
             while self.eat_sym(",") {
                 guard.push(self.expr(&format!("a condition after `,` in the guard of {d}"))?);
             }
-            if !self.eat_kw("then") {
+            if !self.at_kw("then") {
                 return Err(self.expected(&format!("`then` after the guard of {d}")));
             }
-        } else if !self.eat_kw("then") {
-            return Err(self.expected(&format!("`when` or `then` after `=` in {d}")));
         }
-        let mut effects = vec![self.effect(&format!("an effect after `then` in {d}"))?];
-        while self.eat_sym(",") {
-            effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-        }
-        Ok(Action { name, params, guard, effects, span: self.span_from(start) })
+        let effects = if self.eat_kw("then") {
+            if matches!(self.tok(), Tok::Ident(s) if s == "nothing")
+                && matches!(self.tok_at(1), Tok::Ident(s) if s == "changes")
+            {
+                self.advance();
+                self.advance();
+                Some(Vec::new())
+            } else {
+                let mut effects = vec![self.effect(&format!("an effect after `then` in {d}"))?];
+                while self.eat_sym(",") {
+                    effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+                }
+                Some(effects)
+            }
+        } else if with.is_some() {
+            None
+        } else {
+            return Err(self.expected(&format!("`with`, `when` or `then` after the name of {d}")));
+        };
+        Ok(Action { name, params, with, guard, effects, span: self.span_from(start) })
     }
 
     fn effect(&mut self, what: &str) -> PResult<Effect> {
+        // `every k. not held(k)`: an effect on every value at once.
+        if self.at_kw("every") {
+            let at = self.span();
+            self.advance();
+            let mut binders = Vec::new();
+            while matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
+                let name = self.name("a name")?;
+                binders.push(Param { name, ty: None });
+            }
+            if binders.is_empty() {
+                let _ = at;
+                return Err(self.expected(&format!("a name to bind after `every`{}", self.in_decl())));
+            }
+            self.expect_sym(".", &format!("`.` after the names bound by `every`{}", self.in_decl()))?;
+            let effect = self.effect(what)?;
+            return Ok(Effect::Every { binders, effect: Box::new(effect) });
+        }
         let target = self.expr(what)?;
         if self.eat_kw("becomes") {
             let value = self.expr(&format!("an expression after `becomes` in {}", self.decl_name()))?;
@@ -534,21 +690,28 @@ impl Parser {
 
     fn claim(&mut self, kind: ClaimKind, name: Name, start: Span) -> PResult<Claim> {
         let d = self.decl_name();
-        self.expect_sym(":", &format!("`:` after the name of {d}"))?;
-        let body = self.expr(&format!("the body of {d} after `:`"))?;
-        let (mut by, mut tolerates, mut assuming) = (Vec::new(), Vec::new(), Vec::new());
+        // A provider keeps a contract's guarantee as the contract states it: `guarantee in-order`.
+        let body = if self.eat_sym(":") {
+            Some(self.expr(&format!("the body of {d} after `:`"))?)
+        } else if kind == ClaimKind::Guarantee && (self.at_member_start() || self.at_container_boundary()) {
+            None
+        } else {
+            return Err(self.expected(&format!("`:` after the name of {d}")));
+        };
+        let mut by = Vec::new();
         loop {
             if self.eat_kw("by") {
                 by.extend(self.name_list(&format!("a guarantee name after `by` in {d}"))?);
-            } else if self.eat_kw("tolerates") {
-                tolerates.extend(self.name_list(&format!("a hazard name after `tolerates` in {d}"))?);
-            } else if self.eat_kw("assuming") {
-                assuming.push(self.expr(&format!("a condition after `assuming` in {d}"))?);
+            } else if let Some(why) = matches!(self.tok(), Tok::Ident(_)).then(|| match self.tok() {
+                Tok::Ident(s) => withdrawn(s),
+                _ => None,
+            }).flatten() {
+                return Err(self.fail(why.to_string()));
             } else {
                 break;
             }
         }
-        Ok(Claim { kind, name, body, by, tolerates, assuming, span: self.span_from(start) })
+        Ok(Claim { kind, name, body, by, span: self.span_from(start) })
     }
 
     fn name_list(&mut self, what: &str) -> PResult<Vec<Name>> {
@@ -610,7 +773,32 @@ impl Parser {
     fn expr_level(&mut self, min: u8) -> PResult<Expr> {
         let mut lhs = self.prefix()?;
         let mut last_non_assoc: Option<BinaryOp> = None;
-        while let Some(op) = self.binary_op() {
+        loop {
+            // `answer before frame passes bound`: a bound in a frame (PRIN-8).
+            if self.at_kw("before") && BEFORE_LEVEL >= min {
+                self.advance();
+                if !self.can_start_expr() {
+                    return Err(self.expected(&format!("a frame after `before`{}", self.in_decl())));
+                }
+                let frame = self.expr_level(BEFORE_LEVEL + 1)?;
+                if !self.eat_kw("passes") {
+                    return Err(self.expected(&format!(
+                        "`passes` after the frame of `before`{} (`... before source.committed(me) passes offset(r)`)",
+                        self.in_decl()
+                    )));
+                }
+                if !self.can_start_expr() {
+                    return Err(self.expected(&format!("a bound after `passes`{}", self.in_decl())));
+                }
+                let bound = self.expr_level(BEFORE_LEVEL + 1)?;
+                let span = Span { end: self.prev_end(), ..lhs.span };
+                lhs = Expr {
+                    kind: ExprKind::Before { answer: Box::new(lhs), frame: Box::new(frame), bound: Box::new(bound) },
+                    span,
+                };
+                continue;
+            }
+            let Some(op) = self.binary_op() else { break };
             let level = op.level();
             if level < min {
                 break;
@@ -698,7 +886,45 @@ impl Parser {
         if !self.can_start_expr() {
             return Err(self.expected(&format!("the body of `{kw}` after `.`{}", self.in_decl())));
         }
-        let body = self.expr_level(0)?;
+        let mut body = self.expr_level(0)?;
+        // `every c r. a, b, c implies d`: premises separated by commas read as `and`. Only when
+        // the list ends in `implies`; otherwise the comma belongs to the enclosing list.
+        if self.at_sym(",") && !matches!(body.kind, ExprKind::Binary { op: BinaryOp::Implies, .. }) {
+            let (save_pos, save_errs) = (self.pos, self.errors.len());
+            let mut premises = vec![body.clone()];
+            let mut ok = false;
+            while self.eat_sym(",") {
+                if !self.can_start_expr() {
+                    break;
+                }
+                let Ok(e) = self.expr_level(BinaryOp::Implies.level() + 1) else { break };
+                premises.push(e);
+                if self.at_kw("implies") {
+                    ok = true;
+                    break;
+                }
+            }
+            if ok {
+                self.advance();
+                let conclusion = self.expr(&format!("an expression after `implies`{}", self.in_decl()))?;
+                let mut premise = premises.remove(0);
+                for p in premises {
+                    let span = Span { end: p.span.end, ..premise.span };
+                    premise = Expr {
+                        kind: ExprKind::Binary { op: BinaryOp::And, left: Box::new(premise), right: Box::new(p) },
+                        span,
+                    };
+                }
+                let span = Span { end: self.prev_end(), ..premise.span };
+                body = Expr {
+                    kind: ExprKind::Binary { op: BinaryOp::Implies, left: Box::new(premise), right: Box::new(conclusion) },
+                    span,
+                };
+            } else {
+                self.pos = save_pos;
+                self.errors.truncate(save_errs);
+            }
+        }
         Ok(Expr {
             kind: ExprKind::Quantified { quantifier, binders, body: Box::new(body) },
             span: self.span_from(start),
@@ -807,9 +1033,22 @@ impl Parser {
     fn primary_for_context(&mut self) -> PResult<Expr> {
         if !matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
             return Err(self.expected(&format!(
-                "a context after `@` (such as `previous` or `initial`){}",
+                "a context after `@` (such as `previous`, `initial` or `after process-restarts`){}",
                 self.in_decl()
             )));
+        }
+        // `@ after X`: the value just after the action X.
+        if matches!(self.tok(), Tok::Ident(s) if s == "after")
+            && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
+        {
+            let start = self.span();
+            self.advance();
+            let action = self.primary()?;
+            let f = Expr { kind: ExprKind::Name("after".into()), span: start };
+            return Ok(Expr {
+                span: self.span_from(start),
+                kind: ExprKind::Apply { function: Box::new(f), args: vec![Arg { label: None, value: action }] },
+            });
         }
         let p = self.primary()?;
         self.postfix(p, false)

@@ -1,14 +1,15 @@
-; Proofs for PaymentIntakeDurable.allium: lockstep and exactly-once, with the dedup record kept
-; forever, for either ack-point, for every number of accounts, transfers and keys. Adapted from the
-; hand-written proofs in allium-kernel/tests/payment_intake.kf (apply_keeps_lockstep,
-; apply_keeps_exactly_once). Every other obligation is bookkeeping and is left to the elaborator.
+; Proofs for PaymentIntakeOnLibrary.allium composed with the library (log.allium, store.allium):
+; lockstep and exactly-once, for either ack-point and every number of accounts, transfers, keys,
+; records, partitions and consumers. Adapted from PaymentIntakeDurable.proofs: the guard
+; `delivered(t)` is now `waiting(t)`, and the settings record holds `source.acks` (fixed by the
+; deployment) before `ack-point`. Every other obligation is bookkeeping and is left to the
+; elaborator's search. The proofs are about `apply`, so they hold whichever store is bound; where
+; a store's restart breaks lockstep, that obligation stays open and the verdict is the search's.
 (proofs
-  (settings (dedup-memory forever))
-
   ; ARGUMENT. apply keeps lockstep: the key it records is the key of the transfer it counts, and
   ; keys are unique.
   (prove "action `apply(t)` preserves `lockstep`"
-    (fun (ack-point t s delivered unseen covered lockstep u)
+    (fun (acks ack-point t s waiting unseen covered lockstep u)
       (by-cases (Transfer.decide u t)
         (fun (same)
           (And.intro (fun (_) True.intro) (fun (_) (Or.inr (Eq.congr key same)))))
@@ -21,7 +22,7 @@
   ; ARGUMENT. apply keeps exactly-once: it fires only on an unseen key, and by lockstep an unseen
   ; key's transfer has not been applied, so this application is its first.
   (prove "action `apply(t)` preserves `exactly-once`"
-    (fun (ack-point t s delivered unseen covered lockstep once u)
+    (fun (acks ack-point t s waiting unseen covered lockstep once u)
       (by-cases (Transfer.decide u t)
         (fun (same) (below-one (fun (x) (unseen (And.right (lockstep t) x)))))
         (fun (other) (once u))))))

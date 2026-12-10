@@ -86,7 +86,7 @@ impl<'s> Elab<'s> {
             }
         }
         for c in claims {
-            let role = if c.role == ClaimRole::Rely { "rely" } else { "guarantee" };
+            let role = if c.role == ClaimRole::Asserted { "asserted guarantee" } else { "guarantee" };
             ok &= report(self, &c.body.clone(), c.span, &format!("{role} `{}`", c.name));
         }
         ok
@@ -95,6 +95,8 @@ impl<'s> Elab<'s> {
     fn map_stubs(&self) -> HashMap<u32, Ex> {
         let mut m = HashMap::new();
         m.insert(self.state_stub, core::cnst(&self.k("State")));
+        // `e @ initial` reads the start state.
+        m.insert(self.initial_local, core::cnst(&self.k("start")));
         for st in &self.states {
             m.insert(st.stub, core::cnst(&self.k(&st.name)));
         }
@@ -158,8 +160,17 @@ impl<'s> Elab<'s> {
         }
         let map = self.map_stubs();
         // The start state.
-        let mut fields = Vec::new();
+        let mut fields: Vec<Ex> = Vec::new();
         for st in self.states.clone() {
+            // A store's landed copy starts as the value itself.
+            if let Some(src) = &st.start_from {
+                if let Some(j) = self.states.iter().position(|x| &x.name == src) {
+                    if j < fields.len() {
+                        fields.push(fields[j].clone());
+                        continue;
+                    }
+                }
+            }
             let v = match st.kind {
                 StateKind::Predicate => self.core.lams(&st.params, core::cnst("False")),
                 StateKind::Number => self.core.lams(&st.params, core::cnst("Nat.zero")),
@@ -329,7 +340,10 @@ impl<'s> Elab<'s> {
         let s = self.core.fresh_local("s", state.clone());
         let t = self.core.fresh_local("t", state.clone());
         let mut body: Option<Ex> = None;
-        for c in claims.iter().filter(|c| c.role == ClaimRole::Rely).rev() {
+        // No relies since the claim semantics of 2026-12-08: the environment is the providers,
+        // whose actions are taken as their specs give them. Kept as `True` for the library's
+        // `System`, which has a rely slot.
+        for c in claims.iter().filter(|_| false).rev() {
             let at_t = core::apps(core::cnst(&self.k(&c.name)), [core::local(cfg), core::local(t)]);
             body = Some(match body {
                 None => at_t,
@@ -368,81 +382,22 @@ impl<'s> Elab<'s> {
         core::apps(core::cnst(&self.k(c)), [core::local(self.cfg_local), s])
     }
 
-    /// Does claim `c` cover runs that take step `t`? Every action and every step of a
-    /// contract, and a hazard only if `c` tolerates it (decision 6, provisional): a guarantee
-    /// without `tolerates H` is claimed only for runs in which H never occurs.
-    fn admits(c: &ClaimInfo, t: &Transition) -> bool {
-        match t.origin {
-            Origin::Action | Origin::Contract { .. } => true,
-            Origin::Hazard | Origin::Raised { .. } => c.tolerates.contains(&t.name),
-        }
+    /// Does claim `c` cover runs that take step `t`? Every run: what the environment may do is
+    /// what its providers' actions allow (claim semantics, 2026-12-08).
+    fn admits(_c: &ClaimInfo, _t: &Transition) -> bool {
+        true
     }
 
-    /// `by` and `tolerates` must name what exists, and a guarantee may rest only on guarantees
-    /// that tolerate at least the hazards it tolerates.
-    fn check_by_and_tolerates(&mut self, env: &[Transition], guarantees: &[&ClaimInfo]) -> bool {
+    /// `by` must name a guarantee that exists.
+    fn check_by(&mut self, guarantees: &[&ClaimInfo]) -> bool {
         let mut valid = true;
-        let hazards: Vec<&str> = env
-            .iter()
-            .filter(|t| matches!(t.origin, Origin::Hazard | Origin::Raised { .. }))
-            .map(|t| t.name.as_str())
-            .collect();
         for c in guarantees {
             let decl = format!("guarantee `{}`", c.name);
             for b in &c.by {
                 if !guarantees.iter().any(|g| &g.name == b) {
-                    self.err(
-                        c.span,
-                        &decl,
-                        format!("`by {b}`: `{b}` is not a guarantee this increment elaborates"),
-                    );
+                    self.err(c.span, &decl, format!("`by {b}`: `{b}` is not a guarantee this spec elaborates"));
                     valid = false;
                 }
-            }
-            for h in &c.tolerates {
-                if hazards.contains(&h.as_str()) {
-                    continue;
-                }
-                let msg = match env.iter().find(|t| &t.name == h) {
-                    Some(Transition { origin: Origin::Contract { boundary, .. }, .. }) => format!(
-                        "`tolerates {h}`: `{h}` is how `{boundary}` normally behaves, not a hazard"
-                    ),
-                    _ => format!("`tolerates {h}`: there is no hazard `{h}`"),
-                };
-                self.err(c.span, &decl, msg);
-                valid = false;
-            }
-        }
-        if !valid {
-            return false;
-        }
-        for c in guarantees {
-            for b in &c.by {
-                let Some(bc) = guarantees.iter().find(|g| &g.name == b) else { continue };
-                let missing: Vec<&String> =
-                    c.tolerates.iter().filter(|h| !bc.tolerates.contains(h)).collect();
-                if missing.is_empty() {
-                    continue;
-                }
-                let (hs, them) = if missing.len() == 1 {
-                    (format!("`{}`", missing[0]), "it")
-                } else {
-                    (
-                        and_list(&missing.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>()),
-                        "them",
-                    )
-                };
-                let add = missing.iter().map(|h| h.as_str()).collect::<Vec<_>>().join(", ");
-                self.err(
-                    c.span,
-                    &format!("guarantee `{}`", c.name),
-                    format!(
-                        "`{}` tolerates {hs} but rests on `{b}`, which does not: add `tolerates {add}` to `{b}`, \
-                         or drop {them} from `{}`",
-                        c.name, c.name
-                    ),
-                );
-                valid = false;
             }
         }
         valid
@@ -455,15 +410,13 @@ impl<'s> Elab<'s> {
         env: &[Transition],
         claims: &[ClaimInfo],
     ) -> (Vec<Obligation>, Vec<GuaranteeInfo>) {
-        let has_relies = claims.iter().any(|c| c.role == ClaimRole::Rely);
-        let rely_names: Vec<String> = claims
-            .iter()
-            .filter(|c| c.role == ClaimRole::Rely)
-            .map(|c| format!("`{}`", c.name))
-            .collect();
+        let has_relies = false;
+        let rely_names: Vec<String> = Vec::new();
+        // Claims about the state after one step (`@ after X`) and asserted claims have no
+        // inductive obligations: the search checks them.
         let guarantees: Vec<&ClaimInfo> =
-            claims.iter().filter(|c| c.role == ClaimRole::Guarantee).collect();
-        if !self.check_by_and_tolerates(env, &guarantees) {
+            claims.iter().filter(|c| c.role == ClaimRole::Guarantee && c.after.is_none()).collect();
+        if !self.check_by(&guarantees) {
             return (Vec::new(), Vec::new());
         }
         let cfg = self.cfg_local;
@@ -481,7 +434,7 @@ impl<'s> Elab<'s> {
                 .collect();
             let mut details_common = Vec::new();
             if !c.assuming_text.is_empty() {
-                details_common.push(format!("assuming {}", c.assuming_text.join(", ")));
+                details_common.push(format!("claimed only where {}", c.assuming_text.join(", ")));
             }
             // Holds initially.
             {
@@ -500,9 +453,7 @@ impl<'s> Elab<'s> {
                 binders.extend(Self::transition_locals(t));
                 let after = self.after_term(t);
                 let mut details = Vec::new();
-                if t.origin == Origin::Hazard {
-                    details.extend(t.guard_text.iter().cloned());
-                } else if !t.guard_text.is_empty() {
+                if !t.guard_text.is_empty() {
                     details.push(format!("when {}", t.guard_text.join(", ")));
                 }
                 if t.origin != Origin::Action && has_relies {
@@ -528,16 +479,8 @@ impl<'s> Elab<'s> {
                 binders.push(self.core.fresh_local(&c.name, before));
                 let stmt = self.core.pis(&binders, self.claim_at(&c.name, after));
                 let what = match &t.origin {
-                    Origin::Action => format!("action `{}`", t.signature),
-                    Origin::Contract { boundary, contract } => format!(
-                        "environment step `{}` (from `{boundary} : {contract}`)",
-                        t.signature
-                    ),
-                    Origin::Raised { binding } => format!(
-                        "environment step `{}` (raised by `{binding}`)",
-                        t.signature
-                    ),
-                    Origin::Hazard => format!("hazard `{}`", t.name),
+                    Origin::Action | Origin::With(_) => format!("action `{}`", t.signature),
+                    Origin::Environment(_) => format!("environment step `{}`", t.signature),
                 };
                 let headline = format!("{what} preserves `{}`", c.name);
                 let o = self.add_obligation(c, headline, details, stmt);
@@ -1026,8 +969,7 @@ fn proj(ps: &[Ex], i: usize, h: Ex) -> Ex {
 
 pub(crate) fn describe(t: &Transition) -> String {
     match t.origin {
-        Origin::Action => format!("action `{}`", t.name),
-        Origin::Hazard => format!("hazard `{}`", t.name),
-        _ => format!("environment step `{}`", t.name),
+        Origin::Action | Origin::With(_) => format!("action `{}`", t.name),
+        Origin::Environment(_) => format!("environment step `{}`", t.name),
     }
 }

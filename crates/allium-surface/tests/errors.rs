@@ -15,7 +15,7 @@ fn declarations(src: &str) -> Vec<Option<String>> {
 #[test]
 fn missing_then_after_guard() {
     let src = "component C
-  action apply(t) =
+  action apply(t)
     when delivered(t) seen(key(t))
     then acked(t)
 end
@@ -52,7 +52,7 @@ end
 fn missing_alternative_in_setting() {
     let src = "component C
   setting ack-point : AckPoint = on-delivery |
-  action ack(t) = then acked(t)
+  action ack(t) then acked(t)
 end
 ";
     assert_eq!(
@@ -64,12 +64,12 @@ end
 #[test]
 fn missing_value_after_becomes() {
     let src = "component C
-  action apply(t) = when delivered(t) then applied(t) becomes , seen(key(t))
+  action apply(t) when delivered(t) then applied(t) becomes , seen(key(t))
 end
 ";
     assert_eq!(
         errors(src),
-        ["2:63: expected an expression after `becomes` in action `apply`, found `,`"]
+        ["2:61: expected an expression after `becomes` in action `apply`, found `,`"]
     );
 }
 
@@ -85,16 +85,23 @@ end
     );
 }
 
+/// The withdrawn words are recognised, so the error can say where their content now lives.
 #[test]
-fn hazard_without_withdraws() {
+fn withdrawn_words_say_where_their_content_belongs() {
     let src = "component C
-  hazard crash persistence(seen)
+  hazard crash withdraws persistence(seen)
+  rely r : every t. p(t)
+  guarantee g : every t. p(t)
+    tolerates crash
+  action apply(t) = when p(t) then q(t)
 end
 ";
-    assert_eq!(
-        errors(src),
-        ["2:16: expected `withdraws` after the name of hazard `crash`, found `persistence`"]
-    );
+    let es = errors(src);
+    assert_eq!(es.len(), 4, "{es:?}");
+    assert!(es[0].starts_with("2:3: hazards are withdrawn (2026-12-08): a failure is an action of the provider that has it"), "{}", es[0]);
+    assert!(es[1].starts_with("3:3: `rely` is withdrawn (2026-12-08): what a component may count on is a guarantee of a provider"), "{}", es[1]);
+    assert!(es[2].starts_with("5:5: `tolerates` is withdrawn (2026-12-08): what a guarantee survives or fails under is computed"), "{}", es[2]);
+    assert!(es[3].starts_with("6:19: no `=` after the name of action `apply` (decided 2026-12-08)"), "{}", es[3]);
 }
 
 #[test]
@@ -157,7 +164,7 @@ end
 ";
     assert_eq!(
         errors(src),
-        ["2:10: expected `=` after the boundary `source` in deploy `PaymentIntake`, found `Kafka`"]
+        ["2:10: expected `=` after `source` in deploy `PaymentIntake`, found `Kafka`"]
     );
 }
 
@@ -167,8 +174,8 @@ fn recovery_reports_several_errors() {
     let src = "component C
   given ccy(a : Account) Currency
   guarantee g : every t. f(t
-  action apply(t) = when delivered(t) then acked(t)
-  rely r : every . x
+  action apply(t) when delivered(t) then acked(t)
+  guarantee r : every . x
   guarantee h : p(t) by
 end
 ";
@@ -177,7 +184,7 @@ end
         [
             "2:26: expected `:` before the result type of given `ccy`, found `Currency`",
             "4:3: expected `,` or `)` to close the arguments of `f` opened at 3:27, found `action`",
-            "5:18: expected a name to bind after `every` in rely `r`, found `.`",
+            "5:23: expected a name to bind after `every` in guarantee `r`, found `.`",
             "7:1: expected a guarantee name after `by` in guarantee `h`, found `end`",
         ]
     );
@@ -189,20 +196,21 @@ end
         .any(|m| matches!(m, allium_surface::ast::Member::Action(a) if a.name.text == "apply")));
 }
 
-/// The fixture with three independent faults: all three are reported in one pass.
+/// The target with three independent faults: all three are reported in one pass.
 #[test]
 fn recovery_on_the_fixture() {
-    let fixture = include_str!("fixtures/PaymentIntake.allium");
+    let fixture = include_str!("fixtures/PaymentIntakeOnLibrary.allium");
+    let line = |needle: &str| fixture.lines().position(|l| l.contains(needle)).unwrap() + 1;
     let broken = fixture
-        .replace("when delivered(t), not seen(key(t))", "when delivered(t) not seen(key(t))")
+        .replace("when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)", "when waiting(t) not seen(key(t)), balance(from(t)) >= amount(t)")
         .replace("guarantee lockstep :", "guarantee lockstep")
-        .replace("source = Kafka", "source Kafka");
+        .replace("balance, seen = db", "balance, seen db");
     assert_eq!(
         errors(&broken),
         [
-            "52:23: expected `then` after the guard of action `apply`, found `not`",
-            "91:22: expected `:` after the name of guarantee `lockstep`, found `every`",
-            "126:10: expected `=` after the boundary `source` in deploy `PaymentIntake`, found `Kafka`",
+            format!("{}:21: expected `then` after the guard of action `apply`, found `not`", line("when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)")),
+            format!("{}:22: expected `:` after the name of guarantee `lockstep`, found `every`", line("guarantee lockstep :")),
+            format!("{}:17: expected `=` after `balance, seen` in deploy `PaymentIntake`, found `db`", line("balance, seen = db")),
         ]
     );
 }
