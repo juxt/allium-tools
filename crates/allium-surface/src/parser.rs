@@ -132,19 +132,20 @@ impl Parser {
         self.at_kw("end") || self.at_top_start() || *self.tok() == Tok::Eof
     }
 
-    /// `component`, `contract`, `deploy`, `reopen`, or `library NAME version` (a contextual word).
+    /// `component`, `contract`, `deploy`, `reopen`, `library NAME` or `import NAME` (the last two
+    /// are contextual words: followed by a name, they start a declaration).
     fn at_top_start(&self) -> bool {
         self.at_kw("component")
             || self.at_kw("contract")
             || self.at_kw("deploy")
             || self.at_kw("reopen")
-            || self.at_library()
+            || self.at_contextual("library")
+            || self.at_contextual("import")
     }
 
-    fn at_library(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if s == "library")
-            && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
-            && matches!(self.tok_at(2), Tok::Ident(s) if s == "version")
+    /// The contextual word `word` followed by a name.
+    fn at_contextual(&self, word: &str) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if s == word) && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
     }
 
     /// How the current token reads in a message.
@@ -236,15 +237,20 @@ impl Parser {
                         items.push(Item::Reopen(r));
                     }
                 }
-                _ if self.at_library() => {
+                _ if self.at_contextual("library") => {
                     if let Some(l) = self.library() {
                         items.push(Item::Library(l));
+                    }
+                }
+                _ if self.at_contextual("import") => {
+                    if let Some(i) = self.import() {
+                        items.push(Item::Import(i));
                     }
                 }
                 _ => {
                     let found = self.found();
                     self.fail(format!(
-                        "expected `component`, `contract`, `deploy`, `reopen`, `library` or a placeholder at the top level, found {found}"
+                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import` or a placeholder at the top level, found {found}"
                     ));
                     self.advance();
                     self.sync_top();
@@ -293,12 +299,49 @@ impl Parser {
         }
     }
 
+    /// `library NAME`, or the earlier `library NAME version N`.
     fn library(&mut self) -> Option<Library> {
         let start = self.advance().span;
         let name = self.container_name("library");
         self.decl = Some(format!("library `{}`", name.text));
+        if !self.at_kw("version") {
+            return Some(Library { name, version: None, span: self.span_from(start) });
+        }
         match self.version(&format!("`library {}`", name.text)) {
-            Ok(version) => Some(Library { name, version, span: self.span_from(start) }),
+            Ok(version) => Some(Library { name, version: Some(version), span: self.span_from(start) }),
+            Err(Failed) => {
+                self.sync_top();
+                None
+            }
+        }
+    }
+
+    /// `import LIBRARY refer NAME [as LOCAL], ...`. `refer` and `as` are contextual words.
+    fn import(&mut self) -> Option<Import> {
+        let start = self.advance().span;
+        let library = self.container_name("import");
+        let what = format!("the import from `{}`", library.text);
+        self.decl = Some(what.clone());
+        let result = (|| -> PResult<Vec<Referred>> {
+            if !self.eat_kw("refer") {
+                return Err(self.expected(&format!("`refer` and the names to take from library `{}`", library.text)));
+            }
+            let mut names = Vec::new();
+            loop {
+                let name = self.name(&format!("a name to take from library `{}`", library.text))?;
+                let local = if self.eat_kw("as") {
+                    Some(self.name(&format!("a local name after `{} as`", name.text))?)
+                } else {
+                    None
+                };
+                names.push(Referred { name, local });
+                if !self.eat_sym(",") {
+                    return Ok(names);
+                }
+            }
+        })();
+        match result {
+            Ok(names) => Some(Import { library, names, span: self.span_from(start) }),
             Err(Failed) => {
                 self.sync_top();
                 None

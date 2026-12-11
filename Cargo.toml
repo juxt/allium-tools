@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-elab", "crates/allium-explore"]
+members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-elab", "crates/allium-explore", "crates/allium-pkg"]
 
 [workspace.package]
 version = "3.6.0"

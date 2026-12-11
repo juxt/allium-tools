@@ -151,7 +151,10 @@ pub struct LibrarySource {
 pub struct Options {
     pub scope: Scope,
     pub proofs: Vec<ProofSource>,
+    /// Library files given directly (`--library`): every name they declare is visible.
     pub libraries: Vec<LibrarySource>,
+    /// The libraries a project's lock file provides, for the spec's `import` lines.
+    pub imports: Option<allium_pkg::Loaded>,
 }
 
 /// One cell of the design space: the provider chosen at each binding with alternatives, and an
@@ -366,10 +369,13 @@ fn needs_composition(spec: &Spec) -> bool {
 /// Compose, elaborate, prove, explore and assemble the ledger.
 pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
     let t0 = Instant::now();
-    let spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
-    let (libs, unread) = parse_libraries(opts);
+    let mut spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
+    let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref())?;
+    let (mut libs, unread) = parse_libraries(opts);
+    let has_libraries = !libs.is_empty() || !imported.is_empty() || !opts.libraries.is_empty();
+    libs.extend(imported);
     let mut elaborated: Vec<(Vec<(String, String)>, Elaborated)> = Vec::new();
-    if needs_composition(&spec) || !opts.libraries.is_empty() {
+    if needs_composition(&spec) || has_libraries {
         let comps = compose(&spec, &libs).map_err(|e| {
             let mut v = errors_text(&e);
             v.extend(unread.iter().map(|u| format!("note: {u}")));

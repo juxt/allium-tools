@@ -7,7 +7,9 @@ use crate::ast::*;
 pub fn print(spec: &Spec) -> String {
     let mut out = String::new();
     for (i, item) in spec.items.iter().enumerate() {
-        if i > 0 {
+        // A file's `library` line and its imports sit together, without blank lines between.
+        let header = |it: &Item| matches!(it, Item::Library(_) | Item::Import(_));
+        if i > 0 && !(header(item) && header(&spec.items[i - 1])) {
             out.push('\n');
         }
         match item {
@@ -17,7 +19,11 @@ pub fn print(spec: &Spec) -> String {
                 out.push_str(&placeholder(p));
                 out.push('\n');
             }
-            Item::Library(l) => out.push_str(&format!("library {} version {}\n", l.name.text, l.version)),
+            Item::Library(l) => match l.version {
+                Some(v) => out.push_str(&format!("library {} version {v}\n", l.name.text)),
+                None => out.push_str(&format!("library {}\n", l.name.text)),
+            },
+            Item::Import(i) => out.push_str(&import(i)),
             Item::Reopen(r) => {
                 out.push_str(&format!("reopen {} version {}\n", r.provider.text, r.version));
                 members(&r.members, &mut out);
@@ -26,6 +32,18 @@ pub fn print(spec: &Spec) -> String {
         }
     }
     out
+}
+
+fn import(i: &Import) -> String {
+    let names: Vec<String> = i
+        .names
+        .iter()
+        .map(|r| match &r.local {
+            Some(l) => format!("{} as {}", r.name.text, l.text),
+            None => r.name.text.clone(),
+        })
+        .collect();
+    format!("import {} refer {}\n", i.library.text, names.join(", "))
 }
 
 fn placeholder(p: &Placeholder) -> String {

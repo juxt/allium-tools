@@ -10,6 +10,7 @@ description = "Allium's explorer and verdict ledger over composed designs (provi
 allium-kernel = { path = "../allium-kernel" }
 allium-surface = { path = "../allium-surface" }
 allium-elab = { path = "../allium-elab" }
+allium-pkg = { path = "../allium-pkg" }
 
 [[bin]]
 name = "allium-explore"

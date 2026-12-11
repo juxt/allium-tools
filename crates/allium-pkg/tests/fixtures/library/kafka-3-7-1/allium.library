@@ -1,0 +1,4 @@
+-- the manifest of library `kafka-3-7-1` (provisional format, 2026-12-11)
+library kafka-3-7-1
+version 1
+uses log 1

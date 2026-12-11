@@ -353,7 +353,7 @@ impl<'a> Lib<'a> {
             let mut version = None;
             for item in &s.items {
                 match item {
-                    Item::Library(l) => version = Some((l.name.text.clone(), l.version)),
+                    Item::Library(l) => version = l.version.map(|v| (l.name.text.clone(), v)),
                     Item::Component(c) if i > 0 || c.kind == ComponentKind::Contract => {
                         let table = if c.kind == ComponentKind::Contract { &mut lib.contracts } else { &mut lib.providers };
                         if let Some((_, j)) = table.get(&c.name.text) {

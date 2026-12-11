@@ -1,0 +1,82 @@
+-- new syntax; read by allium-explore (allium-tools, branch v4-open)
+--
+-- LIBRARY: Kafka 3.7.1 as a provider of a durable, ordered log (the contract `DurableLog`, library `log`).
+--
+-- The provider says what Kafka actually does, including the things an application must cope with: a consumer
+-- that restarts is handed records again, and a broker that fails may lose records that were not yet
+-- replicated. Nothing here is a special "fault" construct: a restart and a broker failure are just things the
+-- provider may do. The system's version is in the library's name; the library's own version is in
+-- allium.library (decision F2, clarified 2026-12-10).
+--
+-- Draft for the authority's readability test, 2026-12-08. Split from `log` 2026-12-11 (package process).
+
+library kafka-3-7-1
+import log refer DurableLog
+
+-- ── KAFKA 3.7.1 AS A PROVIDER ────────────────────────────────────────────────────────────────────────────
+
+component Kafka-3-7-1 satisfies DurableLog
+  -- How it is configured. These are part of any design that binds to it, so the tool explores them.
+  setting min-in-sync-replicas : Count
+  setting acks                 : Acks = all | leader-only
+
+  state replicated(r : Record) : Count            -- how many in-sync replicas hold r
+  state committed(c : Consumer, p : Partition) : Offset   -- where c will resume after a restart
+
+  -- A producer appends; the record is acknowledged once enough replicas hold it.
+  action append(r)
+    when not appended(r)
+    then appended(r), replicated(r) becomes 1
+
+  action replicate(r)
+    when appended(r)
+    then replicated(r) becomes replicated(r) + 1
+
+  action acknowledge(r)
+    when appended(r),
+         acks = leader-only or replicated(r) >= min-in-sync-replicas
+    then acknowledged(r)
+
+  -- A consumer is handed the record at its position, then moves on.
+  action hand(c, r)
+    when appended(r), offset(r) = position(c, partition-of(r))
+    then handed(c, r) becomes handed(c, r) + 1,
+         position(c, partition-of(r)) becomes position(c, partition-of(r)) + 1
+
+  -- A consumer records where it has got to.
+  action commit(c, p)
+    then committed(c, p) becomes position(c, p)
+
+  -- WHAT AN APPLICATION MUST COPE WITH ─────────────────────────────────────────────────────────────────
+
+  -- A consumer restarts and resumes from its last commit. Anything handed after that commit is handed
+  -- again: this is why Kafka delivers at least once, not exactly once.
+  action consumer-restarts(c, p)
+    then position(c, p) becomes committed(c, p)
+
+  -- A consumer replays a partition from the start, deliberately.
+  action replay(c, p)
+    then position(c, p) becomes 0, committed(c, p) becomes 0
+
+  -- A broker fails. A record held by only one replica may be lost with it.
+  action broker-fails(r)
+    when appended(r), replicated(r) = 1
+    then not appended(r)
+
+  -- Kafka keeps the contract's promises only when configured for them. The tool checks each against the
+  -- actions above, for every setting, and reports which settings keep which promise.
+  guarantee kept :
+    acks = all and min-in-sync-replicas >= 2 implies (every r. acknowledged(r) implies appended(r))
+  guarantee in-order
+  guarantee nothing-skipped
+end
+
+-- ── KNOWLEDGE A TEAM ADDS ABOUT THIS VERSION ─────────────────────────────────────────────────────────────
+
+-- A team that knows something about Kafka 3.7.1 that the library does not say reopens it, locally. The
+-- extension is tied to this version: if the design is later bound to another version, the tool reports that
+-- nothing establishes this guarantee there.
+
+<placeholder: reopen a provider version — `Kafka-3-7-1` gains, for this team only:
+   guarantee wire-numbers-big-endian : every r. encoding(r) = big-endian
+ recorded as the team's own claim about this version>

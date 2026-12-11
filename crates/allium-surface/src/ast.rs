@@ -51,18 +51,49 @@ pub enum Item {
     Component(Component),
     Deploy(Deploy),
     Placeholder(Placeholder),
-    /// `library store version 1` (provisional): the file is a library with one integer version.
+    /// `library store` (provisional): the file is the library `store`. Its version lives in the
+    /// library's manifest, not here; `library store version 1`, the earlier form, is still read.
     Library(Library),
+    /// `import log refer DurableLog, Kafka-3-7-1 as Kafka` (provisional): names taken from another
+    /// library. Versions never appear here; they live in the manifest and the lock file.
+    Import(Import),
     /// `reopen VolatileStore version 1 ... end` (provisional): a team's own additions to a provider.
     Reopen(Reopen),
 }
 
-/// `library store version 1`.
+/// `library store`, or the earlier `library store version 1`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Library {
     pub name: Name,
-    pub version: u32,
+    /// The version written in the file (the earlier form), or, for a library read through a lock
+    /// file, the version the lock selected, filled in by the reader.
+    pub version: Option<u32>,
     pub span: Span,
+}
+
+/// `import log refer DurableLog, Kafka-3-7-1 as Kafka`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// The library, by name.
+    pub library: Name,
+    pub names: Vec<Referred>,
+    pub span: Span,
+}
+
+/// One name an import takes: `DurableLog`, or `DurableLog as MyDurableLog`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Referred {
+    /// The name as the library declares it.
+    pub name: Name,
+    /// The local name, when it differs.
+    pub local: Option<Name>,
+}
+
+impl Referred {
+    /// The name this spec uses.
+    pub fn local_name(&self) -> &Name {
+        self.local.as_ref().unwrap_or(&self.name)
+    }
 }
 
 /// `reopen Provider version N ... end`: claims a team adds to a provider, made against the

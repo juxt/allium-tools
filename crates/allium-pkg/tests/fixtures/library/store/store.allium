@@ -1,0 +1,75 @@
+-- new syntax; read by allium-explore (allium-tools, branch v4-open)
+--
+-- LIBRARY: a record store, in the three forms a design usually chooses between.
+--
+-- What differs between them is one question: what survives when the process stops? A volatile store loses
+-- everything. A durable store keeps every write that finished, but an action's writes land one at a time,
+-- so a stop can fall between them. A transactional store commits all of an action's writes together, so a
+-- stop never splits them. Draft for the authority's readability test, 2026-12-08.
+
+library store          -- its one integer version lives in allium.library (F2; package process, 2026-12-11)
+
+-- ── WHAT ANY RECORD STORE OFFERS ─────────────────────────────────────────────────────────────────────────
+
+contract RecordStore
+  entity Key
+  state held(k : Key)              -- the store holds a record for k
+
+  -- While the process runs, a component reads back what it wrote. That is all a store promises on its
+  -- own; what survives a stop is up to the provider.
+end
+
+-- ── A VOLATILE STORE: process memory, a local cache ──────────────────────────────────────────────────────
+
+component VolatileStore satisfies RecordStore
+  <placeholder: lives inside its user's process: restarts with it>
+  -- The process stops and starts again with nothing.
+  action process-restarts
+    then every k. not held(k)
+end
+
+-- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
+
+-- The memory of whoever uses it: a volatile store that always lives inside its user's process.
+component Memory satisfies RecordStore
+  <placeholder: lives inside its user's process: restarts with it>
+  action process-restarts
+    then every k. not held(k)
+end
+
+-- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
+
+component DurableStore satisfies RecordStore
+  <placeholder: lives inside its user's process (a local file): a restart drops what is still queued>
+  -- An action's writes are queued, then land one at a time. A finished write survives a stop; one still
+  -- queued does not.
+  state queued(k : Key)
+
+  action write-lands(k)
+    when queued(k)
+    then held(k), not queued(k)
+
+  action process-restarts
+    then every k. not queued(k)            -- what had landed is kept; what was queued is lost
+
+  guarantee finished-writes-survive :
+    every k. held(k) implies held(k) @ after process-restarts
+end
+
+-- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
+
+component TransactionalStore satisfies RecordStore
+  <placeholder: stands alone (a database server): the user's restart leaves it untouched>
+  -- All of an action's writes to this store commit together, with any other state the same action keeps
+  -- in it. A stop either sees all of them or none.
+  action process-restarts
+    then nothing changes
+
+  guarantee an-action-commits-whole :
+    <placeholder: every action's writes to this store are applied in one step: the store never shows
+     some of an action's writes without the rest>
+end
+
+-- What this means for a design: a dedup record kept in a VolatileStore is gone after a restart; in a
+-- DurableStore it survives, but a restart can still fall between writing the balances and writing the
+-- record; only in a TransactionalStore, together with the balances, can the two never come apart.

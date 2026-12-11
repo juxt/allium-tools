@@ -87,7 +87,7 @@ fn fixture_parses() {
 fn the_library_files_parse() {
     let log = parse_ok(LOG);
     let Item::Library(l) = &log.items[0] else { panic!("a library line first") };
-    assert_eq!((l.name.text.as_str(), l.version), ("log", 1));
+    assert_eq!((l.name.text.as_str(), l.version), ("log", Some(1)));
     let Item::Component(contract) = &log.items[1] else { panic!() };
     assert_eq!(contract.kind, ComponentKind::Contract);
     assert!(contract.members.iter().all(|m| !matches!(m, Member::Claim(c) if c.kind != ClaimKind::Guarantees)));

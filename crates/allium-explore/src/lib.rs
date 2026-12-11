@@ -22,12 +22,14 @@
 //! * [`state`]: states as flat rows of small integers, one layout per instance.
 //! * [`fx`]: the fast hasher for the explorer's tables.
 //! * [`render`]: values, instances and steps in the spec's terms.
+//! * [`imports`]: `import ... refer ...`, read through a project's lock file.
 
 #![forbid(unsafe_code)]
 
 pub mod exec;
 pub mod explore;
 pub mod fx;
+pub mod imports;
 pub mod instance;
 pub mod json;
 pub mod ledger;

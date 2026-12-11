@@ -40,6 +40,12 @@ Room for the search (the ledger says when either cut a search short):
 Inputs:
   --library PATH     a library file, or a directory of them (`*.allium`); any number
   --proofs FILE      a proof file; any number. Checked by the proof kernel on every run
+  --project DIR      the project whose allium.lock provides the spec's imports (default: the
+                     nearest directory, from the spec's own upwards, holding allium.project)
+  --cache DIR        the package cache (default: $ALLIUM_CACHE, or ~/.allium/cache)
+
+A spec's `import LIBRARY refer NAME` lines are read through the project's allium.lock, from the
+cache, never from the network; the lock is never changed (`allium-pkg lock` writes it).
 
 Output:
   --json             the machine-readable ledger: per cell `verdict`, `bound`, `trust`
@@ -60,7 +66,7 @@ Output:
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -70,6 +76,8 @@ fn main() -> ExitCode {
     let mut opts = Options::default();
     let mut spec = None;
     let mut json = false;
+    let mut project: Option<std::path::PathBuf> = None;
+    let mut cache: Option<std::path::PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -116,6 +124,14 @@ fn main() -> ExitCode {
                         }
                     }
                 }
+            }
+            "--project" => {
+                let Some(p) = value() else { return usage() };
+                project = Some(std::path::PathBuf::from(p));
+            }
+            "--cache" => {
+                let Some(p) = value() else { return usage() };
+                cache = Some(std::path::PathBuf::from(p));
             }
             "--proofs" => {
                 let Some(p) = value() else { return usage() };
@@ -170,6 +186,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Err(code) = read_imports(&spec, &src, project, cache, &mut opts) {
+        return code;
+    }
     match run(&src, &opts) {
         Ok(ledger) => {
             print!("{}", if json { ledger.json() } else { ledger.human() });
@@ -179,11 +198,53 @@ fn main() -> ExitCode {
             for e in errs {
                 if e.starts_with("note: ") {
                     eprintln!("{e}");
-                } else {
+                } else if e.starts_with(|c: char| c.is_ascii_digit()) {
                     eprintln!("{spec}:{e}");
+                } else {
+                    eprintln!("{spec}: {e}");
                 }
             }
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// When the spec imports, find its project and read the lock's libraries from the cache.
+fn read_imports(
+    spec: &str,
+    src: &str,
+    project: Option<std::path::PathBuf>,
+    cache: Option<std::path::PathBuf>,
+    opts: &mut Options,
+) -> Result<(), ExitCode> {
+    let parsed = allium_surface::parse_with_recovery(src);
+    if !parsed.spec.items.iter().any(|i| matches!(i, allium_surface::ast::Item::Import(_))) {
+        return Ok(());
+    }
+    let here = std::path::Path::new(spec).parent().map(|p| if p.as_os_str().is_empty() { std::path::Path::new(".") } else { p }).unwrap_or(std::path::Path::new("."));
+    let Some(project) = project.or_else(|| allium_pkg::find_project(here)) else {
+        // The run reports the missing project at the first import.
+        return Ok(());
+    };
+    let cache = cache.unwrap_or_else(allium_pkg::cache::Cache::default_root);
+    let ctx = allium_pkg::Context::new(project.clone(), cache.clone());
+    match allium_pkg::load(&ctx) {
+        Ok(loaded) => {
+            let names: Vec<String> = loaded.libraries.iter().map(|l| format!("{} {}", l.name, l.version)).collect();
+            eprintln!(
+                "libraries: {}, read through {} from the cache {}",
+                names.join(", "),
+                project.join("allium.lock").display(),
+                cache.display()
+            );
+            opts.imports = Some(loaded);
+            Ok(())
+        }
+        Err(errs) => {
+            for e in errs {
+                eprintln!("{spec}: {e}");
+            }
+            Err(ExitCode::FAILURE)
         }
     }
 }
