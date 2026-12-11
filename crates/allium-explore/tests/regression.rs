@@ -61,11 +61,15 @@ fn record(l: &Ledger) -> String {
 
 /// The gate's scope, and one with two transfers and two keys (so renaming and keyed updates
 /// matter) over shorter runs.
+///
+/// Both without the reductions within an instance (2026-12-11): the record is the unreduced
+/// search, which counts every state; `tests/reductions.rs` checks the reductions against it.
 fn scopes() -> Vec<(&'static str, allium_explore::instance::Scope)> {
+    let unreduced = |s: allium_explore::instance::Scope| allium_explore::instance::Scope { state_symmetry: false, por: false, ..s };
     let mut two = small(4);
     two.sizes.insert("Transfer".into(), 2);
     two.sizes.insert("IdempotencyKey".into(), 2);
-    vec![("one transfer, runs up to 6 steps", small(6)), ("two transfers, runs up to 4 steps", two)]
+    vec![("one transfer, runs up to 6 steps", unreduced(small(6))), ("two transfers, runs up to 4 steps", unreduced(two))]
 }
 
 #[test]

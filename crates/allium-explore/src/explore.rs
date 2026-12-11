@@ -16,17 +16,47 @@
 //! after. A violation met before then is still recorded, and the ledger reports it as a
 //! disagreement between the proof and the search.
 //!
+//! **Reductions** (each can be turned off, to check it: `--no-por`, `--no-symmetry`).
+//! * Symmetry within an instance ([`crate::symmetry`]): each state is replaced by the least of
+//!   its renamings under the instance's automorphisms, so renamings of a state are explored once.
+//!   Shortest runs keep their length (a renaming of a run is a run of the same length); traces are
+//!   shown in the instance's own names, the renamings undone step by step.
+//! * Partial-order reduction ([`crate::por`]): a state is expanded through a stubborn set of
+//!   transitions none of which is visible to the claims checked, where one smaller than all of
+//!   them exists. The search is then best-first on (counted steps, uncounted steps in a row): a
+//!   step fired by a reduced expansion does not count against the step bound. *Why no violation
+//!   within the bound is lost.* Take a state s the search expands with c counted steps, and a
+//!   run w of n steps from s to a violation, c + n within the bound. If s is expanded in full,
+//!   w's first step is fired and counts, leaving n − 1. Otherwise s's stubborn set T has no
+//!   visible enabled transition. If w uses a transition of T, the first such commutes to the
+//!   front (nothing before it in w depends on it, nor can enable it), so a fired transition
+//!   leaves a run of n − 1. If w uses none, w must still change something a claim reads, so it
+//!   has a visible step; take any enabled k in T: k is invisible and independent of all of w, so
+//!   from k(s) the run w reaches k(the violation), which is a violation, and k does not count.
+//!   Each such k leads to a state not seen before (else s is expanded in full: the cycle
+//!   proviso), and a state reached by [`crate::por::RUN`] uncounted steps in a row is expanded
+//!   in full; only finitely many states are reachable with at most c counted steps and at most
+//!   that many uncounted in a row, so this case cannot repeat forever. By induction, a violation is found with
+//!   at most c + n counted steps. The same holds for the runs that exercise a claim (they read
+//!   what the claim reads) and for claims checked `@ after` a step (that step is visible).
+//!   Combined with symmetry, every argument above holds up to renaming, since footprints,
+//!   claims and steps are all unchanged by an automorphism.
+//!
 //! What does not depend on the state is worked out once per exploration, not once per state:
 //! each step's choices of arguments ([`Choice`]), and the claims and the relies applied to the
 //! settings. States are kept as rows of small integers in the layout of the instance
 //! ([`crate::state`]); the set of states seen hashes those rows with [`crate::fx`].
 
-use crate::exec::{Clo, Code, Data, Machine, Purpose, R, V};
+use crate::exec::{Clo, Code, Data, Entry, Machine, Purpose, R, V};
+use crate::footprint::{concrete, Analyser, Loc, StepFootprint, SymLoc};
 use crate::fx::FxHashMap;
-use crate::instance::{install, instances, Census, Instance, Scope};
+use crate::instance::{install, instances, rename, Census, Instance, Scope};
 use crate::model::Model;
+use crate::por::Transitions;
 use crate::render;
 use crate::state::{Codec, Row};
+use crate::symmetry::{compose, identity, inverse, Perm, Symmetry};
+use allium_kernel::TermKind;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -51,6 +81,9 @@ pub struct Trace {
     /// What the last step changed: each field, and whether every change emptied it (set to
     /// false or zero).
     pub last_changed: Vec<(String, bool)>,
+    /// Found by partial-order reduction, which may fire steps a run does not need: the shortest
+    /// run has at least this many steps (fewer than `len`). `None`: this run is a shortest.
+    pub at_least: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +94,11 @@ pub struct ClaimOutcome {
     pub violation: Option<Trace>,
     pub exercised: Option<Trace>,
     pub errors: BTreeSet<String>,
+    /// A violation found by a random run (never a bounded verdict; see [`random_runs`]).
+    pub random: Option<Trace>,
+    /// A violation partial-order reduction found in a run longer than the bound (its uncounted
+    /// steps): a real run, but not a verdict within the scope.
+    pub beyond: Option<Trace>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -79,6 +117,25 @@ pub struct HazardOutcome {
     pub example_refused: Option<Trace>,
 }
 
+/// What the reductions did in one cell.
+#[derive(Clone, Debug, Default)]
+pub struct ReductionStats {
+    /// States expanded through a stubborn set smaller than all enabled transitions.
+    pub reduced: u64,
+    /// States expanded in full (partial-order reduction on, but no smaller set was found, or the
+    /// cycle proviso or the run bound asked for all).
+    pub full: u64,
+    /// Explorations whose instance has renamings that fix it, and the largest such group.
+    pub symmetric_explorations: u64,
+    pub largest_group: usize,
+    /// The renamings used, in the spec's terms (a few).
+    pub renamings: BTreeSet<String>,
+    /// Successor states replaced by a renaming of themselves.
+    pub renamed: u64,
+    /// Explorations where partial-order reduction was not applied, and why.
+    pub por_off: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CellOutcome {
     /// The alternative chosen for each setting, by name.
@@ -89,7 +146,8 @@ pub struct CellOutcome {
     pub explorations: u64,
     pub states: u64,
     pub transitions: u64,
-    /// States explored again for guarantees claimed only for runs without some hazard.
+    /// States explored again for guarantees claimed only for runs without some hazard, or for
+    /// a group of claims searched on its own under partial-order reduction.
     pub restricted_states: u64,
     /// The longest run explored hit the step bound with states still unexplored.
     pub bounded: bool,
@@ -97,6 +155,10 @@ pub struct CellOutcome {
     pub errors: BTreeSet<String>,
     pub elapsed: Duration,
     pub not_run: u64,
+    pub reductions: ReductionStats,
+    /// Random runs made, and the steps they took.
+    pub random_runs: u64,
+    pub random_steps: u64,
 }
 
 impl CellOutcome {
@@ -117,6 +179,11 @@ pub struct Exploration {
 struct Ctx<'a> {
     m: &'a Model,
     step_codes: Vec<Rc<Code>>,
+    /// What each step reads and writes, and what each claim reads ([`crate::footprint`]).
+    footprints: Vec<StepFootprint>,
+    claim_reads: Vec<Vec<SymLoc>>,
+    /// Why partial-order reduction cannot be used with this model, if it cannot.
+    por_unusable: Option<String>,
 }
 
 /// One way a step can fire under the current settings, whatever the state: a value for each of
@@ -126,6 +193,9 @@ struct Ctx<'a> {
 struct Choice {
     /// The step's parameters (not its hidden choices), as data.
     params_data: R<Vec<Data>>,
+    /// The settings, then every parameter and hidden choice: what a footprint's keys are
+    /// computed from.
+    args: Vec<V>,
     /// `Π s. guard1 -> ... -> fires cfg label s after`.
     rest: Clo,
 }
@@ -151,21 +221,25 @@ fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_params: usiz
     let mut out = Vec::new();
     for (args, t) in partial {
         let V::Pi(_, rest) = t else { return Err("a step without a state".into()) };
-        let args = &args[..n_params];
-        let params_data = args.iter().map(|a| mach.to_data_untyped(a)).collect();
-        out.push(Choice { params_data, rest });
+        let params_data = args[..n_params].iter().map(|a| mach.to_data_untyped(a)).collect();
+        let mut all = Vec::with_capacity(args.len() + 1);
+        all.push(cfg.clone());
+        all.extend(args);
+        out.push(Choice { params_data, args: all, rest });
     }
     Ok(out)
 }
 
-/// Every firing of a step from state `s`: the choice it takes and the state after.
-fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<(usize, V)>> {
-    let mut out = Vec::new();
-    'each: for (ci, c) in choices.iter().enumerate() {
+/// Every choice of a step from state `s`: the state after where its guard holds, or the first
+/// guard condition that fails.
+fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<Result<V, u16>>> {
+    let mut out = Vec::with_capacity(choices.len());
+    'each: for c in choices.iter() {
         let mut t = mach.inst(&c.rest, s.clone());
-        for _ in 0..n_hyps {
+        for h in 0..n_hyps {
             let V::Pi(dom, clo) = t else { return Err("a step with fewer guard conditions than expected".into()) };
             if !mach.decide(&dom)? {
+                out.push(Err(h as u16));
                 continue 'each;
             }
             t = mach.inst(&clo, V::Proof);
@@ -174,7 +248,7 @@ fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Ve
         if sp.len() != 4 {
             return Err("a step whose result is not a transition".into());
         }
-        out.push((ci, sp[3].clone()));
+        out.push(Ok(sp[3].clone()));
     }
     Ok(out)
 }
@@ -251,8 +325,8 @@ fn any_true(d: &Data) -> bool {
     }
 }
 
-/// The elements for which a failing `every` claim fails: `t = t1`.
-fn witness(m: &Model, mach: &mut Machine, mut v: V, binders: &[String]) -> String {
+/// The elements for which a failing `every` claim fails: each binder's name and its element.
+fn witness(mach: &mut Machine, mut v: V, binders: &[String]) -> Vec<(String, Data)> {
     let mut out = Vec::new();
     let mut i = 0;
     while let V::Pi(dom, clo) = v.clone() {
@@ -270,48 +344,91 @@ fn witness(m: &Model, mach: &mut Machine, mut v: V, binders: &[String]) -> Strin
         }
         let Some((x, body)) = found else { break };
         let name = binders.get(i).cloned().unwrap_or_else(|| "x".into());
-        let d = mach.to_data_untyped(&x).map(|d| render::data(m, &d)).unwrap_or_default();
-        out.push(format!("{name} = {d}"));
+        if let Ok(d) = mach.to_data_untyped(&x) {
+            out.push((name, d));
+        }
         v = body;
         i += 1;
     }
-    if out.is_empty() {
-        String::new()
-    } else {
-        format!("fails for {}", out.join(", "))
+    out
+}
+
+/// `fails for t = t1`, in the names of the run shown.
+fn witness_note(m: &Model, w: &[(String, Data)], perm: Option<&Perm>) -> String {
+    if w.is_empty() {
+        return String::new();
     }
+    let shown: Vec<String> = w
+        .iter()
+        .map(|(n, d)| {
+            let d = perm.map_or_else(|| d.clone(), |p| rename(d, p));
+            format!("{n} = {}", render::data(m, &d))
+        })
+        .collect();
+    format!("fails for {}", shown.join(", "))
 }
 
 struct Node {
     parent: u32,
     step: u16,
     args: Vec<Data>,
+    /// Steps from the start along the parent chain.
     depth: u32,
+    /// Steps that count against the bound: all of them, unless partial-order reduction fired
+    /// some ([`crate::por`]).
+    counted: u32,
+    /// Uncounted steps in a row at the end of the path.
+    run: u8,
+    /// The renaming that made this state's row canonical (0: none).
+    perm: u32,
+    expanded: bool,
 }
 
+impl Node {
+    fn label(&self) -> usize {
+        self.counted as usize * (crate::por::RUN as usize + 1) + self.run as usize
+    }
+}
+
+/// A run to node `at` (and one step further, `extra`, relative to `at`'s state), in the
+/// instance's own names: where symmetry replaced a state by a renaming of itself, the renamings
+/// are undone along the run. Also gives the renaming from `at`'s stored state to the state the
+/// run shown ends in.
 #[allow(clippy::too_many_arguments)]
 fn trace_to(
     m: &Model,
     codec: &Codec,
+    sym: &Symmetry,
+    sizes: &[u32],
     states: &[Row],
     nodes: &[Node],
     mut at: u32,
     extra: Option<(usize, Vec<Data>, Vec<Data>)>,
     settings: &str,
     instance: &str,
-) -> Trace {
+) -> (Trace, Option<Perm>) {
+    let end = at;
     let mut path = Vec::new();
     while at != 0 {
         path.push(at);
         at = nodes[at as usize].parent;
     }
     path.reverse();
+    // `pi` takes a stored state to the state of the run shown.
+    let undo = |g: u32| sym.perm(g).map(inverse);
+    let mut pi: Option<Perm> = undo(nodes[0].perm);
+    let shown = |pi: &Option<Perm>, d: Vec<Data>| -> Vec<Data> {
+        match pi {
+            Some(p) => d.iter().map(|x| rename(x, p)).collect(),
+            None => d,
+        }
+    };
     let mut steps = Vec::new();
     let mut summary = Vec::new();
     let mut assumed = BTreeSet::new();
     let mut step_ids = Vec::new();
     let mut last_changed = Vec::new();
-    let mut prev = codec.data(&states[0]);
+    let mut prev = shown(&pi, codec.data(&states[0]));
     let mut push = |step: usize, args: &[Data], before: &[Data], after: &[Data]| {
         let s = &m.steps[step];
         step_ids.push(step);
@@ -346,27 +463,45 @@ fn trace_to(
     };
     for id in &path {
         let n = &nodes[*id as usize];
-        let cur = codec.data(&states[*id as usize]);
-        push(n.step as usize, &n.args, &prev, &cur);
+        // The step's arguments are relative to the stored state before it.
+        let args = shown(&pi, n.args.clone());
+        // Stored = g · computed, so computed = g⁻¹ · stored, and shown = pi · computed.
+        if let Some(g) = sym.perm(n.perm) {
+            let base = pi.clone().unwrap_or_else(|| identity(sizes));
+            pi = Some(compose(&base, &inverse(g)));
+        }
+        let cur = shown(&pi, codec.data(&states[*id as usize]));
+        push(n.step as usize, &args, &prev, &cur);
         prev = cur;
     }
     if let Some((step, args, after)) = &extra {
-        push(*step, args, &prev, after);
+        let args = shown(&pi, args.clone());
+        let after = shown(&pi, after.clone());
+        push(*step, &args, &prev, &after);
     }
     let len = steps.len();
-    Trace {
-        settings: settings.to_string(),
-        instance: instance.to_string(),
-        steps,
-        summary: summary.join(", "),
-        note: String::new(),
-        len,
-        coincidences: 0,
-        assumed,
-        step_ids,
-        last_changed,
-    }
+    let counted = nodes[end as usize].counted as usize + usize::from(extra.is_some());
+    (
+        Trace {
+            settings: settings.to_string(),
+            instance: instance.to_string(),
+            steps,
+            summary: summary.join(", "),
+            note: String::new(),
+            len,
+            coincidences: 0,
+            assumed,
+            step_ids,
+            last_changed,
+            at_least: (counted < len).then_some(counted),
+        },
+        pi,
+    )
 }
+
+/// A successor: step, choice, the state after as computed and as a row, its canonical row and
+/// the renaming that gives it.
+type Successor = (usize, usize, V, Row, Row, u32);
 
 /// Shorter first; among equally short runs, the instance with fewer coincidences.
 fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
@@ -376,6 +511,19 @@ fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
 /// Per cell (its alternatives, as in [`CellOutcome::alts`]), which claims a kernel-checked proof
 /// covers for every size. Cells not listed have none.
 pub type Proved = Vec<(Vec<String>, Vec<bool>)>;
+
+/// Is the rely `True` whatever the states (`λ cfg s t. True`)? Partial-order reduction reads only
+/// the steps' own footprints, so it is used only where the rely refuses nothing.
+fn rely_is_true(m: &Model) -> bool {
+    let Some(id) = m.prog.id(&format!("{}.relies", m.component)) else { return true };
+    let Entry::Def { term, .. } = &m.prog.entries[id as usize] else { return false };
+    let mut t = term;
+    for _ in 0..3 {
+        let TermKind::Lam(_, _, b) = t.kind() else { return false };
+        t = b;
+    }
+    matches!(t.kind(), TermKind::Const(n, _) if m.prog.ids.get(n) == Some(&m.prog.true_))
+}
 
 /// Explore every instance in scope, every value of the settings, and fold the results into one
 /// outcome per cell (a choice of alternative for each setting). Claims `proved` covers are
@@ -439,10 +587,38 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                 errors: BTreeSet::new(),
                 elapsed: Duration::ZERO,
                 not_run: 0,
+                reductions: ReductionStats::default(),
+                random_runs: 0,
+                random_steps: 0,
             });
         }
     }
     let step_codes: Vec<Rc<Code>> = m.steps.iter().map(|s| m.prog.type_code(s.ctor).unwrap()).collect();
+    // What each step reads and writes, and each claim reads, read off the kernel terms once.
+    let analyser = Analyser::new(&m.prog, m.state_mk, m.fields.len());
+    let footprints: Vec<StepFootprint> = m
+        .steps
+        .iter()
+        .map(|s| match &m.prog.entries[s.ctor as usize] {
+            Entry::Ctor { ty, .. } => analyser.step(ty, 1 + s.n_params + s.n_hidden, s.n_hyps),
+            _ => StepFootprint::default(),
+        })
+        .collect();
+    let claim_reads: Vec<Vec<SymLoc>> = m
+        .claims
+        .iter()
+        .map(|c| match &m.prog.entries[c.cid as usize] {
+            Entry::Def { term, .. } => analyser.claim(term),
+            _ => Vec::new(),
+        })
+        .collect();
+    let por_unusable = if !rely_is_true(m) {
+        Some("the rely is not `True`, and partial-order reduction does not read it".to_string())
+    } else if m.steps.iter().any(|s| s.hazard) {
+        Some("a step is a hazard".to_string())
+    } else {
+        None
+    };
     // The runs each guarantee is claimed for (decision 6, provisional): the whole system, and
     // once more for each set of hazards some guarantee does not tolerate, without them. The
     // first pass also counts the steps and the hazards' effects.
@@ -457,6 +633,45 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
             }
         }
     }
+    // Under partial-order reduction, what is visible decides how much can be reduced: a step
+    // that changes what any claim checked reads is never put off. So claims that read different
+    // fields are searched apart, each group with only its own reads visible (a claim about the
+    // published log is not held back by steps that only move the source's consumer position).
+    if scope.por && por_unusable.is_none() {
+        let fields_of = |i: usize| -> BTreeSet<usize> {
+            let c = &m.claims[i];
+            let mut f: BTreeSet<usize> = claim_reads[i].iter().map(|l| l.field).collect();
+            f.extend(c.witness);
+            if let Some(a) = c.after {
+                // A claim checked after a step is grouped by that step too.
+                f.insert(usize::MAX - a);
+            }
+            f
+        };
+        let mut split = Vec::new();
+        for (excluded, check) in passes {
+            let mut groups: Vec<(BTreeSet<usize>, Vec<bool>)> = Vec::new();
+            for i in (0..m.claims.len()).filter(|i| check[*i]) {
+                let f = fields_of(i);
+                match groups.iter_mut().find(|(g, _)| *g == f) {
+                    Some((_, c)) => c[i] = true,
+                    None => {
+                        let mut c = vec![false; m.claims.len()];
+                        c[i] = true;
+                        groups.push((f, c));
+                    }
+                }
+            }
+            if groups.is_empty() {
+                split.push((excluded.clone(), check));
+            }
+            for (_, c) in groups {
+                split.push((excluded.clone(), c));
+            }
+        }
+        passes = split;
+    }
+    let cx = Ctx { m, step_codes, footprints, claim_reads, por_unusable };
     let mut timed_out = None;
     for (ii, inst) in insts.iter().enumerate() {
         if Instant::now() > deadline {
@@ -484,7 +699,6 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
             tys
         };
         let mut codec = Codec::new(&mut mach, m.state_mk, &field_tys);
-        let cx = Ctx { m, step_codes: step_codes.clone() };
         let inst_text = render::instance(m, inst);
         for (cfg_d, alts) in &cfgs {
             let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
@@ -493,9 +707,26 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
             let t0 = Instant::now();
             let cfg = mach.from_data(cfg_d);
             let settings_text = render::settings(m, cfg_d);
+            let mut sym = if scope.state_symmetry { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
+            if !sym.is_trivial() {
+                let r = &mut cell.reductions;
+                r.symmetric_explorations += 1;
+                r.largest_group = r.largest_group.max(sym.order());
+                for d in sym.describe(m) {
+                    if r.renamings.len() < 6 {
+                        r.renamings.insert(d);
+                    }
+                }
+            }
             for (k, (excluded, check)) in passes.iter().enumerate() {
-                let pass = Pass { excluded, check, proved: proved_here, stats: k == 0 };
-                if let Err(e) = bfs(&cx, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
+                let pass = Pass { excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
+                if let Err(e) = bfs(&cx, &mut mach, &mut codec, &mut sym, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
+                    cell.errors.insert(e);
+                }
+            }
+            if scope.random_runs > 0 {
+                let seed = (ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cell.explorations;
+                if let Err(e) = random_runs(&cx, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, cell, proved_here, seed) {
                     cell.errors.insert(e);
                 }
             }
@@ -514,13 +745,41 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
 }
 
 /// One search of an instance: the steps left out, the guarantees checked, those a proof covers
-/// (checked only until exercised), and whether to count steps and hazards (only on the search of
-/// the whole system).
+/// (checked only until exercised), whether to count steps and hazards (only on the search of the
+/// whole system), and whether to use partial-order reduction.
 struct Pass<'a> {
     excluded: &'a [bool],
     check: &'a [bool],
     proved: &'a [bool],
     stats: bool,
+    por: bool,
+}
+
+/// The frontier: one queue per label (counted steps, uncounted steps in a row), taken in order.
+/// Without partial-order reduction every step counts, so this is breadth first.
+#[derive(Default)]
+struct Frontier {
+    buckets: Vec<VecDeque<u32>>,
+    at: usize,
+}
+
+impl Frontier {
+    fn push(&mut self, label: usize, id: u32) {
+        if self.buckets.len() <= label {
+            self.buckets.resize_with(label + 1, VecDeque::new);
+        }
+        self.buckets[label].push_back(id);
+    }
+
+    fn pop(&mut self) -> Option<(usize, u32)> {
+        while self.at < self.buckets.len() {
+            if let Some(id) = self.buckets[self.at].pop_front() {
+                return Some((self.at, id));
+            }
+            self.at += 1;
+        }
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -528,6 +787,7 @@ fn bfs(
     cx: &Ctx,
     mach: &mut Machine,
     codec: &mut Codec,
+    sym: &mut Symmetry,
     inst: &Instance,
     cfg: &V,
     settings: &str,
@@ -538,18 +798,21 @@ fn bfs(
 ) -> R<()> {
     let m = cx.m;
     let rank = crate::instance::coincidences(inst);
-    let trace_to = |codec: &Codec, states: &[Row], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
-        let mut t = trace_to(m, codec, states, nodes, at, extra, settings, instance);
+    let sizes = inst.sizes.clone();
+    let trace_to = |codec: &Codec, sym: &Symmetry, states: &[Row], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
+        let (mut t, pi) = trace_to(m, codec, sym, &sizes, states, nodes, at, extra, settings, instance);
         t.coincidences = rank;
-        t
+        (t, pi)
     };
     let start_v = mach.named(&format!("{}.start", m.component));
     let start = codec.encode(mach, &start_v, None)?;
+    let (start, start_perm) = sym.canon(codec, mach, start);
     // The relies and every claim, applied to the settings once for the whole exploration.
     let relies_cfg = {
         let r = mach.named(&format!("{}.relies", m.component));
         mach.apply(r, cfg.clone())
     };
+    let rely_true = cx.por_unusable.is_none();
     // Which guarantees are claimed under these settings.
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
@@ -590,19 +853,67 @@ fn bfs(
         .enumerate()
         .map(|(si, step)| choices(mach, &cx.step_codes[si], step.n_params + step.n_hidden, step.n_params, cfg))
         .collect();
+    // Partial-order reduction: every transition with its footprint; what the claims checked
+    // read is visible, and so is every step a claim is checked just after.
+    let mut por = None;
+    if pass.por {
+        match &cx.por_unusable {
+            Some(why) => {
+                cell.reductions.por_off.insert(why.clone());
+            }
+            None if step_choices.iter().any(|c| c.is_err()) => {
+                cell.reductions.por_off.insert("a step's choices could not be listed".into());
+            }
+            None => {
+                let mut visible_locs = Vec::new();
+                let mut visible_steps = vec![false; m.steps.len()];
+                let cfg_args = std::slice::from_ref(cfg);
+                for (i, c) in m.claims.iter().enumerate() {
+                    if !claimed[i] {
+                        continue;
+                    }
+                    visible_locs.extend(concrete(mach, &cx.claim_reads[i], cfg_args));
+                    if let Some(w) = c.witness {
+                        visible_locs.push(Loc { field: w as u16, keys: vec![] });
+                    }
+                    if let Some(a) = c.after {
+                        visible_steps[a] = true;
+                    }
+                }
+                let args: Vec<Option<Vec<Vec<V>>>> = step_choices
+                    .iter()
+                    .enumerate()
+                    .map(|(si, cs)| if pass.excluded[si] { None } else { cs.as_ref().ok().map(|cs| cs.iter().map(|c| c.args.clone()).collect()) })
+                    .collect();
+                por = Some(Transitions::new(mach, m.fields.len(), &cx.footprints, &args, &visible_locs, &visible_steps));
+            }
+        }
+    }
     let mut states: Vec<Row> = vec![start.clone()];
     let mut index: FxHashMap<Row, u32> = FxHashMap::default();
     index.insert(start, 0);
-    let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0 }];
-    let mut queue = VecDeque::from([0u32]);
+    let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0, counted: 0, run: 0, perm: start_perm, expanded: false }];
+    let mut frontier = Frontier::default();
+    frontier.push(0, 0);
     let mut found = vec![false; m.claims.len()];
     let mut exer = vec![false; m.claims.len()];
     // Done with a claim: violated and exercised, or proved and exercised.
     let done = |i: usize, found: &[bool], exer: &[bool]| exer[i] && (found[i] || pass.proved[i]);
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
-    while let Some(id) = queue.pop_front() {
+    let run_limit = crate::por::RUN as u8;
+    while let Some((label, id)) = frontier.pop() {
+        {
+            let n = &nodes[id as usize];
+            // A node reached again by a better path was queued again; this entry is stale.
+            if n.expanded || n.label() != label {
+                continue;
+            }
+        }
+        nodes[id as usize].expanded = true;
         let row = states[id as usize].clone();
         let depth = nodes[id as usize].depth;
+        let counted = nodes[id as usize].counted;
+        let run = nodes[id as usize].run;
         let (sv, fields) = codec.decode(&row);
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
@@ -611,11 +922,21 @@ fn bfs(
             }
             let p = mach.apply(claims_cfg[i].clone(), sv.clone());
             match mach.decide(&p) {
+                // A run longer than the bound (partial-order reduction's uncounted steps) is a real
+                // violation, but not one within the scope: kept apart, and the search goes on.
+                Ok(false) if !found[i] && depth > scope.steps => {
+                    if better(&cell.claims[i].beyond, depth as usize, rank) {
+                        let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, None);
+                        t.note = witness_note(m, &witness(mach, p, &c.binders), pi.as_ref());
+                        cell.claims[i].beyond = Some(t);
+                    }
+                }
                 Ok(false) if !found[i] => {
                     found[i] = true;
                     if better(&cell.claims[i].violation, depth as usize, rank) {
-                        let mut t = trace_to(codec, &states, &nodes, id, None);
-                        t.note = witness(m, mach, p, &c.binders);
+                        let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, None);
+                        let w = witness(mach, p, &c.binders);
+                        t.note = witness_note(m, &w, pi.as_ref());
                         cell.claims[i].violation = Some(t);
                     }
                 }
@@ -628,7 +949,7 @@ fn bfs(
                         Ok(true) => {
                             exer[i] = true;
                             if better(&cell.claims[i].exercised, depth as usize, rank) {
-                                cell.claims[i].exercised = Some(trace_to(codec, &states, &nodes, id, None));
+                                cell.claims[i].exercised = Some(trace_to(codec, sym, &states, &nodes, id, None).0);
                             }
                         }
                         Ok(false) => {}
@@ -646,123 +967,208 @@ fn bfs(
                 }
             }
         }
-        if depth >= scope.steps {
+        if counted >= scope.steps {
             cell.bounded = true;
             continue;
         }
+        // Every choice of every step: the state after, or the guard that fails.
+        let mut fs: Vec<(usize, Vec<Result<V, u16>>)> = Vec::new();
         for (si, step) in m.steps.iter().enumerate() {
             if pass.excluded[si] {
                 continue;
             }
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
-            let mut refused_here = false;
-            let mut kept_here: Option<(Vec<Data>, Vec<Data>)> = None;
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
-            let fs = firings(mach, step_choices, step.n_hyps, &sv).map_err(|e| cannot(&e))?;
-            for (ci, post) in fs {
-                let choice = &step_choices[ci];
-                let pd = codec.encode(mach, &post, Some((&row, &fields))).map_err(|e| cannot(&e))?;
-                let args_d = choice.params_data.clone()?;
-                let changed = pd != row;
-                if !step.is_action {
-                    let pv = codec.decode(&pd).0;
-                    let r = {
-                        let f = mach.apply(relies_cfg.clone(), sv.clone());
-                        mach.apply(f, pv)
-                    };
-                    let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
-                    if step.hazard && pass.stats {
-                        let h = &mut cell.hazards[si];
-                        let seen = &mut hazard_seen[si];
-                        let len = depth as usize + 1;
-                        let extra = || Some((si, args_d.clone(), codec.data(&pd)));
-                        if !permitted && changed {
-                            refused_here = true;
-                            h.refused += 1;
-                            if !seen.2 && better(&h.example_refused, len, rank) {
-                                seen.2 = true;
-                                h.example_refused = Some(trace_to(codec, &states, &nodes, id, extra()));
-                            }
-                        } else if permitted && changed {
-                            h.changing += 1;
-                            if !seen.1 && better(&h.example_changing, len, rank) {
-                                seen.1 = true;
-                                h.example_changing = Some(trace_to(codec, &states, &nodes, id, extra()));
-                            }
-                        } else if permitted {
-                            if kept_here.is_none() {
-                                kept_here = Some((args_d.clone(), codec.data(&pd)));
-                            }
-                            h.unchanged += 1;
-                            if !seen.0 && better(&h.example_unchanged, len, rank) {
-                                seen.0 = true;
-                                h.example_unchanged = Some(trace_to(codec, &states, &nodes, id, extra()));
-                            }
-                        }
-                    }
-                    if !permitted {
+            fs.push((si, firings(mach, step_choices, step.n_hyps, &sv).map_err(|e| cannot(&e))?));
+        }
+        // Partial-order reduction: the enabled transitions of a stubborn set, where a smaller
+        // one than all of them exists and the run of uncounted steps may grow.
+        let reduced: Option<Vec<u32>> = match &mut por {
+            Some(tr) if run < run_limit => {
+                let mut failed = Vec::with_capacity(tr.len());
+                for (_, f) in &fs {
+                    failed.extend(f.iter().map(|r| r.as_ref().err().copied()));
+                }
+                tr.stubborn(&failed)
+            }
+            _ => None,
+        };
+        // The successors to fire: (step, choice, state after, its row, renaming).
+        let in_set = |si: usize, ci: usize| -> bool {
+            match (&reduced, &por) {
+                (Some(set), Some(tr)) => tr.first[si].is_some_and(|f| set.contains(&(f + ci as u32))),
+                _ => true,
+            }
+        };
+        let mut succ: Vec<Successor> = Vec::new();
+        let mut take = |pick: &dyn Fn(usize, usize) -> bool, succ: &mut Vec<Successor>, codec: &mut Codec, sym: &mut Symmetry| -> R<()> {
+            for (si, f) in &fs {
+                let step = &m.steps[*si];
+                for (ci, post) in f.iter().enumerate() {
+                    let Ok(post) = post else { continue };
+                    if !pick(*si, ci) {
                         continue;
                     }
+                    let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
+                    let raw = codec.encode(mach, post, Some((&row, &fields))).map_err(|e| cannot(&e))?;
+                    let (pd, g) = sym.canon(codec, mach, raw.clone());
+                    succ.push((*si, ci, post.clone(), raw, pd, g));
                 }
-                if pass.stats {
-                    cell.fired[si] += 1;
-                    cell.transitions += 1;
-                }
-                // Claims about the state just after this step.
-                for (i, c) in m.claims.iter().enumerate() {
-                    if c.after != Some(si) || !claimed[i] || done(i, &found, &exer) {
-                        continue;
+            }
+            Ok(())
+        };
+        take(&|si, ci| in_set(si, ci), &mut succ, codec, sym)?;
+        // The cycle proviso: a reduced expansion that reaches a state already seen is redone in
+        // full, so no transition is put off forever.
+        let mut full = reduced.is_none();
+        if !full && succ.iter().any(|(_, _, _, _, pd, _)| index.contains_key(pd)) {
+            full = true;
+            take(&|si, ci| !in_set(si, ci), &mut succ, codec, sym)?;
+            succ.sort_by_key(|(si, ci, ..)| (*si, *ci));
+        }
+        if por.is_some() {
+            if full {
+                cell.reductions.full += 1;
+            } else {
+                cell.reductions.reduced += 1;
+            }
+        }
+        let (n_counted, n_run) = if full { (counted + 1, 0) } else { (counted, run + 1) };
+        let mut kept_here: Option<(usize, Vec<Data>, Vec<Data>)> = None;
+        let mut refused_here = false;
+        let mut last_si = usize::MAX;
+        for (si, ci, post, raw, pd, g) in succ {
+            let step = &m.steps[si];
+            if si != last_si {
+                if let (true, true, Some((hs, args, after))) = (pass.stats, refused_here, kept_here.take()) {
+                    let h = &mut cell.hazards[hs];
+                    if better(&h.example_kept, depth as usize + 1, rank) {
+                        h.example_kept = Some(trace_to(codec, sym, &states, &nodes, id, Some((hs, args, after))).0);
                     }
-                    let pv = codec.decode(&pd).0;
-                    let p = mach.apply(claims_cfg[i].clone(), pv.clone());
+                }
+                refused_here = false;
+                last_si = si;
+            }
+            let choice = &step_choices[si].as_ref().map_err(|e| e.clone())?[ci];
+            let args_d = choice.params_data.clone()?;
+            if g != 0 {
+                cell.reductions.renamed += 1;
+            }
+            if !step.is_action && !rely_true {
+                let changed = raw != row;
+                let r = {
+                    let f = mach.apply(relies_cfg.clone(), sv.clone());
+                    mach.apply(f, post.clone())
+                };
+                let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
+                if step.hazard && pass.stats {
+                    let h = &mut cell.hazards[si];
+                    let seen = &mut hazard_seen[si];
                     let len = depth as usize + 1;
-                    match mach.decide(&p) {
-                        Ok(false) if !found[i] => {
-                            found[i] = true;
-                            if better(&cell.claims[i].violation, len, rank) {
-                                let mut t = trace_to(codec, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&pd))));
-                                t.note = witness(m, mach, p, &c.binders);
-                                cell.claims[i].violation = Some(t);
-                            }
+                    let after = codec.data(&raw);
+                    if !permitted && changed {
+                        refused_here = true;
+                        h.refused += 1;
+                        if !seen.2 && better(&h.example_refused, len, rank) {
+                            seen.2 = true;
+                            h.example_refused = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
-                        Ok(true) if !exer[i] => {
-                            if let Ok(true) = exercised(mach, &c.body, &[cfg.clone(), pv]) {
-                                exer[i] = true;
-                                if better(&cell.claims[i].exercised, len, rank) {
-                                    cell.claims[i].exercised = Some(trace_to(codec, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&pd)))));
-                                }
-                            }
+                    } else if permitted && changed {
+                        h.changing += 1;
+                        if !seen.1 && better(&h.example_changing, len, rank) {
+                            seen.1 = true;
+                            h.example_changing = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
-                        Ok(_) => {}
-                        Err(e) => {
-                            cell.claims[i].errors.insert(format!("cannot run it: {e}"));
-                            found[i] = true;
-                            exer[i] = true;
+                    } else if permitted {
+                        if kept_here.is_none() {
+                            kept_here = Some((si, args_d.clone(), after.clone()));
+                        }
+                        h.unchanged += 1;
+                        if !seen.0 && better(&h.example_unchanged, len, rank) {
+                            seen.0 = true;
+                            h.example_unchanged = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
                     }
                 }
-                if index.contains_key(&pd) {
+                if !permitted {
                     continue;
                 }
-                if states.len() >= scope.state_cap {
-                    let msg = format!("the state cap ({}) was hit in an exploration", scope.state_cap);
-                    if !cell.capped.contains(&msg) {
-                        cell.capped.push(msg);
-                    }
-                    count_states(cell, pass, states.len());
-                    return Ok(());
-                }
-                let nid = states.len() as u32;
-                states.push(pd.clone());
-                index.insert(pd, nid);
-                nodes.push(Node { parent: id, step: si as u16, args: args_d, depth: depth + 1 });
-                queue.push_back(nid);
             }
-            if let (true, true, Some((args, after))) = (pass.stats, refused_here, kept_here) {
-                let h = &mut cell.hazards[si];
-                if better(&h.example_kept, depth as usize + 1, rank) {
-                    h.example_kept = Some(trace_to(codec, &states, &nodes, id, Some((si, args, after))));
+            if pass.stats {
+                cell.fired[si] += 1;
+                cell.transitions += 1;
+            }
+            // Claims about the state just after this step (on the state as computed, before
+            // any renaming).
+            for (i, c) in m.claims.iter().enumerate() {
+                if c.after != Some(si) || !claimed[i] || done(i, &found, &exer) {
+                    continue;
                 }
+                let p = mach.apply(claims_cfg[i].clone(), post.clone());
+                let len = depth as usize + 1;
+                match mach.decide(&p) {
+                    Ok(false) if !found[i] && len > scope.steps as usize => {
+                        if better(&cell.claims[i].beyond, len, rank) {
+                            let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
+                            t.note = witness_note(m, &witness(mach, p, &c.binders), pi.as_ref());
+                            cell.claims[i].beyond = Some(t);
+                        }
+                    }
+                    Ok(false) if !found[i] => {
+                        found[i] = true;
+                        if better(&cell.claims[i].violation, len, rank) {
+                            let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
+                            let w = witness(mach, p, &c.binders);
+                            t.note = witness_note(m, &w, pi.as_ref());
+                            cell.claims[i].violation = Some(t);
+                        }
+                    }
+                    Ok(true) if !exer[i] => {
+                        if let Ok(true) = exercised(mach, &c.body, &[cfg.clone(), post.clone()]) {
+                            exer[i] = true;
+                            if better(&cell.claims[i].exercised, len, rank) {
+                                cell.claims[i].exercised = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw)))).0);
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        cell.claims[i].errors.insert(format!("cannot run it: {e}"));
+                        found[i] = true;
+                        exer[i] = true;
+                    }
+                }
+            }
+            let fresh = Node { parent: id, step: si as u16, args: args_d, depth: depth + 1, counted: n_counted, run: n_run, perm: g, expanded: false };
+            if let Some(&old) = index.get(&pd) {
+                // Seen before: kept unless this path is better and the state is still waiting.
+                let o = &mut nodes[old as usize];
+                if !o.expanded && fresh.label() < o.label() {
+                    let l = fresh.label();
+                    *o = fresh;
+                    frontier.push(l, old);
+                }
+                continue;
+            }
+            if states.len() >= scope.state_cap {
+                let msg = format!("the state cap ({}) was hit in an exploration", scope.state_cap);
+                if !cell.capped.contains(&msg) {
+                    cell.capped.push(msg);
+                }
+                count_states(cell, pass, states.len());
+                return Ok(());
+            }
+            let nid = states.len() as u32;
+            states.push(pd.clone());
+            index.insert(pd, nid);
+            let l = fresh.label();
+            nodes.push(fresh);
+            frontier.push(l, nid);
+        }
+        if let (true, true, Some((hs, args, after))) = (pass.stats, refused_here, kept_here) {
+            let h = &mut cell.hazards[hs];
+            if better(&h.example_kept, depth as usize + 1, rank) {
+                h.example_kept = Some(trace_to(codec, sym, &states, &nodes, id, Some((hs, args, after))).0);
             }
         }
     }
@@ -776,4 +1182,131 @@ fn count_states(cell: &mut CellOutcome, pass: &Pass, n: usize) {
     } else {
         cell.restricted_states += n as u64;
     }
+}
+
+/// A small, fixed pseudo-random generator (xorshift64*, Vigna 2016): random runs are
+/// reproducible from the scope alone.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed ^ 0x2545_F491_4F6C_DD1D | 1)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n.max(1)
+    }
+}
+
+/// Random runs: `scope.random_runs` runs from the start of up to `scope.random_depth` steps,
+/// each step chosen uniformly among the enabled transitions, every claim checked in every state.
+/// A violation found is a real run, reported as found by a random run; finding none says
+/// nothing about the runs not taken, so it never becomes a bounded verdict.
+#[allow(clippy::too_many_arguments)]
+fn random_runs(
+    cx: &Ctx,
+    mach: &mut Machine,
+    codec: &mut Codec,
+    inst: &Instance,
+    cfg: &V,
+    settings: &str,
+    instance: &str,
+    scope: &Scope,
+    cell: &mut CellOutcome,
+    proved: &[bool],
+    seed: u64,
+) -> R<()> {
+    let m = cx.m;
+    let rank = crate::instance::coincidences(inst);
+    let rely_true = cx.por_unusable.is_none();
+    let relies_cfg = {
+        let r = mach.named(&format!("{}.relies", m.component));
+        mach.apply(r, cfg.clone())
+    };
+    let mut claimed = vec![false; m.claims.len()];
+    for (i, c) in m.claims.iter().enumerate() {
+        claimed[i] = !proved[i]
+            && c.assuming.iter().all(|(_, a)| {
+                let p = mach.eval_in(a, std::slice::from_ref(cfg));
+                mach.decide(&p).unwrap_or(false)
+            });
+    }
+    let claims_cfg: Vec<V> = m
+        .claims
+        .iter()
+        .map(|c| {
+            let f = mach.constant(c.cid);
+            mach.apply(f, cfg.clone())
+        })
+        .collect();
+    let step_choices: Vec<R<Vec<Choice>>> = m
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(si, step)| choices(mach, &cx.step_codes[si], step.n_params + step.n_hidden, step.n_params, cfg))
+        .collect();
+    let start_v = mach.named(&format!("{}.start", m.component));
+    let start = codec.encode(mach, &start_v, None)?;
+    let none = Symmetry::none();
+    let mut rng = Rng::new(seed);
+    for _ in 0..scope.random_runs {
+        let mut states = vec![start.clone()];
+        let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0, counted: 0, run: 0, perm: 0, expanded: true }];
+        let mut found = vec![false; m.claims.len()];
+        loop {
+            let id = (states.len() - 1) as u32;
+            let row = states[id as usize].clone();
+            let (sv, fields) = codec.decode(&row);
+            let depth = nodes[id as usize].depth;
+            for (i, c) in m.claims.iter().enumerate() {
+                if !claimed[i] || found[i] || c.after.is_some() {
+                    continue;
+                }
+                let p = mach.apply(claims_cfg[i].clone(), sv.clone());
+                if mach.decide(&p) == Ok(false) {
+                    found[i] = true;
+                    if better(&cell.claims[i].random, depth as usize, rank) {
+                        let (mut t, _) = trace_to(m, codec, &none, &inst.sizes, &states, &nodes, id, None, settings, instance);
+                        t.coincidences = rank;
+                        t.note = witness_note(m, &witness(mach, p, &c.binders), None);
+                        cell.claims[i].random = Some(t);
+                    }
+                }
+            }
+            if depth >= scope.random_depth {
+                break;
+            }
+            let mut enabled: Vec<(usize, usize, V)> = Vec::new();
+            for (si, step) in m.steps.iter().enumerate() {
+                let Ok(cs) = &step_choices[si] else { continue };
+                for (ci, post) in firings(mach, cs, step.n_hyps, &sv)?.into_iter().enumerate() {
+                    let Ok(post) = post else { continue };
+                    if !step.is_action && !rely_true {
+                        let f = mach.apply(relies_cfg.clone(), sv.clone());
+                        let r = mach.apply(f, post.clone());
+                        if !mach.decide(&r).unwrap_or(false) {
+                            continue;
+                        }
+                    }
+                    enabled.push((si, ci, post));
+                }
+            }
+            if enabled.is_empty() {
+                break;
+            }
+            let (si, ci, post) = enabled.swap_remove(rng.below(enabled.len()));
+            let next = codec.encode(mach, &post, Some((&row, &fields)))?;
+            let args = step_choices[si].as_ref().map_err(|e| e.clone())?[ci].params_data.clone()?;
+            states.push(next);
+            nodes.push(Node { parent: id, step: si as u16, args, depth: depth + 1, counted: depth + 1, run: 0, perm: 0, expanded: true });
+            cell.random_steps += 1;
+        }
+        cell.random_runs += 1;
+    }
+    Ok(())
 }

@@ -133,7 +133,7 @@ impl Scope {
 
 /// The variables free in `t` below `depth` binders, as indices from outside those binders.
 /// Binder types of λ are skipped, as the compiled code drops them.
-fn free_vars(t: &Term, depth: u32, out: &mut BTreeSet<u32>) {
+pub(crate) fn free_vars(t: &Term, depth: u32, out: &mut BTreeSet<u32>) {
     match t.kind() {
         TermKind::Var(i) => {
             if *i >= depth {
@@ -347,7 +347,7 @@ impl Program {
     /// field's place in the constructor's spine (after its parameters), the spine's length, the
     /// major premise and any further arguments.
     #[allow(clippy::type_complexity)]
-    fn projection<'t>(&self, t: &'t Term) -> Option<(Cid, usize, usize, &'t Term, Vec<&'t Term>)> {
+    pub(crate) fn projection<'t>(&self, t: &'t Term) -> Option<(Cid, usize, usize, &'t Term, Vec<&'t Term>)> {
         let mut args = Vec::new();
         let mut head = t;
         while let TermKind::App(f, a) = head.kind() {

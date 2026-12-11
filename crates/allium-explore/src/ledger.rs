@@ -166,7 +166,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    fn values(&self) -> Vec<String> {
+    pub fn values(&self) -> Vec<String> {
         self.bindings.iter().chain(&self.alts).cloned().collect()
     }
 }
@@ -190,6 +190,12 @@ pub struct CellVerdict {
     pub warnings: Vec<String>,
     /// For a cell with neither a proof nor a counterexample: what would raise confidence.
     pub to_raise: Option<ToRaise>,
+    /// A violation found by a random run (`--random-runs`): a real run, but never a verdict
+    /// within the scope.
+    pub random: Option<Trace>,
+    /// A violation partial-order reduction found in a run longer than the bound: a real run, but
+    /// never a verdict within the scope.
+    pub beyond: Option<Trace>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +275,8 @@ pub struct Ledger {
     /// Wall-clock time by phase: composing and elaborating, checking proofs, searching.
     pub timing: Vec<(&'static str, Duration)>,
     pub symmetry: String,
+    /// What partial-order reduction and symmetry within instances did, in words.
+    pub reductions: Vec<String>,
     /// Components that extend a provider, each checked on its own (2026-12-11).
     pub extensions: Vec<ExtensionCheck>,
 }
@@ -750,7 +758,13 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 (Word::NotClaimed, format!("only where {}", cm.assuming.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join(", ")), None)
             } else {
                 search_text = match (&o.violation, co.complete()) {
-                    (Some(t), _) => format!("a violation in {} steps", t.len),
+                    (Some(t), _) => match t.at_least {
+                        Some(k) => format!(
+                            "a violation in {} steps, found with partial-order reduction, which may fire steps a run does not need: the shortest has between {k} and {} steps (`--no-por` finds it)",
+                            t.len, t.len
+                        ),
+                        None => format!("a violation in {} steps", t.len),
+                    },
                     (None, _) if proved.is_some() => "not searched for a violation, since a proof covers every size; searched only for a run that exercises it".into(),
                     (None, true) => format!("no violation in {} explorations ({})", co.explorations, scope_text),
                     (None, false) => "no violation found, but the search was cut short".into(),
@@ -825,6 +839,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 exercised: o.exercised.clone(),
                 warnings,
                 to_raise: raise,
+                random: o.random.clone(),
+                beyond: if o.violation.is_none() { o.beyond.clone() } else { None },
             });
         }
         let mut lines = Vec::new();
@@ -942,6 +958,9 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 co.transitions,
                 co.elapsed.as_secs_f64()
             ));
+            if co.restricted_states > 0 {
+                performance.push(format!("    and {} states in searches restricted to some claims", co.restricted_states));
+            }
             for cap in &co.capped {
                 tool.push(format!("{tag}, {}: {cap}; the verdicts there are at best unknown within the scope", co.alts.join(", ")));
             }
@@ -989,8 +1008,61 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         } else {
             "off: every instance is explored".into()
         },
+        reductions: reductions_text(opts, &designs),
         extensions: Vec::new(),
     }
+}
+
+/// What the reductions within instances did, over every design and cell.
+fn reductions_text(opts: &Options, designs: &[Design]) -> Vec<String> {
+    let cells: Vec<&CellOutcome> = designs.iter().flat_map(|d| &d.exploration.cells).collect();
+    let mut out = Vec::new();
+    if opts.scope.state_symmetry {
+        let sym: u64 = cells.iter().map(|c| c.reductions.symmetric_explorations).sum();
+        let all: u64 = cells.iter().map(|c| c.explorations).sum();
+        let order = cells.iter().map(|c| c.reductions.largest_group).max().unwrap_or(0);
+        let renamed: u64 = cells.iter().map(|c| c.reductions.renamed).sum();
+        let mut examples: BTreeSet<&String> = BTreeSet::new();
+        for c in &cells {
+            examples.extend(c.reductions.renamings.iter());
+        }
+        let examples: Vec<&str> = examples.iter().take(4).map(|s| s.as_str()).collect();
+        out.push(if sym == 0 {
+            format!("within an instance: no instance in the scope has a renaming that fixes every given and setting, so no states were merged ({all} explorations)")
+        } else {
+            format!(
+                "within an instance: states that differ only by a renaming fixing every given and setting are explored once; {sym} of {all} explorations had such renamings (groups of order up to {order}; for example {}); {renamed} successor states were replaced by a renaming",
+                examples.join("; ")
+            )
+        });
+    } else {
+        out.push("within an instance: off (`--no-symmetry`): every state is explored".into());
+    }
+    if opts.scope.por {
+        let reduced: u64 = cells.iter().map(|c| c.reductions.reduced).sum();
+        let full: u64 = cells.iter().map(|c| c.reductions.full).sum();
+        let mut off: BTreeSet<&String> = BTreeSet::new();
+        for c in &cells {
+            off.extend(c.reductions.por_off.iter());
+        }
+        out.push(format!(
+            "partial-order reduction (strong stubborn sets, Valmari; none of their enabled steps visible to the claims checked, Peled; cycle proviso): {reduced} states expanded through a smaller set of steps, {full} in full; steps a reduced expansion fires do not count against `--steps`, so no violation within the bound is lost, but a counterexample may be longer than the shortest, and is marked where it may be; a violation met in a run longer than the bound is reported apart, never as the verdict"
+        ));
+        for o in off {
+            out.push(format!("partial-order reduction not used in some explorations: {o}"));
+        }
+    } else {
+        out.push("partial-order reduction: off (the default; `--por` turns it on): every enabled step is fired from every state".into());
+    }
+    if opts.scope.random_runs > 0 {
+        let runs: u64 = cells.iter().map(|c| c.random_runs).sum();
+        let steps: u64 = cells.iter().map(|c| c.random_steps).sum();
+        out.push(format!(
+            "random runs: {runs} runs of up to {} steps ({steps} steps in all); a violation one finds is reported as found by a random run, never as a verdict within the scope",
+            opts.scope.random_depth
+        ));
+    }
+    out
 }
 
 /// An obligation still open: its headline, and why it is open.
@@ -1085,6 +1157,9 @@ impl Ledger {
             self.scope_options.join(" ")
         );
         let _ = writeln!(o, "symmetry: {}", self.symmetry);
+        for r in &self.reductions {
+            let _ = writeln!(o, "  {r}");
+        }
         // The table.
         let _ = writeln!(o, "\n== design-space table ==\n");
         let mut header: Vec<String> = dims.clone();
@@ -1334,8 +1409,31 @@ impl Ledger {
         for w in &v.warnings {
             let _ = writeln!(o, "      {w}");
         }
+        if let Some(t) = &v.beyond {
+            let _ = writeln!(o, "      found beyond the bound by partial-order reduction (a real run, not a verdict within the scope), {} steps:", t.len);
+            let mut lines = String::new();
+            trace_lines(&mut lines, t, "        ");
+            for l in lines.lines() {
+                let _ = writeln!(o, "{l}");
+            }
+        }
+        if let Some(t) = &v.random {
+            let _ = writeln!(o, "      found by a random run (a real run, not a verdict within the scope), {} steps:", t.len);
+            let mut lines = String::new();
+            trace_lines(&mut lines, t, "        ");
+            for l in lines.lines() {
+                let _ = writeln!(o, "{l}");
+            }
+        }
         if let Some(t) = &v.trace {
-            let _ = writeln!(o, "      shortest counterexample:");
+            match t.at_least {
+                Some(k) => {
+                    let _ = writeln!(o, "      counterexample (a shortest has at least {k} steps):");
+                }
+                None => {
+                    let _ = writeln!(o, "      shortest counterexample:");
+                }
+            }
             let mut lines = String::new();
             trace_lines(&mut lines, t, "        ");
             for l in lines.lines() {
@@ -1351,6 +1449,7 @@ impl Ledger {
         let trace = |t: &Trace| {
             J::obj(vec![
                 ("length", J::Num(t.len as u64)),
+                ("shortest_at_least", J::opt(t.at_least, |k| J::Num(k as u64))),
                 ("settings", J::s(&t.settings)),
                 ("instance", J::s(&t.instance)),
                 ("steps", J::strs(t.steps.iter().cloned())),
@@ -1390,6 +1489,8 @@ impl Ledger {
                                         ("warnings", J::strs(v.warnings.iter().cloned())),
                                         ("counterexample", J::opt(v.trace.as_ref(), trace)),
                                         ("exercised", J::opt(v.exercised.as_ref(), trace)),
+                                        ("found_by_random_run", J::opt(v.random.as_ref(), trace)),
+                                        ("found_beyond_the_bound", J::opt(v.beyond.as_ref(), trace)),
                                         ("to_raise_confidence", J::opt(v.to_raise.as_ref(), to_raise_json)),
                                     ])
                                 })
@@ -1429,6 +1530,7 @@ impl Ledger {
                 ]),
             ),
             ("symmetry", J::s(&self.symmetry)),
+            ("reductions", J::strs(self.reductions.iter().cloned())),
             ("bindings", J::Obj(self.bindings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
             ("settings", J::Obj(self.settings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
             ("fixed", J::strs(self.fixed.iter().cloned())),

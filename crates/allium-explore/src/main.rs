@@ -53,8 +53,22 @@ Output:
                      `to_raise_confidence` (proof route with obligations open, search options,
                      what the search shows); `scope_options`, `scope_is_default`,
                      `cells_by_trust` and `timing_ms` at the top
-  --no-symmetry      explore every instance, not one per class of renamings (to check the
-                     reduction; no verdict changes)
+
+Reductions (the ledger's scope line records any that differs from the default):
+  --no-symmetry      explore every instance, and every state of it, not one per class of
+                     renamings of the elements of an open type (on by default; no verdict
+                     changes)
+  --por              partial-order reduction: from a state, fire only a stubborn set of steps
+                     invisible to the claims; steps it fires do not count against --steps, so no
+                     violation within the bound is lost, but a counterexample may be longer than
+                     the shortest (the ledger says so). Off by default: on the payment intake
+                     it costs more than it saves
+  --no-por           no partial-order reduction (the default)
+
+Random runs (reported separately, never as a verdict within the scope):
+  --random-runs N    after the search, make N runs from the start in every instance, each step
+                     chosen at random among those enabled, checking every claim at every state
+  --depth D          the length of each random run (default: the scope's --steps)
   -h, --help         this text
 ",
         size = d.default_size,
@@ -66,7 +80,7 @@ Output:
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -78,6 +92,7 @@ fn main() -> ExitCode {
     let mut json = false;
     let mut project: Option<std::path::PathBuf> = None;
     let mut cache: Option<std::path::PathBuf> = None;
+    let mut random_depth = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -91,7 +106,12 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--json" => json = true,
-            "--no-symmetry" => opts.scope.symmetry = false,
+            "--no-symmetry" => {
+                opts.scope.symmetry = false;
+                opts.scope.state_symmetry = false;
+            }
+            "--no-por" => opts.scope.por = false,
+            "--por" => opts.scope.por = true,
             "--library" => {
                 let Some(p) = value() else { return usage() };
                 let path = std::path::Path::new(&p);
@@ -158,13 +178,15 @@ fn main() -> ExitCode {
                     },
                 }
             }
-            "--numbers" | "--steps" | "--state-cap" | "--time-cap" => {
+            "--numbers" | "--steps" | "--state-cap" | "--time-cap" | "--random-runs" | "--depth" => {
                 let Some(v) = value() else { return usage() };
                 let Ok(n) = v.parse::<u64>() else { return usage() };
                 match a {
                     "--numbers" => opts.scope.numbers = n,
                     "--steps" => opts.scope.steps = n as u32,
                     "--state-cap" => opts.scope.state_cap = n as usize,
+                    "--random-runs" => opts.scope.random_runs = n,
+                    "--depth" => random_depth = Some(n as u32),
                     _ => opts.scope.time_cap = Duration::from_secs(n),
                 }
             }
@@ -179,6 +201,10 @@ fn main() -> ExitCode {
         i += 1;
     }
     let Some(spec) = spec else { return usage() };
+    if random_depth.is_some() && opts.scope.random_runs == 0 {
+        return usage();
+    }
+    opts.scope.random_depth = random_depth.unwrap_or(opts.scope.steps);
     let src = match std::fs::read_to_string(&spec) {
         Ok(s) => s,
         Err(e) => {

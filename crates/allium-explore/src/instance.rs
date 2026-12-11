@@ -34,6 +34,16 @@ pub struct Scope {
     pub time_cap: Duration,
     /// Explore one instance per class of renamings (on by default; off only to check it).
     pub symmetry: bool,
+    /// Within an instance, explore one state per class of renamings by the instance's
+    /// automorphisms ([`crate::symmetry`]; on by default; off only to check it).
+    pub state_symmetry: bool,
+    /// Partial-order reduction ([`crate::por`]). Off by default (2026-12-11, for the authority):
+    /// on the payment intake it is sound but costs more than it saves (see `crate::por`).
+    pub por: bool,
+    /// Random runs to make after the search, each up to `random_depth` steps ([`crate::explore`]):
+    /// reported separately, never as a bounded verdict. None by default.
+    pub random_runs: u64,
+    pub random_depth: u32,
 }
 
 /// The default scope: 2 of each open type, numbers up to 1, runs up to 6 steps. Chosen on
@@ -51,6 +61,10 @@ impl Default for Scope {
             state_cap: 20_000,
             time_cap: Duration::from_secs(300),
             symmetry: true,
+            state_symmetry: true,
+            por: false,
+            random_runs: 0,
+            random_depth: 0,
         }
     }
 }
@@ -60,7 +74,7 @@ impl Scope {
         self.sizes.get(ty).copied().unwrap_or(self.default_size)
     }
 
-    /// Do the two scopes bound the same search (sizes, numbers, runs)? Caps and symmetry are
+    /// Do the two scopes bound the same search (sizes, numbers, runs)? Caps and reductions are
     /// left out: they change how the search runs, not what it covers.
     pub fn same_bound(&self, other: &Scope) -> bool {
         (&self.sizes, self.default_size, self.numbers, self.steps) == (&other.sizes, other.default_size, other.numbers, other.steps)
@@ -79,6 +93,16 @@ impl Scope {
         }
         if self.time_cap != d.time_cap {
             out.push(format!("--time-cap {}", self.time_cap.as_secs()));
+        }
+        // The reductions, where one is off: they change how the search runs, not what it covers.
+        if !self.symmetry || !self.state_symmetry {
+            out.push("--no-symmetry".into());
+        }
+        if self.por {
+            out.push("--por".into());
+        }
+        if self.random_runs > 0 {
+            out.push(format!("--random-runs {} --depth {}", self.random_runs, self.random_depth));
         }
         out
     }

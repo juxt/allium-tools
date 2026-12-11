@@ -16,6 +16,10 @@
 //! * [`model`]: what the explorer reads from an elaborated spec.
 //! * [`instance`]: the scope and every instance within it, up to renaming.
 //! * [`explore`]: explicit-state search per instance and settings value, folded per cell.
+//! * [`symmetry`]: states that are renamings of each other under an instance's automorphisms,
+//!   explored once.
+//! * [`footprint`]: what each step reads and writes and each claim reads, from the kernel terms.
+//! * [`por`]: partial-order reduction (stubborn sets) under a step bound; off by default.
 //! * [`ledger`]: the design-space table and the ledger (what each verdict depends on and fails
 //!   under, the providers' guarantees, a team's asserted additions), in the spec's words and as
 //!   JSON.
@@ -33,11 +37,14 @@
 
 pub mod exec;
 pub mod explore;
+pub mod footprint;
 pub mod fx;
 pub mod imports;
 pub mod instance;
 pub mod json;
 pub mod ledger;
 pub mod model;
+pub mod por;
 pub mod render;
 pub mod state;
+pub mod symmetry;

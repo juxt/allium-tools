@@ -162,6 +162,45 @@ impl Codec {
         (0..self.fields.len()).map(|i| self.field_data(row, i)).collect()
     }
 
+    /// Per position of a row: the field it belongs to and the keys that lead to it (none for a
+    /// field that is one value).
+    pub fn slot_paths(&self) -> Vec<(usize, Vec<Data>)> {
+        fn walk(shape: &Shape, field: usize, path: &mut Vec<Data>, out: &mut Vec<(usize, Vec<Data>)>) {
+            match shape {
+                Shape::Value { .. } => out.push((field, path.clone())),
+                Shape::Fun { keys, cods, .. } => {
+                    for (k, c) in keys.iter().zip(cods) {
+                        path.push(k.clone());
+                        walk(c, field, path, out);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.width);
+        for (i, f) in self.fields.iter().enumerate() {
+            if let Ok(shape) = f {
+                walk(shape, i, &mut Vec::new(), &mut out);
+            }
+        }
+        out
+    }
+
+    /// The value an atom stands for.
+    pub fn atom(&self, a: u32) -> &Data {
+        &self.atoms.data[a as usize]
+    }
+
+    /// How many atoms have been met.
+    pub fn atom_count(&self) -> usize {
+        self.atoms.data.len()
+    }
+
+    /// The atom of a value, numbering it if it is new.
+    pub fn intern(&mut self, mach: &Machine, d: Data) -> u32 {
+        self.atoms.intern(mach, d)
+    }
+
     /// One field of a row, as data.
     pub fn field_data(&self, row: &[u32], i: usize) -> Data {
         let Ok(shape) = &self.fields[i] else { return Data::Proof };
