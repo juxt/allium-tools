@@ -1,5 +1,5 @@
 -- FIXTURE (allium-tools): a copy of allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium as of
--- 2026-12-11 (commit 0f437c1), changed only where marked FIXTURE below:
+-- 2026-12-11 (commit 0ff8fdf), changed only where marked FIXTURE below:
 --   * the imports also name `AppendLog`, `RecordStore` and `Outbox`, which the spec uses (PRIN-1);
 --   * `ledger-balance`'s two placeholders are filled in the simplest provisional way: the signed amount is
 --     `Integer` (a signed whole number; the currency index is dropped), and the step is the definition
@@ -133,7 +133,8 @@ component PaymentIntake(
 
   -- Claims are made from the outside (PRIN-9). A log's contents are a sequence, so claims about what has happened
   -- are ordinary sequence combinators joined with pipes (2026-12-11): no history vocabulary. A pattern with
-  -- `_` used as a predicate matches the messages of that shape. Combinator names are provisional.
+  -- `_` used as a predicate matches the messages of that shape; `not(p)` is the opposite predicate. Combinator
+  -- names are provisional; `take-while` (Haskell's takeWhile) replaces the inclusive `until`.
   --
   -- Two logs can be combined only if they share one order: a log's type is indexed by its order, as money is by
   -- its currency, and `merge` needs the same index on both. `replies` and `postings` share `order`, so the
@@ -160,8 +161,10 @@ component PaymentIntake(
   -- Conservation holds by construction: one entry carries the debit and the credit, of one amount. The former
   -- `conserved` guarantee is removed; the explorer reported it false between two separate appends.
 
+  -- Fixed 2026-12-11 (the explorer found it failing at 0 steps): stated only for transfers answered paid.
   guarantee paid-means-debited :
-    every t. merge(postings, replies) |> until(answered(t, paid)) |> contains(entry(t, _, _, _))
+    every t. replies |> contains(answered(t, paid)) implies
+      merge(postings, replies) |> take-while(not(answered(t, paid))) |> contains(entry(t, _, _, _))
 
   -- A double debit inside the store shows from outside as a decision the published ledger does not support.
   -- `ledger-balance` is a pure definition, not state: what "the balance by the published ledger" means, which
@@ -187,7 +190,11 @@ component PaymentIntake(
 
   guarantee decisions-match-ledger :
     every t, a. replies |> contains(answered(t, a)) implies
-      a = match (merge(postings, replies) |> until(answered(t, a)) |> ledger-balance(from(t))) >= amount(t)
+      -- the ledger as it stood before t's own entry or answer (fixed 2026-12-11: the prefix had included t's
+      -- own entry, so every plain payment looked unsupported)
+      a = match (merge(postings, replies)
+                   |> take-while(not(entry(t, _, _, _) | answered(t, _)))
+                   |> ledger-balance(from(t))) >= amount(t)
             true  -> paid
             false -> declined
 

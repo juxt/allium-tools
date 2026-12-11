@@ -29,7 +29,7 @@
 //!   through its store, logs typed by their messages, matches, a call-style deployment), and the
 //!   check of what a team asserts about a provider it extends.
 //! * `sequences`: a log's contents as a sequence, the sequence combinators claims are written
-//!   with (`filter`, `map`, `contains`, `until`, ...), patterns, `match` as a value, and pure
+//!   with (`filter`, `map`, `contains`, `take-while`, `not`, ...), patterns, `match` as a value, and pure
 //!   definitions (`def`).
 //! * [`elab`], [`expr`], [`behaviour`], [`system`]: the spec, from the world to the obligations.
 //! * [`proofs`]: discharging obligations for a choice of settings, and the verdicts.

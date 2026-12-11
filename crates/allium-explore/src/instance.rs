@@ -72,6 +72,14 @@ impl Scope {
         out.extend(self.sizes.iter().map(|(t, n)| format!("--size {t}={n}")));
         out.push(format!("--numbers {}", self.numbers));
         out.push(format!("--steps {}", self.steps));
+        // The search's limits, where they are not the default: they change what a run can find.
+        let d = Scope::default();
+        if self.state_cap != d.state_cap {
+            out.push(format!("--state-cap {}", self.state_cap));
+        }
+        if self.time_cap != d.time_cap {
+            out.push(format!("--time-cap {}", self.time_cap.as_secs()));
+        }
         out
     }
 

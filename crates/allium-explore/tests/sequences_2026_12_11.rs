@@ -12,9 +12,13 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 
 /// Claims with known verdicts, added before `same-key-same-answer`.
 const EXTRA: &str = "
-  -- `until` keeps the message it stops at.
-  guarantee until-keeps-its-match :
-    every t. replies |> until(answered(t, paid)) |> contains(answered(t, paid)) or not (replies |> contains(answered(t, paid)))
+  -- `take-while` stops strictly before the first message its predicate fails on.
+  guarantee take-while-stops-before :
+    every t. not (replies |> take-while(not(answered(t, paid))) |> contains(answered(t, paid)))
+
+  -- ... and keeps everything before it: false once an entry precedes the answer.
+  guarantee take-while-keeps-nothing :
+    every t. not (merge(postings, replies) |> take-while(not(answered(t, _))) |> contains(entry(t, _, _, _)))
 
   -- False as soon as a transfer is paid.
   guarantee never-paid :
@@ -68,8 +72,11 @@ fn every_cell(claim: &str) -> Vec<Word> {
 }
 
 #[test]
-fn until_keeps_the_message_it_stops_at() {
-    assert!(every_cell("until-keeps-its-match").iter().all(|w| *w == Word::NoViolationWithin));
+fn take_while_stops_strictly_before_its_first_failure() {
+    assert!(every_cell("take-while-stops-before").iter().all(|w| *w == Word::NoViolationWithin));
+    let v = cell("take-while-keeps-nothing", "TransactionalStore", "payments-out", "on-applied");
+    assert_eq!(v.word, Word::Fails);
+    assert!(v.trace.as_ref().unwrap().summary.ends_with("payments-out.append(entry(t1, a1, a2, 1))"), "{}", v.trace.as_ref().unwrap().summary);
 }
 
 #[test]

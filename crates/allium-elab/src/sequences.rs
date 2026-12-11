@@ -20,7 +20,8 @@
 //! | `map(pattern -> v)` | `List.filter-map` of the arm (messages it does not match are left out) |
 //! | `all-equal` | `List.all-equal` |
 //! | `contains(p)` | `List.any` of the predicate |
-//! | `until(p)` | `List.until`: the prefix up to and including the first match (all, where none) |
+//! | `take-while(p)` | `List.take-while`: the prefix strictly before the first message `p` does not match (Haskell's `takeWhile`) |
+//! | `not(p)` in a pattern | the opposite predicate (`not(entry(t, _, _, _) \| answered(t, _))`) |
 //! | `distinct-by(pattern -> k)` | `List.distinct-by`: the first message for each key |
 //! | `reduce(init, step)` | `List.reduce` (first message first); `step` is a definition given all but its last two arguments |
 //! | `merge(l1, l2)` | rewritten by the composition to `$merge`, where both logs share one order |
@@ -49,7 +50,7 @@ type Leaf<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx) -> R<Ex> + 'e;
 type Branch<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx, &str, &[u32]) -> R<Ex> + 'e;
 
 /// The combinators over sequences (2026-12-11; names provisional).
-pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "until", "distinct-by", "reduce", "merge"];
+pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "take-while", "distinct-by", "reduce", "merge"];
 
 fn is_wildcard(p: &Expr) -> bool {
     matches!(&p.kind, ExprKind::Name(n) if n == "_")
@@ -149,7 +150,7 @@ impl<'s> Elab<'s> {
             "map" => "`s |> map(pattern -> value)`",
             "all-equal" => "`s |> all-equal`",
             "contains" => "`s |> contains(pattern)`",
-            "until" => "`s |> until(pattern)`",
+            "take-while" => "`s |> take-while(pattern)`",
             "distinct-by" => "`s |> distinct-by(pattern -> key)`",
             "reduce" => "`s |> reduce(start, step)`",
             _ => "`merge(log1, log2)`",
@@ -168,9 +169,9 @@ impl<'s> Elab<'s> {
         let (l, a) = self.seq(cx, args[want - 1])?;
         let list = |t: &Ex| core::app(core::cnst("List"), t.clone());
         match x {
-            "filter" | "until" => {
+            "filter" | "take-while" => {
                 let p = self.predicate(cx, args[0], &a)?;
-                let k = if x == "filter" { "List.filter" } else { "List.until" };
+                let k = if x == "filter" { "List.filter" } else { "List.take-while" };
                 Ok((core::apps(core::cnst(k), [a.clone(), p, l]), list(&a)))
             }
             "contains" => {
@@ -468,6 +469,15 @@ impl<'s> Elab<'s> {
                 return Ok(acc);
             }
             ExprKind::Name(n) if self.is_unbound(cx, n) => return self.bind(cx, n, &v, &vty, leaf),
+            // `not(p)`: the opposite of `p` (2026-12-11). Names bound inside are not in scope.
+            ExprKind::Not(inner) => {
+                let Some(d) = default.cloned() else { return Err(missing(self, cx)) };
+                let yes = leaf(self, cx)?;
+                let mark = cx.locals.len();
+                let r = self.select_match(cx, v, vty, inner, out, Some(&yes), &mut |_, _| Ok(d.clone()));
+                cx.locals.truncate(mark);
+                return r;
+            }
             _ => {}
         }
         let (head, args): (Option<&str>, Vec<&Expr>) = match &pat.kind {

@@ -1206,7 +1206,16 @@ impl Parser {
             }
             Tok::Sym("(") => {
                 self.advance();
-                let inner = self.expr(&format!("an expression after `(`{}", self.in_decl()))?;
+                let mut inner = self.expr(&format!("an expression after `(`{}", self.in_decl()))?;
+                // `(p1 | p2)`: alternatives, as in a pattern (`not(entry(t, _, _, _) | answered(t, _))`).
+                if self.at_sym("|") {
+                    let mut alts = vec![inner];
+                    while self.eat_sym("|") {
+                        alts.push(self.expr(&format!("an alternative after `|`{}", self.in_decl()))?);
+                    }
+                    let span = Span { end: self.prev_end(), ..alts[0].span };
+                    inner = Expr { kind: ExprKind::Choice(alts), span };
+                }
                 if !self.eat_sym(")") {
                     return Err(self.expected(&format!(
                         "`)` to match the `(` at {}:{}",

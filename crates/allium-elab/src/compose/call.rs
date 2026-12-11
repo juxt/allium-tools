@@ -1572,7 +1572,7 @@ impl<'a> Design<'a> {
                         }
                         Ok(first)
                     }
-                    "filter" | "map" | "until" | "distinct-by" => Ok(orders.last().cloned().flatten()),
+                    "filter" | "map" | "take-while" | "distinct-by" => Ok(orders.last().cloned().flatten()),
                     _ => Ok(None),
                 }
             }

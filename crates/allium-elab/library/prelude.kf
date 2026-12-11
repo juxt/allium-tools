@@ -156,7 +156,7 @@
 ;; ---- Sequence combinators (2026-12-11) ---------------------------------------------------------
 ; Claims about what has happened are ordinary combinators over a log's contents, joined by `|>`
 ; (allium-rnd DECISIONS.md, 2026-12-11: history is sequences with combinators). The surface names
-; (`filter`, `map`, `all-equal`, `contains`, `until`, `distinct-by`, `reduce`, `merge`) are the
+; (`filter`, `map`, `all-equal`, `contains`, `take-while`, `distinct-by`, `reduce`, `merge`) are the
 ; authority's, provisional; these are their kernel definitions. A predicate computes a `Bool`, so a
 ; sequence can be filtered; `contains` is `List.any` of the predicate.
 
@@ -190,14 +190,14 @@
         ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B)) ih (fun ((y B)) (List.cons B y ih)) (f h)))
       l)))
 
-; The prefix of `l` up to and including its first message for which `p` is true; all of `l` where
-; there is none.
-(def List.until (pi ((A (Type 0))) (-> (-> A Bool) (List A) (List A)))
+; The prefix of `l` strictly before its first message for which `p` is false (Haskell's
+; `takeWhile`); all of `l` where `p` holds throughout.
+(def List.take-while (pi ((A (Type 0))) (-> (-> A Bool) (List A) (List A)))
   (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))
       (List.nil A)
       (fun ((h A) (t (List A)) (ih (List A)))
-        (List.cons A h ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.nil A) (p h))))
+        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.nil A) (List.cons A h ih) (p h)))
       l)))
 
 ; `x` appears in `l`, computed.

@@ -132,35 +132,40 @@ fn lockstep_one_way_holds_with_a_transactional_store() {
 }
 
 #[test]
-fn paid_means_debited_fails_before_any_step() {
-    // Differs from the hand-worked expectation. As written the claim is for every transfer, paid or
-    // not: where `answered(t, paid)` is not in the merged log, `until` keeps all of it, and an
-    // empty log contains no entry. The spec, not the tool or the library.
+fn the_dual_write_answers_paid_without_its_entry() {
+    // Agrees with the hand-worked expectation, now that the claim is stated only for transfers
+    // answered paid (allium-rnd 0ff8fdf): the store commits the answer, the intake restarts before
+    // its postings are taken by the log, and the transfer, handed again, is answered as a
+    // duplicate with no entry ever published. Every store with the dual write; none with the outbox
+    // and a transactional store.
     let l = gate();
-    for store in STORES {
-        for out in OUTS {
-            let v = cell(l, "paid-means-debited", store, out, "on-applied");
-            assert_eq!(word_len(&v), (F, Some(0)), "{store}, {out}");
-        }
-    }
+    let v = cell(l, "paid-means-debited", "TransactionalStore", "payments-out", "on-applied");
+    assert_eq!(word_len(&v), (F, Some(7)));
+    assert_eq!(
+        v.trace.as_ref().unwrap().summary,
+        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), intake.restarts, receive [some(t), on-applied](r1), settle [some(a)](t1), payments-out.append(answered(t1, paid))"
+    );
+    assert_eq!(word_len(&cell(l, "paid-means-debited", "VolatileStore", "payments-out", "on-applied")), (F, Some(7)));
+    assert_eq!(word_len(&cell(l, "paid-means-debited", "DurableStore", "payments-out", "on-applied")), (F, Some(8)));
+    assert_eq!(cell(l, "paid-means-debited", "TransactionalStore", "Outbox", "on-applied").word, Word::NoViolationWithin);
 }
 
 #[test]
-fn decisions_match_ledger_fails_on_the_happy_path() {
-    // Differs from the hand-worked expectation. The prefix up to `answered(t, paid)` holds t's own
-    // entry (appended just before the answer), so the published balance is already debited by t:
-    // with an opening balance of 1 and an amount of 1 it is 0, and `0 >= 1` says `declined`.
+fn a_durable_store_breaks_decisions_match_ledger_inside_one_settle() {
+    // Agrees with the hand-worked expectation, now that the prefix stops before t's own entry or
+    // answer (allium-rnd 0ff8fdf): the balance's write lands, the answer's does not; handed again,
+    // the transfer is declined against the debited balance, though nothing was published.
     let l = gate();
-    let v = cell(l, "decisions-match-ledger", "TransactionalStore", "Outbox", "on-applied");
-    assert_eq!(word_len(&v), (F, Some(6)));
+    let v = cell(l, "decisions-match-ledger", "DurableStore", "payments-out", "on-applied");
+    assert_eq!(word_len(&v), (F, Some(8)));
     assert_eq!(
         v.trace.as_ref().unwrap().summary,
-        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), out.relay(entry(t1, a1, a2, 1)), out.mark-relayed(entry(t1, a1, a2, 1)), out.relay(answered(t1, paid))"
+        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), ledger-db.write-lands(balance(a1)), intake.restarts, receive [some(t), on-applied](r1), settle [none, false](t1), payments-out.append(answered(t1, declined))"
     );
-    for store in STORES {
-        for out in OUTS {
-            assert_eq!(cell(l, "decisions-match-ledger", store, out, "on-applied").word, F, "{store}, {out}");
-        }
+    for out in OUTS {
+        assert_eq!(cell(l, "decisions-match-ledger", "TransactionalStore", out, "on-applied").word, Word::NoViolationWithin);
+        // The volatile store's failure needs a second transfer from the same account: not in this scope.
+        assert_eq!(cell(l, "decisions-match-ledger", "VolatileStore", out, "on-applied").word, Word::NoViolationWithin);
     }
 }
 

@@ -312,6 +312,8 @@ fn precedence(e: &Expr) -> u8 {
         ExprKind::Before { .. } => BEFORE_LEVEL,
         // These run as far right as they can.
         ExprKind::Quantified { .. } | ExprKind::ArmFn { .. } | ExprKind::Match { .. } => 0,
+        // Alternatives are parenthesised wherever an operator or `not` holds them.
+        ExprKind::Choice(_) => 1,
         _ => POSTFIX_LEVEL,
     }
 }

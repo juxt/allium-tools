@@ -103,7 +103,12 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
         p("same-key-same-answer"),
         "every t u. key(t) = key(u) implies replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal"
     );
-    assert_eq!(p("paid-means-debited"), "every t. merge(postings, replies) |> until(answered(t, paid)) |> contains(entry(t, _, _, _))");
+    assert_eq!(
+        p("paid-means-debited"),
+        "every t. replies |> contains(answered(t, paid)) implies merge(postings, replies) |> take-while(not answered(t, paid)) |> contains(entry(t, _, _, _))"
+    );
+    // `not(p1 | p2)`: the opposite of alternatives, which print in parentheses.
+    assert!(p("decisions-match-ledger").contains("take-while(not (entry(t, _, _, _) | answered(t, _)))"), "{}", p("decisions-match-ledger"));
     // The pipe is looser than arithmetic and tighter than comparison; it groups to the left.
     let ExprKind::Quantified { body, .. } = &claim(intake, "same-entry-for-each-transfer").body.as_ref().unwrap().kind else { panic!() };
     let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &body.kind else { panic!("{body:?}") };
