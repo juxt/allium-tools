@@ -1,25 +1,67 @@
-//! `allium-explore SPEC [options]`: print the spec's verdict ledger.
-//!
-//! Options (engine configuration, kept apart from the spec):
-//!   --library PATH    a library file, or a directory of them (`*.allium`); any number
-//!   --proofs FILE      a proof file for the elaborator (any number)
-//!   --size N           largest size of every open type (default 2)
-//!   --size Type=N      largest size of one open type
-//!   --numbers N        largest number an instance or a step chooses (default 2)
-//!   --steps N          longest run explored (default 5)
-//!   --state-cap N      most states in one exploration (default 20000)
-//!   --time-cap SECS    wall-clock limit for the search (default 300)
-//!   --no-symmetry      explore every instance, not one per class of renamings
-//!   --json             print the machine-readable ledger instead
+//! `allium-explore SPEC [options]`: print the spec's verdict ledger. See [`help`] for the options.
 
 #![forbid(unsafe_code)]
 
+use allium_explore::instance::Scope;
 use allium_explore::ledger::{run, LibrarySource, Options, ProofSource};
 use std::process::ExitCode;
 use std::time::Duration;
 
+/// The `--help` text. The default scope is read from [`Scope::default`], so it cannot drift.
+fn help() -> String {
+    let d = Scope::default();
+    format!(
+        "\
+allium-explore SPEC [options]
+
+Prints the verdict ledger of SPEC: for every claim, in every cell of the design space, a proof
+for every size, a shortest counterexample, or no violation within a stated scope together with
+what would raise confidence (a proof, with the obligations still open, or a wider scope).
+
+The default run searches a small scope and checks the stored proofs given with --proofs. Most
+design mistakes show up in small instances; a proof covers every size. A cell a proof covers is
+not searched for a violation, only for a run that exercises the claim.
+
+Default scope: every instance up to {size} of each open type, numbers up to {numbers}, runs up to {steps} steps
+(`--size {size} --numbers {numbers} --steps {steps}`).
+
+The scope (what the search covers; ask for a wider one explicitly):
+  --size N           largest size of every open type (default {size})
+  --size Type=N      largest size of one open type, by the name the ledger's scope line uses
+                     (`--size Transfer=3`, `--size source.Record=1`); any number of these
+  --numbers N        largest number an instance or a step chooses: amounts, opening balances,
+                     windows (default {numbers})
+  --steps N          longest run explored, in steps (default {steps})
+
+Room for the search (the ledger says when either cut a search short):
+  --state-cap N      most states in one exploration (default {state_cap})
+  --time-cap SECS    wall-clock limit for the search of each design (default {time_cap})
+
+Inputs:
+  --library PATH     a library file, or a directory of them (`*.allium`); any number
+  --proofs FILE      a proof file; any number. Checked by the proof kernel on every run
+
+Output:
+  --json             the machine-readable ledger: per cell `verdict`, `bound`, `trust`
+                     (proof | counterexample | search-within-scope | none | not-claimed) and
+                     `to_raise_confidence` (proof route with obligations open, search options,
+                     what the search shows); `scope_options`, `scope_is_default`,
+                     `cells_by_trust` and `timing_ms` at the top
+  --no-symmetry      explore every instance, not one per class of renamings (to check the
+                     reduction; no verdict changes)
+  -h, --help         this text
+",
+        size = d.default_size,
+        numbers = d.numbers,
+        steps = d.steps,
+        state_cap = d.state_cap,
+        time_cap = d.time_cap.as_secs(),
+    )
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--json]");
+    eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
 
@@ -36,6 +78,10 @@ fn main() -> ExitCode {
             args.get(i).cloned()
         };
         match a {
+            "-h" | "--help" => {
+                print!("{}", help());
+                return ExitCode::SUCCESS;
+            }
             "--json" => json = true,
             "--no-symmetry" => opts.scope.symmetry = false,
             "--library" => {

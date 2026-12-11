@@ -15,8 +15,16 @@
 //! for a failure, which environment steps the run takes (what it fails under). Claims the
 //! elaborator did not elaborate are entries too (`placeholder:not-elaborated`), and so are the
 //! tool's own failures and limits.
+//!
+//! **Feedback model** (decision of 2026-12-11: no tiers, no streaming). The run searches the
+//! scope it was given, by default a small one, and states it by what it covers, with the options
+//! that ask for it. Stored proofs are checked by the kernel on every run; a cell a proof covers is
+//! not searched for a violation (see [`crate::explore`]). Every cell left with neither a proof
+//! nor a counterexample carries [`ToRaise`]: the proof attempt's open obligations, a wider scope
+//! to ask for (one more of each type the claim quantifies over, two more steps where runs reached
+//! the step bound), and what the search shows the claim needs. The JSON form carries the same.
 
-use crate::explore::{explore, CellOutcome, Exploration, Trace};
+use crate::explore::{explore, CellOutcome, Exploration, Proved, Trace};
 use crate::instance::Scope;
 use crate::json::J;
 use crate::model::Model;
@@ -26,6 +34,7 @@ use allium_elab::{ClaimRole, Elaborated, NoteKind};
 use allium_surface::ast::{Item, Member, Spec};
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 /// The verdict words. Placeholders by decision of the authority (increment-1 brief, decision 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +58,77 @@ impl Word {
             Word::NotClaimed => "placeholder:not-claimed",
             Word::UnknownWithin => "placeholder:unknown-within",
             Word::NotElaborated => "placeholder:not-elaborated",
+        }
+    }
+
+    /// What the verdict rests on, as one token for a machine reader: a proof for every size, a
+    /// run that fails, a search of the whole scope, or nothing settled.
+    pub fn trust(self) -> &'static str {
+        match self {
+            Word::Holds => "proof",
+            Word::Fails => "counterexample",
+            Word::NoViolationWithin => "search-within-scope",
+            Word::Vacuous | Word::UnknownWithin => "none",
+            Word::NotClaimed => "not-claimed",
+            Word::NotElaborated => "not-elaborated",
+        }
+    }
+}
+
+/// How a proof could settle a cell that has neither a proof nor a counterexample.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProofRoute {
+    /// The proof attempt with the fewest obligations open (`with`), and those obligations.
+    Open { with: String, obligations: Vec<String> },
+    /// No proof attempt covers the cell.
+    NoAttempt,
+    /// No proof applies to this kind of claim, and why.
+    NotAvailable(String),
+}
+
+/// What would raise confidence in a cell left with neither a proof nor a counterexample: a proof,
+/// a wider scope (asked for explicitly), and what the tool can tell from this search that the
+/// claim needs. Nothing here is a guess: each part comes from the proof attempts, the claim's
+/// binders, or what the search recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToRaise {
+    pub proof: ProofRoute,
+    /// Options for a search that would cover more (`--size Transfer=3 --steps 8`), or more room
+    /// for a search that was cut short (`--state-cap 40000`); empty where no search can settle
+    /// the claim.
+    pub search: Vec<String>,
+    /// What the search went short of (`wider` for more instances or longer runs, `room` for the
+    /// caps).
+    pub search_kind: &'static str,
+    /// What the tool can tell the claim needs, from this search.
+    pub known: Vec<String>,
+}
+
+impl ToRaise {
+    /// One line: "a proof (obligations open: ...), or a wider scope (for example `...`)".
+    pub fn line(&self) -> String {
+        let proof = match &self.proof {
+            ProofRoute::Open { obligations, .. } => {
+                let shown: Vec<&str> = obligations.iter().take(4).map(String::as_str).collect();
+                let more = if obligations.len() > 4 { format!("; and {} more", obligations.len() - 4) } else { String::new() };
+                Some(format!("a proof (obligations open: {}{more})", shown.join("; ")))
+            }
+            ProofRoute::NoAttempt => Some("a proof (none is given for this cell)".to_string()),
+            ProofRoute::NotAvailable(_) => None,
+        };
+        let search = match (self.search.is_empty(), self.search_kind) {
+            (true, _) => None,
+            (false, "room") => Some(format!("a search given more room (`{}`)", self.search.join(" "))),
+            (false, _) => Some(format!("a wider scope (for example `{}`)", self.search.join(" "))),
+        };
+        match (proof, search) {
+            (Some(p), Some(s)) => format!("{p}, or {s}"),
+            (Some(p), None) => format!("{p}; no scope can settle it"),
+            (None, Some(s)) => match &self.proof {
+                ProofRoute::NotAvailable(why) => format!("{s}; no proof applies ({why})"),
+                _ => s,
+            },
+            (None, None) => "nothing the tool can offer yet".to_string(),
         }
     }
 }
@@ -105,6 +185,8 @@ pub struct CellVerdict {
     pub trace: Option<Trace>,
     pub exercised: Option<Trace>,
     pub warnings: Vec<String>,
+    /// For a cell with neither a proof nor a counterexample: what would raise confidence.
+    pub to_raise: Option<ToRaise>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +215,10 @@ pub struct StepLine {
 pub struct Ledger {
     pub component: String,
     pub scope: String,
+    /// The scope as command-line options (`--size 2 --numbers 1 --steps 6`), and whether it is
+    /// the default.
+    pub scope_options: Vec<String>,
+    pub scope_is_default: bool,
     /// Bindings with alternatives, each with its alternatives.
     pub bindings: Vec<(String, Vec<String>)>,
     /// Settings the deployment leaves open.
@@ -150,6 +236,8 @@ pub struct Ledger {
     pub assumed: Vec<String>,
     pub tool: Vec<String>,
     pub performance: Vec<String>,
+    /// Wall-clock time by phase: composing and elaborating, checking proofs, searching.
+    pub timing: Vec<(&'static str, Duration)>,
     pub symmetry: String,
 }
 
@@ -277,6 +365,7 @@ fn needs_composition(spec: &Spec) -> bool {
 
 /// Compose, elaborate, prove, explore and assemble the ledger.
 pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
+    let t0 = Instant::now();
     let spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let (libs, unread) = parse_libraries(opts);
     let mut elaborated: Vec<(Vec<(String, String)>, Elaborated)> = Vec::new();
@@ -297,14 +386,94 @@ pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
     }
     let mut tool = unread;
     let mut designs = Vec::new();
+    let (mut elaborating, mut proving, mut searching) = (t0.elapsed(), Duration::ZERO, Duration::ZERO);
     for (choice, mut e) in elaborated {
+        let t = Instant::now();
         let model = Model::new(&e).map_err(|m| vec![format!("the explorer cannot read the elaboration: {m}")])?;
+        elaborating += t.elapsed();
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
+        let t = Instant::now();
         let runs = run_proofs(&mut e, &model, opts, &mut tool, &tag);
-        let exploration = explore(&model, &opts.scope);
+        let proved = proved_cells(&model, &runs);
+        proving += t.elapsed();
+        let t = Instant::now();
+        let exploration = explore(&model, &opts.scope, &proved);
+        searching += t.elapsed();
         designs.push(Design { choice, model, runs, exploration, e });
     }
-    Ok(assemble(designs, opts, tool))
+    let timing = vec![("composing and elaborating", elaborating), ("checking the stored proofs", proving), ("searching", searching)];
+    Ok(assemble(designs, opts, tool, timing))
+}
+
+/// Per cell, the claims a kernel-checked proof covers for every size: the search need not look
+/// for their violations there.
+fn proved_cells(model: &Model, runs: &[ProofRun]) -> Proved {
+    assignments(model)
+        .iter()
+        .map(|asg| {
+            let alts = asg.iter().map(|(_, a)| a.clone()).collect();
+            let proved = model
+                .claims
+                .iter()
+                .map(|c| {
+                    runs.iter().any(|r| {
+                        matches_assignment(&r.fixed, asg) && r.verdicts.iter().any(|v| v.guarantee == c.name && v.checked.is_some())
+                    })
+                })
+                .collect();
+            (alts, proved)
+        })
+        .collect()
+}
+
+/// What would raise confidence in a cell with neither a proof nor a counterexample.
+fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOutcome, o: &crate::explore::ClaimOutcome, proof: ProofRoute) -> ToRaise {
+    let mut known = Vec::new();
+    let (search, search_kind) = if !o.errors.is_empty() {
+        known.push("the explorer cannot run this claim, so no scope can settle it".to_string());
+        (Vec::new(), "none")
+    } else if !co.complete() {
+        let mut opts = Vec::new();
+        if !co.capped.is_empty() {
+            opts.push(format!("--state-cap {}", scope.state_cap.saturating_mul(2)));
+        }
+        if co.not_run > 0 {
+            opts.push(format!("--time-cap {}", scope.time_cap.as_secs().max(1).saturating_mul(2)));
+        }
+        if opts.is_empty() {
+            // Cut short by a step the explorer could not run: no cap would help.
+            known.push("the explorer could not run a step here (see the tool's limits), so no scope can settle it".to_string());
+            (Vec::new(), "none")
+        } else {
+            known.push("the search was cut short before it covered the scope".to_string());
+            (opts, "room")
+        }
+    } else {
+        // One more of each type the claim quantifies over, and two more steps where runs reached
+        // the step bound.
+        let mut opts = Vec::new();
+        let mut types: Vec<&String> = cm.binder_types.iter().filter(|t| m.carriers.iter().any(|c| &&c.name == t)).collect();
+        types.dedup();
+        if types.is_empty() {
+            opts.push(format!("--size {}", scope.default_size + 1));
+        }
+        for t in types {
+            opts.push(format!("--size {t}={}", scope.size_of(t) + 1));
+        }
+        if co.bounded {
+            opts.push(format!("--steps {}", scope.steps + 2));
+        } else {
+            known.push(format!(
+                "every reachable state was explored in fewer than {} steps, so longer runs find nothing new at these sizes; only larger instances can",
+                scope.steps
+            ));
+        }
+        (opts, "wider")
+    };
+    if o.exercised.is_none() {
+        known.push("never exercised within the scope here (no run where it holds other than through an empty premise), so its search says little; it needs a scope in which it is exercised".to_string());
+    }
+    ToRaise { proof, search, search_kind, known }
 }
 
 /// The environment's steps a run takes, in words: what it fails under.
@@ -323,7 +492,7 @@ fn fails_under(m: &Model, t: &Trace) -> Vec<String> {
     out
 }
 
-fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledger {
+fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing: Vec<(&'static str, Duration)>) -> Ledger {
     let d0 = &designs[0];
     let m0 = &d0.model;
     let scope_text = opts.scope.describe(m0);
@@ -411,7 +580,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
             let o = &co.claims[ci];
             // The proof side.
             let mut proved: Option<(&ProofRun, &ProofVerdict)> = None;
-            let mut fewest_open: Option<(usize, Vec<String>, &str)> = None;
+            let mut fewest_open: Option<(usize, Vec<Obligation>, &str)> = None;
             for r in &d.runs {
                 if !matches_assignment(&r.fixed, asg) {
                     continue;
@@ -422,11 +591,11 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
                             proved = Some((r, v));
                         }
                     } else {
-                        let open: Vec<String> = v
+                        let open: Vec<Obligation> = v
                             .obligations
                             .iter()
                             .filter_map(|(h, d)| match d {
-                                Discharge::Open(why) => Some(format!("{h} ({why})")),
+                                Discharge::Open(why) => Some((h.clone(), why.clone())),
                                 _ => None,
                             })
                             .collect();
@@ -443,7 +612,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
                 (None, None, _) if cm.after.is_some() => "none: a claim about the state just after one step is checked by the search only".to_string(),
                 (Some((r, v)), _, _) => format!("proved for every size ({}; covers {}); checked by the proof kernel", r.source, v.covers),
                 (None, Some((_, open, src)), _) => {
-                    let shown: Vec<String> = open.iter().take(4).cloned().collect();
+                    let shown: Vec<String> = open.iter().take(4).map(|(h, why)| format!("{h} ({why})")).collect();
                     let more = if open.len() > 4 { format!("; and {} more", open.len() - 4) } else { String::new() };
                     format!("not proved: {} obligation(s) open with {src}: {}{more}", open.len(), shown.join("; "))
                 }
@@ -452,6 +621,13 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
             let mut warnings = Vec::new();
             let mut depends_on = Vec::new();
             let mut fails = Vec::new();
+            let mut raise = None;
+            let proof_route = || match (&fewest_open, role) {
+                (_, ClaimRole::Asserted) => ProofRoute::NotAvailable("an asserted addition is checked, never proved".into()),
+                _ if cm.after.is_some() => ProofRoute::NotAvailable("a claim about the state just after one step is checked by the search only".into()),
+                (Some((_, open, src)), _) => ProofRoute::Open { with: src.to_string(), obligations: open.iter().map(|(h, _)| h.clone()).collect() },
+                (None, _) => ProofRoute::NoAttempt,
+            };
             let search_text;
             let (word, bound, trace) = if o.claimed == 0 && o.not_claimed > 0 {
                 search_text = "not searched: the claim is not made here".into();
@@ -459,6 +635,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
             } else {
                 search_text = match (&o.violation, co.complete()) {
                     (Some(t), _) => format!("a violation in {} steps", t.len),
+                    (None, _) if proved.is_some() => "not searched for a violation, since a proof covers every size; searched only for a run that exercises it".into(),
                     (None, true) => format!("no violation in {} explorations ({})", co.explorations, scope_text),
                     (None, false) => "no violation found, but the search was cut short".into(),
                 };
@@ -506,8 +683,10 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
                     }
                     (Word::Fails, format!("{} steps", t.len), Some(t.clone()))
                 } else if !co.complete() || !o.errors.is_empty() {
+                    raise = Some(to_raise(&opts.scope, &d.model, cm, &co, o, proof_route()));
                     (Word::UnknownWithin, scope_text.clone(), None)
                 } else {
+                    raise = Some(to_raise(&opts.scope, &d.model, cm, &co, o, proof_route()));
                     if !provider_specs.is_empty() {
                         depends_on.push(format!("the providers' actions as their specs give them: {}", provider_specs.join("; ")));
                     }
@@ -529,6 +708,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
                 trace,
                 exercised: o.exercised.clone(),
                 warnings,
+                to_raise: raise,
             });
         }
         let mut lines = Vec::new();
@@ -673,6 +853,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
     Ledger {
         component: d0.e.component.clone(),
         scope: scope_text,
+        scope_options: opts.scope.options(),
+        scope_is_default: opts.scope.same_bound(&Scope::default()),
         bindings,
         settings,
         fixed,
@@ -685,6 +867,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
         assumed,
         tool,
         performance,
+        timing,
         symmetry: if opts.scope.symmetry {
             "instances that differ only by renaming the elements of an open type are explored once (the least of each class); the spec cannot name an element, so renaming preserves every verdict".into()
         } else {
@@ -692,6 +875,9 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>) -> Ledg
         },
     }
 }
+
+/// An obligation still open: its headline, and why it is open.
+type Obligation = (String, String);
 
 /// A cell, with the design it belongs to and its full assignment of settings.
 type DesignCell = (usize, Cell, Vec<(String, String)>);
@@ -775,6 +961,12 @@ impl Ledger {
             }
         }
         let _ = writeln!(o, "scope: {}", self.scope);
+        let _ = writeln!(
+            o,
+            "  {}: `{}`; a wider scope is asked for with --size, --numbers and --steps",
+            if self.scope_is_default { "the default scope" } else { "asked for with" },
+            self.scope_options.join(" ")
+        );
         let _ = writeln!(o, "symmetry: {}", self.symmetry);
         // The table.
         let _ = writeln!(o, "\n== design-space table ==\n");
@@ -800,6 +992,7 @@ impl Ledger {
             let _ = writeln!(o, "{}", line(r));
         }
         let _ = writeln!(o, "\n- = the claim does not exist in that design");
+        self.confidence(&mut o);
         // Per claim.
         for (heading, kind) in [
             ("guarantees", "guarantee"),
@@ -864,7 +1057,49 @@ impl Ledger {
         for p in &self.performance {
             let _ = writeln!(o, "  {p}");
         }
+        let phases: Vec<String> = self.timing.iter().map(|(p, t)| format!("{p} {:.1} s", t.as_secs_f64())).collect();
+        let _ = writeln!(o, "  in all: {}", phases.join("; "));
         o
+    }
+
+    /// Cells by what their verdict rests on: (proved, failed, neither, not claimed).
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        let vs: Vec<&CellVerdict> = self.entries.iter().flat_map(|e| &e.cells).collect();
+        let n = |f: &dyn Fn(Word) -> bool| vs.iter().filter(|v| f(v.word)).count();
+        (
+            n(&|w| w == Word::Holds),
+            n(&|w| w == Word::Fails),
+            n(&|w| matches!(w, Word::NoViolationWithin | Word::UnknownWithin)),
+            n(&|w| w == Word::NotClaimed),
+        )
+    }
+
+    /// The cells by what their verdict rests on, and for every cell with neither a proof nor a
+    /// counterexample, what would raise confidence.
+    fn confidence(&self, o: &mut String) {
+        let (proved, fails, neither, not_claimed) = self.counts();
+        let _ = writeln!(o, "\n== confidence ==\n");
+        let _ = writeln!(o, "  {proved} cells proved for every size (stored proofs, checked by the proof kernel in this run)");
+        let _ = writeln!(o, "  {fails} cells fail, each with a shortest counterexample");
+        let _ = writeln!(o, "  {not_claimed} cells where the claim is not made");
+        let _ = writeln!(o, "  {neither} cells with neither a proof nor a counterexample: no violation within the scope, or none found before the search was cut short");
+        for e in &self.entries {
+            let mut groups: Vec<(&ToRaise, Vec<&Cell>, Word)> = Vec::new();
+            for v in &e.cells {
+                let Some(r) = &v.to_raise else { continue };
+                match groups.iter_mut().find(|(x, _, w)| *x == r && *w == v.word) {
+                    Some(g) => g.1.push(&v.cell),
+                    None => groups.push((r, vec![&v.cell], v.word)),
+                }
+            }
+            for (r, cs, w) in groups {
+                let _ = writeln!(o, "    {} ({}): {}", e.name, self.group_label(&cs), w.text());
+                let _ = writeln!(o, "      for confidence: {}", r.line());
+                for k in &r.known {
+                    let _ = writeln!(o, "      from the search: {k}");
+                }
+            }
+        }
     }
 
     fn claim_cells(&self, o: &mut String, e: &ClaimEntry) {
@@ -940,6 +1175,12 @@ impl Ledger {
             let _ = writeln!(o, "      fails under: {}", v.fails_under.join("; "));
         }
         let _ = writeln!(o, "      search: {}", v.search);
+        if let Some(r) = &v.to_raise {
+            let _ = writeln!(o, "      for confidence: {}", r.line());
+            for k in &r.known {
+                let _ = writeln!(o, "      from the search: {k}");
+            }
+        }
         for w in &v.warnings {
             let _ = writeln!(o, "      {w}");
         }
@@ -990,6 +1231,7 @@ impl Ledger {
                                     J::obj(vec![
                                         ("cell", cell(&v.cell)),
                                         ("verdict", J::s(v.word.text())),
+                                        ("trust", J::s(v.word.trust())),
                                         ("bound", J::s(&v.bound)),
                                         ("depends_on", J::strs(v.depends_on.iter().cloned())),
                                         ("fails_under", J::strs(v.fails_under.iter().cloned())),
@@ -998,6 +1240,7 @@ impl Ledger {
                                         ("warnings", J::strs(v.warnings.iter().cloned())),
                                         ("counterexample", J::opt(v.trace.as_ref(), trace)),
                                         ("exercised", J::opt(v.exercised.as_ref(), trace)),
+                                        ("to_raise_confidence", J::opt(v.to_raise.as_ref(), to_raise_json)),
                                     ])
                                 })
                                 .collect(),
@@ -1020,9 +1263,21 @@ impl Ledger {
                 ])
             })
             .collect();
+        let (proved, fails, neither, not_claimed) = self.counts();
         J::obj(vec![
             ("component", J::s(&self.component)),
             ("scope", J::s(&self.scope)),
+            ("scope_options", J::strs(self.scope_options.iter().cloned())),
+            ("scope_is_default", J::Bool(self.scope_is_default)),
+            (
+                "cells_by_trust",
+                J::obj(vec![
+                    ("proof", J::Num(proved as u64)),
+                    ("counterexample", J::Num(fails as u64)),
+                    ("neither", J::Num(neither as u64)),
+                    ("not_claimed", J::Num(not_claimed as u64)),
+                ]),
+            ),
             ("symmetry", J::s(&self.symmetry)),
             ("bindings", J::Obj(self.bindings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
             ("settings", J::Obj(self.settings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
@@ -1034,7 +1289,33 @@ impl Ledger {
             ("assumed", J::strs(self.assumed.iter().cloned())),
             ("tool", J::strs(self.tool.iter().cloned())),
             ("performance", J::strs(self.performance.iter().cloned())),
+            ("timing_ms", J::Obj(self.timing.iter().map(|(p, t)| (p.to_string(), J::Num(t.as_millis() as u64))).collect())),
         ])
         .pretty()
     }
+}
+
+fn to_raise_json(r: &ToRaise) -> J {
+    let proof = match &r.proof {
+        ProofRoute::Open { with, obligations } => J::obj(vec![
+            ("route", J::s("open-obligations")),
+            ("with", J::s(with)),
+            ("obligations_open", J::strs(obligations.iter().cloned())),
+        ]),
+        ProofRoute::NoAttempt => J::obj(vec![("route", J::s("none-given"))]),
+        ProofRoute::NotAvailable(why) => J::obj(vec![("route", J::s("not-available")), ("why", J::s(why))]),
+    };
+    J::obj(vec![
+        ("proof", proof),
+        (
+            "search",
+            if r.search.is_empty() {
+                J::Null
+            } else {
+                J::obj(vec![("kind", J::s(r.search_kind)), ("options", J::strs(r.search.iter().cloned()))])
+            },
+        ),
+        ("known", J::strs(r.known.iter().cloned())),
+        ("line", J::s(r.line())),
+    ])
 }

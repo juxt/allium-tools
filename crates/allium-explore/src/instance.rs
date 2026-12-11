@@ -36,13 +36,18 @@ pub struct Scope {
     pub symmetry: bool,
 }
 
+/// The default scope: 2 of each open type, numbers up to 1, runs up to 6 steps. Chosen on
+/// evidence (2026-12-11): the smallest uniform scope that reproduces every verdict and every
+/// shortest counterexample of the reference ledger (`scripts/reference.sh`); one of each type
+/// reproduces 21 of its 50 verdicts, 5 steps misses the 6-step double application. The default
+/// must name no type of a particular spec, so it is uniform.
 impl Default for Scope {
     fn default() -> Scope {
         Scope {
             sizes: BTreeMap::new(),
             default_size: 2,
-            numbers: 2,
-            steps: 5,
+            numbers: 1,
+            steps: 6,
             state_cap: 20_000,
             time_cap: Duration::from_secs(300),
             symmetry: true,
@@ -53,6 +58,21 @@ impl Default for Scope {
 impl Scope {
     pub fn size_of(&self, ty: &str) -> u32 {
         self.sizes.get(ty).copied().unwrap_or(self.default_size)
+    }
+
+    /// Do the two scopes bound the same search (sizes, numbers, runs)? Caps and symmetry are
+    /// left out: they change how the search runs, not what it covers.
+    pub fn same_bound(&self, other: &Scope) -> bool {
+        (&self.sizes, self.default_size, self.numbers, self.steps) == (&other.sizes, other.default_size, other.numbers, other.steps)
+    }
+
+    /// The scope as the command-line options that ask for it.
+    pub fn options(&self) -> Vec<String> {
+        let mut out = vec![format!("--size {}", self.default_size)];
+        out.extend(self.sizes.iter().map(|(t, n)| format!("--size {t}={n}")));
+        out.push(format!("--numbers {}", self.numbers));
+        out.push(format!("--steps {}", self.steps));
+        out
     }
 
     pub fn describe(&self, m: &Model) -> String {

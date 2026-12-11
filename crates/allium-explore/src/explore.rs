@@ -10,6 +10,12 @@
 //! hazard whether it ever changed the state while the rely held (inert since the claim semantics
 //! of 2026-12-08: no step is a hazard and the rely is `True`).
 //!
+//! **Proved claims.** Where a stored proof, checked by the kernel, covers a claim in a cell for
+//! every size, the search does not look for a violation of it there: it checks the claim only
+//! until it finds a run that exercises it (the ledger's non-vacuity line), and not in any state
+//! after. A violation met before then is still recorded, and the ledger reports it as a
+//! disagreement between the proof and the search.
+//!
 //! What does not depend on the state is worked out once per exploration, not once per state:
 //! each step's choices of arguments ([`Choice`]), and the claims and the relies applied to the
 //! settings. States are kept as rows of small integers in the layout of the instance
@@ -367,9 +373,14 @@ fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
     old.as_ref().is_none_or(|t| (len, rank) < (t.len, t.coincidences))
 }
 
+/// Per cell (its alternatives, as in [`CellOutcome::alts`]), which claims a kernel-checked proof
+/// covers for every size. Cells not listed have none.
+pub type Proved = Vec<(Vec<String>, Vec<bool>)>;
+
 /// Explore every instance in scope, every value of the settings, and fold the results into one
-/// outcome per cell (a choice of alternative for each setting).
-pub fn explore(m: &Model, scope: &Scope) -> Exploration {
+/// outcome per cell (a choice of alternative for each setting). Claims `proved` covers are
+/// searched only for a run that exercises them.
+pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     let started = Instant::now();
     let deadline = started + scope.time_cap;
     let mut mach = Machine::new(&m.prog, scope.numbers);
@@ -477,11 +488,13 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
         let inst_text = render::instance(m, inst);
         for (cfg_d, alts) in &cfgs {
             let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
+            let none = vec![false; m.claims.len()];
+            let proved_here = proved.iter().find(|(a, _)| a == alts).map_or(&none, |(_, p)| p);
             let t0 = Instant::now();
             let cfg = mach.from_data(cfg_d);
             let settings_text = render::settings(m, cfg_d);
             for (k, (excluded, check)) in passes.iter().enumerate() {
-                let pass = Pass { excluded, check, stats: k == 0 };
+                let pass = Pass { excluded, check, proved: proved_here, stats: k == 0 };
                 if let Err(e) = bfs(&cx, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
                     cell.errors.insert(e);
                 }
@@ -500,11 +513,13 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
     }
 }
 
-/// One search of an instance: the steps left out, the guarantees checked, and whether to count
-/// steps and hazards (only on the search of the whole system).
+/// One search of an instance: the steps left out, the guarantees checked, those a proof covers
+/// (checked only until exercised), and whether to count steps and hazards (only on the search of
+/// the whole system).
 struct Pass<'a> {
     excluded: &'a [bool],
     check: &'a [bool],
+    proved: &'a [bool],
     stats: bool,
 }
 
@@ -582,6 +597,8 @@ fn bfs(
     let mut queue = VecDeque::from([0u32]);
     let mut found = vec![false; m.claims.len()];
     let mut exer = vec![false; m.claims.len()];
+    // Done with a claim: violated and exercised, or proved and exercised.
+    let done = |i: usize, found: &[bool], exer: &[bool]| exer[i] && (found[i] || pass.proved[i]);
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
     while let Some(id) = queue.pop_front() {
         let row = states[id as usize].clone();
@@ -589,7 +606,7 @@ fn bfs(
         let (sv, fields) = codec.decode(&row);
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
-            if !claimed[i] || found[i] && exer[i] || c.after.is_some() {
+            if !claimed[i] || done(i, &found, &exer) || c.after.is_some() {
                 continue;
             }
             let p = mach.apply(claims_cfg[i].clone(), sv.clone());
@@ -693,7 +710,7 @@ fn bfs(
                 }
                 // Claims about the state just after this step.
                 for (i, c) in m.claims.iter().enumerate() {
-                    if c.after != Some(si) || !claimed[i] || found[i] && exer[i] {
+                    if c.after != Some(si) || !claimed[i] || done(i, &found, &exer) {
                         continue;
                     }
                     let pv = codec.decode(&pd).0;

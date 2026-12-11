@@ -7,7 +7,7 @@
 //! recorded at the expectation, never adjusted away.
 
 mod common;
-use allium_explore::ledger::{CellVerdict, Ledger, Word};
+use allium_explore::ledger::{CellVerdict, Ledger, ProofRoute, Word};
 use common::*;
 use std::sync::OnceLock;
 
@@ -149,4 +149,38 @@ fn the_json_ledger_carries_the_same_entries() {
     for key in ["\"bindings\"", "\"fixed\"", "\"providers\"", "\"depends_on\"", "\"fails_under\"", "\"findings\"", "\"asserted\""] {
         assert!(j.contains(key), "missing {key}");
     }
+}
+
+#[test]
+fn cells_with_neither_a_proof_nor_a_counterexample_say_what_would_raise_confidence() {
+    let l = gate();
+    // conserved, transactional: no proof (one obligation open), no violation within the scope.
+    let c = cell(l, "conserved", "TransactionalStore", "on-applied");
+    let r = c.to_raise.as_ref().expect("a cell with neither says what would raise confidence");
+    match &r.proof {
+        ProofRoute::Open { obligations, .. } => assert_eq!(obligations, &["action `apply(t)` preserves `conserved`"]),
+        other => panic!("{other:?}"),
+    }
+    // One more of the type it quantifies over, two more steps (runs reached the bound).
+    assert_eq!(r.search, ["--size Currency=2", "--steps 8"]);
+    assert_eq!(r.line(), "a proof (obligations open: action `apply(t)` preserves `conserved`), or a wider scope (for example `--size Currency=2 --steps 8`)");
+    // Proved and failing cells need nothing more.
+    assert!(cell(l, "exactly-once", "DurableStore", "on-applied").to_raise.is_none());
+    let h = cell(l, "exactly-once", "TransactionalStore", "on-applied");
+    assert!(h.to_raise.is_none());
+    // A proved cell is not searched for a violation, only for a run that exercises it.
+    assert!(h.search.starts_with("not searched for a violation"), "{}", h.search);
+    assert!(h.exercised.is_some());
+    let human = l.human();
+    assert!(human.contains("  asked for with: `--size 1 --size Account=2 --numbers 1 --steps 6`"), "{human}");
+    assert!(human.contains("\n== confidence ==\n"));
+}
+
+#[test]
+fn the_json_ledger_carries_trust_and_what_would_raise_confidence() {
+    let j = gate().json();
+    for key in ["\"trust\"", "\"to_raise_confidence\"", "\"obligations_open\"", "\"scope_options\"", "\"scope_is_default\"", "\"cells_by_trust\"", "\"timing_ms\""] {
+        assert!(j.contains(key), "missing {key}");
+    }
+    assert!(j.contains("\"trust\": \"proof\"") && j.contains("\"trust\": \"counterexample\"") && j.contains("\"trust\": \"search-within-scope\""));
 }

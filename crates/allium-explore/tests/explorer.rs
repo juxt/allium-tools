@@ -26,7 +26,11 @@ fn caps_are_reported_never_silent() {
     let l = ledger(TARGET, scope, false);
     assert!(l.tool.iter().any(|t| t.contains("the state cap (3) was hit")), "{:?}", l.tool);
     // Where nothing was found before the cap, the verdict is unknown, not "no violation".
-    assert_eq!(cell(&l, "exactly-once", "TransactionalStore", "on-applied").word, Word::UnknownWithin);
+    let v = cell(&l, "exactly-once", "TransactionalStore", "on-applied");
+    assert_eq!(v.word, Word::UnknownWithin);
+    // What would raise confidence: more room for the search, not a wider scope.
+    let r = v.to_raise.as_ref().unwrap();
+    assert_eq!((r.search_kind, r.search.as_slice()), ("room", ["--state-cap 6".to_string()].as_slice()));
     let scope = allium_explore::instance::Scope { time_cap: Duration::ZERO, ..small(4) };
     let l = ledger(TARGET, scope, false);
     assert!(l.tool.iter().any(|t| t.contains("the time cap (0 s) was hit")), "{:?}", l.tool);

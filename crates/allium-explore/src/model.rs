@@ -72,6 +72,8 @@ pub struct ClaimModel {
     pub body: Rc<Code>,
     /// Leading `every` binders, by name.
     pub binders: Vec<String>,
+    /// The type of each leading binder, as the spec names it (`Transfer`).
+    pub binder_types: Vec<String>,
     pub by: Vec<String>,
     /// Conditions on settings stated in the body, each under `[cfg]`.
     pub assuming: Vec<(String, Rc<Code>)>,
@@ -113,12 +115,13 @@ fn strip_lams(t: &Term, n: usize) -> Option<Term> {
     Some(t)
 }
 
-fn leading_binders(t: &Term) -> Vec<String> {
+/// The leading `every` binders: each name, with the constant naming its type.
+fn leading_binders(t: &Term) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut t = t.clone();
     while let TermKind::Pi(x, d, b) = t.kind() {
-        if matches!(d.kind(), TermKind::Const(..)) {
-            out.push(x.as_str().to_string());
+        if let TermKind::Const(ty, _) = d.kind() {
+            out.push((x.as_str().to_string(), ty.as_str().to_string()));
             t = b.clone();
         } else {
             break;
@@ -255,13 +258,15 @@ impl Model {
                 .collect();
             let excluded = steps.iter().map(|_| false).collect();
             let after = c.after.as_ref().and_then(|x| steps.iter().position(|s| &s.name == x));
+            let (binders, binder_types): (Vec<String>, Vec<String>) = leading_binders(&body_t).into_iter().map(|(x, ty)| (x, short(&ty))).unzip();
             claims.push(ClaimModel {
                 name: c.name.clone(),
                 role: c.role,
                 text: c.text.clone(),
                 cid,
                 body: prog.compile_under(&body_t, 2),
-                binders: leading_binders(&body_t),
+                binders,
+                binder_types,
                 by: c.by.clone(),
                 assuming,
                 after,
