@@ -19,14 +19,18 @@
 //! * [`ledger`]: the design-space table and the ledger (what each verdict depends on and fails
 //!   under, the providers' guarantees, a team's asserted additions), in the spec's words and as
 //!   JSON.
+//! * [`state`]: states as flat rows of small integers, one layout per instance.
+//! * [`fx`]: the fast hasher for the explorer's tables.
 //! * [`render`]: values, instances and steps in the spec's terms.
 
 #![forbid(unsafe_code)]
 
 pub mod exec;
 pub mod explore;
+pub mod fx;
 pub mod instance;
 pub mod json;
 pub mod ledger;
 pub mod model;
 pub mod render;
+pub mod state;

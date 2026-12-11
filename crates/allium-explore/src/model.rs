@@ -251,7 +251,7 @@ impl Model {
                 .assuming
                 .iter()
                 .zip(&c.assuming_text)
-                .map(|(a, txt)| (txt.clone(), prog.compile(&e.core.to_kernel_under(a, &[c.cfg]))))
+                .map(|(a, txt)| (txt.clone(), prog.compile_under(&e.core.to_kernel_under(a, &[c.cfg]), 1)))
                 .collect();
             let excluded = steps.iter().map(|_| false).collect();
             let after = c.after.as_ref().and_then(|x| steps.iter().position(|s| &s.name == x));
@@ -260,7 +260,7 @@ impl Model {
                 role: c.role,
                 text: c.text.clone(),
                 cid,
-                body: prog.compile(&body_t),
+                body: prog.compile_under(&body_t, 2),
                 binders: leading_binders(&body_t),
                 by: c.by.clone(),
                 assuming,

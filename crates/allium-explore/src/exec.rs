@@ -21,28 +21,129 @@
 //! Where a term cannot be run (a quantifier over every number, a value the instance does not
 //! interpret), evaluation yields [`V::Stuck`] with the reason, and every caller reports it.
 //! Nothing is guessed.
+//!
+//! **How the machine is built** (for speed; the meaning is the kernel's). Each term is compiled
+//! once, when first needed, and cached with its constant ([`Program::compile`]). Variables live
+//! on one stack: each body of code runs in a frame of stack slots (its binders, then what its
+//! closure captured), and a variable is compiled to its slot. A λ or Π compiles to a [`Fun`]
+//! that names the few slots it captures; applying it pushes its arguments and captures and runs
+//! the body (`Machine::call`). An application evaluates its arguments straight onto the stack,
+//! so neither applying a λ nor taking an ι step allocates an environment. Two shapes are
+//! recognised when compiled: a λ that captures nothing is made once, and a projection out of a
+//! structure reads the field directly ([`Code::Proj`], justified by the recursor's own ι rule).
+//!
+//! To add a value kind, add a [`V`] variant and say how it is applied (`Machine::apply_from`),
+//! compared ([`Machine::to_data_untyped`]) and enumerated ([`Machine::values_of`]). To add a
+//! kind of code, add a [`Code`] variant, compile it in `Program::code` and run it in
+//! `Machine::eval`; whatever it pushes onto the stack it must pop before returning.
 
 use allium_kernel::env::ConstantKind;
 use allium_kernel::{Environment, Name, Term, TermKind};
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// A constant's index in the program.
 pub type Cid = u32;
 
-/// A compiled kernel term. Binder types of λ are dropped (never needed to run); Π keeps its
-/// domain (quantifiers enumerate it).
+/// A compiled kernel term.
+///
+/// **Frames and slots.** The machine keeps the values of variables on one stack. Each body of
+/// code (a definition, the body of a λ or Π, an ι rule) runs in a *frame*: a run of stack slots
+/// holding first the body's own binders in binding order, then the values its closure captured.
+/// A variable is compiled to its slot in that frame, so reading it is one index. A λ or Π
+/// compiles to a [`Fun`], which lists the slots of the enclosing frame it captures (only the
+/// variables its body mentions), so making a closure copies a few values and running one pushes
+/// them back. Nothing else allocates an environment.
+///
+/// Binder types of λ are dropped (never needed to run); Π keeps its domain (quantifiers
+/// enumerate it). A spine of applications `f a1 ... an` is one [`Code::App`] (the head is never
+/// itself an application), and nested λs `λ x1 ... xn. b` are one [`Fun`] of arity `n`. `let x =
+/// v in b` runs as `(λ x. b) v`. All of these are the kernel's term; only the bookkeeping changes.
 #[derive(Debug)]
 pub enum Code {
+    /// A slot of the current frame.
     Var(u32),
     Const(Cid),
-    App(Rc<Code>, Rc<Code>),
-    Lam(Rc<Code>),
-    Pi(Rc<Code>, Rc<Code>),
+    App(Rc<Code>, Vec<Rc<Code>>),
+    Lam(Rc<Fun>),
+    /// The domain, and the body as a function of one argument.
+    Pi(Rc<Code>, Rc<Fun>),
+    /// A projection: `T.rec params motive (λ f1 ... fn. fi) x rest...` on a structure `T` (one
+    /// constructor `mk`), recognised when compiled (see `Program::projection`). Where `x`
+    /// evaluates to `mk params a1 ... an` it is `ai rest...`, which is what ι and then β give;
+    /// otherwise (a proof, a stuck value) the application runs as written (`general`).
+    Proj { ctor: Cid, at: usize, arity: usize, major: Rc<Code>, rest: Vec<Rc<Code>>, general: Rc<Code> },
     /// `true` for `Prop`.
     Sort(bool),
-    Let(Rc<Code>, Rc<Code>),
+}
+
+/// The body of a λ (of some arity) or of a Π (arity 1), with what it captures.
+///
+/// Its frame: slots `0..arity` are its arguments in binding order, slots `arity..` the captured
+/// values in the order of `captures`.
+#[derive(Debug)]
+pub struct Fun {
+    pub arity: usize,
+    /// The slots of the enclosing frame it captures.
+    pub captures: Vec<u32>,
+    pub body: Rc<Code>,
+    /// A λ that captures nothing (a motive, the selector of a projection) is the same value
+    /// wherever it is made, so it is made once.
+    closed: OnceCell<V>,
+}
+
+impl Fun {
+    /// The frame of this body, given its arguments and the frame it was made in.
+    pub fn frame(&self, args: Vec<V>, outer: &[V]) -> Vec<V> {
+        let mut f = args;
+        f.extend(self.captures.iter().map(|s| outer[*s as usize].clone()));
+        f
+    }
+}
+
+/// While compiling: the slot of each variable in scope, outermost first (`None` for a variable
+/// the current body does not capture, which it never mentions).
+struct Scope {
+    slots: Vec<Option<u32>>,
+}
+
+impl Scope {
+    /// `n` binders, in slots `0..n`.
+    fn of(n: usize) -> Scope {
+        Scope { slots: (0..n as u32).map(Some).collect() }
+    }
+
+    fn slot(&self, index: u32) -> u32 {
+        let level = self.slots.len() - 1 - index as usize;
+        self.slots[level].expect("a captured variable (an explorer bug)")
+    }
+}
+
+/// The variables free in `t` below `depth` binders, as indices from outside those binders.
+/// Binder types of λ are skipped, as the compiled code drops them.
+fn free_vars(t: &Term, depth: u32, out: &mut BTreeSet<u32>) {
+    match t.kind() {
+        TermKind::Var(i) => {
+            if *i >= depth {
+                out.insert(*i - depth);
+            }
+        }
+        TermKind::Sort(_) | TermKind::Const(..) => {}
+        TermKind::App(f, a) => {
+            free_vars(f, depth, out);
+            free_vars(a, depth, out);
+        }
+        TermKind::Lam(_, _, b) => free_vars(b, depth + 1, out),
+        TermKind::Pi(_, d, b) => {
+            free_vars(d, depth, out);
+            free_vars(b, depth + 1, out);
+        }
+        TermKind::Let(_, _, v, b) => {
+            free_vars(v, depth, out);
+            free_vars(b, depth + 1, out);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -72,6 +173,8 @@ pub struct Program {
     pub dec_no: Cid,
     /// `finite-sum`: a sum over a finite carrier, computed (an axiom to the kernel).
     pub finite_sum: Option<Cid>,
+    /// Per constant: its compiled type, made on first use.
+    type_codes: Vec<OnceCell<Rc<Code>>>,
 }
 
 impl Program {
@@ -126,6 +229,7 @@ impl Program {
             dec_yes: id("yes"),
             dec_no: id("no"),
             finite_sum: ids.get(&Name::new("finite-sum")).copied(),
+            type_codes: (0..names.len()).map(|_| OnceCell::new()).collect(),
             names,
             ids,
             entries,
@@ -140,18 +244,127 @@ impl Program {
         self.names[c as usize].as_str()
     }
 
+    /// Compile a closed term (a definition, a constant's type).
     pub fn compile(&self, t: &Term) -> Rc<Code> {
+        self.compile_under(t, 0)
+    }
+
+    /// Compile a term under `n` binders, which run as a frame of `n` values in binding order
+    /// (see [`Machine::eval_in`]).
+    pub fn compile_under(&self, t: &Term, n: usize) -> Rc<Code> {
+        self.code(t, &Scope::of(n))
+    }
+
+    fn code(&self, t: &Term, scope: &Scope) -> Rc<Code> {
         Rc::new(match t.kind() {
-            TermKind::Var(i) => Code::Var(*i),
+            TermKind::Var(i) => Code::Var(scope.slot(*i)),
             TermKind::Sort(l) => Code::Sort(l.is_zero().unwrap_or(false)),
             TermKind::Const(n, _) => Code::Const(*self.ids.get(n).unwrap_or_else(|| {
                 panic!("a checked term names an undeclared constant `{n}`")
             })),
-            TermKind::App(f, a) => Code::App(self.compile(f), self.compile(a)),
-            TermKind::Lam(_, _, b) => Code::Lam(self.compile(b)),
-            TermKind::Pi(_, d, b) => Code::Pi(self.compile(d), self.compile(b)),
-            TermKind::Let(_, _, v, b) => Code::Let(self.compile(v), self.compile(b)),
+            TermKind::App(..) => {
+                // Gather the spine `((f a1) a2) ... an`.
+                let mut args = Vec::new();
+                let mut head = t;
+                while let TermKind::App(f, a) = head.kind() {
+                    args.push(self.code(a, scope));
+                    head = f;
+                }
+                args.reverse();
+                let general = Code::App(self.code(head, scope), args);
+                match self.projection(t) {
+                    Some((ctor, at, arity, major, rest)) => Code::Proj {
+                        ctor,
+                        at,
+                        arity,
+                        major: self.code(major, scope),
+                        rest: rest.iter().map(|a| self.code(a, scope)).collect(),
+                        general: Rc::new(general),
+                    },
+                    None => general,
+                }
+            }
+            TermKind::Lam(..) => {
+                // Gather the binders `λ x1. λ x2. ... b`.
+                let mut arity = 0;
+                let mut body = t;
+                while let TermKind::Lam(_, _, b) = body.kind() {
+                    arity += 1;
+                    body = b;
+                }
+                Code::Lam(self.fun(body, arity, scope))
+            }
+            TermKind::Pi(_, d, b) => Code::Pi(self.code(d, scope), self.fun(b, 1, scope)),
+            TermKind::Let(_, _, v, b) => Code::App(Rc::new(Code::Lam(self.fun(b, 1, scope))), vec![self.code(v, scope)]),
         })
+    }
+
+    /// The body `b` of `arity` binders, as a function of its arguments and of the variables of
+    /// `scope` it mentions.
+    fn fun(&self, b: &Term, arity: usize, scope: &Scope) -> Rc<Fun> {
+        let mut free = BTreeSet::new();
+        free_vars(b, arity as u32, &mut free);
+        let outer = scope.slots.len();
+        let mut slots = vec![None; outer];
+        let mut captures = Vec::new();
+        for i in free {
+            let level = outer - 1 - i as usize;
+            slots[level] = Some((arity + captures.len()) as u32);
+            captures.push(scope.slot(i));
+        }
+        slots.extend((0..arity as u32).map(Some));
+        let body = self.code(b, &Scope { slots });
+        Rc::new(Fun { arity, captures, body, closed: OnceCell::new() })
+    }
+
+    /// Is `t` a projection out of a structure: a recursor of an inductive type with one
+    /// constructor, applied to a major premise, whose minor premise selects one field
+    /// (`λ f1 ... fn. fi`), and whose ι rule (the kernel's) applies the minor premise to the
+    /// fields? Then the result is that field of the major premise. Gives the constructor, the
+    /// field's place in the constructor's spine (after its parameters), the spine's length, the
+    /// major premise and any further arguments.
+    #[allow(clippy::type_complexity)]
+    fn projection<'t>(&self, t: &'t Term) -> Option<(Cid, usize, usize, &'t Term, Vec<&'t Term>)> {
+        let mut args = Vec::new();
+        let mut head = t;
+        while let TermKind::App(f, a) = head.kind() {
+            args.push(a);
+            head = f;
+        }
+        args.reverse();
+        let TermKind::Const(n, _) = head.kind() else { return None };
+        let Entry::Rec { ind, major, nparams, nminors: 1, rules, .. } = &self.entries[*self.ids.get(n)? as usize] else {
+            return None;
+        };
+        let Entry::Ind { ctors, .. } = &self.entries[*ind as usize] else { return None };
+        let [ctor] = ctors[..] else { return None };
+        let Entry::Ctor { nparams: cparams, nfields, .. } = self.entries[ctor as usize] else { return None };
+        if args.len() <= *major || rules.len() != 1 || rules[0].0 != nfields {
+            return None;
+        }
+        // The rule: the minor premise (just outside the fields) applied to the fields in order.
+        let mut rhs_args = Vec::new();
+        let mut rhs = &rules[0].1;
+        while let TermKind::App(f, a) = rhs.kind() {
+            rhs_args.push(a);
+            rhs = f;
+        }
+        rhs_args.reverse();
+        let applies_minor = matches!(rhs.kind(), TermKind::Var(i) if *i as usize == nfields)
+            && rhs_args.len() == nfields
+            && rhs_args.iter().enumerate().all(|(k, a)| matches!(a.kind(), TermKind::Var(i) if *i as usize == nfields - 1 - k));
+        if !applies_minor {
+            return None;
+        }
+        // The minor premise: `λ f1 ... fn. fi`.
+        let mut body = args[nparams + 1];
+        for _ in 0..nfields {
+            let TermKind::Lam(_, _, b) = body.kind() else { return None };
+            body = b;
+        }
+        let TermKind::Var(j) = body.kind() else { return None };
+        let field = nfields.checked_sub(1 + *j as usize)?;
+        Some((ctor, cparams + field, cparams + nfields, args[*major], args[major + 1..].to_vec()))
     }
 
     fn def_code(&self, c: Cid) -> Option<Rc<Code>> {
@@ -164,47 +377,31 @@ impl Program {
     /// The compiled type of a constant (for constructors, inductive types and axioms).
     pub fn type_code(&self, c: Cid) -> Option<Rc<Code>> {
         match &self.entries[c as usize] {
-            Entry::Ind { ty, .. } | Entry::Ctor { ty, .. } | Entry::Axiom { ty } => Some(self.compile(ty)),
+            Entry::Ind { ty, .. } | Entry::Ctor { ty, .. } | Entry::Axiom { ty } => {
+                Some(self.type_codes[c as usize].get_or_init(|| self.compile(ty)).clone())
+            }
             _ => None,
         }
     }
 }
 
-/// A persistent evaluation environment (index 0 is the innermost binder).
-#[derive(Clone, Default)]
-pub struct Env(Option<Rc<(V, Env)>>);
-
-impl Env {
-    pub fn push(&self, v: V) -> Env {
-        Env(Some(Rc::new((v, self.clone()))))
-    }
-
-    fn lookup(&self, mut i: u32) -> V {
-        let mut e = self;
-        loop {
-            match &e.0 {
-                None => return V::stuck("a variable out of scope (an explorer bug)"),
-                Some(n) => {
-                    if i == 0 {
-                        return n.0.clone();
-                    }
-                    i -= 1;
-                    e = &n.1;
-                }
-            }
-        }
-    }
-}
-
+/// A function value: a [`Fun`] and the values it captured.
 #[derive(Clone)]
 pub struct Clo {
-    pub env: Env,
-    pub body: Rc<Code>,
+    pub fun: Rc<Fun>,
+    captured: Rc<[V]>,
 }
 
-/// A finite function: sorted keys and their values.
+/// A λ given some of its arguments, but fewer than its arity (a λ given all of them runs).
+pub struct Pap {
+    clo: Clo,
+    given: Vec<V>,
+}
+
+/// A finite function: sorted keys and their values. The keys are shared by every table of one
+/// layout (see [`crate::state`]).
 pub struct Table {
-    pub keys: Vec<Data>,
+    pub keys: Rc<[Data]>,
     pub vals: Vec<V>,
 }
 
@@ -215,6 +412,7 @@ pub enum V {
     Sort(bool),
     Pi(Rc<V>, Clo),
     Lam(Clo),
+    Pap(Rc<Pap>),
     Nat(u64),
     /// An open type, interpreted as a finite carrier.
     Carrier(u16),
@@ -227,13 +425,36 @@ pub enum V {
     Stuck(Rc<str>),
 }
 
+impl std::fmt::Debug for V {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            V::Sort(p) => write!(f, "Sort({p})"),
+            V::Pi(..) => write!(f, "Pi"),
+            V::Lam(c) => write!(f, "Lam/{}", c.fun.arity),
+            V::Pap(p) => write!(f, "Lam/{} given {}", p.clo.fun.arity, p.given.len()),
+            V::Nat(n) => write!(f, "{n}"),
+            V::Carrier(c) => write!(f, "Carrier({c})"),
+            V::Elem(c, i) => write!(f, "Elem({c}, {i})"),
+            V::Head(k, sp) => write!(f, "Head({k}, {:?})", sp),
+            V::Table(t) => write!(f, "Table({:?})", t.keys),
+            V::Proof => write!(f, "Proof"),
+            V::Stuck(r) => write!(f, "Stuck({r})"),
+        }
+    }
+}
+
 impl V {
     pub fn stuck(why: &str) -> V {
         V::Stuck(Rc::from(why))
     }
 
+    /// A type former, constructor, recursor or axiom not yet applied. Every one shares one empty
+    /// spine, so naming a constant allocates nothing.
     fn head(c: Cid) -> V {
-        V::Head(c, Rc::new(Vec::new()))
+        thread_local! {
+            static NO_ARGS: Rc<Vec<V>> = Rc::new(Vec::new());
+        }
+        V::Head(c, NO_ARGS.with(Rc::clone))
     }
 }
 
@@ -271,12 +492,26 @@ pub struct Machine<'p> {
     pub nat_bound: u64,
     /// The sizes of the current instance's carriers.
     pub carrier_sizes: Vec<u32>,
+    /// The values of variables: the current frame starts at `base`. Above the current frame are
+    /// the arguments of applications being evaluated. Every operation leaves the stack as it
+    /// found it.
+    stack: Vec<V>,
+    base: usize,
 }
 
 impl<'p> Machine<'p> {
     pub fn new(prog: &'p Program, nat_bound: u64) -> Machine<'p> {
         let n = prog.entries.len();
-        Machine { prog, axioms: vec![None; n], deciders: vec![false; n], defs: vec![None; n], nat_bound, carrier_sizes: Vec::new() }
+        Machine {
+            prog,
+            axioms: vec![None; n],
+            deciders: vec![false; n],
+            defs: vec![None; n],
+            nat_bound,
+            carrier_sizes: Vec::new(),
+            stack: Vec::new(),
+            base: 0,
+        }
     }
 
     /// Forget every definition's value (they may depend on the instance's axioms).
@@ -286,26 +521,66 @@ impl<'p> Machine<'p> {
         }
     }
 
-    pub fn eval(&mut self, c: &Rc<Code>, env: &Env) -> V {
-        match &**c {
-            Code::Var(i) => env.lookup(*i),
+    /// Run `c`, compiled under `frame.len()` binders ([`Program::compile_under`]), with these
+    /// values for them.
+    pub fn eval_in(&mut self, c: &Code, frame: &[V]) -> V {
+        let start = self.stack.len();
+        self.stack.extend_from_slice(frame);
+        self.run_frame(c, start)
+    }
+
+    /// Run `c` in the frame that starts at `start` and runs to the top of the stack; pop it.
+    fn run_frame(&mut self, c: &Code, start: usize) -> V {
+        let saved = std::mem::replace(&mut self.base, start);
+        let out = self.eval(c);
+        self.base = saved;
+        self.stack.truncate(start);
+        out
+    }
+
+    fn eval(&mut self, c: &Code) -> V {
+        match c {
+            Code::Var(s) => self.stack[self.base + *s as usize].clone(),
             Code::Const(k) => self.constant(*k),
-            Code::App(f, a) => {
-                let fv = self.eval(f, env);
-                let av = self.eval(a, env);
-                self.apply(fv, av)
+            Code::App(f, args) => {
+                let fv = self.eval(f);
+                self.apply_codes(fv, args)
             }
-            Code::Lam(b) => V::Lam(Clo { env: env.clone(), body: b.clone() }),
-            Code::Pi(d, b) => {
-                let dv = self.eval(d, env);
-                V::Pi(Rc::new(dv), Clo { env: env.clone(), body: b.clone() })
+            Code::Lam(fun) => {
+                if fun.captures.is_empty() {
+                    return fun.closed.get_or_init(|| V::Lam(self.closure(fun))).clone();
+                }
+                V::Lam(self.closure(fun))
             }
+            Code::Pi(d, fun) => {
+                let dv = self.eval(d);
+                V::Pi(Rc::new(dv), self.closure(fun))
+            }
+            Code::Proj { ctor, at, arity, major, rest, general } => match self.eval(major) {
+                V::Head(c, sp) if c == *ctor && sp.len() == *arity => {
+                    let field = sp[*at].clone();
+                    self.apply_codes(field, rest)
+                }
+                _ => self.eval(general),
+            },
             Code::Sort(p) => V::Sort(*p),
-            Code::Let(v, b) => {
-                let x = self.eval(v, env);
-                self.eval(b, &env.push(x))
-            }
         }
+    }
+
+    /// `f` applied to the values of `args` (evaluated in the current frame, onto the stack).
+    fn apply_codes(&mut self, f: V, args: &[Rc<Code>]) -> V {
+        let start = self.stack.len();
+        for a in args {
+            let v = self.eval(a);
+            self.stack.push(v);
+        }
+        self.apply_from(f, start)
+    }
+
+    /// Capture, from the current frame, what `fun` mentions.
+    fn closure(&self, fun: &Rc<Fun>) -> Clo {
+        let captured = fun.captures.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect();
+        Clo { fun: fun.clone(), captured }
     }
 
     /// The value of a constant by name (a definition, a type former, ...).
@@ -324,7 +599,7 @@ impl<'p> Machine<'p> {
                     return v.clone();
                 }
                 let code = prog.def_code(k).unwrap();
-                let v = self.eval(&code, &Env::default());
+                let v = self.eval_in(&code, &[]);
                 self.defs[k as usize] = Some(v.clone());
                 v
             }
@@ -343,59 +618,133 @@ impl<'p> Machine<'p> {
     }
 
     pub fn apply(&mut self, f: V, a: V) -> V {
+        let start = self.stack.len();
+        self.stack.push(a);
+        self.apply_from(f, start)
+    }
+
+    /// `f a1 ... an`, exactly as applying the arguments one at a time.
+    pub fn apply_all(&mut self, f: V, args: Vec<V>) -> V {
+        if args.is_empty() {
+            return f;
+        }
+        let start = self.stack.len();
+        self.stack.extend(args);
+        self.apply_from(f, start)
+    }
+
+    /// `f` applied to the arguments on the stack from `start` to the top, which it pops.
+    fn apply_from(&mut self, f: V, start: usize) -> V {
+        if self.stack.len() == start {
+            return f;
+        }
         match f {
-            V::Lam(c) => self.eval(&c.body, &c.env.push(a)),
+            V::Lam(clo) => self.call(&clo, start),
+            V::Pap(p) => {
+                // The arguments given before go first.
+                self.stack.splice(start..start, p.given.iter().cloned());
+                self.call(&p.clo, start)
+            }
             V::Head(k, spine) => {
-                let prog = self.prog;
-                if k == prog.nat_succ && spine.is_empty() {
-                    if let V::Nat(n) = a {
-                        return V::Nat(n + 1);
-                    }
-                }
-                let mut sp = Rc::unwrap_or_clone(spine);
-                sp.push(a);
-                match &prog.entries[k as usize] {
-                    Entry::Rec { major, .. } if sp.len() == major + 1 => match self.iota(k, &sp) {
-                        Some(v) => v,
-                        None => V::Head(k, Rc::new(sp)),
+                let args = self.stack.split_off(start);
+                self.apply_head(k, spine, args)
+            }
+            V::Table(t) => {
+                let rest = self.stack.split_off(start + 1);
+                let a = self.stack.pop().unwrap();
+                let out = match self.to_data_untyped(&a) {
+                    Ok(d) => match t.keys.binary_search(&d) {
+                        Ok(i) => t.vals[i].clone(),
+                        Err(_) => V::stuck("a finite function applied outside its domain"),
                     },
-                    Entry::Axiom { .. } if Some(k) == prog.finite_sum && sp.len() == 2 => {
-                        // The sum over every element of a finite carrier.
-                        let xs = match self.values_of(&sp[0], Purpose::Quantifier) {
-                            Ok(xs) => xs,
-                            Err(e) => return V::Stuck(Rc::from(e.as_str())),
-                        };
-                        let mut total = 0u64;
-                        for x in xs {
-                            match self.apply(sp[1].clone(), x) {
-                                V::Nat(n) => total += n,
-                                V::Stuck(r) => return V::Stuck(r),
-                                _ => return V::stuck("a sum of something that is not a number"),
-                            }
-                        }
-                        V::Nat(total)
-                    }
-                    Entry::Axiom { .. } if self.deciders[k as usize] && sp.len() == 2 => {
-                        match self.equal(&sp[0], &sp[1]) {
-                            Ok(true) => V::Head(prog.dec_yes, Rc::new(vec![V::Proof, V::Proof])),
-                            Ok(false) => V::Head(prog.dec_no, Rc::new(vec![V::Proof, V::Proof])),
-                            Err(e) => V::Stuck(Rc::from(e.as_str())),
-                        }
-                    }
-                    _ => V::Head(k, Rc::new(sp)),
+                    Err(e) => V::Stuck(Rc::from(e.as_str())),
+                };
+                self.apply_all(out, rest)
+            }
+            other => {
+                self.stack.truncate(start);
+                match other {
+                    V::Proof => V::Proof,
+                    s @ V::Stuck(_) => s,
+                    _ => V::stuck("a value that is not a function was applied (an explorer bug)"),
                 }
             }
-            V::Table(t) => match self.to_data_untyped(&a) {
-                Ok(d) => match t.keys.binary_search(&d) {
-                    Ok(i) => t.vals[i].clone(),
-                    Err(_) => V::stuck("a finite function applied outside its domain"),
-                },
-                Err(e) => V::Stuck(Rc::from(e.as_str())),
-            },
-            V::Proof => V::Proof,
-            s @ V::Stuck(_) => s,
-            _ => V::stuck("a value that is not a function was applied (an explorer bug)"),
         }
+    }
+
+    /// A closure applied to the arguments on the stack from `start`: run its body in a frame of
+    /// its arguments and captured values (β), or, given too few, wait for more.
+    fn call(&mut self, clo: &Clo, start: usize) -> V {
+        let arity = clo.fun.arity;
+        let n = self.stack.len() - start;
+        if n < arity {
+            let given = self.stack.split_off(start);
+            return V::Pap(Rc::new(Pap { clo: clo.clone(), given }));
+        }
+        let rest = self.stack.split_off(start + arity);
+        self.stack.extend(clo.captured.iter().cloned());
+        let out = self.run_frame(&clo.fun.body, start);
+        self.apply_all(out, rest)
+    }
+
+    /// A type former, constructor, recursor or axiom applied to more arguments. The arguments
+    /// join the spine one at a time, so that a recursor reduces (ι) the moment its major
+    /// premise arrives and a computed axiom the moment it has its arguments; whatever is left
+    /// over is applied to the result.
+    fn apply_head(&mut self, k: Cid, spine: Rc<Vec<V>>, args: Vec<V>) -> V {
+        let prog = self.prog;
+        // A type former or constructor (other than `Nat.succ`, kept as a machine integer) only
+        // collects its arguments.
+        if matches!(prog.entries[k as usize], Entry::Ind { .. } | Entry::Ctor { .. }) && k != prog.nat_succ {
+            if spine.is_empty() {
+                return V::Head(k, Rc::new(args));
+            }
+            let mut sp = Rc::unwrap_or_clone(spine);
+            sp.extend(args);
+            return V::Head(k, Rc::new(sp));
+        }
+        let mut sp = Rc::unwrap_or_clone(spine);
+        sp.reserve(args.len());
+        let mut args = args.into_iter();
+        while let Some(a) = args.next() {
+            if k == prog.nat_succ && sp.is_empty() {
+                if let V::Nat(n) = a {
+                    return self.apply_all(V::Nat(n + 1), args.collect());
+                }
+            }
+            sp.push(a);
+            let out = match &prog.entries[k as usize] {
+                Entry::Rec { major, .. } if sp.len() == major + 1 => self.iota(k, &sp),
+                Entry::Axiom { .. } if Some(k) == prog.finite_sum && sp.len() == 2 => Some(self.finite_sum(&sp)),
+                Entry::Axiom { .. } if self.deciders[k as usize] && sp.len() == 2 => Some(match self.equal(&sp[0], &sp[1]) {
+                    Ok(true) => V::Head(prog.dec_yes, Rc::new(vec![V::Proof, V::Proof])),
+                    Ok(false) => V::Head(prog.dec_no, Rc::new(vec![V::Proof, V::Proof])),
+                    Err(e) => V::Stuck(Rc::from(e.as_str())),
+                }),
+                _ => None,
+            };
+            if let Some(v) = out {
+                return self.apply_all(v, args.collect());
+            }
+        }
+        V::Head(k, Rc::new(sp))
+    }
+
+    /// The sum over every element of a finite carrier: `finite-sum T f`.
+    fn finite_sum(&mut self, sp: &[V]) -> V {
+        let xs = match self.values_of(&sp[0], Purpose::Quantifier) {
+            Ok(xs) => xs,
+            Err(e) => return V::Stuck(Rc::from(e.as_str())),
+        };
+        let mut total = 0u64;
+        for x in xs {
+            match self.apply(sp[1].clone(), x) {
+                V::Nat(n) => total += n,
+                V::Stuck(r) => return V::Stuck(r),
+                _ => return V::stuck("a sum of something that is not a number"),
+            }
+        }
+        V::Nat(total)
     }
 
     /// ι, with the kernel's own rule for the constructor the major premise is built from.
@@ -404,51 +753,57 @@ impl<'p> Machine<'p> {
         let Entry::Rec { ind, major, nparams, nminors, prop_only, rules, code } = &prog.entries[rec as usize] else {
             return None;
         };
-        let codes = code.get_or_init(|| rules.iter().map(|(_, t)| prog.compile(t)).collect());
-        let (index, fields): (usize, Vec<V>) = match &spine[*major] {
-            V::Nat(0) if *ind == prog.nat => (0, vec![]),
-            V::Nat(n) if *ind == prog.nat => (1, vec![V::Nat(n - 1)]),
-            V::Head(c, sp) => match &prog.entries[*c as usize] {
-                Entry::Ctor { ind: ci, nparams: np, nfields, .. }
-                    if ci == ind && sp.len() == np + nfields =>
-                {
-                    let Entry::Ind { ctors, .. } = &prog.entries[*ind as usize] else { return None };
-                    let index = ctors.iter().position(|x| x == c)?;
-                    (index, sp[*np..].to_vec())
-                }
-                _ => return None,
-            },
-            V::Proof => {
-                if *prop_only {
-                    // The family eliminates only into propositions: the result is a proof.
-                    return Some(V::Proof);
-                }
-                if rules.len() != 1 {
-                    // `False`: no constructor, so this case is unreachable in a consistent run.
-                    return Some(V::stuck("a case the guard rules out was reached"));
-                }
-                // A syntactic subsingleton: the result does not depend on which proof.
-                (0, vec![V::Proof; rules[0].0])
+        // Each rule is a term under the recursor, its parameters, motive and minor premises, then
+        // the constructor's fields.
+        let codes = code.get_or_init(|| {
+            rules.iter().map(|(nfields, t)| prog.compile_under(t, 1 + nparams + 1 + nminors + nfields)).collect()
+        });
+        // The rule's frame, pushed onto the stack in binding order.
+        let start = self.stack.len();
+        self.stack.push(V::head(rec));
+        self.stack.extend_from_slice(&spine[..nparams + 1 + nminors]);
+        let index = match &spine[*major] {
+            V::Nat(0) if *ind == prog.nat => Some(0),
+            V::Nat(n) if *ind == prog.nat => {
+                self.stack.push(V::Nat(n - 1));
+                Some(1)
             }
-            V::Stuck(r) => return Some(V::Stuck(r.clone())),
-            _ => return None,
+            V::Head(c, sp) => match &prog.entries[*c as usize] {
+                Entry::Ctor { ind: ci, nparams: np, nfields, .. } if ci == ind && sp.len() == np + nfields => {
+                    let Entry::Ind { ctors, .. } = &prog.entries[*ind as usize] else { unreachable!("a constructor's type is inductive") };
+                    let index = ctors.iter().position(|x| x == c);
+                    self.stack.extend_from_slice(&sp[*np..]);
+                    index
+                }
+                _ => None,
+            },
+            V::Proof if !*prop_only && rules.len() == 1 => {
+                // A syntactic subsingleton: the result does not depend on which proof.
+                self.stack.extend((0..rules[0].0).map(|_| V::Proof));
+                Some(0)
+            }
+            _ => None,
         };
-        let mut env = Env::default().push(V::head(rec));
-        for v in &spine[..nparams + 1 + nminors] {
-            env = env.push(v.clone());
-        }
-        for v in fields {
-            env = env.push(v);
-        }
-        let mut out = self.eval(&codes[index], &env);
-        for a in &spine[major + 1..] {
-            out = self.apply(out, a.clone());
-        }
-        Some(out)
+        let Some(index) = index else {
+            self.stack.truncate(start);
+            return match &spine[*major] {
+                // The family eliminates only into propositions: the result is a proof.
+                V::Proof if *prop_only => Some(V::Proof),
+                // `False`: no constructor, so this case is unreachable in a consistent run.
+                V::Proof => Some(V::stuck("a case the guard rules out was reached")),
+                V::Stuck(r) => Some(V::Stuck(r.clone())),
+                _ => None,
+            };
+        };
+        let out = self.run_frame(&codes[index], start);
+        Some(self.apply_all(out, spine[major + 1..].to_vec()))
     }
 
+    /// The body of a Π (or a λ of one argument) at `a`.
     pub fn inst(&mut self, c: &Clo, a: V) -> V {
-        self.eval(&c.body, &c.env.push(a))
+        let start = self.stack.len();
+        self.stack.push(a);
+        self.call(c, start)
     }
 
     // ---- Propositions ------------------------------------------------------------------
@@ -558,7 +913,7 @@ impl<'p> Machine<'p> {
                 let mut out = Vec::new();
                 for c in ctors {
                     let code = prog.type_code(c).unwrap();
-                    let mut cty = self.eval(&code, &Env::default());
+                    let mut cty = self.eval_in(&code, &[]);
                     for p in params.iter() {
                         let V::Pi(_, clo) = cty else { return Err("a constructor's parameters (an explorer bug)".into()) };
                         cty = self.inst(&clo, p.clone());
@@ -619,7 +974,7 @@ impl<'p> Machine<'p> {
                 }
                 loop {
                     let t = Table {
-                        keys: order.iter().map(|i| kd[*i].clone()).collect(),
+                        keys: order.iter().map(|i| kd[*i].clone()).collect::<Vec<_>>().into(),
                         vals: order.iter().map(|i| choices[*i][idx[*i]].clone()).collect(),
                     };
                     out.push(V::Table(Rc::new(t)));
@@ -701,7 +1056,7 @@ impl<'p> Machine<'p> {
                 Ok(Data::Fun(out))
             }
             V::Stuck(r) => Err(r.to_string()),
-            V::Lam(_) => Err("cannot compare two functions".into()),
+            V::Lam(_) | V::Pap(_) => Err("cannot compare two functions".into()),
             _ => Err("cannot compare types".into()),
         }
     }
@@ -714,7 +1069,7 @@ impl<'p> Machine<'p> {
             Data::Elem(c, i) => V::Elem(*c, *i),
             Data::Ctor(c, args) => V::Head(*c, Rc::new(args.iter().map(|a| self.from_data(a)).collect())),
             Data::Fun(pairs) => V::Table(Rc::new(Table {
-                keys: pairs.iter().map(|(k, _)| k.clone()).collect(),
+                keys: pairs.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().into(),
                 vals: pairs.iter().map(|(_, v)| self.from_data(v)).collect(),
             })),
             Data::Proof => V::Proof,

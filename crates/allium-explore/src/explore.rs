@@ -9,12 +9,19 @@
 //! guarantee, the shortest run that exercises it, how often each step fired, and for each
 //! hazard whether it ever changed the state while the rely held (inert since the claim semantics
 //! of 2026-12-08: no step is a hazard and the rely is `True`).
+//!
+//! What does not depend on the state is worked out once per exploration, not once per state:
+//! each step's choices of arguments ([`Choice`]), and the claims and the relies applied to the
+//! settings. States are kept as rows of small integers in the layout of the instance
+//! ([`crate::state`]); the set of states seen hashes those rows with [`crate::fx`].
 
-use crate::exec::{Code, Data, Env, Machine, Purpose, R, V};
+use crate::exec::{Clo, Code, Data, Machine, Purpose, R, V};
+use crate::fx::FxHashMap;
 use crate::instance::{install, instances, Census, Instance, Scope};
 use crate::model::Model;
 use crate::render;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use crate::state::{Codec, Row};
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -104,47 +111,22 @@ pub struct Exploration {
 struct Ctx<'a> {
     m: &'a Model,
     step_codes: Vec<Rc<Code>>,
-    field_tys: Vec<V>,
 }
 
-impl<'a> Ctx<'a> {
-    fn state_data(&self, mach: &mut Machine, v: &V) -> R<Vec<Data>> {
-        let V::Head(k, sp) = v else {
-            return Err(format!("a state that is not a `State.mk` record: {}", describe(v)));
-        };
-        if *k != self.m.state_mk || sp.len() != self.field_tys.len() {
-            return Err("a state that is not a `State.mk` record".into());
-        }
-        let mut out = Vec::with_capacity(sp.len());
-        for (f, ty) in sp.iter().zip(&self.field_tys) {
-            out.push(mach.to_data(f, ty)?);
-        }
-        Ok(out)
-    }
-
-    fn state_value(&self, mach: &Machine, d: &[Data]) -> V {
-        V::Head(self.m.state_mk, Rc::new(d.iter().map(|x| mach.from_data(x)).collect()))
-    }
+/// One way a step can fire under the current settings, whatever the state: a value for each of
+/// its parameters and hidden choices. The step's type, instantiated with the settings and these
+/// values, is left waiting for the state (`rest`). The choices do not depend on the state, so
+/// they are listed once per exploration rather than once per state.
+struct Choice {
+    /// The step's parameters (not its hidden choices), as data.
+    params_data: R<Vec<Data>>,
+    /// `Π s. guard1 -> ... -> fires cfg label s after`.
+    rest: Clo,
 }
 
-fn describe(v: &V) -> String {
-    match v {
-        V::Stuck(r) => r.to_string(),
-        _ => "an unexpected value".into(),
-    }
-}
-
-/// Every firing of step `code` from state `s`: its arguments and the state after.
-fn firings(
-    mach: &mut Machine,
-    code: &Rc<Code>,
-    n_choices: usize,
-    n_params: usize,
-    n_hyps: usize,
-    cfg: &V,
-    s: &V,
-) -> R<Vec<(Vec<V>, V)>> {
-    let ty = mach.eval(code, &Env::default());
+/// Every choice for a step under settings `cfg`.
+fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_params: usize, cfg: &V) -> R<Vec<Choice>> {
+    let ty = mach.eval_in(code, &[]);
     let V::Pi(_, clo) = ty else { return Err("a step that is not a rule (an explorer bug)".into()) };
     let ty = mach.inst(&clo, cfg.clone());
     let mut partial: Vec<(Vec<V>, V)> = vec![(Vec::new(), ty)];
@@ -161,9 +143,20 @@ fn firings(
         partial = next;
     }
     let mut out = Vec::new();
-    'each: for (args, t) in partial {
-        let V::Pi(_, clo) = t else { return Err("a step without a state".into()) };
-        let mut t = mach.inst(&clo, s.clone());
+    for (args, t) in partial {
+        let V::Pi(_, rest) = t else { return Err("a step without a state".into()) };
+        let args = &args[..n_params];
+        let params_data = args.iter().map(|a| mach.to_data_untyped(a)).collect();
+        out.push(Choice { params_data, rest });
+    }
+    Ok(out)
+}
+
+/// Every firing of a step from state `s`: the choice it takes and the state after.
+fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<(usize, V)>> {
+    let mut out = Vec::new();
+    'each: for (ci, c) in choices.iter().enumerate() {
+        let mut t = mach.inst(&c.rest, s.clone());
         for _ in 0..n_hyps {
             let V::Pi(dom, clo) = t else { return Err("a step with fewer guard conditions than expected".into()) };
             if !mach.decide(&dom)? {
@@ -175,7 +168,7 @@ fn firings(
         if sp.len() != 4 {
             return Err("a step whose result is not a transition".into());
         }
-        out.push((args[..n_params].to_vec(), sp[3].clone()));
+        out.push((ci, sp[3].clone()));
     }
     Ok(out)
 }
@@ -183,18 +176,21 @@ fn firings(
 /// Is the claim exercised in this state: does it hold for a reason other than an empty premise?
 /// An `every` needs some element that exercises it; an implication, a true premise; an
 /// agreement of two truth values, both true; a bound `x <= n`, the bound reached.
-fn exercised(mach: &mut Machine, code: &Rc<Code>, env: &Env) -> R<bool> {
+///
+/// It reads the claim's code, which runs in `frame` (at first `[cfg, s]`); under a binder, the
+/// body runs in the frame of the Π's body.
+fn exercised(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<bool> {
     match &**code {
         Code::Pi(d, b) => {
-            let dv = mach.eval(d, env);
+            let dv = mach.eval_in(d, frame);
             if mach.is_prop(&dv)? {
                 if !mach.decide(&dv)? {
                     return Ok(false);
                 }
-                exercised(mach, b, &env.push(V::Proof))
+                exercised(mach, &b.body, &b.frame(vec![V::Proof], frame))
             } else {
                 for x in mach.values_of(&dv, Purpose::Quantifier)? {
-                    if exercised(mach, b, &env.push(x))? {
+                    if exercised(mach, &b.body, &b.frame(vec![x], frame))? {
                         return Ok(true);
                     }
                 }
@@ -202,40 +198,36 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, env: &Env) -> R<bool> {
             }
         }
         _ => {
-            let mut args = Vec::new();
-            let mut h = code.clone();
-            while let Code::App(f, a) = &*h.clone() {
-                args.push(a.clone());
-                h = f.clone();
-            }
-            args.reverse();
-            let name = match &*h {
-                Code::Const(k) => mach.prog.name(*k).to_string(),
-                _ => String::new(),
+            let (name, args): (&str, &[Rc<Code>]) = match &**code {
+                Code::App(f, args) => match &**f {
+                    Code::Const(k) => (mach.prog.name(*k), args),
+                    _ => ("", args),
+                },
+                _ => ("", &[]),
             };
-            match (name.as_str(), args.len()) {
+            match (name, args.len()) {
                 ("Iff", 2) => {
-                    let a = mach.eval(&args[0], env);
-                    let b = mach.eval(&args[1], env);
+                    let a = mach.eval_in(&args[0], frame);
+                    let b = mach.eval_in(&args[1], frame);
                     Ok(mach.decide(&a)? && mach.decide(&b)?)
                 }
                 ("Nat.le", 2) => {
-                    let a = mach.eval(&args[0], env);
-                    let b = mach.eval(&args[1], env);
+                    let a = mach.eval_in(&args[0], frame);
+                    let b = mach.eval_in(&args[1], frame);
                     mach.equal(&a, &b)
                 }
                 ("Nat.lt", 2) => {
-                    let a = mach.eval(&args[0], env);
-                    let b = mach.eval(&args[1], env);
+                    let a = mach.eval_in(&args[0], frame);
+                    let b = mach.eval_in(&args[1], frame);
                     match (a, b) {
                         (V::Nat(x), V::Nat(y)) => Ok(x + 1 == y),
                         _ => Err("a comparison of values that are not numbers".into()),
                     }
                 }
-                ("And", 2) => Ok(exercised(mach, &args[0], env)? && exercised(mach, &args[1], env)?),
-                ("Or", 2) => Ok(exercised(mach, &args[0], env)? || exercised(mach, &args[1], env)?),
+                ("And", 2) => Ok(exercised(mach, &args[0], frame)? && exercised(mach, &args[1], frame)?),
+                ("Or", 2) => Ok(exercised(mach, &args[0], frame)? || exercised(mach, &args[1], frame)?),
                 _ => {
-                    let p = mach.eval(code, env);
+                    let p = mach.eval_in(code, frame);
                     mach.decide(&p)
                 }
             }
@@ -293,7 +285,8 @@ struct Node {
 #[allow(clippy::too_many_arguments)]
 fn trace_to(
     m: &Model,
-    states: &[Rc<Vec<Data>>],
+    codec: &Codec,
+    states: &[Row],
     nodes: &[Node],
     mut at: u32,
     extra: Option<(usize, Vec<Data>, Vec<Data>)>,
@@ -311,7 +304,7 @@ fn trace_to(
     let mut assumed = BTreeSet::new();
     let mut step_ids = Vec::new();
     let mut last_changed = Vec::new();
-    let mut prev = states[0].clone();
+    let mut prev = codec.data(&states[0]);
     let mut push = |step: usize, args: &[Data], before: &[Data], after: &[Data]| {
         let s = &m.steps[step];
         step_ids.push(step);
@@ -346,7 +339,7 @@ fn trace_to(
     };
     for id in &path {
         let n = &nodes[*id as usize];
-        let cur = states[*id as usize].clone();
+        let cur = codec.data(&states[*id as usize]);
         push(n.step as usize, &n.args, &prev, &cur);
         prev = cur;
     }
@@ -467,10 +460,10 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
             break;
         }
         install(m, &mut mach, inst);
-        // Field types for this instance.
+        // The layout of this instance's states, from the types of the fields.
         let field_tys = {
             let code = m.prog.type_code(m.state_mk).unwrap();
-            let mut t = mach.eval(&code, &Env::default());
+            let mut t = mach.eval_in(&code, &[]);
             let mut tys = Vec::new();
             while let V::Pi(d, clo) = t {
                 tys.push((*d).clone());
@@ -478,7 +471,8 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
             }
             tys
         };
-        let cx = Ctx { m, step_codes: step_codes.clone(), field_tys };
+        let mut codec = Codec::new(&mut mach, m.state_mk, &field_tys);
+        let cx = Ctx { m, step_codes: step_codes.clone() };
         let inst_text = render::instance(m, inst);
         for (cfg_d, alts) in &cfgs {
             let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
@@ -487,7 +481,7 @@ pub fn explore(m: &Model, scope: &Scope) -> Exploration {
             let settings_text = render::settings(m, cfg_d);
             for (k, (excluded, check)) in passes.iter().enumerate() {
                 let pass = Pass { excluded, check, stats: k == 0 };
-                if let Err(e) = bfs(&cx, &mut mach, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
+                if let Err(e) = bfs(&cx, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
                     cell.errors.insert(e);
                 }
             }
@@ -517,6 +511,7 @@ struct Pass<'a> {
 fn bfs(
     cx: &Ctx,
     mach: &mut Machine,
+    codec: &mut Codec,
     inst: &Instance,
     cfg: &V,
     settings: &str,
@@ -527,14 +522,18 @@ fn bfs(
 ) -> R<()> {
     let m = cx.m;
     let rank = crate::instance::coincidences(inst);
-    let trace_to = |states: &[Rc<Vec<Data>>], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
-        let mut t = trace_to(m, states, nodes, at, extra, settings, instance);
+    let trace_to = |codec: &Codec, states: &[Row], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
+        let mut t = trace_to(m, codec, states, nodes, at, extra, settings, instance);
         t.coincidences = rank;
         t
     };
     let start_v = mach.named(&format!("{}.start", m.component));
-    let start = Rc::new(cx.state_data(mach, &start_v)?);
-    let relies_v = mach.named(&format!("{}.relies", m.component));
+    let start = codec.encode(mach, &start_v, None)?;
+    // The relies and every claim, applied to the settings once for the whole exploration.
+    let relies_cfg = {
+        let r = mach.named(&format!("{}.relies", m.component));
+        mach.apply(r, cfg.clone())
+    };
     // Which guarantees are claimed under these settings.
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
@@ -543,7 +542,7 @@ fn bfs(
         }
         let mut ok = true;
         for (_, a) in &c.assuming {
-            let p = mach.eval(a, &Env::default().push(cfg.clone()));
+            let p = mach.eval_in(a, std::slice::from_ref(cfg));
             match mach.decide(&p) {
                 Ok(b) => ok &= b,
                 Err(e) => {
@@ -559,9 +558,24 @@ fn bfs(
             cell.claims[i].not_claimed += 1;
         }
     }
-    let claim_vals: Vec<V> = m.claims.iter().map(|c| mach.constant(c.cid)).collect();
-    let mut states: Vec<Rc<Vec<Data>>> = vec![start.clone()];
-    let mut index: HashMap<Rc<Vec<Data>>, u32> = HashMap::new();
+    let claims_cfg: Vec<V> = m
+        .claims
+        .iter()
+        .map(|c| {
+            let f = mach.constant(c.cid);
+            mach.apply(f, cfg.clone())
+        })
+        .collect();
+    // Every step's choices under these settings (an error is reported where the step is first
+    // tried, as it would be if they were listed there).
+    let step_choices: Vec<R<Vec<Choice>>> = m
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(si, step)| choices(mach, &cx.step_codes[si], step.n_params + step.n_hidden, step.n_params, cfg))
+        .collect();
+    let mut states: Vec<Row> = vec![start.clone()];
+    let mut index: FxHashMap<Row, u32> = FxHashMap::default();
     index.insert(start, 0);
     let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0 }];
     let mut queue = VecDeque::from([0u32]);
@@ -569,39 +583,34 @@ fn bfs(
     let mut exer = vec![false; m.claims.len()];
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
     while let Some(id) = queue.pop_front() {
-        let sd = states[id as usize].clone();
+        let row = states[id as usize].clone();
         let depth = nodes[id as usize].depth;
-        let sv = cx.state_value(mach, &sd);
+        let (sv, fields) = codec.decode(&row);
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
             if !claimed[i] || found[i] && exer[i] || c.after.is_some() {
                 continue;
             }
-            let p = {
-                let f = mach.apply(claim_vals[i].clone(), cfg.clone());
-                mach.apply(f, sv.clone())
-            };
+            let p = mach.apply(claims_cfg[i].clone(), sv.clone());
             match mach.decide(&p) {
                 Ok(false) if !found[i] => {
                     found[i] = true;
                     if better(&cell.claims[i].violation, depth as usize, rank) {
-                        let mut t = trace_to(&states, &nodes, id, None);
+                        let mut t = trace_to(codec, &states, &nodes, id, None);
                         t.note = witness(m, mach, p, &c.binders);
                         cell.claims[i].violation = Some(t);
                     }
                 }
                 Ok(true) if !exer[i] => {
-                    let env = Env::default().push(cfg.clone()).push(sv.clone());
                     let ex = match c.witness {
-                        Some(w) => Ok(any_true(&sd[w])),
-                        None => exercised(mach, &c.body, &env),
+                        Some(w) => Ok(any_true(&codec.field_data(&row, w))),
+                        None => exercised(mach, &c.body, &[cfg.clone(), sv.clone()]),
                     };
                     match ex {
                         Ok(true) => {
                             exer[i] = true;
                             if better(&cell.claims[i].exercised, depth as usize, rank) {
-                                cell.claims[i].exercised =
-                                    Some(trace_to(&states, &nodes, id, None));
+                                cell.claims[i].exercised = Some(trace_to(codec, &states, &nodes, id, None));
                             }
                         }
                         Ok(false) => {}
@@ -627,27 +636,20 @@ fn bfs(
             if pass.excluded[si] {
                 continue;
             }
+            let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let mut refused_here = false;
             let mut kept_here: Option<(Vec<Data>, Vec<Data>)> = None;
-            let fs = firings(
-                mach,
-                &cx.step_codes[si],
-                step.n_params + step.n_hidden,
-                step.n_params,
-                step.n_hyps,
-                cfg,
-                &sv,
-            )
-            .map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
-            for (args, post) in fs {
-                let pd = cx.state_data(mach, &post).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
-                let args_d: Vec<Data> = args.iter().map(|a| mach.to_data_untyped(a)).collect::<R<_>>()?;
-                let changed = pd != *sd;
+            let step_choices = step_choices[si].as_ref().map_err(cannot)?;
+            let fs = firings(mach, step_choices, step.n_hyps, &sv).map_err(|e| cannot(&e))?;
+            for (ci, post) in fs {
+                let choice = &step_choices[ci];
+                let pd = codec.encode(mach, &post, Some((&row, &fields))).map_err(|e| cannot(&e))?;
+                let args_d = choice.params_data.clone()?;
+                let changed = pd != row;
                 if !step.is_action {
-                    let pv = cx.state_value(mach, &pd);
+                    let pv = codec.decode(&pd).0;
                     let r = {
-                        let f = mach.apply(relies_v.clone(), cfg.clone());
-                        let f = mach.apply(f, sv.clone());
+                        let f = mach.apply(relies_cfg.clone(), sv.clone());
                         mach.apply(f, pv)
                     };
                     let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
@@ -655,27 +657,28 @@ fn bfs(
                         let h = &mut cell.hazards[si];
                         let seen = &mut hazard_seen[si];
                         let len = depth as usize + 1;
+                        let extra = || Some((si, args_d.clone(), codec.data(&pd)));
                         if !permitted && changed {
                             refused_here = true;
                             h.refused += 1;
                             if !seen.2 && better(&h.example_refused, len, rank) {
                                 seen.2 = true;
-                                h.example_refused = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                                h.example_refused = Some(trace_to(codec, &states, &nodes, id, extra()));
                             }
                         } else if permitted && changed {
                             h.changing += 1;
                             if !seen.1 && better(&h.example_changing, len, rank) {
                                 seen.1 = true;
-                                h.example_changing = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                                h.example_changing = Some(trace_to(codec, &states, &nodes, id, extra()));
                             }
                         } else if permitted {
                             if kept_here.is_none() {
-                                kept_here = Some((args_d.clone(), pd.clone()));
+                                kept_here = Some((args_d.clone(), codec.data(&pd)));
                             }
                             h.unchanged += 1;
                             if !seen.0 && better(&h.example_unchanged, len, rank) {
                                 seen.0 = true;
-                                h.example_unchanged = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                                h.example_unchanged = Some(trace_to(codec, &states, &nodes, id, extra()));
                             }
                         }
                     }
@@ -692,27 +695,23 @@ fn bfs(
                     if c.after != Some(si) || !claimed[i] || found[i] && exer[i] {
                         continue;
                     }
-                    let pv = cx.state_value(mach, &pd);
-                    let p = {
-                        let f = mach.apply(claim_vals[i].clone(), cfg.clone());
-                        mach.apply(f, pv.clone())
-                    };
+                    let pv = codec.decode(&pd).0;
+                    let p = mach.apply(claims_cfg[i].clone(), pv.clone());
                     let len = depth as usize + 1;
                     match mach.decide(&p) {
                         Ok(false) if !found[i] => {
                             found[i] = true;
                             if better(&cell.claims[i].violation, len, rank) {
-                                let mut t = trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone())));
+                                let mut t = trace_to(codec, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&pd))));
                                 t.note = witness(m, mach, p, &c.binders);
                                 cell.claims[i].violation = Some(t);
                             }
                         }
                         Ok(true) if !exer[i] => {
-                            let env = Env::default().push(cfg.clone()).push(pv);
-                            if let Ok(true) = exercised(mach, &c.body, &env) {
+                            if let Ok(true) = exercised(mach, &c.body, &[cfg.clone(), pv]) {
                                 exer[i] = true;
                                 if better(&cell.claims[i].exercised, len, rank) {
-                                    cell.claims[i].exercised = Some(trace_to(&states, &nodes, id, Some((si, args_d.clone(), pd.clone()))));
+                                    cell.claims[i].exercised = Some(trace_to(codec, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&pd)))));
                                 }
                             }
                         }
@@ -724,7 +723,6 @@ fn bfs(
                         }
                     }
                 }
-                let pd = Rc::new(pd);
                 if index.contains_key(&pd) {
                     continue;
                 }
@@ -745,7 +743,7 @@ fn bfs(
             if let (true, true, Some((args, after))) = (pass.stats, refused_here, kept_here) {
                 let h = &mut cell.hazards[si];
                 if better(&h.example_kept, depth as usize + 1, rank) {
-                    h.example_kept = Some(trace_to(&states, &nodes, id, Some((si, args, after))));
+                    h.example_kept = Some(trace_to(codec, &states, &nodes, id, Some((si, args, after))));
                 }
             }
         }

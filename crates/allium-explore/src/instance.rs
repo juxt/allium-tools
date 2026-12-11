@@ -12,7 +12,7 @@
 //! interpretations) is explored. Nothing else is merged: two instances that differ in any value
 //! are both explored.
 
-use crate::exec::{Data, Env, Machine, Purpose, V};
+use crate::exec::{Data, Machine, Purpose, V};
 use crate::model::Model;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -156,7 +156,7 @@ fn enumerate(
     let a = &m.interpreted[i];
     let code = m.prog.type_code(a.cid).unwrap();
     mach.reset_definitions();
-    let ty = mach.eval(&code, &Env::default());
+    let ty = mach.eval_in(&code, &[]);
     let choices = match mach.values_of(&ty, Purpose::Choice) {
         Ok(c) => c,
         Err(e) => {
@@ -186,7 +186,7 @@ fn enumerate(
                 continue;
             }
             let code = m.prog.type_code(refn.cid).unwrap();
-            let p = mach.eval(&code, &Env::default());
+            let p = mach.eval_in(&code, &[]);
             match mach.decide(&p) {
                 Ok(true) => {
                     checked[r] = true;
