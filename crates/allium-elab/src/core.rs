@@ -115,6 +115,8 @@ pub struct Core {
     locals: Vec<LocalInfo>,
     metas: Vec<MetaInfo>,
     pub implicits: HashMap<Name, Vec<ArgKind>>,
+    /// Steps left to the current proof search ([`Core::auto`]).
+    pub(crate) search_steps: u64,
 }
 
 const LOCAL_PREFIX: &str = "$l";
@@ -127,6 +129,7 @@ impl Core {
             locals: Vec::new(),
             metas: Vec::new(),
             implicits: HashMap::new(),
+            search_steps: 0,
         }
     }
 

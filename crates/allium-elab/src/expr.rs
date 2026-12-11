@@ -164,10 +164,22 @@ impl<'s> Elab<'s> {
             },
             ExprKind::Before { answer, frame, bound } => self.frame_bound(cx, e, answer, frame, bound),
             ExprKind::Placeholder(_) => Err(self.e(cx, e.span, "a placeholder cannot be elaborated")),
+            ExprKind::Choice(_) => Err(self.e(cx, e.span, "alternatives (`a | b`) belong in a deployment's call")),
+            ExprKind::In { item, log, before } => self.log_in(cx, item, log, before.as_deref()),
+            ExprKind::OverLog { quantifier, pattern, log, before, body } => {
+                self.log_quantified(cx, *quantifier, pattern, log, before.as_deref(), body)
+            }
+            ExprKind::Sum { value, distinct, pattern, log, before, filter } => {
+                self.log_sum(cx, e, value, *distinct, pattern, log, before.as_deref(), filter.as_deref())
+            }
         }
     }
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
+        // The composition's internal operations on sequences (never written in a spec).
+        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first") {
+            return self.sequence_op(cx, e, x, args);
+        }
         if x == "total" && args.len() == 2 && cx.local(x).is_none() && !self.givens.contains_key(x) {
             return self.total(cx, e, args);
         }
@@ -222,6 +234,12 @@ impl<'s> Elab<'s> {
             }
             let ty = core::cnst(&self.settings[si].kty);
             return Ok((t, ty));
+        }
+        // A constructor: `answered(t, paid)`, `some(t)`, `none`, `true`.
+        if !self.states.iter().any(|s| s.name == x) && !self.givens.contains_key(x) {
+            if let Some(r) = self.constructor(cx, e, x, args) {
+                return r;
+            }
         }
         // State: its value in the state under consideration.
         if let Some(i) = self.states.iter().position(|s| s.name == x) {
@@ -474,12 +492,81 @@ impl<'s> Elab<'s> {
         go(self, cx, &words, true)
     }
 
-    fn is_unbound(&self, cx: &Cx, n: &str) -> bool {
+    pub(crate) fn is_unbound(&self, cx: &Cx, n: &str) -> bool {
         cx.local(n).is_none()
             && !self.settings.iter().any(|s| s.name == n)
             && !self.alts.contains_key(n)
             && !self.states.iter().any(|s| s.name == n)
             && !self.givens.contains_key(n)
+            && !self.ctors.contains_key(n)
+            && !matches!(n, "some" | "none" | "true" | "false")
+    }
+
+    /// One argument of a constructor at type `dom`: in a guard, a name not yet bound binds the
+    /// value found there (`parse(r) = some(t)` binds `t`); otherwise an expression.
+    fn ctor_arg(&mut self, cx: &mut Cx, a: &Expr, dom: &Ex) -> R<Ex> {
+        if let ExprKind::Name(n) = &a.kind {
+            if cx.patterns && self.is_unbound(cx, n) {
+                let id = self.core.fresh_local(n, dom.clone());
+                cx.locals.push((n.clone(), id));
+                cx.hidden.push(id);
+                return Ok(core::local(id));
+            }
+        }
+        let (v, vty) = self.expr(cx, a)?;
+        self.coerce(cx, v, &vty, dom, a.span, a)
+    }
+
+    /// `true`, `false`, `none`, `some(x)`, or a constructor of one of the spec's sums
+    /// (`answered(t, paid)`), if `x` is one.
+    fn constructor(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> Option<R<(Ex, Ex)>> {
+        let arity = |n: usize| -> Result<(), String> {
+            if args.len() == n {
+                Ok(())
+            } else {
+                Err(format!("`{x}` carries {n} value(s), found {}", args.len()))
+            }
+        };
+        let r = match x {
+            "true" | "false" if cx.local(x).is_none() => arity(0)
+                .map(|_| (core::cnst(if x == "true" { "True" } else { "False" }), core::prop()))
+                .map_err(|m| self.e(cx, e.span, m)),
+            "none" if cx.local(x).is_none() => arity(0).map_err(|m| self.e(cx, e.span, m)).map(|_| {
+                let a = self.core.new_meta(core::type0(), "what `none` is a maybe of");
+                (core::app(core::cnst("Maybe.none"), a.clone()), core::app(core::cnst("Maybe"), a))
+            }),
+            "some" if cx.local(x).is_none() => match arity(1) {
+                Err(m) => Err(self.e(cx, e.span, m)),
+                Ok(()) => {
+                    let a = self.core.new_meta(core::type0(), "what `some(...)` is a maybe of");
+                    self.ctor_arg(cx, args[0], &a)
+                        .map(|v| (core::apps(core::cnst("Maybe.some"), [a.clone(), v]), core::app(core::cnst("Maybe"), a)))
+                }
+            },
+            _ => {
+                let c = self.ctors.get(x)?.clone();
+                let _ = &c.sum;
+                if let Err(m) = arity(c.nfields) {
+                    return Some(Err(self.e(cx, e.span, m)));
+                }
+                let mut t = core::cnst(&c.kname);
+                let mut ty = match self.core.infer(&t) {
+                    Ok(ty) => ty,
+                    Err(m) => return Some(Err(self.e(cx, e.span, m))),
+                };
+                for a in args {
+                    let E::Pi(y, dom, cod) = &*ty.clone() else { unreachable!() };
+                    let v = match self.ctor_arg(cx, a, dom) {
+                        Ok(v) => v,
+                        Err(err) => return Some(Err(err)),
+                    };
+                    ty = self.core.subst(cod, *y, &v);
+                    t = core::app(t, v);
+                }
+                Ok((t, ty))
+            }
+        };
+        Some(r)
     }
 
     /// The dimension a type belongs to, with its index, if it is one.

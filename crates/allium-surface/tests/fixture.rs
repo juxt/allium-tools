@@ -93,7 +93,7 @@ fn the_library_files_parse() {
     assert!(contract.members.iter().all(|m| !matches!(m, Member::Claim(c) if c.kind != ClaimKind::Guarantees)));
     let Item::Component(kafka) = &log.items[2] else { panic!() };
     assert_eq!(kafka.name.text, "Kafka-3-7-1");
-    assert_eq!(kafka.satisfies.as_ref().unwrap().text, "DurableLog");
+    assert_eq!(kafka.satisfies[0].name.text, "DurableLog");
     // `guarantee in-order` keeps the contract's statement: no body.
     assert!(claim(kafka, "in-order").body.is_none());
     // Actions without `=`, without `when`.

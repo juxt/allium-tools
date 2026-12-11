@@ -1,0 +1,3 @@
+-- the manifest of library `log` (provisional format, 2026-12-11)
+library log
+version 1

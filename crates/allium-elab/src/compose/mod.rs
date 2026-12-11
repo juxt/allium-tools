@@ -31,6 +31,8 @@
 //!   claims, checked against the flat component where that provider holds the state they
 //!   mention, and recorded with the provider's name and library version.
 
+pub mod call;
+
 use crate::elab::NoteKind;
 use crate::error::ElabError;
 use allium_surface::ast::*;
@@ -139,6 +141,13 @@ pub struct Composition {
     pub providers: Vec<ProviderUse>,
     /// How a generated step reads: `db.write-lands-balance` reads `db.write-lands(balance(a1))`.
     pub labels: HashMap<String, (String, String)>,
+    /// An undeclared type is an error (the form of 2026-12-11; PRIN-1), not assumed open.
+    pub strict_types: bool,
+    /// The logs of this design, with what the elaborator needs to keep their contents.
+    pub logs: Vec<call::LogInstance>,
+    /// Claims as the spec writes them, where the flattening rewrote them (a log's contents in
+    /// place of the view the spec names).
+    pub claim_texts: HashMap<String, String>,
 }
 
 impl Composition {
@@ -254,12 +263,18 @@ fn map_names(e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>
 
 /// Rewrite the names inside a type's arguments, and the type's own name through `ty`.
 fn map_type(t: &TypeExpr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), maybe: t.maybe, span: t.span }
 }
 
 fn map_effect(e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Effect {
     match e {
         Effect::Becomes { target, value } => Effect::Becomes { target: map_names(target, bound, f), value: map_names(value, bound, f) },
+        Effect::Assign { target, value } => Effect::Assign { target: map_names(target, bound, f), value: map_names(value, bound, f) },
+        Effect::Match(m) => Effect::Match(Match {
+            scrutinee: map_names(&m.scrutinee, bound, f),
+            arms: m.arms.iter().map(|a| Arm { pattern: a.pattern.clone(), effects: a.effects.iter().map(|e| map_effect(e, bound, f)).collect() }).collect(),
+            span: m.span,
+        }),
         Effect::Bare(x) => Effect::Bare(map_names(x, bound, f)),
         Effect::Every { binders, effect } => {
             let mark = bound.len();
@@ -312,6 +327,12 @@ fn qualify_fields(e: &Expr, boundaries: &HashSet<String>) -> Expr {
 fn qualify_effect(e: &Effect, boundaries: &HashSet<String>) -> Effect {
     match e {
         Effect::Becomes { target, value } => Effect::Becomes { target: qualify_fields(target, boundaries), value: qualify_fields(value, boundaries) },
+        Effect::Assign { target, value } => Effect::Assign { target: qualify_fields(target, boundaries), value: qualify_fields(value, boundaries) },
+        Effect::Match(m) => Effect::Match(Match {
+            scrutinee: qualify_fields(&m.scrutinee, boundaries),
+            arms: m.arms.iter().map(|a| Arm { pattern: a.pattern.clone(), effects: a.effects.iter().map(|e| qualify_effect(e, boundaries)).collect() }).collect(),
+            span: m.span,
+        }),
         Effect::Bare(x) => Effect::Bare(qualify_fields(x, boundaries)),
         Effect::Every { binders, effect } => Effect::Every { binders: binders.clone(), effect: Box::new(qualify_effect(effect, boundaries)) },
     }
@@ -320,7 +341,8 @@ fn qualify_effect(e: &Effect, boundaries: &HashSet<String>) -> Effect {
 /// The state an effect writes: `balance(from(t)) becomes ...` → `balance`.
 fn effect_target(e: &Effect) -> Option<String> {
     match e {
-        Effect::Becomes { target, .. } => head_name(target).map(str::to_string),
+        Effect::Becomes { target, .. } | Effect::Assign { target, .. } => head_name(target).map(str::to_string),
+        Effect::Match(_) => None,
         Effect::Bare(x) => match &x.kind {
             ExprKind::Not(inner) => head_name(inner).map(str::to_string),
             _ => head_name(x).map(str::to_string),
@@ -410,6 +432,9 @@ struct Bind<'a> {
 
 /// Flatten every point of the design space.
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    if call::is_call_form(spec) {
+        return call::compose(spec, libs);
+    }
     let mut errors = Vec::new();
     let lib = Lib::new(spec, libs, &mut errors);
     let comps: Vec<&Component> = spec
@@ -428,7 +453,7 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Deploy(d) if d.name.text == comp.name.text => Some(d),
+            Item::Deploy(d) if d.name.as_ref().is_some_and(|n| n.text == comp.name.text) => Some(d),
             _ => None,
         })
         .collect();
@@ -499,7 +524,7 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
                         None => errors.push(err(alt.span, &ddecl, format!("unknown provider `{p}` for `{}` (the libraries loaded know {}); load its library with `--library`", b.names[0].text, lib.known()))),
                         Some((pc, _)) => {
                             let c = &contract.name.text;
-                            if pc.satisfies.as_ref().map(|n| &n.text) != Some(c) && &pc.name.text != c {
+                            if !pc.satisfies.iter().any(|n| &n.name.text == c) && &pc.name.text != c {
                                 errors.push(err(alt.span, &ddecl, format!("`{p}` does not satisfy `{c}`, which `{}` requires", b.names[0].text)));
                             }
                             if !lib.contracts.contains_key(c) {
@@ -614,6 +639,9 @@ struct Flattener<'a> {
     stores: Vec<StoreUse>,
     /// Flat names of each binding's members, for messages and the frame rule.
     provider_members: HashMap<String, ProviderMembers<'a>>,
+    /// Provider actions a process restart takes over, besides those `process(...)` names (the
+    /// call-style form: a component's own consumer restarts with its process).
+    extra_parts: Vec<(String, Vec<Expr>)>,
 }
 
 #[derive(Default)]
@@ -652,6 +680,7 @@ impl<'a> Flattener<'a> {
             shared: HashMap::new(),
             stores: Vec::new(),
             provider_members: HashMap::new(),
+            extra_parts: Vec::new(),
         }
     }
 
@@ -668,7 +697,9 @@ impl<'a> Flattener<'a> {
         let mut items = vec![Item::Component(Component {
             kind: ComponentKind::Component,
             name: self.comp.name.clone(),
-            satisfies: None,
+            params: None,
+            satisfies: Vec::new(),
+            extends: Vec::new(),
             members: self.members,
             span: self.comp.span,
         })];
@@ -694,6 +725,9 @@ impl<'a> Flattener<'a> {
             notes: self.notes,
             providers: self.providers,
             labels: self.labels,
+            strict_types: false,
+            logs: Vec::new(),
+            claim_texts: HashMap::new(),
         }
     }
 
@@ -813,7 +847,7 @@ impl<'a> Flattener<'a> {
                     }
                     self.members.push(Member::Setting(Setting {
                         name: nm(&q(&s.name.text), s.name.span),
-                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], span: s.ty.span },
+                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], maybe: false, span: s.ty.span },
                         alternatives: s.alternatives.clone(),
                         span: s.span,
                     }));
@@ -839,7 +873,15 @@ impl<'a> Flattener<'a> {
         for m in &all {
             match m {
                 Member::Entity(e) => self.members.push(Member::Entity(Entity { name: nm(&q(&e.name.text), e.name.span), span: e.span })),
-                Member::Type(t) => self.members.push(Member::Type(TypeDecl { name: nm(&q(&t.name.text), t.name.span), definition: t.definition.as_ref().map(&rename_ty), span: t.span })),
+                Member::Type(t) => self.members.push(Member::Type(TypeDecl {
+                    name: nm(&q(&t.name.text), t.name.span),
+                    params: rename_params(&t.params),
+                    definition: t.definition.as_ref().map(|d| match d {
+                        TypeDef::Alias(a) => TypeDef::Alias(rename_ty(a)),
+                        TypeDef::Sum(alts) => TypeDef::Sum(alts.iter().map(|a| Alternative { name: a.name.clone(), payload: rename_params(&a.payload) }).collect()),
+                    }),
+                    span: t.span,
+                })),
                 Member::Given(g) => {
                     let mut bound: Vec<String> = g.params.iter().flatten().map(|p| p.name.text.clone()).collect();
                     self.members.push(Member::Given(Given {
@@ -855,6 +897,8 @@ impl<'a> Flattener<'a> {
                     self.states.insert(flat.clone(), StateRole { owner: Some(binding.to_string()), ghost: s.ghost, ..Default::default() });
                     self.members.push(Member::State(State {
                         ghost: s.ghost,
+                        store: None,
+                        start: None,
                         name: nm(&flat, s.name.span),
                         params: s.params.as_ref().map(|ps| rename_params(ps)),
                         result: s.result.as_ref().map(&rename_ty),
@@ -1050,7 +1094,7 @@ impl<'a> Flattener<'a> {
         ex(kind, span)
     }
 
-    fn component_action(&mut self, a: &'a Action) {
+    fn component_action(&mut self, a: &Action) {
         let boundaries = self.boundaries.clone();
         let decl = format!("action `{}`", a.name.text);
         let guard: Vec<Expr> = a.guard.iter().map(|g| qualify_fields(g, &boundaries)).collect();
@@ -1317,7 +1361,7 @@ impl<'a> Flattener<'a> {
                 binding: s.binding.clone(),
                 provider: s.provider.clone(),
                 library: self.lib.version_of(&s.provider),
-                contract: self.lib.providers.get(&s.provider).and_then(|(c, _)| c.satisfies.as_ref().map(|n| n.text.clone())),
+                contract: self.lib.providers.get(&s.provider).and_then(|(c, _)| c.satisfies.first().map(|n| n.name.text.clone())),
                 role: if s.binding == "memory" { "process memory".into() } else { format!("store `{}`", s.binding) },
             });
         }
@@ -1353,7 +1397,7 @@ impl<'a> Flattener<'a> {
                 let st = &state_decls[&f];
                 let landed = format!("{sb}.landed-{f}");
                 self.states.insert(landed.clone(), StateRole { internal: true, start_from: Some(f.clone()), placed: Some(sb.clone()), ..Default::default() });
-                self.members.push(Member::State(State { ghost: false, name: nm(&landed, st.name.span), params: st.params.clone(), result: st.result.clone(), span: st.span }));
+                self.members.push(Member::State(State { ghost: false, store: None, start: None, name: nm(&landed, st.name.span), params: st.params.clone(), result: st.result.clone(), span: st.span }));
                 let ps: Vec<Param> = st.params.clone().unwrap_or_default();
                 let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
                 let live = apply_e(&f, args.clone(), st.span);
@@ -1401,7 +1445,7 @@ impl<'a> Flattener<'a> {
 
     /// Provider actions a process restart takes over: (`source.consumer-restarts`, its fixed args).
     fn process_provider_parts(&self) -> Vec<(String, Vec<Expr>)> {
-        let mut out = Vec::new();
+        let mut out = self.extra_parts.clone();
         for b in self.binds {
             if !matches!(b.kind, BindKind::Process) {
                 continue;
@@ -1691,7 +1735,7 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn qualify_type(t: &TypeExpr, b: &HashSet<String>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), maybe: t.maybe, span: t.span }
 }
 
 fn qualify_param(p: &Param, b: &HashSet<String>) -> Param {
@@ -1701,6 +1745,8 @@ fn qualify_param(p: &Param, b: &HashSet<String>) -> Param {
 fn qualify_state(s: &State, b: &HashSet<String>) -> State {
     State {
         ghost: s.ghost,
+        store: s.store.clone(),
+        start: s.start.as_ref().map(|v| qualify_fields(v, b)),
         name: s.name.clone(),
         params: s.params.as_ref().map(|ps| ps.iter().map(|p| qualify_param(p, b)).collect()),
         result: s.result.as_ref().map(|t| qualify_type(t, b)),

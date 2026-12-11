@@ -8,6 +8,11 @@
 //! turns the obligations into the guarantee's verdict, so a proof of a guarantee is only the
 //! argument: one term per obligation that needs one, the rest found by a small search.
 //!
+//! The world may hold sums whose alternatives carry values (`type Reply = accepted(t : Transfer) |
+//! answered(t : Transfer, a : Answer)`, a later field's type depending on an earlier one), maybes
+//! (`Answer?`, `some(x)`, `none`) and truth values (`Boolean`); each is an inductive type, and a
+//! constructor in an action's guard binds the names it is applied to.
+//!
 //! Nothing from the kernel reaches a user: errors and obligations are printed in the spec's
 //! words (METHOD-1a). Kernel names generated here are internal; the names a proof author may
 //! use are the spec's own (`seen`, `apply.after`, `key.where`), resolved through
@@ -19,7 +24,12 @@
 //! * [`preterm`]: proofs as written, with holes and implicit arguments; [`implicits`] says which.
 //! * `auto`: the small proof search for bookkeeping obligations.
 //! * [`compose`]: a component, the providers its deployment binds, its state placement and its
-//!   processes flattened into one component, one per point of the design space.
+//!   processes flattened into one component, one per point of the design space;
+//!   [`compose::call`] for the form of 2026-12-11 (a header of typed parameters, state declared
+//!   through its store, logs typed by their messages, matches, a call-style deployment), and the
+//!   check of what a team asserts about a provider it extends.
+//! * `logs`: a log's contents as a sequence, and the provisional claim forms over them
+//!   (`x in log`, `every pattern in log. P`, `sum(...)`).
 //! * [`elab`], [`expr`], [`behaviour`], [`system`]: the spec, from the world to the obligations.
 //! * [`proofs`]: discharging obligations for a choice of settings, and the verdicts.
 //! * [`report`]: the elaboration printed in the spec's words.
@@ -34,6 +44,7 @@ pub mod elab;
 pub mod error;
 pub mod expr;
 pub mod implicits;
+mod logs;
 pub mod preterm;
 pub mod proofs;
 pub mod report;

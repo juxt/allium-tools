@@ -19,15 +19,34 @@ pub fn data(m: &Model, d: &Data) -> String {
         Data::Nat(n) => n.to_string(),
         Data::Elem(c, i) => elem(m, *c, *i),
         Data::Proof => "(proof)".into(),
+        Data::Carrier(c) => m.carriers.get(*c as usize).map(|k| k.name.clone()).unwrap_or_else(|| "?".into()),
         Data::Fun(pairs) => {
             let parts: Vec<String> = pairs.iter().map(|(k, v)| format!("{} ↦ {}", data(m, k), data(m, v))).collect();
             format!("{{{}}}", parts.join(", "))
         }
         Data::Ctor(c, args) => {
             let Entry::Ctor { ind, nparams, .. } = &m.prog.entries[*c as usize] else {
-                return "?".into();
+                // A type, as the parameter of a value.
+                return short_name(m.prog.name(*c)).to_string();
             };
             let fields = &args[(*nparams).min(args.len())..];
+            // A sequence (a log's contents): its messages in order.
+            if m.prog.name(*ind) == "List" {
+                let mut items = Vec::new();
+                let mut at = d;
+                while let Data::Ctor(k, xs) = at {
+                    if m.prog.name(*k) != "List.cons" || xs.len() != 3 {
+                        break;
+                    }
+                    items.push(data(m, &xs[1]));
+                    at = &xs[2];
+                }
+                return format!("[{}]", items.join(", "));
+            }
+            // The kind of message one log carries among several (generated): the message itself.
+            if m.prog.name(*c).rsplit('.').next().is_some_and(|n| n.starts_with('$')) && fields.len() == 1 {
+                return data(m, &fields[0]);
+            }
             let one_ctor = matches!(&m.prog.entries[*ind as usize], Entry::Ind { ctors, .. } if ctors.len() == 1);
             let shown: Vec<String> = fields.iter().map(|f| data(m, f)).collect();
             if one_ctor {
@@ -44,6 +63,11 @@ pub fn data(m: &Model, d: &Data) -> String {
             }
         }
     }
+}
+
+/// `Component.Answer.paid` → `paid`; `source.Record` keeps its binding.
+fn short_name(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 /// The settings value, as `ack-point = on-delivery, dedup-memory = ttl(0)`.

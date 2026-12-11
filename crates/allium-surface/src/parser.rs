@@ -1,9 +1,11 @@
 //! Recursive-descent parser for the new surface, with a precedence-climbing expression parser.
 //!
-//! Layout never matters. Every declaration starts with a keyword and runs until its grammar is
-//! complete; the next token must then start another declaration, a placeholder, or the `end`
-//! that closes the container. Lists inside a clause are separated by commas, so a line break
-//! never changes meaning.
+//! Layout matters in one place only: the arms of a `match` (2026-12-11). The arms of one match
+//! start at the same column, each on a line of its own, so a nested match ends where an arm of
+//! an enclosing one begins. Everywhere else, every declaration starts with a keyword and runs
+//! until its grammar is complete; the next token must then start another declaration, a
+//! placeholder, or the `end` that closes the container. Lists inside a clause are separated by
+//! commas, so a line break never changes meaning.
 //!
 //! On an error the parser records it and skips to the next declaration keyword, placeholder or
 //! `end`, so one pass reports every broken declaration.
@@ -41,7 +43,7 @@ pub fn parse(src: &str) -> Result<Spec, Vec<ParseError>> {
 
 const MEMBER_KEYWORDS: &[&str] = &[
     "requires", "type", "dimension", "entity", "given", "ghost", "state", "setting", "action",
-    "guarantee", "guarantees", "watch",
+    "guarantee", "guarantees", "watch", "asserts",
     // withdrawn: still recognised, so the error can say where the content now belongs
     "hazard", "rely",
 ];
@@ -143,6 +145,11 @@ impl Parser {
             || self.at_contextual("import")
     }
 
+    /// A declaration of the world outside any component: `type`, `dimension`, `entity`, `given`.
+    fn at_world_start(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "type" | "dimension" | "entity" | "given"))
+    }
+
     /// The contextual word `word` followed by a name.
     fn at_contextual(&self, word: &str) -> bool {
         matches!(self.tok(), Tok::Ident(s) if s == word) && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
@@ -211,7 +218,7 @@ impl Parser {
     }
 
     fn sync_top(&mut self) {
-        while !(self.at_top_start() || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof)) {
+        while !(self.at_top_start() || self.at_world_start() || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof)) {
             self.advance();
         }
     }
@@ -247,10 +254,14 @@ impl Parser {
                         items.push(Item::Import(i));
                     }
                 }
+                _ if self.at_world_start() => match self.member() {
+                    Ok(m) => items.push(Item::Member(m)),
+                    Err(Failed) => self.sync_top(),
+                },
                 _ => {
                     let found = self.found();
                     self.fail(format!(
-                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import` or a placeholder at the top level, found {found}"
+                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import`, a declaration of the world (`type`, `dimension`, `entity`, `given`) or a placeholder at the top level, found {found}"
                     ));
                     self.advance();
                     self.sync_top();
@@ -371,10 +382,11 @@ impl Parser {
         let kw = kind.keyword();
         let name = self.container_name(kw);
         let what = format!("{kw} `{}`", name.text);
-        let satisfies = if self.eat_kw("satisfies") {
-            self.decl = Some(what.clone());
-            match self.name(&format!("a contract after `satisfies` in {what}")) {
-                Ok(n) => Some(n),
+        self.decl = Some(what.clone());
+        // The header: a telescope of typed parameters.
+        let params = if self.at_sym("(") {
+            match self.params() {
+                Ok(ps) => Some(ps),
                 Err(Failed) => {
                     self.sync_member();
                     None
@@ -383,9 +395,32 @@ impl Parser {
         } else {
             None
         };
+        let mut satisfies = Vec::new();
+        let mut extends = Vec::new();
+        if self.eat_kw("satisfies") {
+            self.decl = Some(what.clone());
+            loop {
+                match self.type_expr(&format!("a contract after `satisfies` in {what}")) {
+                    Ok(t) => satisfies.push(t),
+                    Err(Failed) => {
+                        self.sync_member();
+                        break;
+                    }
+                }
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+        } else if self.eat_kw("extends") {
+            self.decl = Some(what.clone());
+            match self.name_list(&format!("a component after `extends` in {what}")) {
+                Ok(ns) => extends = ns,
+                Err(Failed) => self.sync_member(),
+            }
+        }
         let members = self.members(&what);
         self.close_container(&what);
-        Component { kind, name, satisfies, members, span: self.span_from(start) }
+        Component { kind, name, params, satisfies, extends, members, span: self.span_from(start) }
     }
 
     /// Members up to the end of the container.
@@ -430,8 +465,13 @@ impl Parser {
 
     fn deploy(&mut self) -> Deploy {
         let start = self.advance().span;
-        let name = self.container_name("deploy");
-        let what = format!("deploy `{}`", name.text);
+        // `deploy Name` (the earlier form) or `deploy` followed directly by its bindings.
+        let named = matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && !matches!(self.tok_at(1), Tok::Sym("=") | Tok::Sym(","));
+        let name = if named { Some(self.container_name("deploy")) } else { None };
+        let what = match &name {
+            Some(n) => format!("deploy `{}`", n.text),
+            None => "the deployment".to_string(),
+        };
         let mut members = Vec::new();
         while !self.at_container_boundary() {
             self.decl = Some(what.clone());
@@ -528,23 +568,26 @@ impl Parser {
                 Member::Requires(Requires { name, contract, span: self.span_from(start) })
             }
             "type" => {
-                let definition = if self.eat_sym("=") {
-                    Some(self.type_expr(&format!("a type after `=` in {}", self.decl_name()))?)
-                } else {
-                    None
-                };
-                Member::Type(TypeDecl { name, definition, span: self.span_from(start) })
+                let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+                let definition = if self.eat_sym("=") { Some(self.type_def()?) } else { None };
+                Member::Type(TypeDecl { name, params, definition, span: self.span_from(start) })
             }
             "entity" => Member::Entity(Entity { name, span: self.span_from(start) }),
             "dimension" => {
                 let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
-                self.expect_sym(
-                    "=",
-                    &format!("`=` before the carrier type of {}", self.decl_name()),
-                )?;
-                let carrier = self.type_expr(&format!("a carrier type after `=` in {}", self.decl_name()))?;
+                // `of Natural` (decided 2026-12-11), or the earlier `= decimal(2) where ...`.
+                let of = matches!(self.tok(), Tok::Ident(s) if s == "of");
+                if of {
+                    self.advance();
+                } else {
+                    self.expect_sym(
+                        "=",
+                        &format!("`of` (or `=`) before the carrier type of {}", self.decl_name()),
+                    )?;
+                }
+                let carrier = self.type_expr(&format!("a carrier type in {}", self.decl_name()))?;
                 let where_clause = self.where_clause()?;
-                Member::Dimension(Dimension { name, params, carrier, where_clause, span: self.span_from(start) })
+                Member::Dimension(Dimension { name, params, carrier, of, where_clause, span: self.span_from(start) })
             }
             "given" => {
                 let params = if self.at_sym("(") { Some(self.params()?) } else { None };
@@ -554,19 +597,34 @@ impl Parser {
                 Member::Given(Given { name, params, result, where_clause, span: self.span_from(start) })
             }
             "state" => {
+                // `state ledger.balance(...)`: declared through the store that holds it.
+                let (store, name) = if self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+                    self.advance();
+                    let field = self.name(&format!("a state name after `{}.`", name.text))?;
+                    self.decl = Some(format!("state `{}`", field.text));
+                    (Some(name), field)
+                } else {
+                    (None, name)
+                };
                 let params = if self.at_sym("(") { Some(self.params()?) } else { None };
                 let result = if self.eat_sym(":") {
                     Some(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?)
                 } else {
                     None
                 };
-                Member::State(State { ghost, name, params, result, span: self.span_from(start) })
+                let start_value = if self.eat_sym("=") {
+                    Some(self.expr(&format!("a start value after `=` in {}", self.decl_name()))?)
+                } else {
+                    None
+                };
+                Member::State(State { ghost, store, name, params, result, start: start_value, span: self.span_from(start) })
             }
             "setting" => Member::Setting(self.setting(name, start)?),
             "action" => Member::Action(self.action(name, start)?),
             "guarantee" => Member::Claim(self.claim(ClaimKind::Guarantee, name, start)?),
             "guarantees" => Member::Claim(self.claim(ClaimKind::Guarantees, name, start)?),
             "watch" => Member::Claim(self.claim(ClaimKind::Watch, name, start)?),
+            "asserts" => Member::Claim(self.claim(ClaimKind::Asserts, name, start)?),
             _ => unreachable!("not a member keyword: {kw}"),
         };
         Ok(m)
@@ -607,6 +665,29 @@ impl Parser {
         }
     }
 
+    /// After `type Name =`: a sum (`paid | declined`, `accepted(t : Transfer) | ...`) or another
+    /// type (`Account`). A single capitalised name is another type; anything else is a sum.
+    fn type_def(&mut self) -> PResult<TypeDef> {
+        let d = self.decl_name();
+        let alias = matches!(self.tok(), Tok::Ident(s) if s.starts_with(|c: char| c.is_ascii_uppercase()))
+            && !matches!(self.tok_at(1), Tok::Sym("|"));
+        if alias {
+            return Ok(TypeDef::Alias(self.type_expr(&format!("a type after `=` in {d}"))?));
+        }
+        let mut alternatives = Vec::new();
+        let mut after = "`=`";
+        loop {
+            let alt = self.name(&format!("an alternative after {after} in {d}"))?;
+            let payload = if self.at_sym("(") { self.params()? } else { Vec::new() };
+            alternatives.push(Alternative { name: alt, payload });
+            if !self.eat_sym("|") {
+                break;
+            }
+            after = "`|`";
+        }
+        Ok(TypeDef::Sum(alternatives))
+    }
+
     fn type_expr(&mut self, what: &str) -> PResult<TypeExpr> {
         let start = self.span();
         let mut name = self.name(what)?;
@@ -634,7 +715,8 @@ impl Parser {
                 break;
             }
         }
-        Ok(TypeExpr { name, args, span: self.span_from(start) })
+        let maybe = self.eat_sym("?");
+        Ok(TypeExpr { name, args, maybe, span: self.span_from(start) })
     }
 
     fn setting(&mut self, name: Name, start: Span) -> PResult<Setting> {
@@ -696,7 +778,8 @@ impl Parser {
                 }
                 Some(effects)
             }
-        } else if with.is_some() {
+        } else if with.is_some() || self.at_member_start() || self.at_container_boundary() {
+            // No clauses: an action a contract publishes by name and parameters only.
             None
         } else {
             return Err(self.expected(&format!("`with`, `when` or `then` after the name of {d}")));
@@ -705,6 +788,9 @@ impl Parser {
     }
 
     fn effect(&mut self, what: &str) -> PResult<Effect> {
+        if self.at_kw("match") {
+            return Ok(Effect::Match(self.match_effect()?));
+        }
         // `every k. not held(k)`: an effect on every value at once.
         if self.at_kw("every") {
             let at = self.span();
@@ -726,8 +812,73 @@ impl Parser {
         if self.eat_kw("becomes") {
             let value = self.expr(&format!("an expression after `becomes` in {}", self.decl_name()))?;
             Ok(Effect::Becomes { target, value })
+        } else if self.eat_sym(":=") {
+            let value = self.expr(&format!("an expression after `:=` in {}", self.decl_name()))?;
+            Ok(Effect::Assign { target, value })
         } else {
             Ok(Effect::Bare(target))
+        }
+    }
+
+    /// `match e` and its arms. The arms start at one column, each on a line of its own; the
+    /// match ends at the first token that is not on a new line at that column.
+    fn match_effect(&mut self) -> PResult<Match> {
+        let start = self.advance().span; // `match`
+        let d = self.decl_name();
+        let scrutinee = self.expr(&format!("a value to match after `match` in {d}"))?;
+        let first = self.span();
+        if first.line == scrutinee.span.line {
+            return Err(self.expected(&format!(
+                "the arms of the match on a new line after `match {}` in {d}",
+                crate::printer::expr(&scrutinee)
+            )));
+        }
+        let column = first.column;
+        let mut arms = Vec::new();
+        loop {
+            let pattern = self.pattern(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}"))?;
+            self.expect_sym("->", &format!("`->` after the pattern `{}` in {d}", crate::printer::expr(&pattern)))?;
+            let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
+            while self.eat_sym(",") {
+                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+            }
+            arms.push(Arm { pattern, effects });
+            let next = self.span();
+            let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
+            let is_arm = on_new_line
+                && next.column == column
+                && matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some");
+            if !is_arm {
+                if on_new_line && next.column > column && !self.at_member_start() && !self.at_container_boundary() {
+                    return Err(self.expected(&format!(
+                        "a new arm at column {column} (where the arms of this match start) or the end of the match in {d}"
+                    )));
+                }
+                break;
+            }
+        }
+        Ok(Match { scrutinee, arms, span: self.span_from(start) })
+    }
+
+    /// A pattern: a constructor alone (`none`, `true`) or applied to names (`some(t)`).
+    fn pattern(&mut self, what: &str) -> PResult<Expr> {
+        if !self.can_start_expr() {
+            return Err(self.expected(what));
+        }
+        let start = self.span();
+        let head = self.constructor_name(what)?;
+        let e = Expr { kind: ExprKind::Name(head), span: start };
+        self.postfix(e, false)
+    }
+
+    /// A name, or `some` used as a constructor.
+    fn constructor_name(&mut self, what: &str) -> PResult<String> {
+        match self.tok().clone() {
+            Tok::Ident(s) if !is_keyword(&s) || s == "some" => {
+                self.advance();
+                Ok(s)
+            }
+            _ => Err(self.expected(what)),
         }
     }
 
@@ -841,6 +992,14 @@ impl Parser {
                 };
                 continue;
             }
+            // PROVISIONAL: `x in log [before y]`, at the level of comparisons.
+            if self.at_kw("in") && BinaryOp::Eq.level() >= min {
+                self.advance();
+                let (log, before) = self.log_and_prefix()?;
+                let span = Span { end: self.prev_end(), ..lhs.span };
+                lhs = Expr { kind: ExprKind::In { item: Box::new(lhs), log: Box::new(log), before }, span };
+                continue;
+            }
             let Some(op) = self.binary_op() else { break };
             let level = op.level();
             if level < min {
@@ -889,7 +1048,7 @@ impl Parser {
         }
         let quantifier = if self.at_kw("every") {
             Some(Quantifier::Every)
-        } else if self.at_kw("some") {
+        } else if self.at_kw("some") && !self.at_some_constructor() {
             Some(Quantifier::Some)
         } else if self.at_kw("no") {
             Some(Quantifier::No)
@@ -904,9 +1063,58 @@ impl Parser {
         self.postfix(primary, true)
     }
 
+    /// `some(x)`, the maybe's constructor, rather than the quantifier `some (n : Node). ...`.
+    fn at_some_constructor(&self) -> bool {
+        self.at_kw("some")
+            && matches!(self.tok_at(1), Tok::Sym("("))
+            && !(matches!(self.tok_at(2), Tok::Ident(_)) && matches!(self.tok_at(3), Tok::Sym(":")))
+    }
+
+    /// After `in`: the log, and `before y` where it follows (but not the `before` of a frame
+    /// bound, `... before F passes B`).
+    fn log_and_prefix(&mut self) -> PResult<(Expr, Option<Box<Expr>>)> {
+        let d = self.in_decl();
+        if !self.can_start_expr() {
+            return Err(self.expected(&format!("a log after `in`{d}")));
+        }
+        let log = self.expr_level(BinaryOp::Range.level())?;
+        let mut before = None;
+        if self.at_kw("before") {
+            let (save_pos, save_errs) = (self.pos, self.errors.len());
+            self.advance();
+            match self.expr_level(BinaryOp::Range.level()) {
+                Ok(y) if !self.at_kw("passes") => before = Some(Box::new(y)),
+                _ => {
+                    self.pos = save_pos;
+                    self.errors.truncate(save_errs);
+                }
+            }
+        }
+        Ok((log, before))
+    }
+
     /// `every t u. body`, `every (n : Node) r. body`. The body runs as far right as it can.
+    /// PROVISIONAL: `every answered(t, a) in replies. body`, over a log's matching entries.
     fn quantified(&mut self, quantifier: Quantifier, start: Span) -> PResult<Expr> {
         let kw = quantifier.keyword();
+        if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some")
+            && (matches!(self.tok_at(1), Tok::Sym("(")) || matches!(self.tok_at(1), Tok::Ident(s) if s == "in"))
+        {
+            let pattern = self.pattern(&format!("a pattern after `{kw}`"))?;
+            if !self.eat_kw("in") {
+                return Err(self.expected(&format!("`in` and a log after the pattern `{}`{}", crate::printer::expr(&pattern), self.in_decl())));
+            }
+            let (log, before) = self.log_and_prefix()?;
+            self.expect_sym(".", &format!("`.` after the log in `{kw} ... in ...`{}", self.in_decl()))?;
+            if !self.can_start_expr() {
+                return Err(self.expected(&format!("the body of `{kw}` after `.`{}", self.in_decl())));
+            }
+            let body = self.expr_level(0)?;
+            return Ok(Expr {
+                kind: ExprKind::OverLog { quantifier, pattern: Box::new(pattern), log: Box::new(log), before, body: Box::new(body) },
+                span: self.span_from(start),
+            });
+        }
         let mut binders = Vec::new();
         loop {
             if self.eat_sym("(") {
@@ -918,6 +1126,9 @@ impl Parser {
             } else if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
                 let name = self.name("a name")?;
                 binders.push(Param { name, ty: None });
+            } else if !binders.is_empty() && self.at_sym(",") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+                // `every t, u. body`: binders may be separated by commas.
+                self.advance();
             } else {
                 break;
             }
@@ -977,7 +1188,12 @@ impl Parser {
     fn primary(&mut self) -> PResult<Expr> {
         let start = self.span();
         match self.tok().clone() {
+            Tok::Ident(s) if s == "sum" && matches!(self.tok_at(1), Tok::Sym("(")) && self.sum_ahead() => self.sum(start),
             Tok::Ident(s) if !is_keyword(&s) => {
+                self.advance();
+                Ok(Expr { kind: ExprKind::Name(s), span: start })
+            }
+            Tok::Ident(s) if s == "some" && self.at_some_constructor() => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Name(s), span: start })
             }
@@ -1014,6 +1230,68 @@ impl Parser {
         }
     }
 
+    /// A `.` written against the name after it (`source.hand`) is field access; a `.` followed by
+    /// a space ends the binders of a quantifier (`every answered(t, a) in replies. a = b`).
+    fn field_dot(&self) -> bool {
+        let dot = self.toks[self.pos].span;
+        let next = self.toks[(self.pos + 1).min(self.toks.len() - 1)].span;
+        next.start == dot.end
+    }
+
+    /// `sum(` followed, at the same depth, by the contextual word `for`.
+    fn sum_ahead(&self) -> bool {
+        let mut depth = 0usize;
+        let mut i = self.pos + 1;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Sym("(") => depth += 1,
+                Tok::Sym(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                Tok::Ident(w) if w == "for" && depth == 1 => return true,
+                Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// PROVISIONAL: `sum(value for each [distinct] pattern in log [before y] [where c])`.
+    fn sum(&mut self, start: Span) -> PResult<Expr> {
+        self.advance(); // `sum`
+        self.advance(); // `(`
+        let d = self.in_decl();
+        let value = self.expr(&format!("what to add up after `sum(`{d}"))?;
+        let word = |p: &Self, w: &str| matches!(p.tok(), Tok::Ident(s) if s == w);
+        if !word(self, "for") {
+            return Err(self.expected(&format!("`for each` after what `sum` adds up{d}")));
+        }
+        self.advance();
+        if !word(self, "each") {
+            return Err(self.expected(&format!("`each` after `for` in `sum`{d}")));
+        }
+        self.advance();
+        let distinct = word(self, "distinct");
+        if distinct {
+            self.advance();
+        }
+        let pattern = self.pattern(&format!("a pattern after `for each` in `sum`{d}"))?;
+        if !self.eat_kw("in") {
+            return Err(self.expected(&format!("`in` and a log after the pattern in `sum`{d}")));
+        }
+        let (log, before) = self.log_and_prefix()?;
+        let filter = if self.eat_kw("where") { Some(Box::new(self.expr(&format!("a condition after `where` in `sum`{d}"))?)) } else { None };
+        self.expect_sym(")", &format!("`)` to close `sum(`{d}"))?;
+        Ok(Expr {
+            kind: ExprKind::Sum { value: Box::new(value), distinct, pattern: Box::new(pattern), log: Box::new(log), before, filter },
+            span: self.span_from(start),
+        })
+    }
+
     /// Application `f(args)`, field access `.name` and the context `@ ctx`.
     fn postfix(&mut self, mut e: Expr, allow_at: bool) -> PResult<Expr> {
         loop {
@@ -1034,8 +1312,17 @@ impl Parser {
                             }
                             _ => None,
                         };
-                        let value =
+                        let mut value =
                             self.expr(&format!("an argument of {callee}{}", self.in_decl()))?;
+                        // `ack-point: on-take | on-applied`: alternatives, in a deployment's call.
+                        if self.at_sym("|") {
+                            let mut alts = vec![value];
+                            while self.eat_sym("|") {
+                                alts.push(self.expr(&format!("an alternative after `|` in an argument of {callee}{}", self.in_decl()))?);
+                            }
+                            let span = Span { end: self.prev_end(), ..alts[0].span };
+                            value = Expr { kind: ExprKind::Choice(alts), span };
+                        }
                         args.push(Arg { label, value });
                         if self.eat_sym(",") {
                             continue;
@@ -1053,7 +1340,7 @@ impl Parser {
                     span: Span { end: self.prev_end(), ..e.span },
                     kind: ExprKind::Apply { function: Box::new(e), args },
                 };
-            } else if self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+            } else if self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) && self.field_dot() {
                 self.advance();
                 let field = self.name("a field name")?;
                 e = Expr {

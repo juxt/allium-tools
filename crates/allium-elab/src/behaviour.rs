@@ -105,6 +105,7 @@ impl<'s> Elab<'s> {
         kind: StateKind,
         span: Span,
         internal: bool,
+        start: Option<Ex>,
     ) {
         let role = self.info.and_then(|c| c.states.get(name)).cloned().unwrap_or_default();
         let internal = internal || role.internal;
@@ -122,12 +123,13 @@ impl<'s> Elab<'s> {
             internal,
             ghost: role.ghost,
             start_from: role.start_from.clone(),
+            start,
         });
     }
 
     /// A hidden truth value per binding of `params`: a frame bound's record of a miss.
     pub(crate) fn add_marker_state(&mut self, name: &str, params: Vec<u32>, span: Span) {
-        self.add_state(name, params, core::prop(), StateKind::Predicate, span, true);
+        self.add_state(name, params, core::prop(), StateKind::Predicate, span, true, None);
         let i = self.states.len() - 1;
         self.states[i].ghost = true;
     }
@@ -229,13 +231,34 @@ impl<'s> Elab<'s> {
                 let Ok(r) = self.type_expr(&mut cx, t) else { return };
                 let kind = if core::const_name(&r) == Some("Nat") {
                     StateKind::Number
+                } else if matches!(&*r, crate::core::E::Sort(_)) {
+                    StateKind::Predicate
                 } else {
                     StateKind::Other
                 };
                 (r, kind)
             }
         };
-        self.add_state(&st.name.text, ids, result, kind, st.span, false);
+        // The start value, where the declaration gives one (2026-12-11).
+        let start = match &st.start {
+            None => None,
+            Some(v) => {
+                let r = if kind == StateKind::Predicate {
+                    self.truth(&mut cx, v)
+                } else {
+                    self.expr(&mut cx, v).and_then(|(x, xty)| self.coerce(&cx, x, &xty, &result, v.span, v))
+                };
+                match r {
+                    Ok(x) if self.all_solved(&cx, &x, v.span) => Some(self.core.zonk(&x)),
+                    Ok(_) => return,
+                    Err(e) => {
+                        self.errors.push(e);
+                        return;
+                    }
+                }
+            }
+        };
+        self.add_state(&st.name.text, ids, result, kind, st.span, false, start);
     }
 
     // ---- Actions ------------------------------------------------------------------------
@@ -423,7 +446,11 @@ impl<'s> Elab<'s> {
                 cx.locals.truncate(mark);
                 return r;
             }
-            Effect::Becomes { target, value } => (target, Some(value), true),
+            Effect::Becomes { target, value } | Effect::Assign { target, value } => (target, Some(value), true),
+            Effect::Match(m) => {
+                self.err(m.span, &cx.decl, "a `match` among an action's effects is read only through a composition (allium-explore with the providers' libraries)");
+                return false;
+            }
             Effect::Bare(e) => match &e.kind {
                 ExprKind::Not(inner) => (&**inner, None, false),
                 _ => (e, None, true),
@@ -481,7 +508,13 @@ impl<'s> Elab<'s> {
                 }
             }
         }
+        // `waiting(t) := true`: a truth value set or cleared.
+        let literal_truth = value.and_then(|v| match &v.kind {
+            ExprKind::Name(n) if (n == "true" || n == "false") && st.kind == StateKind::Predicate && cx.locals.iter().all(|(x, _)| x != n) => Some(n == "true"),
+            _ => None,
+        });
         let new = match value {
+            Some(_) if literal_truth.is_some() => Update::Truth(literal_truth.unwrap()),
             Some(v) => {
                 let r = self.expr(cx, v).and_then(|(val, vty)| self.coerce(cx, val, &vty, &result, v.span, v));
                 match r {
@@ -651,7 +684,7 @@ impl<'s> Elab<'s> {
                 ),
                 Item::Deploy(d) if self.info.is_none() => self.err(
                     d.span,
-                    &format!("deploy `{}`", d.name.text),
+                    &d.name.as_ref().map(|n| format!("deploy `{}`", n.text)).unwrap_or_else(|| "the deployment".into()),
                     "a deployment is read together with the providers' library files (allium-explore SPEC --library DIR)",
                 ),
                 _ => {}
@@ -669,7 +702,7 @@ impl<'s> Elab<'s> {
             self.err(c.span, &decl, "this claim has no body");
             return None;
         };
-        let text = printer::expr(body);
+        let text = self.info.and_then(|i| i.claim_texts.get(&c.name.text)).cloned().unwrap_or_else(|| printer::expr(body));
         if c.kind == ClaimKind::Watch {
             self.note(
                 NoteKind::NotElaborated,

@@ -29,6 +29,10 @@ pub fn print(spec: &Spec) -> String {
                 members(&r.members, &mut out);
                 out.push_str("end\n");
             }
+            Item::Member(m) => {
+                out.push_str(&member_at(m, 0));
+                out.push('\n');
+            }
         }
     }
     out
@@ -65,8 +69,14 @@ fn group(m: &Member) -> u8 {
 
 fn component(c: &Component, out: &mut String) {
     out.push_str(&format!("{} {}", c.kind.keyword(), c.name.text));
-    if let Some(x) = &c.satisfies {
-        out.push_str(&format!(" satisfies {}", x.text));
+    if let Some(ps) = &c.params {
+        out.push_str(&params(ps));
+    }
+    if !c.satisfies.is_empty() {
+        out.push_str(&format!(" satisfies {}", c.satisfies.iter().map(type_expr).collect::<Vec<_>>().join(", ")));
+    }
+    if !c.extends.is_empty() {
+        out.push_str(&format!(" extends {}", c.extends.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join(", ")));
     }
     out.push('\n');
     members(&c.members, out);
@@ -86,13 +96,16 @@ fn members(ms: &[Member], out: &mut String) {
         }
         prev = Some((g, is_action));
         out.push_str("  ");
-        out.push_str(&member(m));
+        out.push_str(&member_at(m, 2));
         out.push('\n');
     }
 }
 
 fn deploy(d: &Deploy, out: &mut String) {
-    out.push_str(&format!("deploy {}\n", d.name.text));
+    match &d.name {
+        Some(n) => out.push_str(&format!("deploy {}\n", n.text)),
+        None => out.push_str("deploy\n"),
+    }
     for m in &d.members {
         out.push_str("  ");
         match m {
@@ -108,19 +121,28 @@ fn deploy(d: &Deploy, out: &mut String) {
     out.push_str("end\n");
 }
 
-fn member(m: &Member) -> String {
+/// One member, printed starting at column `col` (0-based), for the layout of `match`.
+fn member_at(m: &Member, col: usize) -> String {
     match m {
         Member::Requires(r) => format!("requires {} : {}", r.name.text, type_expr(&r.contract)),
-        Member::Type(t) => match &t.definition {
-            Some(def) => format!("type {} = {}", t.name.text, type_expr(def)),
-            None => format!("type {}", t.name.text),
-        },
+        Member::Type(t) => {
+            let mut s = format!("type {}", t.name.text);
+            if !t.params.is_empty() {
+                s.push_str(&params(&t.params));
+            }
+            match &t.definition {
+                Some(TypeDef::Alias(def)) => s.push_str(&format!(" = {}", type_expr(def))),
+                Some(TypeDef::Sum(alts)) => s.push_str(&format!(" = {}", alternatives(alts))),
+                None => {}
+            }
+            s
+        }
         Member::Dimension(d) => {
             let mut s = format!("dimension {}", d.name.text);
             if !d.params.is_empty() {
                 s.push_str(&params(&d.params));
             }
-            s.push_str(&format!(" = {}", type_expr(&d.carrier)));
+            s.push_str(&format!(" {} {}", if d.of { "of" } else { "=" }, type_expr(&d.carrier)));
             s.push_str(&where_clause(&d.where_clause));
             s
         }
@@ -135,69 +157,94 @@ fn member(m: &Member) -> String {
             s
         }
         Member::State(st) => {
-            let mut s = format!("{}state {}", if st.ghost { "ghost " } else { "" }, st.name.text);
+            let store = st.store.as_ref().map(|n| format!("{}.", n.text)).unwrap_or_default();
+            let mut s = format!("{}state {store}{}", if st.ghost { "ghost " } else { "" }, st.name.text);
             if let Some(ps) = &st.params {
                 s.push_str(&params(ps));
             }
             if let Some(r) = &st.result {
                 s.push_str(&format!(" : {}", type_expr(r)));
             }
+            if let Some(v) = &st.start {
+                s.push_str(&format!(" = {}", expr(v)));
+            }
             s
         }
         Member::Setting(st) => {
             let mut s = format!("setting {} : {}", st.name.text, type_expr(&st.ty));
             if !st.alternatives.is_empty() {
-                let alts: Vec<String> = st
-                    .alternatives
-                    .iter()
-                    .map(|a| {
-                        if a.payload.is_empty() {
-                            a.name.text.clone()
-                        } else {
-                            format!("{}{}", a.name.text, params(&a.payload))
-                        }
-                    })
-                    .collect();
-                s.push_str(&format!(" = {}", alts.join(" | ")));
+                s.push_str(&format!(" = {}", alternatives(&st.alternatives)));
             }
             s
         }
-        Member::Action(a) => action(a),
+        Member::Action(a) => action(a, col),
         Member::Claim(c) => claim(c),
         Member::Placeholder(p) => placeholder(p),
     }
 }
 
-fn action(a: &Action) -> String {
+fn alternatives(alts: &[Alternative]) -> String {
+    alts.iter()
+        .map(|a| if a.payload.is_empty() { a.name.text.clone() } else { format!("{}{}", a.name.text, params(&a.payload)) })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn action(a: &Action, col: usize) -> String {
     let mut s = format!("action {}", a.name.text);
     if !a.params.is_empty() {
         s.push_str(&params(&a.params));
     }
+    // Clauses sit at `col + 2`; the items of a clause line up after its keyword.
+    let clause = col + 2;
     let list = |keyword: &str, items: Vec<String>| -> String {
-        let sep = ",\n         ";
-        format!("\n    {keyword} {}", items.join(sep))
+        let sep = format!(",\n{}", " ".repeat(clause + keyword.len() + 1));
+        format!("\n{}{keyword} {}", " ".repeat(clause), items.join(&sep))
     };
     if let Some(w) = &a.with {
-        s.push_str(&format!("\n    with {}", expr(w)));
+        s.push_str(&format!("\n{}with {}", " ".repeat(clause), expr(w)));
     }
     if !a.guard.is_empty() {
         s.push_str(&list("when", a.guard.iter().map(expr).collect()));
     }
     match &a.effects {
         None => {}
-        Some(es) if es.is_empty() => s.push_str("\n    then nothing changes"),
-        Some(es) => s.push_str(&list("then", es.iter().map(effect).collect())),
+        Some(es) if es.is_empty() => s.push_str(&format!("\n{}then nothing changes", " ".repeat(clause))),
+        Some(es) => {
+            let at = clause + "then ".len();
+            s.push_str(&list("then", es.iter().map(|e| effect_at(e, at)).collect()))
+        }
     }
     s
 }
 
 pub fn effect(e: &Effect) -> String {
+    effect_at(e, 0)
+}
+
+/// An effect starting at column `col`: a `match` puts its arms on lines of their own, two
+/// columns in, and each arm's effects two further in.
+fn effect_at(e: &Effect, col: usize) -> String {
     match e {
         Effect::Becomes { target, value } => format!("{} becomes {}", expr(target), expr(value)),
+        Effect::Assign { target, value } => format!("{} := {}", expr(target), expr(value)),
         Effect::Bare(e) => expr(e),
         Effect::Every { binders, effect: inner } => {
             let bs: Vec<&str> = binders.iter().map(|b| b.name.text.as_str()).collect();
-            format!("every {}. {}", bs.join(" "), effect(inner))
+            let head = format!("every {}. ", bs.join(" "));
+            let at = col + head.len();
+            format!("{head}{}", effect_at(inner, at))
+        }
+        Effect::Match(m) => {
+            let arm_col = col + 2;
+            let body_col = arm_col + 2;
+            let mut s = format!("match {}", expr(&m.scrutinee));
+            for arm in &m.arms {
+                let sep = format!(",\n{}", " ".repeat(body_col));
+                let effects: Vec<String> = arm.effects.iter().map(|e| effect_at(e, body_col)).collect();
+                s.push_str(&format!("\n{}{} ->\n{}{}", " ".repeat(arm_col), expr(&arm.pattern), " ".repeat(body_col), effects.join(&sep)));
+            }
+            s
         }
     }
 }
@@ -212,6 +259,14 @@ fn claim(c: &Claim) -> String {
         s.push_str(&format!("\n    by {}", names(&c.by)));
     }
     s
+}
+
+/// ` before y`, after a log.
+fn prefix(before: &Option<Box<Expr>>) -> String {
+    match before {
+        Some(y) => format!(" before {}", expr_at(y, BinaryOp::Eq.level() + 1, false)),
+        None => String::new(),
+    }
 }
 
 fn where_clause(w: &Option<Expr>) -> String {
@@ -233,10 +288,11 @@ fn params(ps: &[Param]) -> String {
 }
 
 pub fn type_expr(t: &TypeExpr) -> String {
+    let q = if t.maybe { "?" } else { "" };
     if t.args.is_empty() {
-        t.name.text.clone()
+        format!("{}{q}", t.name.text)
     } else {
-        format!("{}({})", t.name.text, t.args.iter().map(expr).collect::<Vec<_>>().join(", "))
+        format!("{}({}){q}", t.name.text, t.args.iter().map(expr).collect::<Vec<_>>().join(", "))
     }
 }
 
@@ -250,7 +306,8 @@ fn precedence(e: &Expr) -> u8 {
         ExprKind::Binary { op, .. } => op.level(),
         ExprKind::Not(_) => NOT_LEVEL,
         ExprKind::Before { .. } => BEFORE_LEVEL,
-        ExprKind::Quantified { .. } => 0,
+        ExprKind::Quantified { .. } | ExprKind::OverLog { .. } => 0,
+        ExprKind::In { .. } => BinaryOp::Eq.level(),
         _ => POSTFIX_LEVEL,
     }
 }
@@ -259,7 +316,7 @@ fn precedence(e: &Expr) -> u8 {
 /// in its enclosing parentheses: a quantifier's body runs as far right as it can, so a
 /// quantifier in tail position needs no parentheses of its own.
 fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
-    let quantified = matches!(e.kind, ExprKind::Quantified { .. });
+    let quantified = matches!(e.kind, ExprKind::Quantified { .. } | ExprKind::OverLog { .. });
     let parens = precedence(e) < min && !(quantified && tail);
     let tail = parens || tail;
     let s = match &e.kind {
@@ -324,6 +381,28 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
             format!("{} {}. {}", quantifier.keyword(), bs.join(" "), expr_at(body, 0, tail))
         }
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
+        ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
+        ExprKind::In { item, log, before } => {
+            let level = BinaryOp::Eq.level();
+            format!("{} in {}{}", expr_at(item, level + 1, false), expr_at(log, level + 1, false), prefix(before))
+        }
+        ExprKind::OverLog { quantifier, pattern, log, before, body } => format!(
+            "{} {} in {}{}. {}",
+            quantifier.keyword(),
+            expr_at(pattern, POSTFIX_LEVEL, false),
+            expr_at(log, BinaryOp::Eq.level() + 1, false),
+            prefix(before),
+            expr_at(body, 0, tail)
+        ),
+        ExprKind::Sum { value, distinct, pattern, log, before, filter } => format!(
+            "sum({} for each {}{} in {}{}{})",
+            expr(value),
+            if *distinct { "distinct " } else { "" },
+            expr_at(pattern, POSTFIX_LEVEL, false),
+            expr_at(log, BinaryOp::Eq.level() + 1, false),
+            prefix(before),
+            filter.as_ref().map(|f| format!(" where {}", expr(f))).unwrap_or_default()
+        ),
     };
     if parens {
         format!("({s})")

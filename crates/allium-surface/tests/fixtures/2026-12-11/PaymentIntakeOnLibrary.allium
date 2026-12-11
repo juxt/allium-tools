@@ -1,0 +1,260 @@
+-- FIXTURE (allium-tools): a copy of allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium as of
+-- 2026-12-11, changed in two ways only, each marked PROVISIONAL or FIXTURE below:
+--   * the imports also name `AppendLog`, `RecordStore` and `Outbox`, which the spec uses (PRIN-1: an undeclared
+--     name is an error);
+--   * each history placeholder in a claim is written in a provisional form over the logs' contents (`x in log`,
+--     `every pattern in log. P`, `sum(v for each distinct pattern in log ...)`, `before y`), and the extension's
+--     assertion over the store's published reads and writes (`read(s)`, `last-written(s)`). The forms are recorded
+--     for the authority in allium-rnd frontier/increments/provisional-names.md; none is decided.
+-- `prompt-answer`, the unguarded `commit` and the `<placeholder: nothing more>` arm are kept as they are.
+--
+-- new syntax; read by allium-explore (allium-tools, branch v4-open). Its libraries come through the package
+-- process (2026-12-11): the imports below name them without versions; the project's allium.project says which
+-- versions it uses, and allium.lock what they resolved to (`allium-pkg lock`, then `allium-explore`).
+--
+-- Payment intake, re-expressed on the library (2026-12-08). Same system as PaymentIntake.allium, rewritten
+-- for the collapsed claim model (frontier/increments/claim-semantics.md): no hazards, no relies, no
+-- `tolerates`. The environment is the providers the intake requires, from frontier/library/. What can go
+-- wrong is whatever those providers are allowed to do. Constructs the surface cannot yet express are marked
+-- <placeholder: ...>. The outcomes the tool should report are at the end: they are the target for reworking
+-- the toolchain.
+
+import log refer DurableLog, AppendLog                                          -- FIXTURE: + AppendLog
+import kafka-3-7-1 refer Kafka-3-7-1
+import store refer VolatileStore, DurableStore, TransactionalStore, Memory, RecordStore, Outbox   -- FIXTURE: + RecordStore, Outbox
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+-- Declared outside the component (2026-12-11), so the component's header can refer to it.
+
+type Currency
+dimension Money(ccy : Currency) of Natural          -- whole minor units, indexed by currency (decided 2026-12-11)
+
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+type IdempotencyKey
+
+entity Transfer
+given key(t : Transfer)    : IdempotencyKey
+  where every u. key(u) = key(t) implies u = t      -- no two transfers share a key
+given from(t : Transfer)   : Account
+given to(t : Transfer)     : Account
+  where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)
+given amount(t : Transfer) : Money(ccy(from(t)))
+
+type Answer   = paid | declined
+type AckPoint = on-take | on-applied                -- whether the client is told `accepted` before the outcome
+
+-- What the intake sends. A log's type says which messages it carries; sending one is the log's own `append`,
+-- so appending the wrong kind of message is a type error. `AppendLog` is a provisional name: a log that
+-- accepts appends, possibly more than once.
+type Reply   = accepted(t : Transfer) | answered(t : Transfer, a : Answer)
+type Posting = debited(a : Account, m : Money(ccy(a)), t : Transfer)
+             | credited(a : Account, m : Money(ccy(a)), t : Transfer)
+
+-- ── THE COMPONENT ──────────────────────────────────────────────────────────────────────────────────────
+
+-- A component is a function of its dependencies (frontier/increments/deployment-semantics.md). Design choices,
+-- stores and logs are parameters too (2026-12-11). A later parameter may refer to an earlier one, as
+-- `dead-letters` refers to `source`: the header is a dependent telescope, as in OCaml's functors. State is
+-- declared through the store that holds it and used by its bare name. Which state commits together is the
+-- component's own design decision: `balance` and `answer` share `ledger` because exactly-once depends on it.
+component PaymentIntake(
+  source       : DurableLog,                    -- transfers arrive as records on a log
+  ack-point    : AckPoint,
+  ledger       : RecordStore,                   -- balances and answers: must commit together
+  scratch      : RecordStore,                   -- work in progress
+  replies      : AppendLog(Reply),              -- what the client is told
+  postings     : AppendLog(Posting),            -- the published ledger: debits and credits
+  dead-letters : AppendLog(source.Record))      -- records that do not parse, set aside as they came
+
+  -- What a log record carries: a transfer, if it parses as one (decided 2026-12-11: the mapping runs from
+  -- records, so each record carries at most one transfer by construction, and the maybe forces the designer to
+  -- say what happens to a record that does not parse).
+  given parse(r : source.Record) : Transfer?
+
+  -- The intake is the sole writer of balances (ownership rule, 2026-12-11): the tool checks at the call that no
+  -- other component is given `ledger` and writes `balance`. So `opening-balance` is an honest start value.
+  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
+  state ledger.answer(k : IdempotencyKey) : Answer? = none      -- the answer this key got, if any
+  state scratch.waiting(t : Transfer) : Boolean = false         -- taken, not yet dealt with
+
+  -- ── THE BEHAVIOUR ────────────────────────────────────────────────────────────────────────────────────
+
+  -- Receive each record the log hands over. A provider's state changes only through its own actions
+  -- (principle sweep, item 1): this action and Kafka's `hand` are one event. Requiring a log gives the
+  -- component its own consumer's view, so no consumer identity is named (decided 2026-12-11). The match must
+  -- cover every case: leaving out `none` is an error. `match`, `some`, `none` and `->` are provisional.
+  action receive(r)
+    with source.hand(r)                        -- provisional spelling of "together with"
+    then match parse(r)
+      some(t) ->
+        waiting(t) := true,
+        match ack-point
+          on-take    -> replies.append(accepted(t))       -- "got it": all the intake knows at this point (HTTP 202)
+          on-applied -> <placeholder: nothing more>
+      none ->
+        dead-letters.append(r)                    -- a poison record: set aside and reported (business decision)
+
+  -- Settle a waiting transfer: one decision, complete by construction (2026-12-11; replaces apply, decline
+  -- and skip, whose three guards had to cover every case between them). Trying a match on a Boolean in place
+  -- of `if … then … else`, to see which reads better. A duplicate keeps its original answer; whether to replay
+  -- it to the client, and when to answer at all, is settled with the ack point (outputs are emitted events).
+  action settle(t)
+    when waiting(t)
+    then match answer(key(t))
+      some(a) ->
+        waiting(t) := false,                                  -- a duplicate: it gets its original answer again
+        replies.append(answered(t, a))
+      none ->
+        match balance(from(t)) >= amount(t)
+          true ->
+            balance(from(t)) := balance(from(t)) - amount(t),
+            balance(to(t))   := balance(to(t))   + amount(t),
+            answer(key(t))   := some(paid),
+            waiting(t)       := false,
+            postings.append(debited(from(t), amount(t), t)),  -- the ledger's two legs, published
+            postings.append(credited(to(t), amount(t), t)),   -- (double entry; 2026-12-11)
+            replies.append(answered(t, paid))
+          false ->                                            -- the source cannot cover it (PRIN-6)
+            answer(key(t))   := some(declined),
+            waiting(t)       := false,
+            replies.append(answered(t, declined))
+
+  -- Tell the log how far the intake has got, so a restart resumes from here (Kafka's own `commit`).
+  -- KNOWN BUG: no guard, so the intake may commit past a record it has not answered (the tool found it through
+  -- `prompt-answer`). The guard needs "every record before p has been answered", a claim about history: it waits
+  -- on the history vocabulary.
+  action commit(p)
+    with source.commit(p)
+
+  -- ── THE INTENT ───────────────────────────────────────────────────────────────────────────────────────
+
+  -- Claims are made from the outside (PRIN-9, 2026-12-11): the promises below speak of the messages the intake
+  -- sends and the ledger entries it publishes. The ghost `applied` is gone.
+
+  -- A fact used in a proof, not a promise: it explains why the promises hold and may change without changing
+  -- them. (How to mark proof steps apart from promises is an open issue; for now it is still written as a
+  -- guarantee.)
+  guarantee lockstep :                                     -- PROVISIONAL: `x in log`
+    every t. (answer(key(t)) = some(paid)) = (debited(from(t), amount(t), t) in postings)
+
+  -- What a client relies on (replaces exactly-once; catches the declined-then-paid bug directly).
+  guarantee same-key-same-answer :                         -- PROVISIONAL: `every pattern in log. P`
+    every t, u. key(t) = key(u) implies
+      (every answered(t, a) in replies. every answered(u, b) in replies. a = b)
+
+  -- What an account holder and an auditor rely on, stated over the published ledger. A debit may be published
+  -- more than once (an outbox relays at least once); readers count each transfer once, so what matters is that
+  -- every copy is the same debit (restated 2026-12-11, the same shape as same-key-same-answer).
+  guarantee same-debit-for-each-transfer :                 -- PROVISIONAL: `every pattern in log. P`
+    every t.
+      (every debited(a, m, t) in postings. every debited(b, n, t) in postings. debited(a, m, t) = debited(b, n, t))
+      and (every credited(a, m, t) in postings. every credited(b, n, t) in postings. credited(a, m, t) = credited(b, n, t))
+    by lockstep
+
+  -- With duplicates allowed, a double debit inside the store is no longer visible as two postings; it shows as
+  -- a decision the published ledger does not support. (Added 2026-12-11 so the restatement loses no bug.)
+  -- PROVISIONAL: `sum(v for each distinct pattern in log before y where c)`. "At the point t is settled" is read
+  -- as: before the first `answered(t, a)` in the log both views share, leaving out t's own postings; "minus" is
+  -- moved to the other side, as money is never negative.
+  guarantee decisions-match-ledger :
+    every answered(t, a) in replies.
+      (a = paid) =
+        (opening-balance(from(t))
+           + sum(m for each distinct credited(from(t), m, u) in postings before answered(t, a) where u <> t)
+         >= amount(t)
+           + sum(m for each distinct debited(from(t), m, u) in postings before answered(t, a) where u <> t))
+
+  -- PROVISIONAL: `some pattern in log. P`. Weaker than the placeholder: "the same m" across two accounts cannot be
+  -- written without a cast, since m's type is indexed by the account's currency (Money(ccy(a))).
+  guarantee conserved :                                    -- double entry: every debit has its credit
+    every t. (some debited(a, m, t) in postings. true) = (some credited(b, n, t) in postings. true)
+
+  guarantee paid-means-debited :                           -- PROVISIONAL: `x in log before y`
+    every t. answered(t, paid) in replies implies debited(from(t), amount(t), t) in postings before answered(t, paid)
+
+  -- A bound in the log's own frame (PRIN-8): no global steps. (`source.offset`, not `offset`: the
+  -- offset belongs to what `source` is bound to; the tool rejected the unqualified name, 2026-12-10.)
+  -- Stated per record (2026-12-11), so it covers records that do not parse.
+  guarantee prompt-answer :                                -- PROVISIONAL: `some pattern in log. P`, `x in log`
+    ack-point = on-applied implies
+      (every r. ((some answered(t, a) in replies. parse(r) = some(t)) or r in dead-letters)
+         before source.committed passes source.offset(r))
+
+  -- Measured on the monitor's own clock (PRIN-8): from the record being handed over to its answer.
+  watch answer-latency :
+    p99(<placeholder: time from source.hand(r) to the answer for r> over 1h) < 200ms
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+-- The deployment states only what the guarantees depend on: providers and their behaviour-changing
+-- configuration, where each piece of state lives, what fails together, and counts. A restart of the intake's
+-- process takes down everything it was given that lives inside it (Memory, a local VolatileStore, its consumer
+-- position); each provider's spec says whether it lives inside or stands alone.
+deploy
+  ledger-db    = VolatileStore | DurableStore | TransactionalStore        -- explored as the design space
+  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)
+  out          = payments-out | Outbox(ledger-db, payments-out)            -- dual write, or the outbox
+  intake = PaymentIntake(
+    source:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2),
+    ack-point:    on-take | on-applied,
+    ledger:       ledger-db,
+    scratch:      Memory,
+    replies:      out,
+    postings:     out,
+    dead-letters: payments-out)
+end
+
+-- ── WHAT THE DESIGNERS ORIGINALLY ASSUMED ──────────────────────────────────────────────────────────────
+
+-- The first designers assumed "a crash preserves lockstep". That was a conclusion; what they believed about the
+-- store was simpler: what is written survives a restart. Written as knowledge about the provider they ran on,
+-- in the store's own published terms (extension, 2026-12-11), the tool checks it against the store's own
+-- guarantee and reports the contradiction. Passing `TrustedCache` as `ledger` would show every guarantee that
+-- rests on the contradicted assertion.
+component TrustedCache extends VolatileStore
+  asserts keeps-writes-across-restarts :                   -- PROVISIONAL: `read(s)`, `last-written(s)`
+    every s. read(s) = last-written(s)
+end
+
+-- ── WHAT THE TOOL SHOULD REPORT (the target for reworking the toolchain) ───────────────────────────────
+
+-- Expected outcomes, worked out by hand for the design as it stands after the walkthrough (2026-12-11); not
+-- tool output. The explorer is to confirm or correct each. Axes: `ledger-db`, `out`, `ack-point`. A write to a
+-- store is never atomic with an append to a log (store library), so `out = payments-out` is a dual write.
+--
+-- TrustedCache
+--   reported: `keeps-writes-across-restarts`, asserted by this team, contradicts VolatileStore's own
+--   `forgets-on-restart`.
+--
+-- ledger-db = VolatileStore (a cache server; any out)
+--   same-key-same-answer    fails: settle t1 declined; the cache restarts (answers forgotten, balances back to
+--                           opening); t1 handed again after a consumer restart and settled again, now paid
+--   decisions-match-ledger  fails: settle t1 paid; the cache restarts; t2 from the same account is settled
+--                           against the opening balance, although the published ledger shows t1's debit
+--
+-- ledger-db = DurableStore (any out)
+--   decisions-match-ledger  fails: settle t1; the balance write lands, restart before the answer write lands;
+--                           t1 handed again and debited again inside the store; the postings deduplicate to one
+--                           debit, so a later transfer is declined though the published ledger covers it.
+--                           The restart falls inside one action.
+--
+-- ledger-db = TransactionalStore, out = payments-out (dual write)
+--   paid-means-debited      fails: settle t1, the store commits (answer paid), restart before the postings are
+--                           appended; t1 handed again, settled as a duplicate, `answered(t1, paid)` sent again,
+--                           and no `debited` is ever appended
+--   (if the appends land first and the restart falls before the commit, t1 is settled again with the same
+--   debit: harmless under same-debit-for-each-transfer)
+--
+-- ledger-db = TransactionalStore, out = Outbox(ledger-db, payments-out)
+--   all guarantees except prompt-answer hold for every size; `postings` may carry a debit twice, which is the
+--   outbox's known cost and is allowed by same-debit-for-each-transfer
+--
+-- ack-point
+--   on-take sends `accepted(t)` early; no guarantee depends on it now that messages are named by meaning.
+--
+-- prompt-answer
+--   fails for every combination while `commit` has no guard (known bug, waits on the history vocabulary).

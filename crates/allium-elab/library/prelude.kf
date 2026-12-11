@@ -96,3 +96,115 @@
 ; yet reason about it (no finiteness in the kernel); the explorer computes it over each
 ; instance's finite carrier.
 (axiom finite-sum (pi ((T (Type 0))) (-> (-> T Nat) Nat)))
+
+; ---- Maybes and sequences (2026-12-11) ------------------------------------------------------
+
+; `T?`: a value of T, or none. The surface's `some(x)` and `none` (provisional).
+(inductive Maybe ((A (Type 0))) (Type 0)
+  (Maybe.none (Maybe A))
+  (Maybe.some (-> A (Maybe A))))
+
+; A sequence: the contents of a log (its messages in the order appended), a process's messages
+; not yet sent, an outbox's messages not yet relayed. No surface spelling; the elaborator makes
+; these for logs and their claims.
+(inductive List ((A (Type 0))) (Type 0)
+  (List.nil (List A))
+  (List.cons (-> A (List A) (List A))))
+
+; Equality of A decided: what a sequence needs to find a message in it.
+(def Decider (-> (Type 0) (Type 0))
+  (fun ((A (Type 0))) (pi ((x A) (y A)) (Decision (Eq A x y)))))
+
+; `l` with `x` added at the end.
+(def List.snoc (pi ((A (Type 0))) (-> (List A) A (List A)))
+  (fun ((A (Type 0)) (l (List A)) (x A))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.cons A x (List.nil A))
+      (fun ((h A) (t (List A)) (ih (List A))) (List.cons A h ih))
+      l)))
+
+; Every message but the first.
+(def List.tail (pi ((A (Type 0))) (-> (List A) (List A)))
+  (fun ((A (Type 0)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.nil A)
+      (fun ((h A) (t (List A)) (ih (List A))) t)
+      l)))
+
+; The first message, if any.
+(def List.first (pi ((A (Type 0))) (-> (List A) (Maybe A)))
+  (fun ((A (Type 0)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (Maybe A))
+      (Maybe.none A)
+      (fun ((h A) (t (List A)) (ih (Maybe A))) (Maybe.some A h))
+      l)))
+
+; `x` appears in `l`.
+(def List.mem (pi ((A (Type 0))) (-> A (List A) Prop))
+  (fun ((A (Type 0)) (x A) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      False
+      (fun ((h A) (t (List A)) (ih Prop)) (Or (Eq A x h) ih))
+      l)))
+
+; `P` holds of every message of `l`; of some message of `l`.
+(def List.all (pi ((A (Type 0))) (-> (-> A Prop) (List A) Prop))
+  (fun ((A (Type 0)) (P (-> A Prop)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      True
+      (fun ((h A) (t (List A)) (ih Prop)) (And (P h) ih))
+      l)))
+(def List.any (pi ((A (Type 0))) (-> (-> A Prop) (List A) Prop))
+  (fun ((A (Type 0)) (P (-> A Prop)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      False
+      (fun ((h A) (t (List A)) (ih Prop)) (Or (P h) ih))
+      l)))
+
+; The messages of `l` before the first `y` (all of `l` where `y` does not appear).
+(def List.before (pi ((A (Type 0))) (-> (Decider A) A (List A) (List A)))
+  (fun ((A (Type 0)) (d (Decider A)) (y A) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.nil A)
+      (fun ((h A) (t (List A)) (ih (List A)))
+        ((const Decision.rec 1) (Eq A h y) (fun ((_ (Decision (Eq A h y)))) (List A))
+          (fun ((e (Eq A h y))) (List.nil A))
+          (fun ((n (Not (Eq A h y)))) (List.cons A h ih))
+          (d h y)))
+      l)))
+
+; How many times `x` appears in `l`.
+(def List.count (pi ((A (Type 0))) (-> (Decider A) A (List A) Nat))
+  (fun ((A (Type 0)) (d (Decider A)) (x A) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Nat)
+      Nat.zero
+      (fun ((h A) (t (List A)) (ih Nat))
+        (Nat.add
+          ((const Decision.rec 1) (Eq A x h) (fun ((_ (Decision (Eq A x h)))) Nat)
+            (fun ((e (Eq A x h))) one)
+            (fun ((n (Not (Eq A x h)))) Nat.zero)
+            (d x h))
+          ih))
+      l)))
+
+; `x` where `k` is zero, and zero otherwise.
+(def only-if-zero (-> Nat Nat Nat)
+  (fun ((k Nat) (x Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Nat) x (fun ((j Nat) (ih Nat)) Nat.zero) k)))
+
+; The sum of `f` over the messages of `l`; over its distinct messages, each counted where it
+; first appears.
+(def List.sum (pi ((A (Type 0))) (-> (-> A Nat) (List A) Nat))
+  (fun ((A (Type 0)) (f (-> A Nat)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Nat)
+      Nat.zero
+      (fun ((h A) (t (List A)) (ih Nat)) (Nat.add (f h) ih))
+      l)))
+(def List.sum-distinct (pi ((A (Type 0))) (-> (Decider A) (-> A Nat) (List A) Nat))
+  (fun ((A (Type 0)) (d (Decider A)) (f (-> A Nat)) (l (List A)))
+    (((const List.rec 1) A (fun ((_ (List A))) (-> (List A) Nat))
+       (fun ((seen (List A))) Nat.zero)
+       (fun ((h A) (t (List A)) (ih (-> (List A) Nat)) (seen (List A)))
+         (Nat.add (only-if-zero (List.count A d h seen) (f h)) (ih (List.cons A h seen))))
+       l)
+     (List.nil A))))

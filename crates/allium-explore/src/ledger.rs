@@ -214,6 +214,33 @@ pub struct StepLine {
     pub fired: Vec<(Cell, Option<u64>)>,
 }
 
+/// A team's assertion about a provider, checked against the provider's own behaviour.
+#[derive(Clone, Debug)]
+pub struct ExtensionClaim {
+    pub name: String,
+    pub text: String,
+    /// `Fails`: contradicted, with the run that shows it.
+    pub word: Word,
+    /// The provider's own guarantees that speak of the step that contradicts it.
+    pub contradicts: Vec<String>,
+    pub trace: Option<Trace>,
+    pub search: String,
+}
+
+/// A component that extends a provider (`component TrustedCache extends VolatileStore`), and
+/// what its assertions came to.
+#[derive(Clone, Debug)]
+pub struct ExtensionCheck {
+    pub component: String,
+    /// What it extends, in words: `VolatileStore (library store, version 1)`.
+    pub extends: String,
+    pub provider: String,
+    pub claims: Vec<ExtensionClaim>,
+    pub notes: Vec<String>,
+    /// The scope the provider's model was explored within.
+    pub scope: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Ledger {
     pub component: String,
@@ -242,6 +269,8 @@ pub struct Ledger {
     /// Wall-clock time by phase: composing and elaborating, checking proofs, searching.
     pub timing: Vec<(&'static str, Duration)>,
     pub symmetry: String,
+    /// Components that extend a provider, each checked on its own (2026-12-11).
+    pub extensions: Vec<ExtensionCheck>,
 }
 
 struct ProofRun {
@@ -407,8 +436,89 @@ pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, exploration, e });
     }
+    let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, opts, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("checking the stored proofs", proving), ("searching", searching)];
-    Ok(assemble(designs, opts, tool, timing))
+    let mut ledger = assemble(designs, opts, tool, timing);
+    ledger.extensions = extensions;
+    Ok(ledger)
+}
+
+/// Each extension's assertions, checked against the extended provider's own model.
+fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compose::LibraryFile], opts: &Options, tool: &mut Vec<String>) -> Vec<ExtensionCheck> {
+    let benches = match allium_elab::compose::call::benches(spec, libs) {
+        Ok(b) => b,
+        Err(e) => {
+            tool.extend(errors_text(&e).into_iter().map(|x| format!("checking an extension: {x}")));
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for b in benches {
+        let extends = b
+            .extends
+            .iter()
+            .map(|(p, v)| match v {
+                Some((l, n)) => format!("{p} (library {l}, version {n})"),
+                None => format!("{p} (no library version declared)"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let e = match allium_elab::elaborate_composition(&b.composition) {
+            Ok(e) => e,
+            Err(errs) => {
+                tool.extend(errors_text(&errs).into_iter().map(|x| format!("checking `{}`: {x}", b.component)));
+                continue;
+            }
+        };
+        let model = match Model::new(&e) {
+            Ok(m) => m,
+            Err(m) => {
+                tool.push(format!("checking `{}`: the explorer cannot read the elaboration: {m}", b.component));
+                continue;
+            }
+        };
+        let proved = proved_cells(&model, &[]);
+        let ex = explore(&model, &opts.scope, &proved);
+        let scope = opts.scope.describe(&model);
+        let mut claims = Vec::new();
+        for (i, c) in model.claims.iter().enumerate() {
+            let Some(o) = ex.cells.first().map(|cell| &cell.claims[i]) else { continue };
+            let word = if o.violation.is_some() {
+                Word::Fails
+            } else if !o.errors.is_empty() || !ex.cells[0].complete() {
+                Word::UnknownWithin
+            } else if o.exercised.is_none() {
+                Word::Vacuous
+            } else {
+                Word::NoViolationWithin
+            };
+            let contradicts = match &o.violation {
+                Some(t) => {
+                    let last = t.step_ids.last().map(|s| model.steps[*s].name.clone()).unwrap_or_default();
+                    b.guarantees
+                        .iter()
+                        .filter(|(_, text)| text.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == last))
+                        .map(|(n, _)| n.clone())
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            let search = match word {
+                Word::Fails => format!("a run of {} steps", o.violation.as_ref().map(|t| t.len).unwrap_or(0)),
+                Word::UnknownWithin => {
+                    let cell = &ex.cells[0];
+                    let why: Vec<String> = o.errors.iter().chain(cell.errors.iter()).chain(cell.capped.iter()).chain(ex.errors.iter()).cloned().collect();
+                    format!("not settled: {}", if why.is_empty() { "the search was cut short".to_string() } else { why.join("; ") })
+                }
+                Word::Vacuous => format!("never exercised within {scope}"),
+                _ => format!("not contradicted within {scope}"),
+            };
+            claims.push(ExtensionClaim { name: c.name.clone(), text: c.text.clone(), word, contradicts, trace: o.violation.clone(), search });
+        }
+        let notes = e.notes.iter().map(|n| n.text.clone()).collect();
+        out.push(ExtensionCheck { component: b.component.clone(), extends, provider: b.extends.first().map(|(p, _)| p.clone()).unwrap_or_default(), claims, notes, scope });
+    }
+    out
 }
 
 /// Per cell, the claims a kernel-checked proof covers for every size: the search need not look
@@ -879,6 +989,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         } else {
             "off: every instance is explored".into()
         },
+        extensions: Vec::new(),
     }
 }
 
@@ -1019,6 +1130,39 @@ impl Ledger {
                     let _ = writeln!(o, "  {l}");
                 }
                 self.claim_cells(&mut o, e);
+            }
+        }
+        // Knowledge a team asserts about a provider, checked on its own.
+        if !self.extensions.is_empty() {
+            let _ = writeln!(o, "\n== knowledge a team asserts about a provider ==");
+            for x in &self.extensions {
+                let _ = writeln!(o, "\n{} extends {}", x.component, x.extends);
+                let _ = writeln!(o, "  checked on {}'s own model alone, within {}", x.provider, x.scope);
+                for c in &x.claims {
+                    let _ = writeln!(o, "  asserts {} : {}", c.name, c.text);
+                    match (&c.trace, c.word) {
+                        (Some(t), Word::Fails) => {
+                            let by = if c.contradicts.is_empty() {
+                                String::new()
+                            } else {
+                                format!(", which its guarantee {} describes", allium_elab::system::and_list(&c.contradicts.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>()))
+                            };
+                            let last = t.summary.rsplit(", ").next().unwrap_or("");
+                            let _ = writeln!(o, "    CONTRADICTED by {}'s own behaviour: `{last}`{by} ({} steps)", x.provider, t.len);
+                            let _ = writeln!(o, "      instance: {}", t.instance);
+                            for (i, s) in t.steps.iter().enumerate() {
+                                let _ = writeln!(o, "      {}. {s}", i + 1);
+                            }
+                            if !t.note.is_empty() {
+                                let _ = writeln!(o, "      {}", t.note);
+                            }
+                            let _ = writeln!(o, "    a design passing `{}` in place of `{}` rests on an assertion its own provider does not keep", x.component, x.provider);
+                        }
+                        _ => {
+                            let _ = writeln!(o, "    {}  {}", c.word.text(), c.search);
+                        }
+                    }
+                }
             }
         }
         // Steps.
@@ -1296,6 +1440,39 @@ impl Ledger {
             ("tool", J::strs(self.tool.iter().cloned())),
             ("performance", J::strs(self.performance.iter().cloned())),
             ("timing_ms", J::Obj(self.timing.iter().map(|(p, t)| (p.to_string(), J::Num(t.as_millis() as u64))).collect())),
+            (
+                "extensions",
+                J::Arr(
+                    self.extensions
+                        .iter()
+                        .map(|x| {
+                            J::obj(vec![
+                                ("component", J::s(&x.component)),
+                                ("extends", J::s(&x.extends)),
+                                ("scope", J::s(&x.scope)),
+                                (
+                                    "asserts",
+                                    J::Arr(
+                                        x.claims
+                                            .iter()
+                                            .map(|c| {
+                                                J::obj(vec![
+                                                    ("name", J::s(&c.name)),
+                                                    ("text", J::s(&c.text)),
+                                                    ("verdict", J::s(if c.word == Word::Fails { "contradicted" } else { c.word.text() })),
+                                                    ("contradicts", J::strs(c.contradicts.iter().cloned())),
+                                                    ("search", J::s(&c.search)),
+                                                    ("trace", J::opt(c.trace.as_ref(), trace)),
+                                                ])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
         ])
         .pretty()
     }

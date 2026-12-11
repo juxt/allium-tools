@@ -171,6 +171,10 @@ impl<'s> Elab<'s> {
                     }
                 }
             }
+            if let Some(v) = &st.start {
+                fields.push(self.core.lams(&st.params, v.clone()));
+                continue;
+            }
             let v = match st.kind {
                 StateKind::Predicate => self.core.lams(&st.params, core::cnst("False")),
                 StateKind::Number => self.core.lams(&st.params, core::nat(0)),
@@ -798,7 +802,10 @@ impl<'s> Elab<'s> {
             core::app(inv.clone(), core::local(mt)),
         );
         let motive = self.core.lams(&[ma, ms, mt, mf], mbody);
-        let mut rec = core::apps(core::cnst(&format!("{}.rec", self.k("fires"))), [cfg_e.clone(), motive]);
+        // A relation with no cases (no actions) eliminates into any sort, so its recursor takes
+        // the motive's level.
+        let fires_rec = if actions.is_empty() { core::cnst_l(&format!("{}.rec", self.k("fires")), 0) } else { core::cnst(&format!("{}.rec", self.k("fires"))) };
+        let mut rec = core::apps(fires_rec, [cfg_e.clone(), motive]);
         for (i, tr) in actions.iter().enumerate() {
             let m = minor(self, tr, 1 + i, false);
             rec = core::app(rec, m);
@@ -845,7 +852,8 @@ impl<'s> Elab<'s> {
             mbody = self.core.arrow(ic, mbody);
         }
         let motive = self.core.lams(&[me, ms, mt, mo], mbody);
-        let mut rec = core::apps(core::cnst(&format!("{}.rec", self.k("happens"))), [cfg_e.clone(), motive]);
+        let happens_rec = if env.is_empty() { core::cnst_l(&format!("{}.rec", self.k("happens")), 0) } else { core::cnst(&format!("{}.rec", self.k("happens"))) };
+        let mut rec = core::apps(happens_rec, [cfg_e.clone(), motive]);
         for (i, tr) in env.iter().enumerate() {
             let m = minor(self, tr, 1 + actions.len() + i, true);
             rec = core::app(rec, m);

@@ -59,6 +59,9 @@ pub enum Item {
     Import(Import),
     /// `reopen VolatileStore version 1 ... end` (provisional): a team's own additions to a provider.
     Reopen(Reopen),
+    /// A declaration of the world outside any component (`type`, `dimension`, `entity`, `given`;
+    /// 2026-12-11), so that a component's header can refer to it.
+    Member(Member),
 }
 
 /// `library store`, or the earlier `library store version 1`.
@@ -130,14 +133,31 @@ impl ComponentKind {
     }
 }
 
-/// `component Name [satisfies Contract] ... end`, or `contract Name ... end`.
+/// `component Name[(header)] [satisfies Contract | extends P, K1, K2] ... end`, or
+/// `contract Name[(header)] ... end`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
     pub kind: ComponentKind,
     pub name: Name,
-    pub satisfies: Option<Name>,
+    /// The header: typed parameters, each of which may refer to earlier ones (a telescope,
+    /// 2026-12-11): `component PaymentIntake(source : DurableLog, ack-point : AckPoint, ...)`.
+    /// `None` for a component written without a header.
+    pub params: Option<Vec<Param>>,
+    /// `satisfies DurableLog`, with arguments (`satisfies AppendLog(Entry)`), or several
+    /// (`satisfies DurableLog, AppendLog`; provisional, 2026-12-11).
+    pub satisfies: Vec<TypeExpr>,
+    /// `extends VolatileStore` (provisional, 2026-12-11): one provider plus any number of
+    /// knowledge blocks, extended additively.
+    pub extends: Vec<Name>,
     pub members: Vec<Member>,
     pub span: Span,
+}
+
+impl Component {
+    /// The header's parameters, or none.
+    pub fn header(&self) -> &[Param] {
+        self.params.as_deref().unwrap_or(&[])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,14 +174,24 @@ pub enum Member {
     Placeholder(Placeholder),
 }
 
-/// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`, `source.Record`.
-/// Arguments are expressions, so a type may be indexed by a value. A qualified type
+/// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`, `source.Record`,
+/// `Answer?`. Arguments are expressions, so a type may be indexed by a value. A qualified type
 /// (`source.Record`, a type of what `source` is bound to) keeps its dot in `name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
     pub name: Name,
     pub args: Vec<Expr>,
+    /// `T?`: a maybe, `some(x)` or `none` (provisional, 2026-12-11).
+    pub maybe: bool,
     pub span: Span,
+}
+
+impl TypeExpr {
+    /// The type `name` with no arguments.
+    pub fn named(name: Name) -> TypeExpr {
+        let span = name.span;
+        TypeExpr { name, args: Vec::new(), maybe: false, span }
+    }
 }
 
 /// `name` or `name : Type`, in a parameter list, binder list or alternative payload.
@@ -179,20 +209,35 @@ pub struct Requires {
     pub span: Span,
 }
 
-/// `type Currency`, or `type Name = Type`.
+/// `type Currency`, `type Value(s : Slot)`, `type Name = Type`, or a sum
+/// `type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeDecl {
     pub name: Name,
-    pub definition: Option<TypeExpr>,
+    /// `type Value(s : Slot)`: an open type indexed by values.
+    pub params: Vec<Param>,
+    pub definition: Option<TypeDef>,
     pub span: Span,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeDef {
+    /// `type Name = Type`.
+    Alias(TypeExpr),
+    /// `a | b(x : X)`: a sum, each alternative with named, typed fields; a later field's type
+    /// may refer to an earlier field (`debited(a : Account, m : Money(ccy(a)), t : Transfer)`).
+    Sum(Vec<Alternative>),
+}
+
+/// `dimension Money(ccy : Currency) of Natural` (2026-12-11), or the earlier
 /// `dimension Money(ccy : Currency) = decimal(2) where amount >= 0`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dimension {
     pub name: Name,
     pub params: Vec<Param>,
     pub carrier: TypeExpr,
+    /// Written with `of` (the decided form) rather than `=`.
+    pub of: bool,
     pub where_clause: Option<Expr>,
     pub span: Span,
 }
@@ -217,12 +262,20 @@ pub struct Given {
 /// `state balance(a : Account) : Money(ccy(a))`; the result type is optional
 /// (`state seen(k : IdempotencyKey)`). `ghost state` (provisional) marks bookkeeping state: it
 /// exists for the claims, is never stored, and so is never placed and survives every restart.
+///
+/// The form of 2026-12-11 declares state through the store that holds it and gives its start
+/// value: `state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)`. It is used
+/// by its bare name, `balance(a)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub ghost: bool,
+    /// The store parameter it is declared through: `ledger` in `state ledger.balance(...)`.
+    pub store: Option<Name>,
     pub name: Name,
     pub params: Option<Vec<Param>>,
     pub result: Option<TypeExpr>,
+    /// `= start`: the value every slot starts at.
+    pub start: Option<Expr>,
     pub span: Span,
 }
 
@@ -270,10 +323,33 @@ impl Action {
 pub enum Effect {
     /// `target becomes value`.
     Becomes { target: Expr, value: Expr },
+    /// `target := value` (provisional, 2026-12-11): a change of state. As in Event-B, every
+    /// right-hand side of one action reads the state before the action.
+    Assign { target: Expr, value: Expr },
+    /// `match e` with indented arms `pattern -> effects`: the effects of the arm whose pattern
+    /// the value matches. A match must cover every case.
+    Match(Match),
     /// A bare atom (`seen(key(t))`, "becomes true") or its negation (`not seen(k)`).
     Bare(Expr),
     /// `every k. not held(k)`: the inner effect for every value of the binders.
     Every { binders: Vec<Param>, effect: Box<Effect> },
+}
+
+/// `match scrutinee` and its arms. Layout decides which arms belong to which match: the arms
+/// of one match start at the same column, each on its own line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    pub scrutinee: Expr,
+    pub arms: Vec<Arm>,
+    pub span: Span,
+}
+
+/// `pattern -> e1, e2`. A pattern is a constructor, applied to names it binds
+/// (`some(t)`, `answered(t, a)`), or a constructor alone (`none`, `true`, `on-take`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arm {
+    pub pattern: Expr,
+    pub effects: Vec<Effect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +358,9 @@ pub enum ClaimKind {
     /// `guarantees`, in a contract: what every provider of the contract promises.
     Guarantees,
     Watch,
+    /// `asserts` (provisional, 2026-12-11), in a component that extends a provider: knowledge a
+    /// team asserts about it, never proved.
+    Asserts,
 }
 
 impl ClaimKind {
@@ -290,6 +369,7 @@ impl ClaimKind {
             ClaimKind::Guarantee => "guarantee",
             ClaimKind::Guarantees => "guarantees",
             ClaimKind::Watch => "watch",
+            ClaimKind::Asserts => "asserts",
         }
     }
 }
@@ -305,10 +385,11 @@ pub struct Claim {
     pub span: Span,
 }
 
-/// `deploy Name ... end`.
+/// `deploy Name ... end`, or (2026-12-11) `deploy ... end` with call-style bindings
+/// (`intake = PaymentIntake(source: ..., ack-point: on-take | on-applied)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deploy {
-    pub name: Name,
+    pub name: Option<Name>,
     pub members: Vec<DeployMember>,
     pub span: Span,
 }
@@ -357,6 +438,27 @@ pub enum ExprKind {
     /// before `frame` moves past `bound`.
     Before { answer: Box<Expr>, frame: Box<Expr>, bound: Box<Expr> },
     Placeholder(String),
+    /// `a | b | c` inside a deployment's call: alternatives explored as the design space
+    /// (`ack-point: on-take | on-applied`).
+    Choice(Vec<Expr>),
+    /// PROVISIONAL claim form over a log's contents (for the authority, 2026-12-11):
+    /// `x in log`, the message `x` appears among the log's entries; `x in log before y`, it
+    /// appears earlier than the first `y`.
+    In { item: Box<Expr>, log: Box<Expr>, before: Option<Box<Expr>> },
+    /// PROVISIONAL: `every answered(t, a) in replies. P` / `some ... in log. P`: over the log's
+    /// entries that match the pattern. A name in the pattern that is not yet bound binds the
+    /// entry's field; a bound name or any other expression must equal it.
+    OverLog { quantifier: Quantifier, pattern: Box<Expr>, log: Box<Expr>, before: Option<Box<Expr>>, body: Box<Expr> },
+    /// PROVISIONAL: `sum(m for each [distinct] debited(a, m, u) in log [before y] [where c])`:
+    /// the sum of `value` over the matching entries (each distinct entry once, with `distinct`).
+    Sum {
+        value: Box<Expr>,
+        distinct: bool,
+        pattern: Box<Expr>,
+        log: Box<Expr>,
+        before: Option<Box<Expr>>,
+        filter: Option<Box<Expr>>,
+    },
 }
 
 /// A call argument, optionally labelled: `retention: 7d`.

@@ -43,11 +43,22 @@ impl NoteKind {
 
 #[derive(Clone, Debug)]
 pub(crate) enum TypeKind {
-    /// An open type, an entity or a setting's choice: a declared constant.
+    /// An open type, an entity, a setting's choice or a sum: a declared constant.
     Const(Ex),
-    /// `Count`, `Steps`: natural numbers.
+    /// `Count`, `Steps`, `Natural`: natural numbers.
     Number,
+    /// `Boolean`: a truth value.
+    Truth,
     Dim(usize),
+}
+
+/// A constructor of a sum (`answered`, `debited`), applied like a given.
+#[derive(Clone, Debug)]
+pub(crate) struct CtorInfo {
+    pub kname: String,
+    pub nfields: usize,
+    /// The sum it builds, as the spec names it.
+    pub sum: String,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +121,8 @@ pub(crate) struct StateInfo {
     pub ghost: bool,
     /// Starts as the named state starts.
     pub start_from: Option<String>,
+    /// The start value the declaration gives (`= opening-balance(a)`), over `params`.
+    pub start: Option<Ex>,
 }
 
 /// A bound in a frame (`P before F passes B`), kept as a hidden marker state that records a
@@ -138,6 +151,8 @@ pub struct Elab<'s> {
     pub(crate) types: HashMap<String, TypeKind>,
     pub(crate) dims: Vec<DimInfo>,
     pub(crate) givens: HashMap<String, GivenInfo>,
+    /// The constructors of the spec's sums, by name.
+    pub(crate) ctors: HashMap<String, CtorInfo>,
     pub(crate) equations: Vec<Equation>,
     pub(crate) distinctions: Vec<Equation>,
     pub(crate) settings: Vec<SettingInfo>,
@@ -187,6 +202,7 @@ impl<'s> Elab<'s> {
             types: HashMap::new(),
             dims: Vec::new(),
             givens: HashMap::new(),
+            ctors: HashMap::new(),
             equations: Vec::new(),
             distinctions: Vec::new(),
             settings: Vec::new(),
@@ -213,11 +229,12 @@ impl<'s> Elab<'s> {
     }
 
     pub(crate) fn note(&mut self, kind: NoteKind, span: Span, text: impl Into<String>) {
+        let text = text.into();
         self.notes.push(Note {
             kind,
             line: span.line,
             column: span.column,
-            text: text.into(),
+            text: if text.contains('$') { crate::compose::call::shown(&text) } else { text },
         });
     }
 
@@ -301,11 +318,15 @@ impl<'s> Elab<'s> {
     pub(crate) fn elaborate_world(&mut self) {
         self.types.insert("Count".into(), TypeKind::Number);
         self.types.insert("Steps".into(), TypeKind::Number);
+        self.types.insert("Natural".into(), TypeKind::Number);
+        self.types.insert("Boolean".into(), TypeKind::Truth);
         // A position in a log (the library's `Offset`), not declared by any library yet.
         self.types.insert("Offset".into(), TypeKind::Number);
         let members = self.members();
         for m in members {
             match m {
+                // A sum whose alternatives carry values waits for what its fields mention.
+                Member::Type(t) if matches!(&t.definition, Some(TypeDef::Sum(alts)) if alts.iter().any(|a| !a.payload.is_empty())) => {}
                 Member::Type(t) => self.type_decl(t),
                 Member::Entity(en) => {
                     let decl = format!("entity `{}`", en.name.text);
@@ -331,6 +352,12 @@ impl<'s> Elab<'s> {
         self.givens_in_order();
     }
 
+    /// Whether an undeclared type is an error (the form of 2026-12-11, PRIN-1) rather than
+    /// assumed open and reported (the earlier form).
+    fn strict_types(&self) -> bool {
+        self.info.is_some_and(|c| c.strict_types)
+    }
+
     fn open_type(&mut self, name: &str, span: Span, decl: &str) {
         let k = self.k(name);
         if self.add_axiom(span, decl, &k, &core::type0()) {
@@ -339,9 +366,13 @@ impl<'s> Elab<'s> {
         }
     }
 
-    fn type_decl(&mut self, t: &TypeDecl) {
+    pub(crate) fn type_decl(&mut self, t: &TypeDecl) {
         let decl = format!("type `{}`", t.name.text);
         if !self.claim_name(&t.name, &decl) {
+            return;
+        }
+        if !t.params.is_empty() {
+            self.err(t.span, &decl, "an open type indexed by values (`type T(x : X)`) is not yet supported by the elaborator");
             return;
         }
         match &t.definition {
@@ -349,12 +380,64 @@ impl<'s> Elab<'s> {
                 self.open_type(&t.name.text, t.span, &decl);
                 self.world.push(format!("type {} (open: any set of values)", t.name.text));
             }
-            Some(def) => self.err(
-                def.span,
+            Some(TypeDef::Sum(alts)) => self.sum_type(t, alts, &decl),
+            Some(TypeDef::Alias(_)) => self.err(
+                t.span,
                 &decl,
                 "a type defined as another type is not yet supported by the elaborator",
             ),
         }
+    }
+
+    /// `type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)`: an inductive
+    /// type, one constructor per alternative. A field's type may mention earlier fields.
+    fn sum_type(&mut self, t: &TypeDecl, alts: &[Alternative], decl: &str) {
+        let k = self.k(&t.name.text);
+        let mut ctors = Vec::new();
+        let mut infos = Vec::new();
+        for a in alts {
+            if self.ctors.contains_key(&a.name.text) || self.alts.contains_key(&a.name.text) || matches!(a.name.text.as_str(), "some" | "none" | "true" | "false") {
+                self.err(a.name.span, decl, format!("the alternative `{}` is declared twice", a.name.text));
+                return;
+            }
+            let mut cx = crate::expr::Cx::new(decl);
+            let mut fields = Vec::new();
+            for p in &a.payload {
+                let Some(ty) = &p.ty else {
+                    self.err(p.name.span, decl, format!("the field `{}` of `{}` needs a type", p.name.text, a.name.text));
+                    return;
+                };
+                let Ok(fty) = self.type_expr(&mut cx, ty) else { return };
+                let id = self.core.fresh_local(&p.name.text, fty);
+                cx.locals.push((p.name.text.clone(), id));
+                fields.push(id);
+            }
+            let ty = self.core.pis(&fields, core::cnst(&k));
+            if !self.all_solved(&cx, &ty, a.name.span) {
+                return;
+            }
+            let kname = format!("{k}.{}", a.name.text);
+            ctors.push((Name::new(&kname), self.core.to_kernel(&ty)));
+            infos.push((a.name.text.clone(), CtorInfo { kname, nfields: fields.len(), sum: t.name.text.clone() }));
+        }
+        let ind = InductiveDecl {
+            params: vec![],
+            types: vec![InductiveType { name: Name::new(&k), ty: Term::type_(0), ctors }],
+        };
+        if !self.add_decl(t.span, decl, Decl::Inductive(ind)) {
+            return;
+        }
+        for (n, info) in infos {
+            self.aliases.insert(n.clone(), info.kname.clone());
+            self.ctors.insert(n, info);
+        }
+        self.types.insert(t.name.text.clone(), TypeKind::Const(core::cnst(&k)));
+        self.aliases.insert(t.name.text.clone(), k);
+        let shown: Vec<String> = alts
+            .iter()
+            .map(|a| if a.payload.is_empty() { a.name.text.clone() } else { format!("{}{}", a.name.text, params_text(Some(&a.payload))) })
+            .collect();
+        self.world.push(format!("type {} = {}", t.name.text, shown.join(" | ")));
     }
 
     fn dimension(&mut self, d: &Dimension) {
@@ -370,10 +453,11 @@ impl<'s> Elab<'s> {
             );
             return;
         }
-        // The carrier: `decimal(n)` with a non-negativity refinement is a natural number of
-        // minor units.
+        // The carrier: `of Natural` (2026-12-11), or `decimal(n)` with a non-negativity
+        // refinement: a natural number of minor units.
         let carrier = &d.carrier;
-        if carrier.name.text != "decimal" {
+        let of_natural = d.of && carrier.name.text == "Natural" && carrier.args.is_empty() && d.where_clause.is_none();
+        if !of_natural && carrier.name.text != "decimal" {
             self.err(
                 carrier.span,
                 &decl,
@@ -384,7 +468,7 @@ impl<'s> Elab<'s> {
             );
             return;
         }
-        let non_negative = matches!(&d.where_clause, Some(Expr { kind: ExprKind::Binary { op: BinaryOp::Ge, right, .. }, .. })
+        let non_negative = of_natural || matches!(&d.where_clause, Some(Expr { kind: ExprKind::Binary { op: BinaryOp::Ge, right, .. }, .. })
             if matches!(&right.kind, ExprKind::Number(n) if n == "0"));
         if !non_negative {
             self.err(
@@ -452,13 +536,22 @@ impl<'s> Elab<'s> {
         self.types
             .insert(d.name.text.clone(), TypeKind::Dim(self.dims.len() - 1));
         self.aliases.insert(d.name.text.clone(), k);
-        self.world.push(format!(
-            "dimension {}({} : {}): a natural number of minor units (decimal({}) scale not modelled), never negative",
-            d.name.text,
-            p.name.text,
-            allium_surface::printer::type_expr(p.ty.as_ref().unwrap()),
-            carrier.args.first().map(allium_surface::printer::expr).unwrap_or_default()
-        ));
+        self.world.push(if of_natural {
+            format!(
+                "dimension {}({} : {}) of Natural: a whole number of minor units, never negative",
+                d.name.text,
+                p.name.text,
+                allium_surface::printer::type_expr(p.ty.as_ref().unwrap()),
+            )
+        } else {
+            format!(
+                "dimension {}({} : {}): a natural number of minor units (decimal({}) scale not modelled), never negative",
+                d.name.text,
+                p.name.text,
+                allium_surface::printer::type_expr(p.ty.as_ref().unwrap()),
+                carrier.args.first().map(allium_surface::printer::expr).unwrap_or_default()
+            )
+        });
     }
 
     fn setting_type(&mut self, s: &Setting) {
@@ -599,6 +692,8 @@ impl<'s> Elab<'s> {
         self.aliases.insert("Settings.mk".into(), mk);
     }
 
+    /// Givens, and sums whose alternatives carry values, each once everything its types
+    /// mention is declared.
     fn givens_in_order(&mut self) {
         let givens: Vec<&'s Given> = self
             .members()
@@ -608,26 +703,53 @@ impl<'s> Elab<'s> {
                 _ => None,
             })
             .collect();
-        let names: HashSet<String> = givens.iter().map(|g| g.name.text.clone()).collect();
+        enum Item<'a> {
+            Given(&'a Given),
+            Sum(&'a TypeDecl),
+        }
+        let mut pending: Vec<(String, Item, HashSet<String>)> = Vec::new();
+        for g in &givens {
+            let mut deps = HashSet::new();
+            for p in g.params.iter().flatten() {
+                if let Some(t) = &p.ty {
+                    type_mentions(t, &mut deps);
+                }
+            }
+            type_mentions(&g.result, &mut deps);
+            pending.push((g.name.text.clone(), Item::Given(g), deps));
+        }
+        for m in self.members() {
+            if let Member::Type(t) = m {
+                if let Some(TypeDef::Sum(alts)) = &t.definition {
+                    if alts.iter().any(|a| !a.payload.is_empty()) {
+                        let mut deps = HashSet::new();
+                        for a in alts {
+                            for p in &a.payload {
+                                if let Some(ty) = &p.ty {
+                                    type_mentions(ty, &mut deps);
+                                }
+                            }
+                        }
+                        pending.push((t.name.text.clone(), Item::Sum(t), deps));
+                    }
+                }
+            }
+        }
+        let names: HashSet<String> = pending.iter().map(|(n, _, _)| n.clone()).collect();
         let mut done: HashSet<String> = HashSet::new();
-        let mut pending: Vec<&Given> = givens.clone();
         loop {
             let before = pending.len();
             let mut rest = Vec::new();
-            for g in pending {
-                let mut deps = HashSet::new();
-                for p in g.params.iter().flatten() {
-                    if let Some(t) = &p.ty {
-                        type_mentions(t, &mut deps);
-                    }
-                }
-                type_mentions(&g.result, &mut deps);
-                deps.remove(&g.name.text);
+            for (name, item, mut deps) in pending {
+                deps.remove(&name);
                 if deps.iter().all(|d| !names.contains(d) || done.contains(d)) {
-                    self.given_signature(g);
-                    done.insert(g.name.text.clone());
+                    match item {
+                        Item::Given(g) => self.given_signature(g),
+                        Item::Sum(t) => self.type_decl(t),
+                    }
+                    done.insert(name);
                 } else {
-                    rest.push(g);
+                    rest.push((name, item, deps));
                 }
             }
             pending = rest;
@@ -635,12 +757,12 @@ impl<'s> Elab<'s> {
                 break;
             }
             if pending.len() == before {
-                for g in &pending {
-                    self.err(
-                        g.span,
-                        &format!("given `{}`", g.name.text),
-                        "its type refers to itself through other givens",
-                    );
+                for (name, item, _) in &pending {
+                    let (span, what) = match item {
+                        Item::Given(g) => (g.span, format!("given `{name}`")),
+                        Item::Sum(t) => (t.span, format!("type `{name}`")),
+                    };
+                    self.err(span, &what, "its type refers to itself through other declarations");
                 }
                 break;
             }
@@ -741,6 +863,9 @@ impl<'s> Elab<'s> {
     /// The kernel type for a type as written.
     pub(crate) fn type_expr(&mut self, cx: &mut crate::expr::Cx, t: &TypeExpr) -> Result<Ex, ()> {
         let name = &t.name.text;
+        if name == "$List" {
+            return self.sequence_type(cx, t);
+        }
         if name == "Offset" && !self.offset_noted {
             self.offset_noted = true;
             self.note(
@@ -751,6 +876,15 @@ impl<'s> Elab<'s> {
         }
         let kind = match self.types.get(name) {
             Some(k) => k.clone(),
+            None if self.strict_types() => {
+                let decl = cx.decl.clone();
+                self.err(
+                    t.span,
+                    &decl,
+                    format!("unknown type `{name}`: declare it (`type {name}`), or import it (PRIN-1: nothing is assumed)"),
+                );
+                return Err(());
+            }
             None => {
                 // Undeclared: an open type, declared here and reported.
                 if t.args.is_empty() && name.chars().next().is_some_and(char::is_uppercase) {
@@ -786,9 +920,10 @@ impl<'s> Elab<'s> {
             );
             return Err(());
         }
-        match kind {
+        let ty = match kind {
             TypeKind::Const(c) => Ok(c),
             TypeKind::Number => Ok(core::cnst("Nat")),
+            TypeKind::Truth => Ok(core::prop()),
             TypeKind::Dim(i) => {
                 let k = self.dims[i].kname.clone();
                 let dty = self.core.infer(&core::cnst(&k)).map_err(|_| ())?;
@@ -800,7 +935,16 @@ impl<'s> Elab<'s> {
                     .map_err(|e| self.errors.push(e))?;
                 Ok(core::app(core::cnst(&k), ix))
             }
+        }?;
+        if t.maybe {
+            if core::const_name(&ty).is_none() && !matches!(&*ty, E::App(..)) {
+                let decl = cx.decl.clone();
+                self.err(t.span, &decl, format!("`{name}?`: a maybe of a truth value is not yet supported"));
+                return Err(());
+            }
+            return Ok(core::app(core::cnst("Maybe"), ty));
         }
+        Ok(ty)
     }
 
     /// Every metavariable in `e` solved, or an error naming what could not be worked out.
@@ -943,6 +1087,31 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
             expr_mentions(answer, out);
             expr_mentions(frame, out);
             expr_mentions(bound, out);
+        }
+        ExprKind::Choice(alts) => {
+            for a in alts {
+                expr_mentions(a, out);
+            }
+        }
+        ExprKind::In { item, log, before } => {
+            expr_mentions(item, out);
+            expr_mentions(log, out);
+            if let Some(b) = before {
+                expr_mentions(b, out);
+            }
+        }
+        ExprKind::OverLog { pattern, log, before, body, .. } => {
+            expr_mentions(pattern, out);
+            expr_mentions(log, out);
+            if let Some(b) = before {
+                expr_mentions(b, out);
+            }
+            expr_mentions(body, out);
+        }
+        ExprKind::Sum { value, pattern, log, before, filter, .. } => {
+            for e in [Some(value), Some(pattern), Some(log), before.as_ref(), filter.as_ref()].into_iter().flatten() {
+                expr_mentions(e, out);
+            }
         }
         ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_) => {}
     }

@@ -487,7 +487,11 @@ pub enum Data {
     Truth(bool),
     Nat(u64),
     Elem(u16, u32),
+    /// A constructor applied to its parameters and fields; also a type former applied to its
+    /// parameters, where a type is a parameter of a value (`Maybe.some Answer paid`).
     Ctor(Cid, Vec<Data>),
+    /// An open type, where it is a parameter of a value (`List.nil Transfer`).
+    Carrier(u16),
     /// A finite function, as an association list sorted by key.
     Fun(Vec<(Data, Data)>),
     Proof,
@@ -1096,6 +1100,14 @@ impl<'p> Machine<'p> {
                         }
                         Ok(Data::Ctor(c, out))
                     }
+                    // A type, as the parameter of a value.
+                    Entry::Ind { nparams, .. } if sp.len() == *nparams => {
+                        let mut out = Vec::new();
+                        for a in sp.iter() {
+                            out.push(self.to_data_untyped(a)?);
+                        }
+                        Ok(Data::Ctor(c, out))
+                    }
                     _ => Err(format!("cannot compare values built with `{}`", self.prog.name(c))),
                 }
             }
@@ -1106,6 +1118,7 @@ impl<'p> Machine<'p> {
                 }
                 Ok(Data::Fun(out))
             }
+            V::Carrier(c) => Ok(Data::Carrier(*c)),
             V::Stuck(r) => Err(r.to_string()),
             V::Lam(_) | V::Pap(_) => Err("cannot compare two functions".into()),
             _ => Err("cannot compare types".into()),
@@ -1118,6 +1131,7 @@ impl<'p> Machine<'p> {
             Data::Truth(false) => V::head(self.prog.false_),
             Data::Nat(n) => V::Nat(*n),
             Data::Elem(c, i) => V::Elem(*c, *i),
+            Data::Carrier(c) => V::Carrier(*c),
             Data::Ctor(c, args) => V::Head(*c, Rc::new(args.iter().map(|a| self.from_data(a)).collect())),
             Data::Fun(pairs) => V::Table(Rc::new(Table {
                 keys: pairs.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().into(),

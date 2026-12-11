@@ -11,3 +11,9 @@ repository = "https://github.com/juxt/allium-tools"
 # The explorer's tests run the gate at its default scope; unoptimised, that takes minutes.
 [profile.dev.package.allium-explore]
 opt-level = 3
+# The elaborator's proof search runs on every design the explorer's tests compose (six for the
+# payment intake of 2026-12-11); unoptimised, that alone takes a minute.
+[profile.dev.package.allium-elab]
+opt-level = 3
+[profile.dev.package.allium-kernel]
+opt-level = 3

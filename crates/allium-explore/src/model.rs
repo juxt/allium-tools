@@ -176,9 +176,11 @@ impl Model {
             } else if s.starts_with('$') || s.contains("$") {
                 unread.push(s);
             } else {
+                // A generated name (`$start`, renamed away from one the elaborator uses) reads
+                // as the spec's.
                 let shown = match s.strip_suffix(".opening") {
                     Some(x) => format!("{x} at start"),
-                    None => s.clone(),
+                    None => s.trim_start_matches('$').to_string(),
                 };
                 interpreted.push(Interpreted { cid, name: s, shown });
             }

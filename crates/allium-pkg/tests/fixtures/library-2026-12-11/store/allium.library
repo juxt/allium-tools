@@ -1,0 +1,4 @@
+-- the manifest of library `store` (provisional format, 2026-12-11)
+library store
+version 1
+uses log 1

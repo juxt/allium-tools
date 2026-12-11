@@ -1,0 +1,1856 @@
+//! Composition of the form of 2026-12-11: the world declared outside the component, a header
+//! that is a telescope of typed parameters, state declared through the store that holds it, logs
+//! typed by their messages, and a call-style deployment.
+//!
+//! ```text
+//! component PaymentIntake(source : DurableLog, ack-point : AckPoint, ledger : RecordStore,
+//!                         replies : AppendLog(Reply), dead-letters : AppendLog(source.Record))
+//!   state ledger.answer(k : IdempotencyKey) : Answer? = none
+//!   ...
+//! deploy
+//!   ledger-db = VolatileStore | DurableStore | TransactionalStore
+//!   out       = payments-out | Outbox(ledger-db, payments-out)
+//!   intake    = PaymentIntake(source: Kafka-3-7-1(...), ack-point: on-take | on-applied, ...)
+//! end
+//! ```
+//!
+//! The rules, each from the decisions of 2026-12-11 (allium-rnd `DECISIONS.md`):
+//!
+//! * **Parameters.** A parameter typed by a contract is bound to a provider instance: a named
+//!   binding (`ledger-db`, shared by every argument that names it) or a call written in place
+//!   (named after the parameter: `source`). A parameter typed by a sum (`ack-point : AckPoint`) is
+//!   a design choice, a setting: fixed where the call gives one alternative, explored where it
+//!   gives several (`on-take | on-applied`). A binding with alternatives is an axis of the design
+//!   space; each point is one flat component.
+//! * **A log** (`AppendLog`) keeps its contents: its history of appends, in order (PRIN-9). Each
+//!   instance has one sequence of contents, shared by every view bound to it, so an observer of
+//!   one log sees one order (and there is no order between two logs, PRIN-8). A component's
+//!   append is a message its process has sent and the log has not yet taken (`unsent`): the log
+//!   takes it by its own `append`, in the order sent, as a later step, and a restart of the
+//!   process loses what it had not yet sent. So a write to a store and an append to a log are
+//!   never atomic together (the store library).
+//! * **An outbox** (a provider that is itself an `AppendLog` and takes a store and a log) keeps
+//!   what is appended to it in its store, so the messages land with the same action's other
+//!   writes to that store; a relay appends the first waiting message to the log, then marks it
+//!   relayed, and a restart between the two relays it again (at least once).
+//! * **A store**'s behaviour comes from its sealed model, read from its restart action: one that
+//!   empties every slot (`held(s) := none`) loses what is placed there; one that drops pending
+//!   writes (`pending(s) := none`) keeps only what had landed, each write landing by its own step;
+//!   one that changes nothing keeps everything. A restart named `restarts` is the store's own
+//!   (it stands alone); `process-restarts` happens when its user's process restarts.
+//! * **The process.** The component instance is a process. Its restart (`intake.restarts`) takes
+//!   down everything it was given that lives inside it: stores restarting with it, its consumer
+//!   position in every log it requires (requiring a log gives the component its own consumer), the
+//!   messages it had not yet sent, and the outbox relays it runs.
+//! * **Matches** among an action's effects become one action per path through the arms, each
+//!   with the arms' patterns as conditions; a match must cover every case.
+//! * **The ownership rule.** A store instance given to two component instances that declare the
+//!   same state through it is a second writer, and is reported.
+
+use super::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// A log of one design, for the ledger: its contents, and the views bound to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogInstance {
+    /// The instance: `payments-out`.
+    pub name: String,
+    pub provider: String,
+    /// The state holding its contents: `payments-out.contents`.
+    pub contents: String,
+    /// The component's parameters whose messages end up here, each with its message type and
+    /// the outbox it goes through, if any.
+    pub views: Vec<(String, String, Option<String>)>,
+}
+
+/// Text with the composition's generated wrappers taken off: `$payments-out:Reply(answered(t, a))`
+/// reads `answered(t, a)` (the kind of message a log carrying several kinds holds).
+pub fn shown(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        let Some(open) = after.find('(') else {
+            out.push_str(after);
+            return out;
+        };
+        let name = &after[..open];
+        if !name.contains(':') || name.contains(' ') {
+            out.push_str(&after[..1]);
+            rest = &after[1..];
+            continue;
+        }
+        // The wrapper's closing parenthesis.
+        let mut depth = 0usize;
+        let mut close = None;
+        for (j, c) in after[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            out.push_str(after);
+            return out;
+        };
+        out.push_str(&shown(&after[open + 1..close]));
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Is this spec written in the form of 2026-12-11 (a component with a header)?
+pub fn is_call_form(spec: &Spec) -> bool {
+    spec.items.iter().any(|i| matches!(i, Item::Component(c) if c.kind == ComponentKind::Component && c.params.is_some()))
+}
+
+fn named(text: &str, span: Span) -> TypeExpr {
+    TypeExpr::named(nm(text, span))
+}
+
+fn field_e(target: &str, field: &str, span: Span) -> Expr {
+    ex(ExprKind::Field { target: Box::new(name_e(target, span)), field: field.to_string() }, span)
+}
+
+fn assign(target: Expr, value: Expr) -> Effect {
+    Effect::Assign { target, value }
+}
+
+/// The text after `<placeholder: ` read as an effect, where it is one (`every s. held(s) := none`),
+/// or none at all for `nothing`.
+fn placeholder_effects(text: &str) -> Option<Vec<Effect>> {
+    if text.trim() == "nothing" {
+        return Some(Vec::new());
+    }
+    let src = format!("component X\n  action a\n    then {text}\nend\n");
+    let spec = allium_surface::parse(&src).ok()?;
+    let Item::Component(c) = spec.items.first()? else { return None };
+    let Member::Action(a) = c.members.first()? else { return None };
+    let es = a.effect_list();
+    if es.iter().any(|e| matches!(e, Effect::Bare(Expr { kind: ExprKind::Placeholder(_), .. }))) {
+        return None;
+    }
+    Some(es.to_vec())
+}
+
+/// What a store's restart does to what is placed in it, from its sealed model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StoreKind {
+    /// Every slot is emptied: what is placed there goes back to its start value.
+    Empties,
+    /// Pending writes are dropped; what had landed is kept. Each write lands by its own step.
+    DropsPending { lands: String },
+    /// Nothing changes.
+    Keeps,
+}
+
+#[derive(Clone, Debug)]
+struct Store {
+    instance: String,
+    provider: String,
+    kind: StoreKind,
+    /// The restart is the store's own (`restarts`: it stands alone), not its user's.
+    own: bool,
+    restart: String,
+    placed: Vec<String>,
+}
+
+/// A provider instance of one design.
+#[derive(Clone, Debug)]
+struct Inst<'a> {
+    provider: String,
+    call: &'a Expr,
+    /// For a provider with a header (an outbox): each parameter's instance.
+    params: Vec<(String, String)>,
+}
+
+/// Where one view's messages go.
+#[derive(Clone, Debug)]
+struct View {
+    /// The state a component's append adds to: the process's unsent messages for a log, an
+    /// outbox's waiting messages.
+    queue: String,
+    /// The log instance whose contents a reader sees.
+    log: String,
+    message: String,
+}
+
+/// A log instance: where views publish.
+#[derive(Clone, Debug)]
+struct Log {
+    provider: String,
+    /// The message types it carries, in the order first met.
+    messages: Vec<String>,
+    /// Its entry type: the one message type, or a generated sum with one alternative per type.
+    entry: String,
+}
+
+impl Log {
+    fn contents(name: &str) -> String {
+        format!("{name}.contents")
+    }
+
+    /// The generated alternative that carries messages of type `message`, where the log carries
+    /// several types.
+    fn injection(&self, name: &str, message: &str) -> Option<String> {
+        (self.messages.len() > 1).then(|| format!("${name}:{}", message.replace('.', "-")))
+    }
+}
+
+/// An outbox instance: its store and its log.
+#[derive(Clone, Debug)]
+struct Outbox {
+    store: String,
+    log: String,
+    provider: String,
+}
+
+/// A deployment binding's name and its alternatives.
+struct Binding<'a> {
+    name: &'a Name,
+    alternatives: &'a [Expr],
+    span: Span,
+}
+
+pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    let mut errors = Vec::new();
+    let lib = Lib::new(spec, libs, &mut errors);
+    let designed: Vec<&Component> = spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Component(c) if c.kind == ComponentKind::Component && c.params.is_some() => Some(c),
+            _ => None,
+        })
+        .collect();
+    let [comp] = designed.as_slice() else {
+        return Err(vec![ElabError::at(Span::default(), None, "the spec must hold exactly one component with a header (the one being designed)")]);
+    };
+    let comp: &Component = comp;
+    for i in &spec.items {
+        if let Item::Component(c) = i {
+            if c.kind == ComponentKind::Component && c.params.is_none() && c.extends.is_empty() {
+                errors.push(err(c.span, &format!("component `{}`", c.name.text), "a component in the spec has a header (the one being designed) or extends a provider; providers come from libraries"));
+            }
+            if !c.extends.is_empty() {
+                errors.extend(extension_errors(c, &lib));
+            }
+        }
+    }
+    let deploys: Vec<&Deploy> = spec.items.iter().filter_map(|i| match i { Item::Deploy(d) => Some(d), _ => None }).collect();
+    let [deploy] = deploys.as_slice() else {
+        errors.push(err(comp.span, &format!("component `{}`", comp.name.text), "the spec needs exactly one `deploy` binding the component's parameters"));
+        return Err(errors);
+    };
+    let mut binds: Vec<Binding> = Vec::new();
+    let mut notes = Vec::new();
+    for m in &deploy.members {
+        match m {
+            DeployMember::Binding(b) => {
+                if b.names.len() != 1 {
+                    errors.push(err(b.span, "the deployment", "a call-style deployment binds one name at a time"));
+                    continue;
+                }
+                binds.push(Binding { name: &b.names[0], alternatives: &b.alternatives, span: b.span });
+            }
+            DeployMember::Placeholder(p) => notes.push((NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text))),
+        }
+    }
+    // The calls of the designed component.
+    let calls: Vec<&Binding> = binds
+        .iter()
+        .filter(|b| b.alternatives.iter().any(|a| head_name(a) == Some(comp.name.text.as_str())))
+        .collect();
+    let Some(call) = calls.first() else {
+        errors.push(err(deploy.span, "the deployment", format!("the deployment does not call `{}`", comp.name.text)));
+        return Err(errors);
+    };
+    if call.alternatives.len() != 1 {
+        errors.push(err(call.span, "the deployment", format!("`{}` has alternatives; give the design choices as alternatives of its arguments", call.name.text)));
+    }
+    errors.extend(ownership(comp, &calls, &binds));
+    if calls.len() > 1 && errors.is_empty() {
+        errors.push(err(calls[1].span, "the deployment", format!("`{}` is called twice; one instance of the designed component is explored for now", comp.name.text)));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    // The design space: every binding the call reaches with more than one alternative.
+    let mut reached = Vec::new();
+    reach(&call.alternatives[0], &binds, &mut reached);
+    let axes: Vec<usize> = (0..binds.len()).filter(|i| reached.contains(&binds[*i].name.text) && binds[*i].alternatives.len() > 1).collect();
+    let mut points: Vec<Vec<(usize, usize)>> = vec![vec![]];
+    for &i in &axes {
+        let n = binds[i].alternatives.len();
+        points = points.iter().flat_map(|p| (0..n).map(move |j| { let mut q = p.clone(); q.push((i, j)); q })).collect();
+    }
+    let mut out = Vec::new();
+    for point in &points {
+        let mut d = Design::new(spec, comp, &lib, &binds, call, point);
+        d.f.notes.extend(notes.iter().cloned());
+        d.run();
+        if !d.f.errors.is_empty() {
+            errors.extend(d.f.errors);
+            break;
+        }
+        out.push(d.finish());
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(out)
+}
+
+/// The bindings an expression reaches, through names and call arguments.
+fn reach(e: &Expr, binds: &[Binding], out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Name(n) => {
+            if let Some(b) = binds.iter().find(|b| &b.name.text == n) {
+                if !out.contains(n) {
+                    out.push(n.clone());
+                    for a in b.alternatives {
+                        reach(a, binds, out);
+                    }
+                }
+            }
+        }
+        ExprKind::Apply { args, .. } => {
+            for a in args {
+                reach(&a.value, binds, out);
+            }
+        }
+        ExprKind::Choice(alts) => {
+            for a in alts {
+                reach(a, binds, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The ownership rule (2026-12-11): a store instance given to two calls whose component declares
+/// state through it is a second writer of that state.
+fn ownership(comp: &Component, calls: &[&Binding], binds: &[Binding]) -> Errs {
+    let mut errors = Vec::new();
+    // The store parameters through which the component declares state, and what it declares.
+    let mut through: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in &comp.members {
+        if let Member::State(s) = m {
+            if let Some(st) = &s.store {
+                through.entry(st.text.clone()).or_default().push(s.name.text.clone());
+            }
+        }
+    }
+    // Which named store each call gives to each such parameter.
+    let mut writers: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+    for c in calls {
+        for a in call_args(&c.alternatives[0]) {
+            let (Some(l), ExprKind::Name(n)) = (&a.label, &a.value.kind) else { continue };
+            let Some(states) = through.get(l) else { continue };
+            if binds.iter().any(|b| &b.name.text == n) {
+                writers.entry(n.clone()).or_default().push((c.name.text.clone(), states.clone()));
+            }
+        }
+    }
+    for (store, ws) in writers {
+        if ws.len() > 1 {
+            let who: Vec<String> = ws.iter().map(|(c, _)| format!("`{c}`")).collect();
+            let states: BTreeSet<&String> = ws.iter().flat_map(|(_, s)| s).collect();
+            errors.push(err(
+                calls[1].span,
+                "the deployment",
+                format!(
+                    "`{store}` is given to {}, which each write {} through it: a second writer (ownership rule, 2026-12-11: a component is the sole writer of the state it declares unless the deployment shares it)",
+                    crate::system::and_list(&who),
+                    crate::system::and_list(&states.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>())
+                ),
+            ));
+        }
+    }
+    errors
+}
+
+/// An extension only adds (SEAL-2, 2026-12-11): a member whose name the extended component
+/// already has is an override, and two extended components that share a name clash.
+fn extension_errors(c: &Component, lib: &Lib) -> Errs {
+    let decl = format!("component `{}`", c.name.text);
+    let mut errors = Vec::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for x in &c.extends {
+        let Some((pc, _)) = lib.providers.get(&x.text).or_else(|| lib.contracts.get(&x.text)) else {
+            errors.push(err(x.span, &decl, format!("`{}` extends `{}`, which no loaded library declares (the libraries loaded know {})", c.name.text, x.text, lib.known())));
+            continue;
+        };
+        let mut names: Vec<String> = published_names(pc);
+        for s in &pc.satisfies {
+            if let Some((k, _)) = lib.contracts.get(&s.name.text) {
+                names.extend(published_names(k));
+            }
+        }
+        for n in names {
+            if let Some(prev) = seen.insert(n.clone(), x.text.clone()) {
+                if prev != x.text {
+                    errors.push(err(x.span, &decl, format!("`{n}` is declared by both `{prev}` and `{}`, which `{}` extends: a name clash", x.text, c.name.text)));
+                }
+            }
+        }
+    }
+    for m in &c.members {
+        let name = match m {
+            Member::Action(a) => &a.name,
+            Member::State(s) => &s.name,
+            Member::Claim(k) => &k.name,
+            Member::Given(g) => &g.name,
+            Member::Type(t) => &t.name,
+            Member::Entity(e) => &e.name,
+            _ => continue,
+        };
+        if let Some(from) = seen.get(&name.text) {
+            errors.push(err(
+                name.span,
+                &decl,
+                format!("`{}` is already declared by `{from}`: an extension only adds (SEAL-2), so redefining it is an override; a library spec that is wrong is corrected upstream", name.text),
+            ));
+        }
+    }
+    errors
+}
+
+/// What a component publishes by name: its actions, guarantees and declarations (its sealed
+/// state is hidden, SEAL-1, but its name still clashes).
+fn published_names(c: &Component) -> Vec<String> {
+    c.members
+        .iter()
+        .filter_map(|m| match m {
+            Member::Action(a) => Some(a.name.text.clone()),
+            Member::Claim(k) => Some(k.name.text.clone()),
+            Member::State(s) => Some(s.name.text.clone()),
+            Member::Given(g) => Some(g.name.text.clone()),
+            Member::Type(t) => Some(t.name.text.clone()),
+            Member::Entity(e) => Some(e.name.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One point of the design space, being flattened.
+struct Design<'a> {
+    f: Flattener<'a>,
+    spec: &'a Spec,
+    comp: &'a Component,
+    lib: &'a Lib<'a>,
+    binds: &'a [Binding<'a>],
+    call: &'a Binding<'a>,
+    point: &'a [(usize, usize)],
+    /// The component instance: the call's binding (`intake`).
+    process: String,
+    instances: BTreeMap<String, Inst<'a>>,
+    /// Each sum the world declares, by name, and each constructor's sum.
+    sums: HashMap<String, Vec<Alternative>>,
+    ctor_sum: HashMap<String, String>,
+    /// Parameters bound to a durable log (each with its own consumer).
+    record_logs: Vec<String>,
+    /// Store parameter → instance.
+    store_params: HashMap<String, String>,
+    stores: Vec<Store>,
+    views: HashMap<String, View>,
+    logs: BTreeMap<String, Log>,
+    outboxes: BTreeMap<String, Outbox>,
+    /// Types the setting parameters declare (their sums are declared as settings).
+    setting_types: HashSet<String>,
+    choice: Vec<(String, String)>,
+    /// Steps of the process restart.
+    restart_effects: Vec<Effect>,
+    restart_parts: Vec<String>,
+    claim_texts: HashMap<String, String>,
+}
+
+impl<'a> Design<'a> {
+    fn new(spec: &'a Spec, comp: &'a Component, lib: &'a Lib<'a>, binds: &'a [Binding<'a>], call: &'a Binding<'a>, point: &'a [(usize, usize)]) -> Design<'a> {
+        let mut sums = HashMap::new();
+        let mut ctor_sum = HashMap::new();
+        for i in &spec.items {
+            if let Item::Member(Member::Type(t)) = i {
+                if let Some(TypeDef::Sum(alts)) = &t.definition {
+                    for a in alts {
+                        ctor_sum.insert(a.name.text.clone(), t.name.text.clone());
+                    }
+                    sums.insert(t.name.text.clone(), alts.clone());
+                }
+            }
+        }
+        let mut f = Flattener::new(spec, comp, lib, &[], &[], &[]);
+        f.boundaries = comp
+            .header()
+            .iter()
+            .filter(|p| p.ty.as_ref().is_some_and(|t| lib.contracts.contains_key(&t.name.text)))
+            .map(|p| p.name.text.clone())
+            .collect();
+        let choice = point
+            .iter()
+            .map(|(i, j)| (binds[*i].name.text.clone(), head_name(&binds[*i].alternatives[*j]).unwrap_or("?").to_string()))
+            .collect();
+        Design {
+            f,
+            spec,
+            comp,
+            lib,
+            binds,
+            call,
+            point,
+            process: call.name.text.clone(),
+            instances: BTreeMap::new(),
+            sums,
+            ctor_sum,
+            record_logs: Vec::new(),
+            store_params: HashMap::new(),
+            stores: Vec::new(),
+            views: HashMap::new(),
+            logs: BTreeMap::new(),
+            outboxes: BTreeMap::new(),
+            setting_types: HashSet::new(),
+            choice,
+            restart_effects: Vec::new(),
+            restart_parts: Vec::new(),
+            claim_texts: HashMap::new(),
+        }
+    }
+
+    fn error(&mut self, span: Span, decl: &str, msg: impl Into<String>) {
+        self.f.errors.push(err(span, decl, msg));
+    }
+
+    fn note(&mut self, kind: NoteKind, span: Span, text: impl Into<String>) {
+        self.f.note(kind, span, text);
+    }
+
+    fn finish(self) -> Composition {
+        let mut c = self.f.finish();
+        c.choice = self.choice;
+        c.strict_types = true;
+        c.claim_texts = self.claim_texts;
+        c.logs = self
+            .logs
+            .iter()
+            .map(|(name, l)| LogInstance {
+                name: name.clone(),
+                provider: l.provider.clone(),
+                contents: Log::contents(name),
+                views: self
+                    .views
+                    .iter()
+                    .filter(|(_, v)| &v.log == name)
+                    .map(|(p, v)| (p.clone(), v.message.clone(), self.outboxes.keys().find(|o| v.queue.starts_with(&format!("{o}."))).cloned()))
+                    .collect(),
+            })
+            .collect();
+        c
+    }
+
+    /// The alternative this point chooses for a binding.
+    fn chosen(&self, b: usize) -> &'a Expr {
+        let j = self.point.iter().find(|(i, _)| *i == b).map(|(_, j)| *j).unwrap_or(0);
+        &self.binds[b].alternatives[j]
+    }
+
+    fn run(&mut self) {
+        self.parameters();
+        if !self.f.errors.is_empty() {
+            return;
+        }
+        self.world();
+        self.consumers();
+        self.component_members();
+        if !self.f.errors.is_empty() {
+            return;
+        }
+        // Logs before stores: an outbox's waiting messages are placed in its store.
+        self.log_steps();
+        self.store_steps();
+        self.f.provider_actions();
+        self.process_restart();
+        self.library_notes();
+        self.f.library_placeholders();
+    }
+
+    // ---- Parameters and instances ---------------------------------------------------------
+
+    /// The instance an argument resolves to, named after the binding (or `default`, for a call
+    /// written in place).
+    fn resolve(&mut self, e: &'a Expr, default: &str) -> Option<String> {
+        let decl = "the deployment";
+        if let ExprKind::Name(n) = &e.kind {
+            if let Some(i) = self.binds.iter().position(|b| &b.name.text == n) {
+                let alt = self.chosen(i);
+                let name = self.binds[i].name.text.clone();
+                return self.resolve_alternative(alt, &name);
+            }
+        }
+        let Some(p) = head_name(e) else {
+            self.error(e.span, decl, format!("expected a provider or a binding, found `{}`", printer::expr(e)));
+            return None;
+        };
+        if !self.lib.providers.contains_key(p) {
+            self.error(e.span, decl, format!("unknown provider `{p}` (the libraries loaded know {})", self.lib.known()));
+            return None;
+        }
+        self.resolve_alternative(e, default)
+    }
+
+    fn resolve_alternative(&mut self, alt: &'a Expr, name: &str) -> Option<String> {
+        if let ExprKind::Name(n) = &alt.kind {
+            if self.binds.iter().any(|b| &b.name.text == n) {
+                return self.resolve(alt, n);
+            }
+        }
+        if self.instances.contains_key(name) {
+            return Some(name.to_string());
+        }
+        let p = head_name(alt)?.to_string();
+        let Some((pc, _)) = self.lib.providers.get(&p).copied() else {
+            self.error(alt.span, "the deployment", format!("unknown provider `{p}` (the libraries loaded know {})", self.lib.known()));
+            return None;
+        };
+        let mut params = Vec::new();
+        if let Some(header) = &pc.params {
+            let args = call_args(alt);
+            if args.len() != header.len() {
+                self.error(alt.span, "the deployment", format!("`{p}` takes {} argument(s), found {}", header.len(), args.len()));
+                return None;
+            }
+            for (hp, a) in header.iter().zip(args) {
+                let inst = self.resolve(&a.value, &format!("{name}.{}", hp.name.text))?;
+                params.push((hp.name.text.clone(), inst));
+            }
+        }
+        self.instances.insert(name.to_string(), Inst { provider: p, call: alt, params });
+        Some(name.to_string())
+    }
+
+    /// Does provider `p` satisfy contract `c`?
+    fn satisfies(&self, p: &str, c: &str) -> bool {
+        self.lib.providers.get(p).is_some_and(|(pc, _)| pc.name.text == c || pc.satisfies.iter().any(|s| s.name.text == c))
+    }
+
+    fn parameters(&mut self) {
+        let comp = self.comp;
+        let cdecl = format!("component `{}`", comp.name.text);
+        let call = &self.call.alternatives[0];
+        let args = call_args(call);
+        for a in &args {
+            match &a.label {
+                None => self.error(a.value.span, "the deployment", format!("give `{}`'s arguments by parameter name (`source: ...`)", comp.name.text)),
+                Some(l) if !comp.header().iter().any(|p| &p.name.text == l) => {
+                    self.error(a.value.span, "the deployment", format!("`{}` has no parameter `{l}`", comp.name.text))
+                }
+                _ => {}
+            }
+        }
+        for p in comp.header() {
+            let Some(ty) = &p.ty else {
+                self.error(p.name.span, &cdecl, format!("the parameter `{}` needs a type", p.name.text));
+                continue;
+            };
+            let Some(arg) = args.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) else {
+                self.error(call.span, "the deployment", format!("`{}` needs `{}`", comp.name.text, p.name.text));
+                continue;
+            };
+            let arg: &'a Expr = &arg.value;
+            let pname = p.name.text.clone();
+            // A design choice: a sum declared in the world.
+            if let Some(alts) = self.sums.get(&ty.name.text).cloned() {
+                self.setting(p, ty, &alts, arg);
+                continue;
+            }
+            let Some((contract, _)) = self.lib.contracts.get(&ty.name.text).copied() else {
+                self.error(ty.span, &cdecl, format!("unknown type `{}` for the parameter `{pname}`: a contract from a library, or a sum declared in the world (PRIN-1)", ty.name.text));
+                continue;
+            };
+            let Some(inst) = self.resolve(arg, &pname) else { continue };
+            let provider = self.instances[&inst].provider.clone();
+            if !self.satisfies(&provider, &contract.name.text) {
+                self.error(arg.span, "the deployment", format!("`{provider}` does not satisfy `{}`, which `{pname}` requires", contract.name.text));
+                continue;
+            }
+            match contract.name.text.as_str() {
+                "DurableLog" => {
+                    if inst != pname {
+                        self.note(NoteKind::Assumed, arg.span, format!("`{pname}` is bound to the instance `{inst}`; its declarations are named through `{pname}`"));
+                    }
+                    let call_e = self.instances[&inst].call;
+                    self.f.provider(&pname, call_e, ty);
+                    self.record_logs.push(pname);
+                }
+                "RecordStore" => {
+                    self.store_params.insert(pname, inst);
+                }
+                "AppendLog" => {
+                    let Some(message) = ty.args.first().map(printer::expr) else {
+                        self.error(ty.span, &cdecl, format!("`{pname} : AppendLog` needs the type of message the log carries: `AppendLog(Reply)`"));
+                        continue;
+                    };
+                    self.view(&pname, &inst, &message, arg.span);
+                }
+                other => self.error(ty.span, &cdecl, format!("a parameter of contract `{other}` is not yet supported")),
+            }
+        }
+        // Stores: one per instance a store parameter or an outbox names.
+        let mut store_insts: Vec<String> = self.store_params.values().cloned().collect();
+        store_insts.extend(self.outboxes.values().map(|o| o.store.clone()));
+        store_insts.sort();
+        store_insts.dedup();
+        for s in store_insts {
+            self.store(&s);
+        }
+    }
+
+    /// `ack-point : AckPoint`, given `on-take | on-applied`: a setting.
+    fn setting(&mut self, p: &Param, ty: &TypeExpr, alts: &[Alternative], arg: &Expr) {
+        let given: Vec<&Expr> = match &arg.kind {
+            ExprKind::Choice(xs) => xs.iter().collect(),
+            _ => vec![arg],
+        };
+        for g in &given {
+            let n = printer::expr(g);
+            if !alts.iter().any(|a| a.name.text == n) {
+                self.error(g.span, "the deployment", format!("`{n}` is not an alternative of `{}` ({})", ty.name.text, alts.iter().map(|a| a.name.text.as_str()).collect::<Vec<_>>().join(" | ")));
+                return;
+            }
+        }
+        if given.len() == 1 {
+            self.f.pinned.push((p.name.text.clone(), printer::expr(given[0])));
+        } else if given.len() < alts.len() {
+            self.error(arg.span, "the deployment", format!("exploring only some alternatives of `{}` is not yet supported; give one, or all", ty.name.text));
+            return;
+        }
+        self.setting_types.insert(ty.name.text.clone());
+        self.f.members.push(Member::Setting(Setting { name: p.name.clone(), ty: ty.clone(), alternatives: alts.to_vec(), span: p.name.span }));
+    }
+
+    /// A log view: the parameter `param`, bound to `inst`, carrying `message`.
+    fn view(&mut self, param: &str, inst: &str, message: &str, span: Span) {
+        let i = self.instances[inst].clone();
+        let pc = self.lib.providers[&i.provider].0;
+        // An outbox: a provider that is itself a log, with a store and a log of its own.
+        if pc.params.is_some() {
+            let header = pc.header();
+            let store = header.iter().position(|h| h.ty.as_ref().is_some_and(|t| t.name.text == "RecordStore"));
+            let log = header.iter().position(|h| h.ty.as_ref().is_some_and(|t| t.name.text == "AppendLog"));
+            let (Some(s), Some(l)) = (store, log) else {
+                self.error(span, "the deployment", format!("`{}` takes parameters but is not read as an outbox (a store and a log); not yet supported", i.provider));
+                return;
+            };
+            let (store, log) = (i.params[s].1.clone(), i.params[l].1.clone());
+            let target = self.instances[&log].clone();
+            if self.lib.providers[&target.provider].0.params.is_some() {
+                self.error(span, "the deployment", format!("an outbox relaying into another outbox (`{log}`) is not yet supported"));
+                return;
+            }
+            self.outboxes.entry(inst.to_string()).or_insert(Outbox { store, log: log.clone(), provider: i.provider.clone() });
+            self.carry(&log, &target.provider, message);
+            self.views.insert(param.to_string(), View { queue: format!("{inst}.waiting"), log, message: message.to_string() });
+            return;
+        }
+        self.carry(inst, &i.provider, message);
+        self.views.insert(param.to_string(), View { queue: format!("{inst}.unsent"), log: inst.to_string(), message: message.to_string() });
+    }
+
+    fn carry(&mut self, log: &str, provider: &str, message: &str) {
+        let l = self.logs.entry(log.to_string()).or_insert(Log { provider: provider.to_string(), messages: Vec::new(), entry: String::new() });
+        if !l.messages.iter().any(|m| m == message) {
+            l.messages.push(message.to_string());
+        }
+    }
+
+    // ---- Stores ---------------------------------------------------------------------------
+
+    /// Read a store's behaviour from its sealed model's restart.
+    fn store(&mut self, inst: &str) {
+        let provider = self.instances[inst].provider.clone();
+        let pc = self.lib.providers[&provider].0;
+        let decl = format!("component `{provider}`");
+        let restarts: Vec<&Action> = pc.members.iter().filter_map(|m| match m { Member::Action(a) if a.name.text == "restarts" || a.name.text == "process-restarts" => Some(a), _ => None }).collect();
+        let [restart] = restarts.as_slice() else {
+            self.error(pc.span, &decl, format!("`{provider}` is used as a store but has no single `restarts` or `process-restarts` action, so the tool cannot tell what a restart does to what is placed in it"));
+            return;
+        };
+        let mut effects = Vec::new();
+        for e in restart.effect_list() {
+            match e {
+                Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => match placeholder_effects(t) {
+                    Some(es) => {
+                        self.note(NoteKind::Assumed, *span, format!("in `{provider}`: `<placeholder: {t}>` (a surface gap) is read as written: {}", if es.is_empty() { "a restart that changes nothing".to_string() } else { es.iter().map(printer::effect).collect::<Vec<_>>().join(", ") }));
+                        effects.extend(es);
+                    }
+                    None => {
+                        self.error(*span, &decl, format!("`{provider}`'s restart is `<placeholder: {t}>`, which the tool cannot read"));
+                        return;
+                    }
+                },
+                other => effects.push(other.clone()),
+            }
+        }
+        let target = |e: &Effect| -> Option<(String, String)> {
+            let Effect::Every { effect, .. } = e else { return None };
+            let (Effect::Assign { target, value } | Effect::Becomes { target, value }) = &**effect else { return None };
+            Some((head_name(target)?.to_string(), printer::expr(value)))
+        };
+        let kind = match effects.as_slice() {
+            [] => StoreKind::Keeps,
+            [e] => match target(e) {
+                Some((s, v)) if v == "none" && s == "held" => StoreKind::Empties,
+                Some((s, v)) if v == "none" && s == "pending" => {
+                    // The landing action: the one that moves a pending write to `landed`.
+                    let lands = pc.members.iter().find_map(|m| match m {
+                        Member::Action(a) if a.effect_list().iter().any(|x| matches!(x, Effect::Assign { target, .. } if head_name(target) == Some("landed"))) => Some(a.name.text.clone()),
+                        _ => None,
+                    });
+                    match lands {
+                        Some(lands) => StoreKind::DropsPending { lands },
+                        None => {
+                            self.error(pc.span, &decl, format!("`{provider}` drops pending writes on a restart but has no action that lands one (`landed(s) := ...`)"));
+                            return;
+                        }
+                    }
+                }
+                _ => {
+                    self.error(restart.span, &decl, "the tool reads a store's restart as emptying every slot (`every s. held(s) := none`), dropping pending writes (`every s. pending(s) := none`), or changing nothing");
+                    return;
+                }
+            },
+            _ => {
+                self.error(restart.span, &decl, "the tool reads a store's restart as one effect on every slot, or none");
+                return;
+            }
+        };
+        let own = restart.name.text == "restarts";
+        for m in &pc.members {
+            if let Member::Claim(c) = m {
+                let text = c.body.as_ref().map(printer::expr).unwrap_or_default();
+                self.note(NoteKind::NotElaborated, c.span, format!(
+                    "guarantee `{}` of `{provider}` (bound to `{inst}`) : {text}: published in words; the tool runs the sealed model instead (each action's writes to it are one step{})",
+                    c.name.text,
+                    if matches!(kind, StoreKind::DropsPending { .. }) { ", landing one write at a time" } else { "" }
+                ));
+            }
+        }
+        self.f.providers.push(ProviderUse {
+            binding: inst.to_string(),
+            provider: provider.clone(),
+            library: self.lib.version_of(&provider),
+            contract: pc.satisfies.first().map(|s| s.name.text.clone()),
+            role: format!("store `{inst}`"),
+        });
+        self.stores.push(Store { instance: inst.to_string(), provider, kind, own, restart: restart.name.text.clone(), placed: Vec::new() });
+    }
+
+    fn store_of(&self, inst: &str) -> Option<usize> {
+        self.stores.iter().position(|s| s.instance == inst)
+    }
+
+    // ---- The world and the component ------------------------------------------------------
+
+    fn world(&mut self) {
+        for i in &self.spec.items {
+            if let Item::Member(m) = i {
+                if matches!(m, Member::Type(t) if self.setting_types.contains(&t.name.text)) {
+                    continue;
+                }
+                match m {
+                    Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Given(_) => self.f.members.push(m.clone()),
+                    other => self.error(Span::default(), "the world", format!("`{}` belongs inside a component", printer_member_kind(other))),
+                }
+            }
+        }
+    }
+
+    /// Requiring a durable log gives the component its own consumer of it (2026-12-11): a given
+    /// the composition declares, `source.me`.
+    fn consumers(&mut self) {
+        for p in self.record_logs.clone() {
+            let span = self.comp.span;
+            self.f.members.push(Member::Given(Given { name: nm(&format!("{p}.me"), span), params: None, result: named(&format!("{p}.Consumer"), span), where_clause: None, span }));
+            self.note(NoteKind::Assumed, span, format!(
+                "`{p}.me` is `{}`'s own consumer of `{p}` (requiring a log gives the component its own consumer's view, 2026-12-11): `{p}.hand(r)` reads `{p}.hand({p}.me, r)`, and it restarts with `{}`",
+                self.comp.name.text, self.process
+            ));
+            // The component's own consumer restarts only with its process.
+            let restart = format!("{p}.consumer-restarts");
+            self.f.extra_parts.push((restart, vec![name_e(&format!("{p}.me"), span)]));
+        }
+    }
+
+    fn component_members(&mut self) {
+        let comp = self.comp;
+        let cdecl = format!("component `{}`", comp.name.text);
+        let bounds = self.f.boundaries.clone();
+        // States first: actions read them.
+        for m in &comp.members {
+            if let Member::State(s) = m {
+                let mut role = StateRole { ghost: s.ghost, ..Default::default() };
+                if let Some(st) = &s.store {
+                    match self.store_params.get(&st.text).cloned() {
+                        Some(inst) => {
+                            let si = self.store_of(&inst).unwrap();
+                            self.stores[si].placed.push(s.name.text.clone());
+                            role.placed = Some(inst);
+                        }
+                        None => {
+                            self.error(st.span, &format!("state `{}`", s.name.text), format!("`{}` is not a store parameter of `{}`", st.text, comp.name.text));
+                            continue;
+                        }
+                    }
+                } else if !s.ghost {
+                    self.note(NoteKind::Finding, s.span, format!("`{}` is not declared through a store: the tool keeps it across every restart", s.name.text));
+                }
+                if s.start.is_none() {
+                    self.error(s.span, &format!("state `{}`", s.name.text), "a state's start value is given where it is declared (`= ...`; decided 2026-12-11)");
+                }
+                self.f.states.insert(s.name.text.clone(), role);
+                let mut q = qualify_state(s, &bounds);
+                q.store = None;
+                self.f.members.push(Member::State(q));
+            }
+        }
+        for m in &comp.members {
+            match m {
+                Member::State(_) | Member::Requires(_) => {}
+                Member::Given(g) => self.f.members.push(Member::Given(Given {
+                    name: g.name.clone(),
+                    params: g.params.as_ref().map(|ps| ps.iter().map(|p| qualify_param(p, &bounds)).collect()),
+                    result: qualify_type(&g.result, &bounds),
+                    where_clause: g.where_clause.as_ref().map(|w| qualify_fields(w, &bounds)),
+                    span: g.span,
+                })),
+                Member::Action(a) => {
+                    let branches = match self.branches(a) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            self.f.errors.push(e);
+                            continue;
+                        }
+                    };
+                    for b in branches {
+                        let b = self.consumer_view_action(&b);
+                        self.f.component_action(&b);
+                    }
+                }
+                Member::Claim(c) => self.component_claim(c),
+                Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text)),
+                Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) => {
+                    self.error(Span::default(), &cdecl, "the world's types are declared outside the component (2026-12-11), so its header can refer to them")
+                }
+            }
+        }
+    }
+
+    // ---- Matches ---------------------------------------------------------------------------
+
+    /// One action per path through its matches, each with the arms' patterns as conditions.
+    fn branches(&mut self, a: &Action) -> Result<Vec<Action>, ElabError> {
+        let decl = format!("action `{}`", a.name.text);
+        let paths = self.expand(a.effect_list(), &decl)?;
+        let several = paths.len() > 1;
+        let mut out = Vec::new();
+        for (labels, guards, effects) in paths {
+            let mut b = a.clone();
+            if several {
+                b.name = nm(&format!("{} [{}]", a.name.text, labels.join(", ")), a.name.span);
+            }
+            b.guard.extend(guards);
+            let effects = self.appends(&effects, &decl)?;
+            b.effects = if a.effects.is_none() && effects.is_empty() { None } else { Some(effects) };
+            out.push(b);
+        }
+        Ok(out)
+    }
+
+    /// Every path through the effects: the arms taken, their conditions, and the effects.
+    #[allow(clippy::type_complexity)]
+    fn expand(&mut self, effects: &[Effect], decl: &str) -> Result<Vec<(Vec<String>, Vec<Expr>, Vec<Effect>)>, ElabError> {
+        let mut paths: Vec<(Vec<String>, Vec<Expr>, Vec<Effect>)> = vec![(vec![], vec![], vec![])];
+        for e in effects {
+            match e {
+                Effect::Match(m) => {
+                    self.exhaustive(m, decl)?;
+                    let mut next = Vec::new();
+                    for arm in &m.arms {
+                        let cond = arm_condition(&m.scrutinee, &arm.pattern);
+                        for (l2, g2, e2) in self.expand(&arm.effects, decl)? {
+                            for (l, g, es) in &paths {
+                                let mut l = l.clone();
+                                l.push(printer::expr(&arm.pattern));
+                                l.extend(l2.iter().cloned());
+                                let mut g = g.clone();
+                                g.push(cond.clone());
+                                g.extend(g2.iter().cloned());
+                                let mut es = es.clone();
+                                es.extend(e2.iter().cloned());
+                                next.push((l, g, es));
+                            }
+                        }
+                    }
+                    paths = next;
+                }
+                Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
+                    self.note(NoteKind::NotYetExpressible, *span, format!("in {decl}: `<placeholder: {t}>` is read as no effect"));
+                }
+                other => {
+                    for p in paths.iter_mut() {
+                        p.2.push(other.clone());
+                    }
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// A match must cover every case, once (2026-12-11).
+    fn exhaustive(&self, m: &Match, decl: &str) -> Result<(), ElabError> {
+        let ctor = |p: &Expr| -> Option<String> { head_name(p).map(str::to_string) };
+        let heads: Vec<String> = m.arms.iter().filter_map(|a| ctor(&a.pattern)).collect();
+        if heads.len() != m.arms.len() {
+            return Err(err(m.span, decl, "each arm of a match is a constructor, alone or applied to names"));
+        }
+        for a in &m.arms {
+            if let ExprKind::Apply { args, .. } = &a.pattern.kind {
+                if args.iter().any(|x| !matches!(x.value.kind, ExprKind::Name(_))) {
+                    return Err(err(a.pattern.span, decl, format!("`{}`: a pattern in a match binds names (nested patterns are not yet supported)", printer::expr(&a.pattern))));
+                }
+            }
+        }
+        let first = &heads[0];
+        let all: Vec<String> = if first == "true" || first == "false" {
+            vec!["true".into(), "false".into()]
+        } else if first == "some" || first == "none" {
+            vec!["some".into(), "none".into()]
+        } else if let Some(sum) = self.ctor_sum.get(first) {
+            self.sums[sum].iter().map(|a| a.name.text.clone()).collect()
+        } else {
+            return Err(err(m.arms[0].pattern.span, decl, format!("`{first}` is not a constructor of a declared type, `some`, `none`, `true` or `false`")));
+        };
+        for (i, h) in heads.iter().enumerate() {
+            if !all.contains(h) {
+                return Err(err(m.arms[i].pattern.span, decl, format!("`{h}` is not a case of the match on `{}`, whose cases are {}", printer::expr(&m.scrutinee), all.join(", "))));
+            }
+            if heads[..i].contains(h) {
+                return Err(err(m.arms[i].pattern.span, decl, format!("`{h}` is covered twice in the match on `{}`", printer::expr(&m.scrutinee))));
+            }
+        }
+        let missing: Vec<&String> = all.iter().filter(|c| !heads.contains(c)).collect();
+        if !missing.is_empty() {
+            return Err(err(
+                m.span,
+                decl,
+                format!(
+                    "the match on `{}` does not cover {}: a match must cover every case",
+                    printer::expr(&m.scrutinee),
+                    missing.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    // ---- Logs -----------------------------------------------------------------------------
+
+    /// A view's appends, in the order written, become one change of its queue per action.
+    fn appends(&mut self, effects: &[Effect], decl: &str) -> Result<Vec<Effect>, ElabError> {
+        let mut out: Vec<Effect> = Vec::new();
+        let mut queued: Vec<(String, Expr)> = Vec::new();
+        for e in effects {
+            let Effect::Bare(x) = e else {
+                out.push(e.clone());
+                continue;
+            };
+            let ExprKind::Apply { function, args } = &x.kind else {
+                out.push(e.clone());
+                continue;
+            };
+            let ExprKind::Field { target, field } = &function.kind else {
+                out.push(e.clone());
+                continue;
+            };
+            let ExprKind::Name(view) = &target.kind else {
+                out.push(e.clone());
+                continue;
+            };
+            if field != "append" || !self.views.contains_key(view) {
+                out.push(e.clone());
+                continue;
+            }
+            let [m] = args.as_slice() else {
+                return Err(err(x.span, decl, format!("`{view}.append` takes one message")));
+            };
+            let v = self.views[view].clone();
+            let msg = self.inject(&v.log, &v.message, m.value.clone());
+            match queued.iter_mut().find(|(q, _)| q == &v.queue) {
+                Some((_, acc)) => *acc = apply_e("$snoc", vec![acc.clone(), msg], x.span),
+                None => queued.push((v.queue.clone(), apply_e("$snoc", vec![name_e(&v.queue, x.span), msg], x.span))),
+            }
+        }
+        for (q, value) in queued {
+            out.push(assign(name_e(&q, value.span), value));
+        }
+        Ok(out)
+    }
+
+    /// A message of type `message`, as an entry of `log`.
+    fn inject(&self, log: &str, message: &str, m: Expr) -> Expr {
+        match self.logs.get(log).and_then(|l| l.injection(log, message)) {
+            Some(c) => {
+                let span = m.span;
+                apply_e(&c, vec![m], span)
+            }
+            None => m,
+        }
+    }
+
+    /// The log contents, the unsent messages and the outboxes' state, with their steps.
+    fn log_steps(&mut self) {
+        let span = self.comp.span;
+        let logs: Vec<(String, Log)> = self.logs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (name, mut log) in logs {
+            // The entry type: the one message type, or a sum of them.
+            log.entry = if log.messages.len() == 1 {
+                log.messages[0].clone()
+            } else {
+                let t = format!("${name}.messages");
+                let alts = log
+                    .messages
+                    .iter()
+                    .map(|m| Alternative { name: nm(&log.injection(&name, m).unwrap(), span), payload: vec![Param { name: nm("m", span), ty: Some(named(m, span)) }] })
+                    .collect();
+                self.f.members.push(Member::Type(TypeDecl { name: nm(&t, span), params: vec![], definition: Some(TypeDef::Sum(alts)), span }));
+                t
+            };
+            self.logs.insert(name.clone(), log.clone());
+            let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&log.entry, span)], maybe: false, span };
+            let nil = name_e("$nil", span);
+            let contents = Log::contents(&name);
+            self.state(&contents, seq.clone(), nil.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
+            let pa = ProviderAction { binding: name.clone(), provider: log.provider.clone(), action: "append".into() };
+            self.f.providers.push(ProviderUse {
+                binding: name.clone(),
+                provider: log.provider.clone(),
+                library: self.lib.version_of(&log.provider),
+                contract: Some("AppendLog".into()),
+                role: format!("log `{name}`"),
+            });
+            self.note(NoteKind::Assumed, span, format!(
+                "`{name}` ({}) is read as a log that takes appends: its contents are its history of appends, in order; its record-level behaviour (replication, acknowledgement, a broker failing) is not explored for it, as `kept` with the deployment's settings says an appended record is never lost",
+                log.provider
+            ));
+            // The process's messages not yet taken by the log, when it sends to it directly.
+            if self.views.values().any(|v| v.queue == format!("{name}.unsent")) {
+                let unsent = format!("{name}.unsent");
+                self.state(&unsent, seq, nil.clone(), StateRole::default());
+                let m = Param { name: nm("m", span), ty: None };
+                let guard = bin(BinaryOp::Eq, apply_e("$first", vec![name_e(&unsent, span)], span), apply_e("some", vec![name_e("m", span)], span));
+                let step = format!("{name}.append");
+                self.f.steps.insert(step.clone(), StepRole::Provider(pa.clone()));
+                self.f.members.push(Member::Action(Action {
+                    name: nm(&step, span),
+                    params: vec![m],
+                    with: None,
+                    guard: vec![guard],
+                    effects: Some(vec![
+                        assign(name_e(&contents, span), apply_e("$snoc", vec![name_e(&contents, span), name_e("m", span)], span)),
+                        assign(name_e(&unsent, span), apply_e("$tail", vec![name_e(&unsent, span)], span)),
+                    ]),
+                    span,
+                }));
+                self.restart_effects.push(assign(name_e(&unsent, span), nil.clone()));
+                self.restart_parts.push(format!("the messages it had not yet sent to `{name}` are lost"));
+            }
+        }
+        for (o, ob) in self.outboxes.clone() {
+            self.outbox(&o, &ob);
+        }
+    }
+
+    fn state(&mut self, name: &str, ty: TypeExpr, start: Expr, role: StateRole) {
+        let span = self.comp.span;
+        self.f.states.insert(name.to_string(), role);
+        self.f.members.push(Member::State(State { ghost: false, store: None, name: nm(name, span), params: None, result: Some(ty), start: Some(start), span }));
+    }
+
+    /// An outbox: what is appended waits in its store; a relay appends the first waiting message
+    /// to the log, and then marks it relayed, at least once.
+    fn outbox(&mut self, o: &str, ob: &Outbox) {
+        let span = self.comp.span;
+        let entry = self.logs[&ob.log].entry.clone();
+        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, span };
+        let waiting = format!("{o}.waiting");
+        let relayed = format!("{o}.relayed");
+        let si = self.store_of(&ob.store).unwrap();
+        self.stores[si].placed.push(waiting.clone());
+        self.state(&waiting, seq, name_e("$nil", span), StateRole { owner: Some(o.to_string()), placed: Some(ob.store.clone()), ..Default::default() });
+        self.state(&relayed, TypeExpr { maybe: true, ..named(&entry, span) }, name_e("none", span), StateRole { owner: Some(o.to_string()), ..Default::default() });
+        let contents = Log::contents(&ob.log);
+        let pa = |a: &str| ProviderAction { binding: o.to_string(), provider: ob.provider.clone(), action: a.to_string() };
+        let m = || name_e("m", span);
+        let first_is_m = || bin(BinaryOp::Eq, apply_e("$first", vec![name_e(&waiting, span)], span), apply_e("some", vec![m()], span));
+        let relayed_is_m = || bin(BinaryOp::Eq, name_e(&relayed, span), apply_e("some", vec![m()], span));
+        let param = || vec![Param { name: nm("m", span), ty: None }];
+        let action = |this: &mut Self, name: String, role: &str, guard: Vec<Expr>, effects: Vec<Effect>| {
+            this.f.steps.insert(name.clone(), StepRole::Provider(pa(role)));
+            this.f.members.push(Member::Action(Action { name: nm(&name, span), params: param(), with: None, guard, effects: Some(effects), span }));
+        };
+        action(
+            self,
+            format!("{o}.relay"),
+            "relay",
+            vec![bin(BinaryOp::Eq, name_e(&relayed, span), name_e("none", span)), first_is_m()],
+            vec![
+                assign(name_e(&contents, span), apply_e("$snoc", vec![name_e(&contents, span), m()], span)),
+                assign(name_e(&relayed, span), apply_e("some", vec![m()], span)),
+            ],
+        );
+        action(
+            self,
+            format!("{o}.mark-relayed"),
+            "mark-relayed",
+            vec![relayed_is_m(), first_is_m()],
+            vec![assign(name_e(&waiting, span), apply_e("$tail", vec![name_e(&waiting, span)], span)), assign(name_e(&relayed, span), name_e("none", span))],
+        );
+        // The message relayed is no longer first: the store lost it (a restart of a store that
+        // forgets). Nothing is marked.
+        action(
+            self,
+            format!("{o}.mark-relayed [no longer waiting]"),
+            "mark-relayed",
+            vec![relayed_is_m(), ex(ExprKind::Not(Box::new(first_is_m())), span)],
+            vec![assign(name_e(&relayed, span), name_e("none", span))],
+        );
+        self.restart_effects.push(assign(name_e(&relayed, span), name_e("none", span)));
+        self.restart_parts.push(format!("`{o}` ({}) forgets the message it was relaying", ob.provider));
+        self.f.providers.push(ProviderUse {
+            binding: o.to_string(),
+            provider: ob.provider.clone(),
+            library: self.lib.version_of(&ob.provider),
+            contract: Some("AppendLog".into()),
+            role: format!("outbox `{o}`, keeping its messages in `{}` and relaying them to `{}`", ob.store, ob.log),
+        });
+        self.note(NoteKind::Assumed, span, format!(
+            "`{o}` ({}): its sealed model's bodies are placeholders (a sequence held in a store has no surface yet); read as stated there: an append adds the message at the end of `{waiting}`, kept in `{}` with the same action's other writes to it; `{o}.relay` appends the first waiting message to `{}` and remembers it (`{relayed}`), and `{o}.mark-relayed` then stops it waiting where it is still first; a restart in between relays it again",
+            ob.provider, ob.store, ob.log
+        ));
+    }
+
+    // ---- Stores: landing and restarts -------------------------------------------------------
+
+    fn store_steps(&mut self) {
+        let decls: HashMap<String, State> = self.f.members.iter().filter_map(|m| match m { Member::State(s) => Some((s.name.text.clone(), s.clone())), _ => None }).collect();
+        let span = self.comp.span;
+        for si in 0..self.stores.len() {
+            let s = self.stores[si].clone();
+            let mut effects = Vec::new();
+            let mut what = String::new();
+            for f in &s.placed {
+                let st = decls[f].clone();
+                let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
+                let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
+                let target = apply_e(f, args.clone(), st.span);
+                let every = |e: Effect| if ps.is_empty() { e } else { Effect::Every { binders: ps.clone(), effect: Box::new(e) } };
+                match &s.kind {
+                    StoreKind::Keeps => {}
+                    StoreKind::Empties => {
+                        let start = st.start.clone().unwrap_or_else(|| name_e("none", span));
+                        effects.push(every(assign(target, start)));
+                    }
+                    StoreKind::DropsPending { lands } => {
+                        let landed = format!("{}.landed-{f}", s.instance);
+                        let kept = apply_e(&landed, args.clone(), st.span);
+                        effects.push(every(assign(target.clone(), kept.clone())));
+                        // The landed copy, and the step landing one pending write.
+                        self.f.states.insert(landed.clone(), StateRole { internal: true, start_from: Some(f.clone()), placed: Some(s.instance.clone()), ..Default::default() });
+                        self.f.members.push(Member::State(State { ghost: false, store: None, name: nm(&landed, st.name.span), params: st.params.clone(), result: st.result.clone(), start: None, span: st.span }));
+                        let name = format!("{}.{lands}-{f}", s.instance);
+                        self.f.labels.insert(name.clone(), (format!("{}.{lands}", s.instance), f.clone()));
+                        self.f.steps.insert(name.clone(), StepRole::Lands { action: ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: lands.clone() }, field: f.clone() });
+                        self.f.members.push(Member::Action(Action {
+                            name: nm(&name, st.span),
+                            params: ps.clone(),
+                            with: None,
+                            guard: vec![bin(BinaryOp::NotEq, target.clone(), kept.clone())],
+                            effects: Some(vec![assign(kept, target)]),
+                            span: st.span,
+                        }));
+                    }
+                }
+            }
+            match &s.kind {
+                StoreKind::Empties => what = format!("loses {} (back to their start values)", list_or_nothing(&s.placed)),
+                StoreKind::DropsPending { lands } => {
+                    what = format!("keeps only the landed writes of {}", list_or_nothing(&s.placed));
+                    self.note(NoteKind::Assumed, Span::default(), format!(
+                        "`{}` ({}) lands writes one at a time: each write to a value placed there lands by its own step `{}.{lands}`, in any order, and a restart keeps only what had landed; a read sees the latest write, landed or not (the sealed model's comment)",
+                        s.instance, s.provider, s.instance
+                    ));
+                }
+                StoreKind::Keeps => {}
+            }
+            if s.own {
+                if !effects.is_empty() {
+                    let name = format!("{}.{}", s.instance, s.restart);
+                    self.note(NoteKind::Assumed, Span::default(), format!("`{}` ({}) stands alone: it restarts by itself (`{name}`), and {}'s restart leaves it untouched", s.instance, s.provider, self.process));
+                    self.f.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: s.restart.clone() }));
+                    self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
+                }
+            } else if !effects.is_empty() {
+                self.restart_effects.extend(effects);
+                self.restart_parts.insert(0, format!("`{}` ({}) {what}", s.instance, s.provider));
+            } else {
+                self.restart_parts.push(format!("`{}` ({}) keeps {}", s.instance, s.provider, list_or_nothing(&s.placed)));
+            }
+        }
+    }
+
+    // ---- The process ------------------------------------------------------------------------
+
+    fn process_restart(&mut self) {
+        let span = self.call.span;
+        let mut effects = std::mem::take(&mut self.restart_effects);
+        let mut parts = std::mem::take(&mut self.restart_parts);
+        for p in self.record_logs.clone() {
+            let an = "consumer-restarts";
+            let provider = self.f.provider_members[&p].provider.clone();
+            let Some(pact) = self.f.provider_members[&p].actions.iter().find(|x| x.name.text == an).copied() else {
+                let process = self.process.clone();
+                self.error(span, "the deployment", format!("`{p}` ({provider}) has no action `{an}`, so the tool cannot tell what restarting `{process}` does to its consumer"));
+                continue;
+            };
+            let me = name_e(&format!("{p}.me"), span);
+            let rest: Vec<Param> = pact.params[1..].iter().map(|x| Param { name: x.name.clone(), ty: None }).collect();
+            let mut args = vec![me];
+            args.extend(rest.iter().map(|x| name_e(&x.name.text, x.name.span)));
+            let (_, pe) = self.f.provider_body(&p, pact, &args);
+            for e in pe {
+                effects.push(if rest.is_empty() { e } else { Effect::Every { binders: rest.clone(), effect: Box::new(e) } });
+            }
+            parts.push(format!("{provider} `{an}` for `{p}.me`"));
+        }
+        let name = format!("{}.restarts", self.process);
+        self.note(NoteKind::Assumed, span, format!("process `{}` restarts as one step `{name}`: {}", self.process, parts.join("; ")));
+        self.f.steps.insert(name.clone(), StepRole::Restart { process: self.process.clone(), parts });
+        self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
+    }
+
+    /// The published guarantees of the logs and outboxes, recorded.
+    fn library_notes(&mut self) {
+        let mut seen = HashSet::new();
+        let providers: Vec<String> = self.logs.values().map(|l| l.provider.clone()).chain(self.outboxes.values().map(|o| o.provider.clone())).collect();
+        for p in providers {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            let pc = self.lib.providers[&p].0;
+            if pc.params.is_none() {
+                if let Some((c, _)) = self.lib.contracts.get("AppendLog") {
+                    for m in &c.members {
+                        if let Member::Claim(k) = m {
+                            self.note(NoteKind::NotElaborated, k.span, format!(
+                                "guarantee `{}` of `AppendLog` ({p}) : {}: published in words; the tool keeps each log's contents in the order of its appends",
+                                k.name.text,
+                                k.body.as_ref().map(printer::expr).unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+                continue;
+            }
+            for m in &pc.members {
+                match m {
+                    Member::Claim(k) => self.note(NoteKind::NotElaborated, k.span, format!(
+                        "guarantee `{}` of `{p}` : {}: published in words; the tool runs the outbox's model instead",
+                        k.name.text,
+                        k.body.as_ref().map(printer::expr).unwrap_or_default()
+                    )),
+                    Member::Placeholder(x) => self.note(NoteKind::NotYetExpressible, x.span, format!("in `{p}`: <placeholder: {}>", x.text)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ---- Claims and the consumer's view -------------------------------------------------------
+
+    fn component_claim(&mut self, c: &Claim) {
+        let comp = self.comp;
+        if c.kind == ClaimKind::Guarantees || c.kind == ClaimKind::Asserts {
+            self.error(c.span, &format!("component `{}`", comp.name.text), format!("`{}` belongs elsewhere: a component writes `guarantee`", c.kind.keyword()));
+            return;
+        }
+        let Some(body) = &c.body else {
+            self.error(c.span, &format!("guarantee `{}`", c.name.text), "this guarantee has no body");
+            return;
+        };
+        let decl = format!("guarantee `{}`", c.name.text);
+        let body = match self.views_in(body, &decl) {
+            Ok(b) => b,
+            Err(e) => {
+                self.f.errors.push(e);
+                return;
+            }
+        };
+        let body = self.consumer_view(&body);
+        let bounds = self.f.boundaries.clone();
+        let body = self.f.frame_bounds(&qualify_fields(&body, &bounds), &decl);
+        self.f.claims.insert(c.name.text.clone(), ClaimOwner::Component);
+        self.claim_texts.insert(c.name.text.clone(), printer::expr(c.body.as_ref().unwrap()));
+        self.f.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
+    }
+
+    /// The message type an expression builds, from its constructor.
+    fn message_type(&self, e: &Expr) -> Option<String> {
+        self.ctor_sum.get(head_name(e)?).cloned()
+    }
+
+    /// Views in the provisional log forms become the log's contents, their messages its entries.
+    fn views_in(&self, e: &Expr, decl: &str) -> Result<Expr, ElabError> {
+        let span = e.span;
+        let view_of = |log: &Expr| -> Option<View> {
+            match &log.kind {
+                ExprKind::Name(n) => self.views.get(n).cloned(),
+                _ => None,
+            }
+        };
+        let rec = |x: &Expr| self.views_in(x, decl);
+        let before_of = |v: &View, y: &Option<Box<Expr>>| -> Result<Option<Box<Expr>>, ElabError> {
+            let Some(y) = y else { return Ok(None) };
+            let y = rec(y)?;
+            let ty = self.message_type(&y).unwrap_or_else(|| v.message.clone());
+            if !self.logs[&v.log].messages.contains(&ty) {
+                return Err(err(y.span, decl, format!(
+                    "`before {}`: `{}` is not carried by `{}`, where `{}`'s messages are: there is no order between two logs (PRIN-8)",
+                    printer::expr(&y), ty, v.log, v.message
+                )));
+            }
+            Ok(Some(Box::new(self.inject(&v.log, &ty, y))))
+        };
+        let kind = match &e.kind {
+            ExprKind::In { item, log, before } => match view_of(log) {
+                Some(v) => ExprKind::In {
+                    item: Box::new(self.inject(&v.log, &v.message, rec(item)?)),
+                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
+                    before: before_of(&v, before)?,
+                },
+                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
+            },
+            ExprKind::OverLog { quantifier, pattern, log, before, body } => match view_of(log) {
+                Some(v) => ExprKind::OverLog {
+                    quantifier: *quantifier,
+                    pattern: Box::new(self.inject(&v.log, &v.message, (**pattern).clone())),
+                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
+                    before: before_of(&v, before)?,
+                    body: Box::new(rec(body)?),
+                },
+                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
+            },
+            ExprKind::Sum { value, distinct, pattern, log, before, filter } => match view_of(log) {
+                Some(v) => ExprKind::Sum {
+                    value: value.clone(),
+                    distinct: *distinct,
+                    pattern: Box::new(self.inject(&v.log, &v.message, (**pattern).clone())),
+                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
+                    before: before_of(&v, before)?,
+                    filter: match filter {
+                        Some(f) => Some(Box::new(rec(f)?)),
+                        None => None,
+                    },
+                },
+                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
+            },
+            ExprKind::Apply { function, args } => ExprKind::Apply {
+                function: Box::new(rec(function)?),
+                args: args.iter().map(|a| Ok(Arg { label: a.label.clone(), value: rec(&a.value)? })).collect::<Result<_, ElabError>>()?,
+            },
+            ExprKind::Not(x) => ExprKind::Not(Box::new(rec(x)?)),
+            ExprKind::Binary { op, left, right } => ExprKind::Binary { op: *op, left: Box::new(rec(left)?), right: Box::new(rec(right)?) },
+            ExprKind::Quantified { quantifier, binders, body } => ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: Box::new(rec(body)?) },
+            ExprKind::Before { answer, frame, bound } => ExprKind::Before { answer: Box::new(rec(answer)?), frame: frame.clone(), bound: bound.clone() },
+            ExprKind::Name(n) if self.views.contains_key(n) => {
+                return Err(err(span, decl, format!("`{n}` is a log: a claim speaks of its contents (`x in {n}`, `every ... in {n}. ...`)")));
+            }
+            other => other.clone(),
+        };
+        Ok(ex(kind, span))
+    }
+
+    /// `source.hand(r)` → `source.hand(source.me, r)`, and `source.committed` →
+    /// `source.committed(source.me)`: a durable log's actions and state, seen by the component's
+    /// own consumer.
+    fn consumer_view(&self, e: &Expr) -> Expr {
+        let span = e.span;
+        let me = |p: &str| field_e(p, "me", span);
+        let kind = match &e.kind {
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Name(p) = &target.kind {
+                    if self.record_logs.contains(p) && self.consumer_first(p, field, 0) {
+                        return ex(ExprKind::Apply { function: Box::new(e.clone()), args: vec![Arg { label: None, value: me(p) }] }, span);
+                    }
+                }
+                e.kind.clone()
+            }
+            ExprKind::Apply { function, args } => {
+                let args2: Vec<Arg> = args.iter().map(|a| Arg { label: a.label.clone(), value: self.consumer_view(&a.value) }).collect();
+                if let ExprKind::Field { target, field } = &function.kind {
+                    if let ExprKind::Name(p) = &target.kind {
+                        if self.record_logs.contains(p) && self.consumer_first(p, field, args.len()) {
+                            let mut all = vec![Arg { label: None, value: me(p) }];
+                            all.extend(args2);
+                            return ex(ExprKind::Apply { function: function.clone(), args: all }, span);
+                        }
+                    }
+                }
+                ExprKind::Apply { function: Box::new(self.consumer_view(function)), args: args2 }
+            }
+            ExprKind::Not(x) => ExprKind::Not(Box::new(self.consumer_view(x))),
+            ExprKind::Binary { op, left, right } => ExprKind::Binary { op: *op, left: Box::new(self.consumer_view(left)), right: Box::new(self.consumer_view(right)) },
+            ExprKind::Quantified { quantifier, binders, body } => ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: Box::new(self.consumer_view(body)) },
+            ExprKind::Before { answer, frame, bound } => ExprKind::Before {
+                answer: Box::new(self.consumer_view(answer)),
+                frame: Box::new(self.consumer_view(frame)),
+                bound: Box::new(self.consumer_view(bound)),
+            },
+            ExprKind::OverLog { quantifier, pattern, log, before, body } => ExprKind::OverLog {
+                quantifier: *quantifier,
+                pattern: pattern.clone(),
+                log: log.clone(),
+                before: before.clone(),
+                body: Box::new(self.consumer_view(body)),
+            },
+            other => other.clone(),
+        };
+        ex(kind, span)
+    }
+
+    /// Is `p.x`, given `given` arguments, missing exactly its first argument, a consumer?
+    fn consumer_first(&self, p: &str, x: &str, given: usize) -> bool {
+        let Some(pm) = self.f.provider_members.get(p) else { return false };
+        if let Some(s) = pm.states.iter().find(|s| s.name.text == x) {
+            let ps = s.params.as_deref().unwrap_or(&[]);
+            return ps.first().and_then(|q| q.ty.as_ref()).is_some_and(|t| t.name.text == "Consumer") && (given + 1 == ps.len() || given == 0);
+        }
+        if let Some(a) = pm.actions.iter().find(|a| a.name.text == x) {
+            return given + 1 == a.params.len();
+        }
+        false
+    }
+
+    fn consumer_view_action(&self, a: &Action) -> Action {
+        let mut b = a.clone();
+        b.with = a.with.as_ref().map(|w| self.consumer_view(w));
+        b
+    }
+}
+
+/// The condition under which an arm is taken: `true`, the scrutinee; `false`, its negation;
+/// otherwise the scrutinee equals the pattern (which binds the pattern's names).
+fn arm_condition(scrutinee: &Expr, pattern: &Expr) -> Expr {
+    match head_name(pattern) {
+        Some("true") => scrutinee.clone(),
+        Some("false") => ex(ExprKind::Not(Box::new(scrutinee.clone())), scrutinee.span),
+        _ => bin(BinaryOp::Eq, scrutinee.clone(), pattern.clone()),
+    }
+}
+
+fn printer_member_kind(m: &Member) -> &'static str {
+    match m {
+        Member::State(_) => "state",
+        Member::Action(_) => "action",
+        Member::Claim(_) => "a claim",
+        Member::Setting(_) => "setting",
+        Member::Requires(_) => "requires",
+        _ => "this declaration",
+    }
+}
+
+// ---- Knowledge a team asserts about a provider ----------------------------------------------------
+
+/// One extension's check: the extended provider's sealed model on its own, with the team's
+/// assertions as claims (2026-12-11, SEAL-2): an assertion the provider's own behaviour
+/// contradicts is reported.
+#[derive(Clone, Debug)]
+pub struct Bench {
+    /// The extension: `TrustedCache`.
+    pub component: String,
+    /// What it extends: `VolatileStore`, with its library and version.
+    pub extends: Vec<(String, Option<(String, u32)>)>,
+    pub composition: Composition,
+    /// Per assertion: the provider's own guarantees that speak of each of its actions (for
+    /// naming what contradicts it).
+    pub guarantees: Vec<(String, String)>,
+}
+
+/// The contract's `start(s)`, renamed in a bench away from the elaborator's `start` state.
+const START: &str = "start-value";
+
+/// The benches of every extension in the spec that asserts something.
+pub fn benches(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Bench>, Errs> {
+    let mut errors = Vec::new();
+    let lib = Lib::new(spec, libs, &mut errors);
+    let mut out = Vec::new();
+    for item in &spec.items {
+        let Item::Component(c) = item else { continue };
+        if c.extends.is_empty() {
+            continue;
+        }
+        errors.extend(extension_errors(c, &lib));
+        if !errors.is_empty() {
+            continue;
+        }
+        match bench(c, &lib) {
+            Ok(b) => out.push(b),
+            Err(e) => errors.extend(e),
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
+    let decl = format!("component `{}`", c.name.text);
+    let span = c.span;
+    let [p] = c.extends.as_slice() else {
+        return Err(vec![err(span, &decl, "checking an extension of several components is not yet supported")]);
+    };
+    let Some((pc, _)) = lib.providers.get(&p.text).copied() else {
+        return Err(vec![err(p.span, &decl, format!("`{}` is not a provider a library declares", p.text))]);
+    };
+    let contract = pc.satisfies.iter().find_map(|s| lib.contracts.get(&s.name.text).map(|(k, _)| *k));
+    let mut members: Vec<Member> = Vec::new();
+    let mut notes = Vec::new();
+    let mut steps = HashMap::new();
+    let mut claims = HashMap::new();
+    let mut states = HashMap::new();
+    // The contract's world. An indexed open type (`type Value(s : Slot)`) is read with one set
+    // of values for every index.
+    let mut dropped: HashSet<String> = HashSet::new();
+    let mut signatures: HashMap<String, Vec<Param>> = HashMap::new();
+    for m in contract.iter().flat_map(|k| k.members.iter()) {
+        match m {
+            Member::Type(t) if !t.params.is_empty() && t.definition.is_none() => {
+                dropped.insert(t.name.text.clone());
+                notes.push((NoteKind::Assumed, t.span, format!(
+                    "in checking `{}`: `type {}{}` is read with one set of values for every {} (an open type indexed by values is not yet supported)",
+                    c.name.text,
+                    t.name.text,
+                    crate::elab::params_text(Some(&t.params)),
+                    t.params.iter().map(|x| format!("`{}`", x.name.text)).collect::<Vec<_>>().join(", ")
+                )));
+                members.push(Member::Type(TypeDecl { name: t.name.clone(), params: vec![], definition: None, span: t.span }));
+            }
+            Member::Type(_) | Member::Entity(_) | Member::Given(_) => members.push(m.clone()),
+            Member::Action(a) => {
+                signatures.insert(a.name.text.clone(), a.params.clone());
+            }
+            _ => {}
+        }
+    }
+    let drop_index = |t: &TypeExpr| -> TypeExpr {
+        if dropped.contains(&t.name.text) {
+            TypeExpr { name: t.name.clone(), args: vec![], maybe: t.maybe, span: t.span }
+        } else {
+            t.clone()
+        }
+    };
+    let drop_params = |ps: &[Param]| -> Vec<Param> { ps.iter().map(|x| Param { name: x.name.clone(), ty: x.ty.as_ref().map(drop_index) }).collect() };
+    for m in members.iter_mut() {
+        if let Member::Given(g) = m {
+            g.result = drop_index(&g.result);
+            g.params = g.params.as_ref().map(|ps| drop_params(ps));
+            // `start` is a name the elaborator generates (the start state).
+            if g.name.text == "start" {
+                g.name.text = START.into();
+                notes.push((NoteKind::Assumed, g.span, format!("in checking `{}`: the contract's `start(s)` is named `{START}(s)` here, as the elaborator uses `start` for the start state", c.name.text)));
+            }
+        }
+    }
+    // The provider's sealed model: its state, and its actions as the environment's steps.
+    let mut model_states = Vec::new();
+    for m in &pc.members {
+        match m {
+            Member::State(s) => {
+                model_states.push(s.name.text.clone());
+                states.insert(s.name.text.clone(), StateRole { owner: Some(p.text.clone()), ..Default::default() });
+                members.push(Member::State(State { result: s.result.as_ref().map(drop_index), params: s.params.as_ref().map(|ps| drop_params(ps)), ..s.clone() }));
+            }
+            Member::Action(a) => {
+                let mut a = a.clone();
+                // Parameter types from the contract's signature of the same action.
+                if let Some(sig) = signatures.get(&a.name.text) {
+                    if sig.len() == a.params.len() {
+                        a.params = drop_params(sig).into_iter().zip(&a.params).map(|(t, x)| Param { name: x.name.clone(), ty: t.ty }).collect();
+                    }
+                }
+                let mut effects = Vec::new();
+                for e in a.effect_list() {
+                    match e {
+                        Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => match placeholder_effects(t) {
+                            Some(es) => {
+                                notes.push((NoteKind::Assumed, *span, format!("in `{}`: `<placeholder: {t}>` (a surface gap) is read as written", p.text)));
+                                effects.extend(es);
+                            }
+                            None => return Err(vec![err(*span, &format!("component `{}`", p.text), format!("`<placeholder: {t}>` cannot be read, so `{}` cannot be checked against it", c.name.text))]),
+                        },
+                        other => effects.push(other.clone()),
+                    }
+                }
+                // Bookkeeping the assertion's terms need, inferred by the tool: the last value
+                // written to each slot.
+                if a.name.text == "write" && a.params.len() == 2 {
+                    effects.push(assign(
+                        apply_e("last-written", vec![name_e(&a.params[0].name.text, span)], span),
+                        name_e(&a.params[1].name.text, span),
+                    ));
+                }
+                a.effects = Some(effects);
+                steps.insert(a.name.text.clone(), StepRole::Provider(ProviderAction { binding: p.text.clone(), provider: p.text.clone(), action: a.name.text.clone() }));
+                members.push(Member::Action(a));
+            }
+            Member::Placeholder(x) => notes.push((NoteKind::NotYetExpressible, x.span, format!("in `{}`: <placeholder: {}>", p.text, x.text))),
+            _ => {}
+        }
+    }
+    // The extension's own additions: behaviour, and assertions.
+    let version = lib.version_of(&p.text);
+    let mut guarantees = Vec::new();
+    for m in pc.members.iter().chain(contract.iter().flat_map(|k| k.members.iter())) {
+        if let Member::Claim(k) = m {
+            guarantees.push((k.name.text.clone(), k.body.as_ref().map(printer::expr).unwrap_or_default()));
+        }
+    }
+    let uses_written = c.members.iter().any(|m| matches!(m, Member::Claim(k) if k.body.as_ref().is_some_and(|b| names_in(b).contains("last-written"))));
+    if uses_written {
+        states.insert("last-written".into(), StateRole { ghost: true, ..Default::default() });
+        members.push(Member::State(State {
+            ghost: true,
+            store: None,
+            name: nm("last-written", span),
+            params: Some(vec![Param { name: nm("s", span), ty: Some(named("Slot", span)) }]),
+            result: Some(named("Value", span)),
+            start: Some(apply_e(START, vec![name_e("s", span)], span)),
+            span,
+        }));
+        notes.push((NoteKind::Assumed, span, format!(
+            "in checking `{}`: `last-written(s)` is the last value written to `s`, or `start(s)` if none has been; the tool keeps it from `write`'s history (bookkeeping a claim needs, inferred, 2026-12-11)",
+            c.name.text
+        )));
+    } else {
+        // Without the assertion's bookkeeping, `write` must not name it.
+        for m in members.iter_mut() {
+            if let Member::Action(a) = m {
+                if let Some(es) = &mut a.effects {
+                    es.retain(|e| !matches!(e, Effect::Assign { target, .. } if head_name(target) == Some("last-written")));
+                }
+            }
+        }
+    }
+    for m in &c.members {
+        match m {
+            Member::Action(a) => {
+                steps.insert(a.name.text.clone(), StepRole::Provider(ProviderAction { binding: c.name.text.clone(), provider: c.name.text.clone(), action: a.name.text.clone() }));
+                members.push(m.clone());
+            }
+            Member::Claim(k) if k.kind == ClaimKind::Asserts => {
+                let Some(body) = &k.body else { continue };
+                let body = map_names(body, &mut Vec::new(), &|n| (n == "start").then(|| name_e(START, span)));
+                let body = reads(&body, &model_states).map_err(|m| vec![err(k.span, &format!("asserts `{}`", k.name.text), m)])?;
+                claims.insert(k.name.text.clone(), ClaimOwner::Asserted { provider: p.text.clone(), version: version.as_ref().map(|v| v.1).unwrap_or(0), binding: c.name.text.clone(), loaded: version.as_ref().map(|v| v.1) });
+                members.push(Member::Claim(Claim { kind: ClaimKind::Guarantee, name: k.name.clone(), body: Some(body), by: vec![], span: k.span }));
+            }
+            Member::Claim(k) => notes.push((NoteKind::NotElaborated, k.span, format!("`{}` in `{}`: an extension adds behaviour and assertions; its `{}` is not checked here", k.name.text, c.name.text, k.kind.keyword()))),
+            Member::Placeholder(x) => notes.push((NoteKind::NotYetExpressible, x.span, format!("<placeholder: {}>", x.text))),
+            _ => members.push(m.clone()),
+        }
+    }
+    let flat = Spec {
+        items: vec![Item::Component(Component {
+            kind: ComponentKind::Component,
+            name: c.name.clone(),
+            params: None,
+            satisfies: Vec::new(),
+            extends: Vec::new(),
+            members,
+            span,
+        })],
+    };
+    let composition = Composition {
+        component: c.name.text.clone(),
+        flat,
+        choice: Vec::new(),
+        steps,
+        states,
+        claims,
+        pinned: Vec::new(),
+        notes,
+        providers: vec![ProviderUse { binding: c.name.text.clone(), provider: p.text.clone(), library: version.clone(), contract: contract.map(|k| k.name.text.clone()), role: format!("extended by `{}`", c.name.text) }],
+        labels: HashMap::new(),
+        strict_types: true,
+        logs: Vec::new(),
+        claim_texts: c.members.iter().filter_map(|m| match m { Member::Claim(k) => Some((k.name.text.clone(), k.body.as_ref().map(printer::expr).unwrap_or_default())), _ => None }).collect(),
+    };
+    Ok(Bench { component: c.name.text.clone(), extends: vec![(p.text.clone(), version)], composition, guarantees })
+}
+
+/// PROVISIONAL `read(s)`, in a store's published terms: what a read of slot `s` returns, from the
+/// sealed model (its comment: the held value, or `start(s)`; for a store whose writes land, the
+/// pending write, then the landed one). Only `read(s) = e` (or `e = read(s)`) is read.
+fn reads(e: &Expr, model: &[String]) -> Result<Expr, String> {
+    let span = e.span;
+    let is_read = |x: &Expr| -> Option<Expr> {
+        match &x.kind {
+            ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "read") && args.len() == 1 => Some(args[0].value.clone()),
+            _ => None,
+        }
+    };
+    let has = |n: &str| model.iter().any(|m| m == n);
+    let read_is = |s: Expr, v: Expr| -> Result<Expr, String> {
+        let st = |f: &str| apply_e(f, vec![s.clone()], span);
+        let some = |x: Expr| apply_e("some", vec![x], span);
+        let none = || name_e("none", span);
+        let start_is = bin(BinaryOp::Eq, v.clone(), apply_e(START, vec![s.clone()], span));
+        if has("held") {
+            Ok(bin(BinaryOp::Or, bin(BinaryOp::Eq, st("held"), some(v.clone())), bin(BinaryOp::And, bin(BinaryOp::Eq, st("held"), none()), start_is)))
+        } else if has("pending") && has("landed") {
+            let landed = bin(BinaryOp::Or, bin(BinaryOp::Eq, st("landed"), some(v.clone())), bin(BinaryOp::And, bin(BinaryOp::Eq, st("landed"), none()), start_is));
+            Ok(bin(BinaryOp::Or, bin(BinaryOp::Eq, st("pending"), some(v)), bin(BinaryOp::And, bin(BinaryOp::Eq, st("pending"), none()), landed)))
+        } else {
+            Err("`read(s)` is read from a store's model holding `held`, or `pending` and `landed`; this one has neither".into())
+        }
+    };
+    let kind = match &e.kind {
+        ExprKind::Binary { op: BinaryOp::Eq, left, right } => {
+            if let Some(s) = is_read(left) {
+                return read_is(s, (**right).clone());
+            }
+            if let Some(s) = is_read(right) {
+                return read_is(s, (**left).clone());
+            }
+            e.kind.clone()
+        }
+        ExprKind::Binary { op, left, right } => ExprKind::Binary { op: *op, left: Box::new(reads(left, model)?), right: Box::new(reads(right, model)?) },
+        ExprKind::Not(x) => ExprKind::Not(Box::new(reads(x, model)?)),
+        ExprKind::Quantified { quantifier, binders, body } => ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: Box::new(reads(body, model)?) },
+        ExprKind::At { expr, context } => ExprKind::At { expr: Box::new(reads(expr, model)?), context: context.clone() },
+        other => other.clone(),
+    };
+    if names_in(&ex(kind.clone(), span)).contains("read") {
+        return Err("`read(s)` is read only on one side of `=` (`read(s) = last-written(s)`)".into());
+    }
+    Ok(ex(kind, span))
+}

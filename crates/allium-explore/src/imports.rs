@@ -247,14 +247,26 @@ impl Resolver<'_> {
     }
 }
 
-/// Every place a file names a component or contract: `satisfies X`, `requires b : X`, the head
-/// of a deployment's alternative (`Kafka-3-7-1(...)`), `reopen X`.
+/// Every place a file names a component or contract: `satisfies X`, `requires b : X`, a header
+/// parameter's type (`source : DurableLog`), `extends X`, the head of a deployment's alternative
+/// (`Kafka-3-7-1(...)`) and of every call inside it (`PaymentIntake(source: Kafka-3-7-1(...))`),
+/// `reopen X`.
 fn for_each_reference(spec: &mut Spec, f: &mut dyn FnMut(&mut String, Span)) {
     for item in &mut spec.items {
         match item {
             Item::Component(c) => {
-                if let Some(s) = &mut c.satisfies {
-                    f(&mut s.text, s.span);
+                for s in &mut c.satisfies {
+                    f(&mut s.name.text, s.name.span);
+                }
+                for p in c.params.iter_mut().flatten() {
+                    if let Some(t) = &mut p.ty {
+                        if !t.name.text.contains('.') {
+                            f(&mut t.name.text, t.name.span);
+                        }
+                    }
+                }
+                for e in &mut c.extends {
+                    f(&mut e.text, e.span);
                 }
                 for m in &mut c.members {
                     if let Member::Requires(r) = m {
@@ -268,23 +280,34 @@ fn for_each_reference(spec: &mut Spec, f: &mut dyn FnMut(&mut String, Span)) {
                 for m in &mut d.members {
                     let DeployMember::Binding(b) = m else { continue };
                     for alt in &mut b.alternatives {
-                        let span = alt.span;
-                        let head = match &mut alt.kind {
-                            ExprKind::Name(n) => Some(n),
-                            ExprKind::Apply { function, .. } => match &mut function.kind {
-                                ExprKind::Name(n) => Some(n),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if let Some(n) = head {
-                            f(n, span);
-                        }
+                        call_heads(alt, f);
                     }
                 }
             }
             Item::Reopen(r) => f(&mut r.provider.text, r.provider.span),
             _ => {}
         }
+    }
+}
+
+/// The head of a deployment's value and of every call and alternative inside it.
+fn call_heads(e: &mut allium_surface::ast::Expr, f: &mut dyn FnMut(&mut String, Span)) {
+    let span = e.span;
+    match &mut e.kind {
+        ExprKind::Name(n) => f(n, span),
+        ExprKind::Apply { function, args } => {
+            if let ExprKind::Name(n) = &mut function.kind {
+                f(n, span);
+            }
+            for a in args {
+                call_heads(&mut a.value, f);
+            }
+        }
+        ExprKind::Choice(alts) => {
+            for a in alts {
+                call_heads(a, f);
+            }
+        }
+        _ => {}
     }
 }

@@ -23,6 +23,11 @@
 //! * [`fx`]: the fast hasher for the explorer's tables.
 //! * [`render`]: values, instances and steps in the spec's terms.
 //! * [`imports`]: `import ... refer ...`, read through a project's lock file.
+//!
+//! A spec in the form of 2026-12-11 is explored the same way: each point of its deployment's
+//! design space is one flat component; a log's contents and a process's unsent messages are
+//! sequence-valued state, rendered in traces as `[m1, m2]`. A component that extends a provider is
+//! checked on the provider's own model alone; the ledger reports each assertion it contradicts.
 
 #![forbid(unsafe_code)]
 

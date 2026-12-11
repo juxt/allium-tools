@@ -1,8 +1,10 @@
 //! Parser and canonical printer for Allium's new surface syntax.
 //!
-//! Provisional: covers the subset used by `PaymentIntakeOnLibrary.allium` (frontier/showcase) and
-//! the library files `log.allium` and `store.allium` (frontier/library). Layout is never
-//! significant: indentation and line breaks only separate tokens.
+//! Provisional: covers the subset used by `PaymentIntakeOnLibrary.allium` (frontier/showcase), in
+//! its earlier form and as it stands after the decisions of 2026-12-11, and the library files it
+//! is composed with (frontier/library). Layout is significant in one place only: the arms of a
+//! `match` start at one column. Elsewhere indentation and line breaks only separate tokens, and a
+//! `.` is field access only when written against the name after it (`source.hand`).
 
 #![forbid(unsafe_code)]
 

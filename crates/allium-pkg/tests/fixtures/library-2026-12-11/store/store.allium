@@ -1,0 +1,170 @@
+-- new syntax; illustrative. Reworked 2026-12-11 (walkthrough stop 10); the explorer reads the earlier form
+-- (git history) until the toolchain is taught this one.
+--
+-- LIBRARY: a record store, in the forms a design usually chooses between.
+--
+-- What differs between them is one question: what survives a restart? A volatile store forgets everything.
+-- A durable store keeps every write that has landed, but an action's writes land one at a time, so a restart
+-- can fall between them. A transactional store lands all of an action's writes together.
+--
+-- How a store is described (2026-12-11). Each component has two parts:
+--   published   its action names and parameters and its guarantees, stated only in terms of what a user sees:
+--               writes, reads and restarts (PRIN-9). This is all a design, or a component that extends the
+--               store, can refer to.
+--   sealed      its state and the bodies of its actions: a runnable model the explorer steps through. Never
+--               visible outside (SEAL-1). The tool checks that the model keeps the published guarantees.
+-- No marker is needed: state and action bodies are always sealed; action names and guarantees are always
+-- published. So each action is written once, with its body, and only its name and parameters show outside.
+
+library store          -- its one integer version lives in allium.library (F2; package process, 2026-12-11)
+import log refer AppendLog
+
+-- ── WHAT ANY RECORD STORE OFFERS ─────────────────────────────────────────────────────────────────────────
+
+-- A store holds the state a component declares through it (`state ledger.balance(a : Account) : …`). Each
+-- declared piece of state at each key is a slot: `balance(a1)` is one slot, `answer(k1)` another. Writing
+-- `balance(a) := v` in a component is a write to the store; reading `balance(a)` is a read from it.
+contract RecordStore
+  type Slot
+  type Value(s : Slot)                         -- what a slot holds: money for balance(a), an answer for answer(k)
+  given start(s : Slot) : Value(s)             -- the start value the component declared
+
+  action write(s : Slot, v : Value(s))
+
+  guarantee reads-see-writes :
+    <placeholder: while the process runs, a read of s returns the last value written to s, or start(s) if
+     none has been>
+end
+
+-- ── A VOLATILE STORE: a cache server without persistence ─────────────────────────────────────────────────
+
+-- Stands alone (decided 2026-12-11; it was identical to Memory): it forgets on its own restarts, and its
+-- user's restart leaves it untouched.
+component VolatileStore satisfies RecordStore
+  <placeholder: stands alone (a cache server): its user's restart leaves it untouched>
+
+  guarantee forgets-on-restart :
+    <placeholder: after restarts, a read of any s returns start(s) until s is written again>
+
+  -- sealed: the model
+  state held(s : Slot) : Value(s)? = none      -- a read of s returns v if held(s) = some(v), else start(s)
+
+  action write(s, v)
+    then held(s) := some(v)
+
+  action restarts                                          -- the cache server's own restart
+    then <placeholder: every s. held(s) := none>          -- an effect on every slot at once: a surface gap
+end
+
+-- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
+
+-- Lives inside its user's process and forgets when that process restarts.
+component Memory satisfies RecordStore
+  <placeholder: lives inside its user's process: restarts with it>
+
+  guarantee forgets-on-restart :
+    <placeholder: after process-restarts, a read of any s returns start(s) until s is written again>
+
+  -- sealed: the model
+  state held(s : Slot) : Value(s)? = none
+
+  action write(s, v)
+    then held(s) := some(v)
+
+  action process-restarts
+    then <placeholder: every s. held(s) := none>
+end
+
+-- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
+
+component DurableStore satisfies RecordStore
+  <placeholder: lives inside its user's process (a local file): a restart drops writes that have not landed>
+
+  guarantee keeps-landed-writes :
+    <placeholder: after process-restarts, a read of s returns the last value written to s that had landed>
+
+  guarantee lands-one-at-a-time :
+    <placeholder: the writes of one action land separately, so a restart can fall between them>
+
+  -- sealed: the model
+  state landed(s : Slot)  : Value(s)? = none   -- what a read after a restart sees
+  state pending(s : Slot) : Value(s)? = none   -- written, not yet landed
+
+  action write(s, v)
+    then pending(s) := some(v)
+
+  action write-lands(s, v)
+    when pending(s) = some(v)
+    then landed(s)  := some(v),
+         pending(s) := none
+
+  action process-restarts
+    then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
+end
+
+-- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
+
+component TransactionalStore satisfies RecordStore
+  <placeholder: stands alone (a database server): its user's restart leaves it untouched>
+
+  guarantee keeps-every-write :
+    <placeholder: a restart of its user changes nothing a read returns>
+
+  guarantee commits-whole :
+    <placeholder: all of one action's writes to this store land together or not at all; writes the same
+     action makes to any other provider (another store, a log) are not included>
+
+  -- sealed: the model. All of an action's writes are one step, which is how actions already work, so the
+  -- model is the simplest of the four: the store is never split.
+  state held(s : Slot) : Value(s)? = none
+
+  action write(s, v)
+    then held(s) := some(v)
+
+  action process-restarts
+    then <placeholder: nothing>                            -- an action that changes nothing: a surface gap
+end
+
+-- What this means for a design: an idempotency record kept in a VolatileStore is gone after a restart; in a
+-- DurableStore it survives, but a restart can still fall between writing the balances and writing the record;
+-- only in a TransactionalStore, together with the balances, can the two never come apart. And a write to a
+-- store is never atomic with an append to a log: that is the dual-write problem, and an outbox is its usual
+-- answer.
+
+-- ── AN OUTBOX: messages that commit with a store, relayed to a log ───────────────────────────────────────
+
+-- The usual answer to the dual write (2026-12-11; `Outbox` provisional). An outbox is itself a log that takes
+-- appends. Appending to it is a write to its store, so the message lands with the same action's other writes to
+-- that store, and is lost with them. A relay then appends each message to the log, in the order they were
+-- appended, at least once: a restart between relaying a message and marking it relayed relays it again, so the
+-- log may carry a message twice. Readers read the log.
+component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog
+  <placeholder: lives inside its user's process; what it holds lives in `store`>
+
+  guarantee commits-with-the-store :
+    <placeholder: an appended message lands exactly when the same action's writes to `store` land, and is lost
+     exactly when they are>
+
+  guarantee relays-at-least-once :
+    <placeholder: every message that has landed is appended to `log` at least once, in the order appended>
+
+  -- sealed: the model. A sequence held in a store has no surface yet, and the header does not name the type of
+  -- message the outbox carries, so the bodies that use them are placeholders.
+  <placeholder: state store.waiting : the messages appended and not yet marked relayed, in order; none at the start>
+  <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
+   start>
+
+  action append(m)
+    then <placeholder: m is added at the end of `waiting`>
+
+  action relay
+    then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now
+          the one relayed; it stays waiting>
+
+  action mark-relayed
+    then <placeholder: the message relayed stops waiting, where it is still the first waiting (the store may have
+          lost it); no message is relayed now>
+
+  action process-restarts                                -- its user's process restarts
+    then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
+end

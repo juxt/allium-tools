@@ -8,17 +8,18 @@
 #
 #   scripts/reference.sh [extra options...]   e.g. --json, or a different --steps
 #
-# ALLIUM_RND points at the allium-rnd checkout (default: ../allium-rnd beside allium-tools).
+# The spec and its library are the earlier form's fixture copies (allium-surface tests/fixtures):
+# allium-rnd's PaymentIntakeOnLibrary.allium has since moved to the form of 2026-12-11, whose
+# run is scripts/intake-2026-12-11.sh.
 # Build first: cargo build --release -p allium-explore
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(cd "$here/../../.." && pwd)
-rnd=$(cd "${ALLIUM_RND:-$tools/../allium-rnd}" && pwd)
 cd "$tools"
 # Proof files by relative path, as the reference ledger names them.
 exec target/release/allium-explore \
-  "$rnd/frontier/showcase/allium/PaymentIntakeOnLibrary.allium" \
-  --library "$rnd/frontier/library" \
+  crates/allium-surface/tests/fixtures/PaymentIntakeOnLibrary.allium \
+  --library crates/allium-surface/tests/fixtures/library \
   --proofs crates/allium-elab/tests/fixtures/PaymentIntakeOnLibrary.proofs \
   --proofs crates/allium-elab/tests/fixtures/PaymentIntakeOnLibrary.acked.proofs \
   --size 2 --size source.Partition=1 --size source.Consumer=1 --size Currency=1 \

@@ -1,0 +1,39 @@
+//! Sums with fields, maybes, truth values and start values (2026-12-11), elaborated standalone.
+
+const TOY: &str = "component Toy
+  entity Transfer
+  type Answer = paid | declined
+  type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)
+  state answer(t : Transfer) : Answer? = none
+  state waiting(t : Transfer) : Boolean = false
+  state sent(t : Transfer) : Reply? = none
+
+  action take(t)
+    when answer(t) = none
+    then waiting(t) := true
+
+  action settle(t)
+    when waiting(t), answer(t) = none
+    then answer(t) := some(paid), waiting(t) := false, sent(t) := some(answered(t, paid))
+
+  action replay(t)
+    when answer(t) = some(a)
+    then sent(t) := some(answered(t, a))
+
+  guarantee g : every t. answer(t) = some(paid) implies sent(t) = some(answered(t, paid))
+  guarantee h : every t. waiting(t) implies answer(t) = none
+end
+";
+
+#[test]
+fn sums_maybes_and_truth_values_elaborate() {
+    match allium_elab::elaborate_source(TOY) {
+        Ok(e) => {
+            assert!(e.world.iter().any(|w| w == "type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)"), "{:?}", e.world);
+            // `replay` binds the answer it finds.
+            let replay = e.actions.iter().find(|t| t.name == "replay").unwrap();
+            assert_eq!(replay.hidden.len(), 1);
+        }
+        Err(errs) => panic!("{}", errs.iter().map(|e| format!("{e} [{:?}]", e.internal)).collect::<Vec<_>>().join("\n")),
+    }
+}
