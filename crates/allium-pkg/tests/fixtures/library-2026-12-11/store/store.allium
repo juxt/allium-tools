@@ -1,5 +1,5 @@
--- new syntax; illustrative. Reworked 2026-12-11 (walkthrough stop 10); the explorer reads the earlier form
--- (git history) until the toolchain is taught this one.
+-- new syntax; read by allium-explore (allium-tools, branch v4-open). Reworked 2026-12-11 (walkthrough stop 10);
+-- published promises moved into contracts the same day (contracts are the public API).
 --
 -- LIBRARY: a record store, in the forms a design usually chooses between.
 --
@@ -8,13 +8,17 @@
 -- can fall between them. A transactional store lands all of an action's writes together.
 --
 -- How a store is described (2026-12-11). Each component has two parts:
---   published   its action names and parameters and its guarantees, stated only in terms of what a user sees:
---               writes, reads and restarts (PRIN-9). This is all a design, or a component that extends the
---               store, can refer to.
---   sealed      its state and the bodies of its actions: a runnable model the explorer steps through. Never
---               visible outside (SEAL-1). The tool checks that the model keeps the published guarantees.
--- No marker is needed: state and action bodies are always sealed; action names and guarantees are always
--- published. So each action is written once, with its body, and only its name and parameters show outside.
+--   published   the contracts it satisfies: action names and parameters and guarantees, stated only in terms of
+--               what a user sees: writes, reads and restarts (PRIN-9). This is all a design, or a component that
+--               extends the store, can refer to.
+--   sealed      everything else: its state and the bodies of its actions, a runnable model the explorer steps
+--               through. Never visible outside (SEAL-1). The tool checks that the model keeps the published
+--               guarantees.
+-- No marker is needed: contracts are the public API (decided 2026-12-11; this replaces the earlier rule that
+-- action names and guarantees are always published). So each store states its own promises in a contract it
+-- satisfies beside `RecordStore`, and each action is written once, with its body, in the store.
+-- The contract names `Volatile`, `ProcessMemory`, `Durable`, `Transactional` and `AtLeastOnceRelay` are
+-- provisional (frontier/increments/provisional-names.md).
 
 library store          -- its one integer version lives in allium.library (F2; package process, 2026-12-11)
 import log refer AppendLog
@@ -38,13 +42,18 @@ end
 
 -- ── A VOLATILE STORE: a cache server without persistence ─────────────────────────────────────────────────
 
--- Stands alone (decided 2026-12-11; it was identical to Memory): it forgets on its own restarts, and its
--- user's restart leaves it untouched.
-component VolatileStore satisfies RecordStore
-  <placeholder: stands alone (a cache server): its user's restart leaves it untouched>
+-- What a store that forgets on its own restarts promises.
+contract Volatile
+  action restarts                                          -- the store's own restart
 
   guarantee forgets-on-restart :
     <placeholder: after restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- Stands alone (decided 2026-12-11; it was identical to Memory): it forgets on its own restarts, and its
+-- user's restart leaves it untouched.
+component VolatileStore satisfies RecordStore, Volatile
+  <placeholder: stands alone (a cache server): its user's restart leaves it untouched>
 
   -- sealed: the model
   state held(s : Slot) : Value(s)? = none      -- a read of s returns v if held(s) = some(v), else start(s)
@@ -58,12 +67,17 @@ end
 
 -- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
 
--- Lives inside its user's process and forgets when that process restarts.
-component Memory satisfies RecordStore
-  <placeholder: lives inside its user's process: restarts with it>
+-- What a store inside its user's process promises.
+contract ProcessMemory
+  action process-restarts                                  -- its user's process restarts
 
   guarantee forgets-on-restart :
     <placeholder: after process-restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- Lives inside its user's process and forgets when that process restarts.
+component Memory satisfies RecordStore, ProcessMemory
+  <placeholder: lives inside its user's process: restarts with it>
 
   -- sealed: the model
   state held(s : Slot) : Value(s)? = none
@@ -77,14 +91,18 @@ end
 
 -- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
 
-component DurableStore satisfies RecordStore
-  <placeholder: lives inside its user's process (a local file): a restart drops writes that have not landed>
+contract Durable
+  action process-restarts                                  -- its user's process restarts
 
   guarantee keeps-landed-writes :
     <placeholder: after process-restarts, a read of s returns the last value written to s that had landed>
 
   guarantee lands-one-at-a-time :
     <placeholder: the writes of one action land separately, so a restart can fall between them>
+end
+
+component DurableStore satisfies RecordStore, Durable
+  <placeholder: lives inside its user's process (a local file): a restart drops writes that have not landed>
 
   -- sealed: the model
   state landed(s : Slot)  : Value(s)? = none   -- what a read after a restart sees
@@ -104,8 +122,8 @@ end
 
 -- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
 
-component TransactionalStore satisfies RecordStore
-  <placeholder: stands alone (a database server): its user's restart leaves it untouched>
+contract Transactional
+  action process-restarts                                  -- its user's process restarts
 
   guarantee keeps-every-write :
     <placeholder: a restart of its user changes nothing a read returns>
@@ -113,6 +131,10 @@ component TransactionalStore satisfies RecordStore
   guarantee commits-whole :
     <placeholder: all of one action's writes to this store land together or not at all; writes the same
      action makes to any other provider (another store, a log) are not included>
+end
+
+component TransactionalStore satisfies RecordStore, Transactional
+  <placeholder: stands alone (a database server): its user's restart leaves it untouched>
 
   -- sealed: the model. All of an action's writes are one step, which is how actions already work, so the
   -- model is the simplest of the four: the store is never split.
@@ -138,15 +160,17 @@ end
 -- that store, and is lost with them. A relay then appends each message to the log, in the order they were
 -- appended, at least once: a restart between relaying a message and marking it relayed relays it again, so the
 -- log may carry a message twice. Readers read the log.
-component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog
-  <placeholder: lives inside its user's process; what it holds lives in `store`>
-
+contract AtLeastOnceRelay(store : RecordStore, log : AppendLog)
   guarantee commits-with-the-store :
     <placeholder: an appended message lands exactly when the same action's writes to `store` land, and is lost
      exactly when they are>
 
   guarantee relays-at-least-once :
     <placeholder: every message that has landed is appended to `log` at least once, in the order appended>
+end
+
+component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLeastOnceRelay(store, log)
+  <placeholder: lives inside its user's process; what it holds lives in `store`>
 
   -- sealed: the model. A sequence held in a store has no surface yet, and the header does not name the type of
   -- message the outbox carries, so the bodies that use them are placeholders.

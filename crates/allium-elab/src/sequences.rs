@@ -304,6 +304,7 @@ impl<'s> Elab<'s> {
                     Ok((bt, rty))
                 }
                 ResultType::Placeholder(t) => Err(self.le(&dcx, d.span, format!("the result type of `{name}` is a placeholder (<placeholder: {t}>)"))),
+                ResultType::Omitted => Ok((bt, bty)),
             }
         })();
         self.def_stack.pop();

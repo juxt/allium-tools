@@ -560,7 +560,7 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
         let Ok(d) = mach.to_data_untyped(v) else { continue };
         // Only the values the deployment fixes.
         if let Data::Ctor(_, args) = &d {
-            if m.pinned.iter().any(|(i, k)| !matches!(args.get(*i), Some(Data::Ctor(c, _)) if c == k)) {
+            if m.pinned.iter().chain(&m.restricted).any(|(i, k)| !matches!(args.get(*i), Some(Data::Ctor(c, _)) if c == k)) {
                 continue;
             }
         }

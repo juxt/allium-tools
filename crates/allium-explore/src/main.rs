@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use allium_explore::instance::Scope;
-use allium_explore::ledger::{run, LibrarySource, Options, ProofSource};
+use allium_explore::ledger::{run_with, LibrarySource, Options, ProofSource, Request};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -22,10 +22,21 @@ The default run searches a small scope and checks the stored proofs given with -
 design mistakes show up in small instances; a proof covers every size. A cell a proof covers is
 not searched for a violation, only for a run that exercises the claim.
 
-Default scope: every instance up to {size} of each open type, numbers up to {numbers}, runs up to {steps} steps
-(`--size {size} --numbers {numbers} --steps {steps}`).
+Scopes are values in the spec (2026-12-11): `def quick = scope(sizes: {{ Transfer: 1, Account: 2 }},
+depth: 12)`, composed with `|> deeper(n)` and `|> with-size(T, n)`. The types a scope leaves out
+take the least size the spec's conditions admit, from 1; the ledger says what was derived.
+  --scope NAME       run at the spec's scope NAME; --size, --numbers and --steps given as well
+                     are applied over it
 
-The scope (what the search covers; ask for a wider one explicitly):
+With no --scope and no --size or --steps, the scope is derived from the spec: 1 of each open type,
+raised only where the spec's conditions admit no instance, numbers up to {numbers}, runs up to {steps} steps.
+
+One cell of the design space:
+  --cell B=ALT,...   only the cell with these alternatives, one for every binding with
+                     alternatives and every setting left open
+                     (`--cell ledger-db=VolatileStore,out=Outbox,ack-point=on-applied`)
+
+The scope as engine options (ask for a wider one explicitly):
   --size N           largest size of every open type (default {size})
   --size Type=N      largest size of one open type, by the name the ledger's scope line uses
                      (`--size Transfer=3`, `--size source.Record=1`); any number of these
@@ -80,7 +91,7 @@ Random runs (reported separately, never as a verdict within the scope):
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -93,6 +104,8 @@ fn main() -> ExitCode {
     let mut project: Option<std::path::PathBuf> = None;
     let mut cache: Option<std::path::PathBuf> = None;
     let mut random_depth = None;
+    let mut req = Request::default();
+    let mut sized = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -106,6 +119,22 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--json" => json = true,
+            "--scope" => {
+                let Some(n) = value() else { return usage() };
+                req.asked.push(format!("--scope {n}"));
+                req.scope = Some(n);
+            }
+            "--cell" => {
+                let Some(v) = value() else { return usage() };
+                req.asked.push(format!("--cell {v}"));
+                for part in v.split(',') {
+                    let Some((k, alt)) = part.split_once('=') else {
+                        eprintln!("--cell takes `binding=alternative` pairs separated by commas; found `{part}`");
+                        return ExitCode::from(2);
+                    };
+                    req.cell.push((k.trim().to_string(), alt.trim().to_string()));
+                }
+            }
             "--no-symmetry" => {
                 opts.scope.symmetry = false;
                 opts.scope.state_symmetry = false;
@@ -165,15 +194,21 @@ fn main() -> ExitCode {
             }
             "--size" => {
                 let Some(v) = value() else { return usage() };
+                sized = true;
+                req.asked.push(format!("--size {v}"));
                 match v.split_once('=') {
                     Some((ty, n)) => match n.parse() {
                         Ok(n) => {
                             opts.scope.sizes.insert(ty.to_string(), n);
+                            req.overrides.sizes.push((ty.to_string(), n));
                         }
                         Err(_) => return usage(),
                     },
                     None => match v.parse() {
-                        Ok(n) => opts.scope.default_size = n,
+                        Ok(n) => {
+                            opts.scope.default_size = n;
+                            req.overrides.default_size = Some(n);
+                        }
                         Err(_) => return usage(),
                     },
                 }
@@ -181,9 +216,17 @@ fn main() -> ExitCode {
             "--numbers" | "--steps" | "--state-cap" | "--time-cap" | "--random-runs" | "--depth" => {
                 let Some(v) = value() else { return usage() };
                 let Ok(n) = v.parse::<u64>() else { return usage() };
+                req.asked.push(format!("{a} {n}"));
                 match a {
-                    "--numbers" => opts.scope.numbers = n,
-                    "--steps" => opts.scope.steps = n as u32,
+                    "--numbers" => {
+                        opts.scope.numbers = n;
+                        req.overrides.numbers = Some(n);
+                    }
+                    "--steps" => {
+                        sized = true;
+                        opts.scope.steps = n as u32;
+                        req.overrides.steps = Some(n as u32);
+                    }
                     "--state-cap" => opts.scope.state_cap = n as usize,
                     "--random-runs" => opts.scope.random_runs = n,
                     "--depth" => random_depth = Some(n as u32),
@@ -205,6 +248,17 @@ fn main() -> ExitCode {
         return usage();
     }
     opts.scope.random_depth = random_depth.unwrap_or(opts.scope.steps);
+    req.derive = req.scope.is_none() && !sized;
+    // The options are recorded only where a scope or a cell is named; otherwise the ledger states
+    // the scope as the options that ask for it.
+    if req.scope.is_none() && req.cell.is_empty() && !req.derive {
+        req.asked.clear();
+    }
+    for f in ["--no-symmetry", "--por"] {
+        if args.iter().any(|a| a == f) && !req.asked.is_empty() {
+            req.asked.push(f.to_string());
+        }
+    }
     let src = match std::fs::read_to_string(&spec) {
         Ok(s) => s,
         Err(e) => {
@@ -215,7 +269,7 @@ fn main() -> ExitCode {
     if let Err(code) = read_imports(&spec, &src, project, cache, &mut opts) {
         return code;
     }
-    match run(&src, &opts) {
+    match run_with(&src, &opts, &req) {
         Ok(ledger) => {
             print!("{}", if json { ledger.json() } else { ledger.human() });
             ExitCode::SUCCESS

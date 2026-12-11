@@ -27,6 +27,8 @@
 //! * [`fx`]: the fast hasher for the explorer's tables.
 //! * [`render`]: values, instances and steps in the spec's terms.
 //! * [`imports`]: `import ... refer ...`, read through a project's lock file.
+//! * [`scopes`]: scopes as values in the spec (`def quick = scope(...)`), checked against its
+//!   types, with the sizes a scope leaves out derived from the spec's conditions.
 //!
 //! A spec in the form of 2026-12-11 is explored the same way: each point of its deployment's
 //! design space is one flat component; a log's contents and a process's unsent messages are
@@ -46,5 +48,6 @@ pub mod ledger;
 pub mod model;
 pub mod por;
 pub mod render;
+pub mod scopes;
 pub mod state;
 pub mod symmetry;

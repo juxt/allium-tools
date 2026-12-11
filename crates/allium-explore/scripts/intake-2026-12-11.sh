@@ -4,11 +4,13 @@
 # allium-surface tests/fixtures/2026-12-11; its header lists what the copy changes), with its
 # libraries (allium-pkg tests/fixtures/library-2026-12-11) given directly.
 #
-# The default scope is undecided, so every run states its own. Two that the report of 2026-12-11
-# used:
-#   scripts/intake-2026-12-11.sh --size 1 --size Account=2 --size Value=2 --numbers 1 --steps 12
-#   scripts/intake-2026-12-11.sh --size 2 --size source.Partition=1 --size source.Consumer=1 \
-#     --size Currency=1 --size Value=2 --numbers 1 --steps 9
+# The spec names its scopes (`def quick = scope(...)`, 2026-12-11); run one with --scope, and one
+# cell of the design space with --cell:
+#   scripts/intake-2026-12-11.sh --scope quick --state-cap 200000
+#   scripts/intake-2026-12-11.sh --scope quick --steps 15 \
+#     --cell ledger-db=VolatileStore,out=Outbox,ack-point=on-applied
+# With neither --scope nor --size/--steps, the scope is derived from the spec. The engine options
+# still work as before (`--size 1 --size Account=2 --size Value=2 --numbers 1 --steps 12`).
 # Add --state-cap and --time-cap as the ledger's limits section asks.
 #
 # Build first: cargo build --release -p allium-explore

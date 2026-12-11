@@ -241,6 +241,14 @@ struct Binding<'a> {
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
     let mut errors = Vec::new();
     let lib = Lib::new(spec, libs, &mut errors);
+    // Contracts are the public API (2026-12-11): what relies on a private item is refused, and a
+    // contract states only what an outsider can observe.
+    errors.extend(contracts::privacy_errors(spec, &lib));
+    let mut known: Vec<(&String, &(&Component, usize))> = lib.contracts.iter().collect();
+    known.sort_by_key(|(n, (_, i))| (*i, (*n).clone()));
+    for (_, (k, i)) in known {
+        errors.extend(contracts::prin9_errors(k, &contracts::world_names(lib.specs[*i])));
+    }
     let designed: Vec<&Component> = spec
         .items
         .iter()
@@ -250,9 +258,15 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
         })
         .collect();
     let [comp] = designed.as_slice() else {
-        return Err(vec![ElabError::at(Span::default(), None, "the spec must hold exactly one component with a header (the one being designed)")]);
+        errors.push(ElabError::at(Span::default(), None, "the spec must hold exactly one component with a header (the one being designed)"));
+        return Err(errors);
     };
     let comp: &Component = comp;
+    // `satisfies` binds each contract's parameters to the component's own.
+    let satisfied = contracts::satisfied(comp, &lib).unwrap_or_else(|e| {
+        errors.extend(e);
+        Vec::new()
+    });
     for i in &spec.items {
         if let Item::Component(c) = i {
             if c.kind == ComponentKind::Component && c.params.is_none() && c.extends.is_empty() {
@@ -280,6 +294,10 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
                 binds.push(Binding { name: &b.names[0], alternatives: &b.alternatives, span: b.span });
             }
             DeployMember::Placeholder(p) => notes.push((NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text))),
+            DeployMember::Claim(c) => notes.push((NoteKind::NotElaborated, c.span, format!(
+                "guarantee `{}` at the deployment: read for what it relies on (nothing private), not yet checked",
+                c.name.text
+            ))),
         }
     }
     // The calls of the designed component.
@@ -312,7 +330,7 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
     }
     let mut out = Vec::new();
     for point in &points {
-        let mut d = Design::new(spec, comp, &lib, &binds, call, point);
+        let mut d = Design::new(spec, comp, &lib, &binds, call, point, &satisfied);
         d.f.notes.extend(notes.iter().cloned());
         d.run();
         if !d.f.errors.is_empty() {
@@ -494,10 +512,20 @@ struct Design<'a> {
     restart_effects: Vec<Effect>,
     restart_parts: Vec<String>,
     claim_texts: HashMap<String, String>,
+    /// The contracts the component satisfies, their parameters bound to its own.
+    satisfied: &'a [contracts::Satisfied<'a>],
 }
 
 impl<'a> Design<'a> {
-    fn new(spec: &'a Spec, comp: &'a Component, lib: &'a Lib<'a>, binds: &'a [Binding<'a>], call: &'a Binding<'a>, point: &'a [(usize, usize)]) -> Design<'a> {
+    fn new(
+        spec: &'a Spec,
+        comp: &'a Component,
+        lib: &'a Lib<'a>,
+        binds: &'a [Binding<'a>],
+        call: &'a Binding<'a>,
+        point: &'a [(usize, usize)],
+        satisfied: &'a [contracts::Satisfied<'a>],
+    ) -> Design<'a> {
         let mut sums = HashMap::new();
         let mut ctor_sum = HashMap::new();
         for i in &spec.items {
@@ -546,6 +574,7 @@ impl<'a> Design<'a> {
             restart_effects: Vec::new(),
             restart_parts: Vec::new(),
             claim_texts: HashMap::new(),
+            satisfied,
         }
     }
 
@@ -562,6 +591,7 @@ impl<'a> Design<'a> {
         c.choice = self.choice;
         c.strict_types = true;
         c.claim_texts = self.claim_texts;
+        c.contracts = self.satisfied.iter().map(|s| s.contract.name.text.clone()).collect();
         c.logs = self
             .logs
             .iter()
@@ -916,15 +946,13 @@ impl<'a> Design<'a> {
             }
         };
         let own = restart.name.text == "restarts";
-        for m in &pc.members {
-            if let Member::Claim(c) = m {
-                let text = c.body.as_ref().map(printer::expr).unwrap_or_default();
-                self.note(NoteKind::NotElaborated, c.span, format!(
-                    "guarantee `{}` of `{provider}` (bound to `{inst}`) : {text}: published in words; the tool runs the sealed model instead (each action's writes to it are one step{})",
-                    c.name.text,
-                    if matches!(kind, StoreKind::DropsPending { .. }) { ", landing one write at a time" } else { "" }
-                ));
-            }
+        for c in published_guarantees(pc, self.lib, "RecordStore") {
+            let text = c.body.as_ref().map(printer::expr).unwrap_or_default();
+            self.note(NoteKind::NotElaborated, c.span, format!(
+                "guarantee `{}` of `{provider}` (bound to `{inst}`) : {text}: published in words; the tool runs the sealed model instead (each action's writes to it are one step{})",
+                c.name.text,
+                if matches!(kind, StoreKind::DropsPending { .. }) { ", landing one write at a time" } else { "" }
+            ));
         }
         self.f.providers.push(ProviderUse {
             binding: inst.to_string(),
@@ -934,6 +962,19 @@ impl<'a> Design<'a> {
             role: format!("store `{inst}`"),
         });
         self.stores.push(Store { instance: inst.to_string(), provider, kind, own, restart: restart.name.text.clone(), placed: Vec::new() });
+    }
+
+    /// The pure definition `f`: the component's own, or one declared outside it.
+    fn definition(&self, f: &str) -> Option<&'a Definition> {
+        let own = self.comp.members.iter();
+        let world = self.spec.items.iter().filter_map(|i| match i {
+            Item::Member(m) => Some(m),
+            _ => None,
+        });
+        own.chain(world).find_map(|m| match m {
+            Member::Definition(d) if d.name.text == f => Some(d),
+            _ => None,
+        })
     }
 
     fn store_of(&self, inst: &str) -> Option<usize> {
@@ -949,7 +990,27 @@ impl<'a> Design<'a> {
                     continue;
                 }
                 match m {
+                    Member::Given(g) if g.where_clause.as_ref().is_some_and(|w| !quantifies(w)) => self.error(
+                        g.where_clause.as_ref().map_or(g.span, |w| w.span),
+                        &format!("given `{}`", g.name.text),
+                        format!(
+                            "a condition on one value of `{}` is a filter on its type (2026-12-11): `given {}{} : {} |> filter(v -> ...)`; `where` is kept for a condition across values (`where every u. ...`)",
+                            g.name.text,
+                            g.name.text,
+                            crate::elab::params_text(g.params.as_deref()),
+                            printer::type_expr(&g.result)
+                        ),
+                    ),
                     Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Given(_) => self.f.members.push(m.clone()),
+                    // A scope is configuration for the explorer, read by it (2026-12-11).
+                    Member::Definition(d) if is_scope_value(&d.body, self.spec) => {}
+                    Member::Definition(d) => {
+                        let decl = format!("definition `{}`", d.name.text);
+                        match self.sequences_in(&d.body, &decl) {
+                            Ok(body) => self.f.members.push(Member::Definition(Definition { body, ..d.clone() })),
+                            Err(e) => self.f.errors.push(e),
+                        }
+                    }
                     other => self.error(Span::default(), "the world", format!("`{}` belongs inside a component", printer_member_kind(other))),
                 }
             }
@@ -961,7 +1022,7 @@ impl<'a> Design<'a> {
     fn consumers(&mut self) {
         for p in self.record_logs.clone() {
             let span = self.comp.span;
-            self.f.members.push(Member::Given(Given { name: nm(&format!("{p}.me"), span), params: None, result: named(&format!("{p}.Consumer"), span), where_clause: None, span }));
+            self.f.members.push(Member::Given(Given { name: nm(&format!("{p}.me"), span), params: None, result: named(&format!("{p}.Consumer"), span), narrowed: Vec::new(), where_clause: None, span }));
             self.note(NoteKind::Assumed, span, format!(
                 "`{p}.me` is `{}`'s own consumer of `{p}` (requiring a log gives the component its own consumer's view, 2026-12-11): `{p}.hand(r)` reads `{p}.hand({p}.me, r)`, and it restarts with `{}`",
                 self.comp.name.text, self.process
@@ -1004,6 +1065,8 @@ impl<'a> Design<'a> {
                 self.f.members.push(Member::State(q));
             }
         }
+        // The public promises first, then the component's own (private) members.
+        self.contract_claims();
         for m in &comp.members {
             match m {
                 Member::State(_) | Member::Requires(_) => {}
@@ -1011,6 +1074,7 @@ impl<'a> Design<'a> {
                     name: g.name.clone(),
                     params: g.params.as_ref().map(|ps| ps.iter().map(|p| qualify_param(p, &bounds)).collect()),
                     result: qualify_type(&g.result, &bounds),
+                    narrowed: g.narrowed.iter().map(|x| qualify_fields(x, &bounds)).collect(),
                     where_clause: g.where_clause.as_ref().map(|w| qualify_fields(w, &bounds)),
                     span: g.span,
                 })),
@@ -1027,7 +1091,9 @@ impl<'a> Design<'a> {
                         self.f.component_action(&b);
                     }
                 }
-                Member::Claim(c) => self.component_claim(c),
+                // Kept as the contract states it: checked below, under the contract's name.
+                Member::Claim(c) if c.body.is_none() && self.satisfied.iter().any(|s| s.claims().iter().any(|k| k.name.text == c.name.text)) => {}
+                Member::Claim(c) => self.component_claim(c, ClaimOwner::Component),
                 Member::Definition(d) => {
                     let decl = format!("definition `{}`", d.name.text);
                     match self.sequences_in(&qualify_fields(&d.body, &bounds), &decl) {
@@ -1039,6 +1105,16 @@ impl<'a> Design<'a> {
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) => {
                     self.error(Span::default(), &cdecl, "the world's types are declared outside the component (2026-12-11), so its header can refer to them")
                 }
+            }
+        }
+    }
+
+    /// What `satisfies` checks: each contract's guarantees and watches, in the component's terms,
+    /// under the contract's name.
+    fn contract_claims(&mut self) {
+        for s in self.satisfied {
+            for c in s.claims() {
+                self.component_claim(&c, ClaimOwner::Contract { contract: s.contract.name.text.clone() });
             }
         }
     }
@@ -1459,15 +1535,16 @@ impl<'a> Design<'a> {
                 }
                 continue;
             }
+            for k in published_guarantees(pc, self.lib, "AppendLog") {
+                self.note(NoteKind::NotElaborated, k.span, format!(
+                    "guarantee `{}` of `{p}` : {}: published in words; the tool runs the outbox's model instead",
+                    k.name.text,
+                    k.body.as_ref().map(printer::expr).unwrap_or_default()
+                ));
+            }
             for m in &pc.members {
-                match m {
-                    Member::Claim(k) => self.note(NoteKind::NotElaborated, k.span, format!(
-                        "guarantee `{}` of `{p}` : {}: published in words; the tool runs the outbox's model instead",
-                        k.name.text,
-                        k.body.as_ref().map(printer::expr).unwrap_or_default()
-                    )),
-                    Member::Placeholder(x) => self.note(NoteKind::NotYetExpressible, x.span, format!("in `{p}`: <placeholder: {}>", x.text)),
-                    _ => {}
+                if let Member::Placeholder(x) = m {
+                    self.note(NoteKind::NotYetExpressible, x.span, format!("in `{p}`: <placeholder: {}>", x.text));
                 }
             }
         }
@@ -1475,7 +1552,7 @@ impl<'a> Design<'a> {
 
     // ---- Claims and the consumer's view -------------------------------------------------------
 
-    fn component_claim(&mut self, c: &Claim) {
+    fn component_claim(&mut self, c: &Claim, owner: ClaimOwner) {
         let comp = self.comp;
         if c.kind == ClaimKind::Guarantees || c.kind == ClaimKind::Asserts {
             self.error(c.span, &format!("component `{}`", comp.name.text), format!("`{}` belongs elsewhere: a component writes `guarantee`", c.kind.keyword()));
@@ -1500,7 +1577,7 @@ impl<'a> Design<'a> {
         let body = self.consumer_view(&body);
         let bounds = self.f.boundaries.clone();
         let body = self.f.frame_bounds(&qualify_fields(&body, &bounds), &decl);
-        self.f.claims.insert(c.name.text.clone(), ClaimOwner::Component);
+        self.f.claims.insert(c.name.text.clone(), owner);
         self.claim_texts.insert(c.name.text.clone(), printer::expr(c.body.as_ref().unwrap()));
         self.f.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
     }
@@ -1539,10 +1616,7 @@ impl<'a> Design<'a> {
                     orders.push(self.order_of(&a.value, env, decl, depth)?);
                 }
                 let ExprKind::Name(f) = &function.kind else { return Ok(None) };
-                let def = self.comp.members.iter().find_map(|m| match m {
-                    Member::Definition(d) if &d.name.text == f => Some(d),
-                    _ => None,
-                });
+                let def = self.definition(f);
                 if let Some(d) = def {
                     let inner: HashMap<String, Order> =
                         d.params.iter().zip(&orders).filter_map(|(p, o)| o.clone().map(|o| (p.name.text.clone(), o))).collect();
@@ -1708,6 +1782,42 @@ impl<'a> Design<'a> {
     }
 }
 
+/// A provider's guarantees beyond those of the contract `required` it is used as: its own
+/// members' and those of the other contracts it satisfies (its published promises, 2026-12-11).
+fn published_guarantees<'a>(pc: &'a Component, lib: &Lib<'a>, required: &str) -> Vec<&'a Claim> {
+    let contracts = pc.satisfies.iter().filter(|s| s.name.text != required).filter_map(|s| lib.contracts.get(&s.name.text).map(|(k, _)| *k));
+    pc.members
+        .iter()
+        .chain(contracts.flat_map(|k| k.members.iter()))
+        .filter_map(|m| match m {
+            Member::Claim(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Does a condition quantify (a condition across values, `every u. ...`)?
+fn quantifies(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Quantified { .. }) || e.children().into_iter().any(quantifies)
+}
+
+/// Is this a scope value (2026-12-11): `scope(...)`, or a scope piped through steps that change
+/// it (`quick |> deeper(20)`)? Scopes are the explorer's to read, never the elaborator's.
+pub fn is_scope_value(e: &Expr, spec: &Spec) -> bool {
+    fn at(e: &Expr, spec: &Spec, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, .. } => at(left, spec, depth + 1),
+            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if n == "scope"),
+            ExprKind::Name(n) => spec.items.iter().any(|i| matches!(i, Item::Member(Member::Definition(d)) if &d.name.text == n && d.params.is_empty() && at(&d.body, spec, depth + 1))),
+            _ => false,
+        }
+    }
+    at(e, spec, 0)
+}
+
 /// The condition under which an arm is taken: `true`, the scrutinee; `false`, its negation;
 /// otherwise the scrutinee equals the pattern (which binds the pattern's names).
 fn arm_condition(scrutinee: &Expr, pattern: &Expr) -> Expr {
@@ -1784,7 +1894,9 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
     let Some((pc, _)) = lib.providers.get(&p.text).copied() else {
         return Err(vec![err(p.span, &decl, format!("`{}` is not a provider a library declares", p.text))]);
     };
-    let contract = pc.satisfies.iter().find_map(|s| lib.contracts.get(&s.name.text).map(|(k, _)| *k));
+    // Everything it publishes: the contracts it satisfies (2026-12-11).
+    let contracts: Vec<&Component> = pc.satisfies.iter().filter_map(|s| lib.contracts.get(&s.name.text).map(|(k, _)| *k)).collect();
+    let contract = contracts.first().copied();
     let mut members: Vec<Member> = Vec::new();
     let mut notes = Vec::new();
     let mut steps = HashMap::new();
@@ -1794,7 +1906,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
     // of values for every index.
     let mut dropped: HashSet<String> = HashSet::new();
     let mut signatures: HashMap<String, Vec<Param>> = HashMap::new();
-    for m in contract.iter().flat_map(|k| k.members.iter()) {
+    for m in contracts.iter().flat_map(|k| k.members.iter()) {
         match m {
             Member::Type(t) if !t.params.is_empty() && t.definition.is_none() => {
                 dropped.insert(t.name.text.clone());
@@ -1809,7 +1921,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             }
             Member::Type(_) | Member::Entity(_) | Member::Given(_) => members.push(m.clone()),
             Member::Action(a) => {
-                signatures.insert(a.name.text.clone(), a.params.clone());
+                signatures.entry(a.name.text.clone()).or_insert_with(|| a.params.clone());
             }
             _ => {}
         }
@@ -1882,7 +1994,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
     // The extension's own additions: behaviour, and assertions.
     let version = lib.version_of(&p.text);
     let mut guarantees = Vec::new();
-    for m in pc.members.iter().chain(contract.iter().flat_map(|k| k.members.iter())) {
+    for m in pc.members.iter().chain(contracts.iter().flat_map(|k| k.members.iter())) {
         if let Member::Claim(k) = m {
             guarantees.push((k.name.text.clone(), k.body.as_ref().map(printer::expr).unwrap_or_default()));
         }
@@ -1956,6 +2068,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
         strict_types: true,
         logs: Vec::new(),
         claim_texts: c.members.iter().filter_map(|m| match m { Member::Claim(k) => Some((k.name.text.clone(), k.body.as_ref().map(printer::expr).unwrap_or_default())), _ => None }).collect(),
+        contracts: Vec::new(),
     };
     Ok(Bench { component: c.name.text.clone(), extends: vec![(p.text.clone(), version)], composition, guarantees })
 }

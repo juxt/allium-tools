@@ -75,7 +75,7 @@ const PLACEHOLDER_OPEN: &str = "<placeholder:";
 
 const SYMBOLS: &[&str] = &[
     "<>", "<=", ">=", "..", "->", ":=", "|>", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
-    ".", "@", "|", "?",
+    ".", "@", "|", "?", "{", "}",
 ];
 
 pub fn lex(src: &str) -> (Vec<Token>, Vec<ParseError>) {

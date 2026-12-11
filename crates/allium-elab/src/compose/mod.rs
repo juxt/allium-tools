@@ -32,6 +32,7 @@
 //!   mention, and recorded with the provider's name and library version.
 
 pub mod call;
+mod contracts;
 
 use crate::elab::NoteKind;
 use crate::error::ElabError;
@@ -102,6 +103,8 @@ pub enum ClaimOwner {
     Provider { binding: String, provider: String },
     /// Asserted by this team about `provider` (a reopening), made against library `version`.
     Asserted { provider: String, version: u32, binding: String, loaded: Option<u32> },
+    /// A guarantee of a contract the component satisfies: part of its public API (2026-12-11).
+    Contract { contract: String },
 }
 
 /// A provider bound in this design.
@@ -148,6 +151,9 @@ pub struct Composition {
     /// Claims as the spec writes them, where the flattening rewrote them (a log's contents in
     /// place of the view the spec names).
     pub claim_texts: HashMap<String, String>,
+    /// The contracts the component satisfies (its public API, 2026-12-11); every claim of its own
+    /// not in one of them is private.
+    pub contracts: Vec<String>,
 }
 
 impl Composition {
@@ -478,6 +484,10 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
                     placeholder_notes.push((NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text)));
                     continue;
                 }
+                DeployMember::Claim(c) => {
+                    placeholder_notes.push((NoteKind::NotElaborated, c.span, format!("guarantee `{}` at the deployment: claims made at the deployment are not yet checked", c.name.text)));
+                    continue;
+                }
             };
             let first = &b.names[0].text;
             let kind = if let Some(r) = requires.iter().find(|r| &r.name.text == first) {
@@ -728,6 +738,7 @@ impl<'a> Flattener<'a> {
             strict_types: false,
             logs: Vec::new(),
             claim_texts: HashMap::new(),
+            contracts: Vec::new(),
         }
     }
 
@@ -889,6 +900,7 @@ impl<'a> Flattener<'a> {
                         name: nm(&q(&g.name.text), g.name.span),
                         params: g.params.as_ref().map(|ps| rename_params(ps)),
                         result: rename_ty(&g.result),
+                        narrowed: g.narrowed.iter().map(|x| map_names(x, &mut bound, &rename)).collect(),
                         where_clause: g.where_clause.as_ref().map(|w| map_names(w, &mut bound, &rename)),
                         span: g.span,
                     }))
@@ -998,6 +1010,7 @@ impl<'a> Flattener<'a> {
                     name: g.name.clone(),
                     params: g.params.as_ref().map(|ps| ps.iter().map(|p| qualify_param(p, &boundaries)).collect()),
                     result: qualify_type(&g.result, &boundaries),
+                    narrowed: g.narrowed.iter().map(|x| qualify_fields(x, &boundaries)).collect(),
                     where_clause: g.where_clause.as_ref().map(|w| qualify_fields(w, &boundaries)),
                     span: g.span,
                 })),

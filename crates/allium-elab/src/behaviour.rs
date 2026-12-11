@@ -395,8 +395,8 @@ impl<'s> Elab<'s> {
                 }
                 let tail = if all {
                     format!(
-                        "; they never name the same value: the `where` of {} says so",
-                        why.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>().join(", ")
+                        "; they never name the same value: {} says so",
+                        why.iter().map(|g| refinement_words(g)).collect::<Vec<_>>().join(", ")
                     )
                 } else {
                     "; the changes apply in the order written, so where they name the same value the later \
@@ -901,5 +901,15 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     for c in e.children() {
         walk(c, f);
+    }
+}
+
+/// A given's refinement, by its fact's name, in the spec's words: `to.filter` is the filter on
+/// `to`'s type, `key.where` the `where` of `key`.
+pub(crate) fn refinement_words(fact: &str) -> String {
+    if let Some(g) = fact.strip_suffix(".filter") {
+        format!("the filter on the type of `{g}`")
+    } else {
+        format!("the `where` of `{}`", fact.strip_suffix(".where").unwrap_or(fact))
     }
 }

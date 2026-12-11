@@ -79,6 +79,24 @@ fn the_design_space_is_ledger_db_by_out_by_ack_point() {
 }
 
 #[test]
+fn the_contract_s_guarantees_are_public_and_the_proof_steps_private() {
+    // Contracts are the public API (2026-12-11): the ledger lists `PaymentService`'s guarantees
+    // under its name, and `lockstep` as private to the intake.
+    let l = gate();
+    for g in ["same-key-same-answer", "same-entry-for-each-transfer", "paid-means-debited", "decisions-match-ledger"] {
+        let e = l.entries.iter().find(|e| e.name == g).unwrap();
+        assert_eq!((e.contract.as_deref(), e.private), (Some("PaymentService"), false), "{g}");
+    }
+    let lockstep = l.entries.iter().find(|e| e.name == "lockstep").unwrap();
+    assert_eq!((lockstep.contract.as_deref(), lockstep.private), (None, true));
+    let human = l.human();
+    let public = human.find("== guarantees of `PaymentService`, a contract `PaymentIntake` satisfies (public: what others may rely on) ==").unwrap();
+    let private = human.find("== private to `PaymentIntake`: guarantees in no contract it satisfies (nothing outside may rely on them) ==").unwrap();
+    let at = |g: &str| human.find(&format!("\nguarantee {g} :")).unwrap();
+    assert!(public < at("same-key-same-answer") && at("decisions-match-ledger") < private && private < at("lockstep"));
+}
+
+#[test]
 fn prompt_answer_is_reported_not_yet_expressible() {
     // Written with a placeholder (it cannot be stated from outside unless the source's commits and
     // the replies share an order): reported, never checked, never silent.

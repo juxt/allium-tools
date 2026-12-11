@@ -252,12 +252,18 @@ pub struct Entity {
     pub span: Span,
 }
 
-/// `given to(t : Transfer) : Account where ...`. `params` is `None` for a bare constant.
+/// `given to(t : Transfer) : Account |> filter(...)`, or `given key(t : Transfer) : K where ...`.
+/// `params` is `None` for a bare constant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Given {
     pub name: Name,
     pub params: Option<Vec<Param>>,
     pub result: TypeExpr,
+    /// The steps that narrow the result type, each the right-hand side of a `|>`
+    /// (`filter(same-currency-as(from(t)))`, `filter(a -> a <> from(t))`): a type is a
+    /// collection of values, so the combinators on logs apply to it (2026-12-11).
+    pub narrowed: Vec<Expr>,
+    /// A condition across values (`where every u. key(u) = key(t) implies u = t`).
     pub where_clause: Option<Expr>,
     pub span: Span,
 }
@@ -389,7 +395,10 @@ pub struct Claim {
 }
 
 /// `def name(params) : T = body`: a pure definition, not state: a value any reader can compute from
-/// its arguments (`ledger-balance`). Written as types are (2026-12-11; provisional).
+/// its arguments (`ledger-balance`). Written as types are (2026-12-11; provisional). The
+/// parameters and the result type may be left out (`def quick = scope(...)`,
+/// `def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)`); an empty parameter list prints
+/// without parentheses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
     pub name: Name,
@@ -399,11 +408,13 @@ pub struct Definition {
     pub span: Span,
 }
 
-/// A definition's result type: a type, or a placeholder for one the surface cannot yet say.
+/// A definition's result type: a type, a placeholder for one the surface cannot yet say, or none
+/// written (the tool infers it from the body).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultType {
     Type(TypeExpr),
     Placeholder(String),
+    Omitted,
 }
 
 /// `deploy Name ... end`, or (2026-12-11) `deploy ... end` with call-style bindings
@@ -419,6 +430,9 @@ pub struct Deploy {
 pub enum DeployMember {
     Binding(Binding),
     Placeholder(Placeholder),
+    /// A claim made at the deployment, about the instances it binds (read so that one naming a
+    /// private item can be refused).
+    Claim(Claim),
 }
 
 /// A binding: `source = Kafka-3-7-1(acks: all)`, `balance, seen = db`,
@@ -468,6 +482,9 @@ pub enum ExprKind {
     /// `match e` with arms `pattern -> value` on lines of their own: a value chosen by the arm
     /// whose pattern the scrutinee matches (2026-12-11; spelling provisional).
     Match { scrutinee: Box<Expr>, arms: Vec<ExprArm> },
+    /// `{ Transfer: 1, Account: 2 }`: a map, keyed by expressions (types, in a scope's sizes;
+    /// 2026-12-11).
+    Map(Vec<(Expr, Expr)>),
 }
 
 /// One arm of a `match` used as an expression.
@@ -510,6 +527,7 @@ impl Expr {
             ExprKind::Match { scrutinee, arms } => {
                 std::iter::once(&**scrutinee).chain(arms.iter().flat_map(|a| [&a.pattern, &a.body])).collect()
             }
+            ExprKind::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
         }
     }
 
@@ -536,6 +554,7 @@ impl Expr {
                 scrutinee: b(f, scrutinee),
                 arms: arms.iter().map(|a| ExprArm { pattern: f(&a.pattern), body: f(&a.body) }).collect(),
             },
+            ExprKind::Map(entries) => ExprKind::Map(entries.iter().map(|(k, v)| (f(k), f(v))).collect()),
         };
         Expr { kind, span: self.span }
     }

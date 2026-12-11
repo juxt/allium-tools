@@ -104,6 +104,9 @@ pub struct Model {
     pub claims: Vec<ClaimModel>,
     /// Settings the deployment fixes: (setting index, the alternative's constructor).
     pub pinned: Vec<(usize, Cid)>,
+    /// Settings a run restricts to one alternative (`--cell`), without the deployment fixing them:
+    /// explored at that value only, still shown as a dimension.
+    pub restricted: Vec<(usize, Cid)>,
 }
 
 fn strip_lams(t: &Term, n: usize) -> Option<Term> {
@@ -166,7 +169,7 @@ impl Model {
                     continue;
                 }
             }
-            if s.ends_with(".where") {
+            if s.ends_with(".where") || s.ends_with(".filter") {
                 let mut cs = BTreeSet::new();
                 ty.constants(&mut cs);
                 let deps = cs.iter().filter_map(|c| prog.ids.get(c).copied()).collect();
@@ -313,6 +316,7 @@ impl Model {
             steps,
             claims,
             pinned,
+            restricted: Vec::new(),
             prog,
         })
     }

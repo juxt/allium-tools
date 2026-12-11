@@ -213,10 +213,11 @@ fn merging_logs_in_different_orders_is_a_type_error() {
         ("merge(source |> filter(_), replies)", "`source` in an order of its own"),
         ("merge(dead-letters, replies)", "`dead-letters` in an order of its own"),
     ] {
+        // A guarantee of the component's own (private): a contract could not name `dead-letters`.
         let src = variant(
             &spec_text(),
-            "  -- What a client relies on (replaces exactly-once).\n",
-            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(t, paid))\n\n  -- What a client relies on (replaces exactly-once).\n"),
+            "  -- Not in the contract, so private",
+            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(t, paid))\n\n  -- Not in the contract, so private"),
         );
         let e = errors(&src);
         assert!(

@@ -73,6 +73,24 @@ pub(crate) struct GivenInfo {
     pub nparams: usize,
 }
 
+/// Where a refinement of a given comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refinement {
+    /// `where`: a condition across values (`key ... where every u. ...`).
+    Where,
+    /// `|> filter(p)`: the result type narrowed (2026-12-11).
+    Filter,
+}
+
+impl Refinement {
+    fn suffix(self) -> &'static str {
+        match self {
+            Refinement::Where => "where",
+            Refinement::Filter => "filter",
+        }
+    }
+}
+
 /// One conjunct of a `where` refinement, found by following `path` through its `and`s
 /// (`false` the left side, `true` the right). An equation is usable to cast along; a `<>` shows
 /// two values differ.
@@ -774,7 +792,13 @@ impl<'s> Elab<'s> {
         }
         for g in givens {
             if let Some(w) = &g.where_clause {
-                self.given_where(g, w);
+                self.given_where(g, w, Refinement::Where);
+            }
+            if !g.narrowed.is_empty() {
+                match crate::filters::conditions(g, self.members()) {
+                    Ok(w) => self.given_where(g, &w, Refinement::Filter),
+                    Err((span, m)) => self.err(span, &format!("given `{}`", g.name.text), m),
+                }
             }
         }
     }
@@ -817,7 +841,10 @@ impl<'s> Elab<'s> {
         }
     }
 
-    fn given_where(&mut self, g: &Given, w: &Expr) {
+    /// A condition on a given's values, as a fact the proofs may use: `X.where` for a condition
+    /// across values, `X.filter` for the conditions a filtered result type imposes on the value
+    /// (2026-12-11), both checked on every instance the explorer builds.
+    fn given_where(&mut self, g: &Given, w: &Expr, kind: Refinement) {
         let decl = format!("given `{}`", g.name.text);
         if !self.givens.contains_key(&g.name.text) {
             return;
@@ -836,15 +863,21 @@ impl<'s> Elab<'s> {
             return;
         }
         let ty = self.core.pis(&ids, body.clone());
-        let k = format!("{}.where", self.k(&g.name.text));
+        let k = format!("{}.{}", self.k(&g.name.text), kind.suffix());
         if self.add_axiom(w.span, &decl, &k, &ty) {
             self.aliases
-                .insert(format!("{}.where", g.name.text), k.clone());
-            self.world.push(format!(
-                "given {} where {}",
-                g.name.text,
-                allium_surface::printer::expr(w)
-            ));
+                .insert(format!("{}.{}", g.name.text, kind.suffix()), k.clone());
+            self.world.push(match kind {
+                Refinement::Where => format!("given {} where {}", g.name.text, allium_surface::printer::expr(w)),
+                Refinement::Filter => format!(
+                    "given {}{} : {} {} (built by filtering): {}",
+                    g.name.text,
+                    params_text(g.params.as_deref()),
+                    allium_surface::printer::type_expr(&g.result),
+                    g.narrowed.iter().map(|s| format!("|> {}", allium_surface::printer::expr(s))).collect::<Vec<_>>().join(" "),
+                    allium_surface::printer::expr(w)
+                ),
+            });
             // An equation can be cast along, and a `<>` shows two values differ, also as one
             // side of an `and`.
             for (path, c) in conjuncts(&self.core.zonk(&body)) {
@@ -1052,7 +1085,7 @@ impl<'s> Elab<'s> {
                 if self.core.unify(eq, &want) {
                     let comp = format!("{}.", self.comp);
                     let g = d.axiom.strip_prefix(&comp).unwrap_or(&d.axiom);
-                    return Some(g.strip_suffix(".where").unwrap_or(g).to_string());
+                    return Some(g.to_string());
                 }
             }
         }
@@ -1098,7 +1131,7 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
                 expr_mentions(a, out);
             }
         }
-        ExprKind::ArmFn { .. } | ExprKind::Match { .. } => {
+        ExprKind::ArmFn { .. } | ExprKind::Match { .. } | ExprKind::Map(_) => {
             for c in e.children() {
                 expr_mentions(c, out);
             }

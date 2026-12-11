@@ -44,6 +44,7 @@ pub mod core;
 pub mod elab;
 pub mod error;
 pub mod expr;
+mod filters;
 pub mod implicits;
 mod sequences;
 pub mod preterm;

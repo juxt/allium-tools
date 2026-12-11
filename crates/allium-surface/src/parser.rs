@@ -150,9 +150,10 @@ impl Parser {
             || self.at_contextual("import")
     }
 
-    /// A declaration of the world outside any component: `type`, `dimension`, `entity`, `given`.
+    /// A declaration of the world outside any component: `type`, `dimension`, `entity`, `given`,
+    /// or a pure definition `def` (a scope is one, 2026-12-11).
     fn at_world_start(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "type" | "dimension" | "entity" | "given"))
+        matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "type" | "dimension" | "entity" | "given" | "def"))
     }
 
     /// The contextual word `word` followed by a name.
@@ -259,14 +260,14 @@ impl Parser {
                         items.push(Item::Import(i));
                     }
                 }
-                _ if self.at_world_start() => match self.member() {
+                _ if self.at_world_start() => match if self.at_kw("def") { self.definition().map(Member::Definition) } else { self.member() } {
                     Ok(m) => items.push(Item::Member(m)),
                     Err(Failed) => self.sync_top(),
                 },
                 _ => {
                     let found = self.found();
                     self.fail(format!(
-                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import`, a declaration of the world (`type`, `dimension`, `entity`, `given`) or a placeholder at the top level, found {found}"
+                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import`, a declaration of the world (`type`, `dimension`, `entity`, `given`, `def`) or a placeholder at the top level, found {found}"
                     ));
                     self.advance();
                     self.sync_top();
@@ -485,8 +486,22 @@ impl Parser {
                 members.push(DeployMember::Placeholder(self.placeholder()));
                 continue;
             }
+            // A claim about the instances the deployment binds.
+            if self.at_kw("guarantee") {
+                match self.member() {
+                    Ok(Member::Claim(c)) => members.push(DeployMember::Claim(c)),
+                    Ok(_) => unreachable!("`guarantee` reads a claim"),
+                    Err(Failed) => {
+                        self.advance();
+                        while !(self.at_container_boundary() || self.at_binding_start() || self.at_kw("guarantee")) {
+                            self.advance();
+                        }
+                    }
+                }
+                continue;
+            }
             let result = self.binding(&what).and_then(|b| {
-                if self.at_container_boundary() || self.at_binding_start() {
+                if self.at_container_boundary() || self.at_binding_start() || self.at_kw("guarantee") {
                     Ok(b)
                 } else {
                     let found = self.found();
@@ -502,7 +517,7 @@ impl Parser {
                 Err(Failed) => {
                     // Skip to something that can start a binding again.
                     self.advance();
-                    while !(self.at_container_boundary() || self.at_binding_start()) {
+                    while !(self.at_container_boundary() || self.at_binding_start() || self.at_kw("guarantee")) {
                         self.advance();
                     }
                 }
@@ -599,8 +614,16 @@ impl Parser {
                 let params = if self.at_sym("(") { Some(self.params()?) } else { None };
                 self.expect_sym(":", &format!("`:` before the result type of {}", self.decl_name()))?;
                 let result = self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?;
+                // `|> filter(p)`: the result type narrowed by the combinators used on logs.
+                let mut narrowed = Vec::new();
+                while self.eat_sym("|>") {
+                    if !self.can_start_expr() {
+                        return Err(self.expected(&format!("a step after `|>` (`filter(p)`) in {}", self.decl_name())));
+                    }
+                    narrowed.push(self.expr_level(BinaryOp::Pipe.level() + 1)?);
+                }
                 let where_clause = self.where_clause()?;
-                Member::Given(Given { name, params, result, where_clause, span: self.span_from(start) })
+                Member::Given(Given { name, params, result, narrowed, where_clause, span: self.span_from(start) })
             }
             "state" => {
                 // `state ledger.balance(...)`: declared through the store that holds it.
@@ -643,17 +666,26 @@ impl Parser {
         self.decl = Some("`def`".into());
         let name = self.name("the name of a definition")?;
         self.decl = Some(format!("definition `{}`", name.text));
-        let params = self.params()?;
-        self.expect_sym(":", &format!("`:` and a result type after the parameters of {}", self.decl_name()))?;
-        let result = match self.tok().clone() {
-            Tok::Placeholder(text) => {
-                self.advance();
-                ResultType::Placeholder(text)
+        let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+        let result = if self.eat_sym(":") {
+            match self.tok().clone() {
+                Tok::Placeholder(text) => {
+                    self.advance();
+                    ResultType::Placeholder(text)
+                }
+                _ => ResultType::Type(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?),
             }
-            _ => ResultType::Type(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?),
+        } else {
+            ResultType::Omitted
         };
-        self.expect_sym("=", &format!("`=` and a body after the result type of {}", self.decl_name()))?;
-        let body = self.expr(&format!("the body of {} after `=`", self.decl_name()))?;
+        self.expect_sym("=", &format!("`=` and a body after {}", self.decl_name()))?;
+        let mut body = self.expr(&format!("the body of {} after `=`", self.decl_name()))?;
+        // `a -> ccy(a) = ccy(b)`: a definition whose value is a function.
+        if self.eat_sym("->") {
+            let rhs = self.expr(&format!("a value after `->` in {}", self.decl_name()))?;
+            let span = Span { end: self.prev_end(), ..body.span };
+            body = Expr { kind: ExprKind::ArmFn { pattern: Box::new(body), body: Box::new(rhs) }, span };
+        }
         Ok(Definition { name, params, result, body, span: self.span_from(start) })
     }
 
@@ -922,7 +954,12 @@ impl Parser {
         let mut by = Vec::new();
         loop {
             if self.eat_kw("by") {
-                by.extend(self.name_list(&format!("a guarantee name after `by` in {d}"))?);
+                loop {
+                    by.push(self.qualified_name(&format!("a guarantee name after `by` in {d}"))?);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
             } else if let Some(why) = matches!(self.tok(), Tok::Ident(_)).then(|| match self.tok() {
                 Tok::Ident(s) => withdrawn(s),
                 _ => None,
@@ -933,6 +970,17 @@ impl Parser {
             }
         }
         Ok(Claim { kind, name, body, by, span: self.span_from(start) })
+    }
+
+    /// A name, or a name qualified by the instance it belongs to: `intake.lockstep`.
+    fn qualified_name(&mut self, what: &str) -> PResult<Name> {
+        let mut n = self.name(what)?;
+        while self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) && self.field_dot() {
+            self.advance();
+            let part = self.name(&format!("a name after `{}.`", n.text))?;
+            n = Name { text: format!("{}.{}", n.text, part.text), span: self.span_from(n.span) };
+        }
+        Ok(n)
     }
 
     fn name_list(&mut self, what: &str) -> PResult<Vec<Name>> {
@@ -957,7 +1005,7 @@ impl Parser {
         match self.tok() {
             Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match"),
             Tok::Number(_) | Tok::Placeholder(_) => true,
-            Tok::Sym(s) => *s == "(",
+            Tok::Sym(s) => *s == "(" || *s == "{",
             Tok::Eof => false,
         }
     }
@@ -1203,6 +1251,30 @@ impl Parser {
             Tok::Placeholder(text) => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Placeholder(text), span: start })
+            }
+            // `{ Transfer: 1, Account: 2 }`: a map.
+            Tok::Sym("{") => {
+                self.advance();
+                let mut entries = Vec::new();
+                if !self.eat_sym("}") {
+                    loop {
+                        if !self.can_start_expr() {
+                            return Err(self.expected(&format!("a key or `}}` in a map{}", self.in_decl())));
+                        }
+                        let key = self.expr_level(BinaryOp::Pipe.level() + 1)?;
+                        self.expect_sym(":", &format!("`:` after the key `{}` in a map{}", crate::printer::expr(&key), self.in_decl()))?;
+                        let value = self.expr(&format!("a value after `{}:` in a map{}", crate::printer::expr(&key), self.in_decl()))?;
+                        entries.push((key, value));
+                        if self.eat_sym(",") {
+                            continue;
+                        }
+                        if !self.eat_sym("}") {
+                            return Err(self.expected(&format!("`,` or `}}` to close the map opened at {}:{}", start.line, start.column)));
+                        }
+                        break;
+                    }
+                }
+                Ok(Expr { kind: ExprKind::Map(entries), span: self.span_from(start) })
             }
             Tok::Sym("(") => {
                 self.advance();

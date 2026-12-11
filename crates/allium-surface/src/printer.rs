@@ -115,6 +115,7 @@ fn deploy(d: &Deploy, out: &mut String) {
                 out.push_str(&format!("{} = {}", names.join(", "), alts.join(" | ")));
             }
             DeployMember::Placeholder(p) => out.push_str(&placeholder(p)),
+            DeployMember::Claim(c) => out.push_str(&claim(c)),
         }
         out.push('\n');
     }
@@ -153,6 +154,9 @@ fn member_at(m: &Member, col: usize) -> String {
                 s.push_str(&params(ps));
             }
             s.push_str(&format!(" : {}", type_expr(&g.result)));
+            for step in &g.narrowed {
+                s.push_str(&format!(" |> {}", expr_at(step, BinaryOp::Pipe.level() + 1, false)));
+            }
             s.push_str(&where_clause(&g.where_clause));
             s
         }
@@ -264,10 +268,12 @@ fn claim(c: &Claim) -> String {
 
 pub fn definition(d: &Definition) -> String {
     let result = match &d.result {
-        ResultType::Type(t) => type_expr(t),
-        ResultType::Placeholder(text) => format!("<placeholder: {text}>"),
+        ResultType::Type(t) => format!(" : {}", type_expr(t)),
+        ResultType::Placeholder(text) => format!(" : <placeholder: {text}>"),
+        ResultType::Omitted => String::new(),
     };
-    format!("def {}{} : {result} = {}", d.name.text, params(&d.params), expr(&d.body))
+    let ps = if d.params.is_empty() { String::new() } else { params(&d.params) };
+    format!("def {}{ps}{result} = {}", d.name.text, expr(&d.body))
 }
 
 fn where_clause(w: &Option<Expr>) -> String {
@@ -388,6 +394,14 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         }
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
+        ExprKind::Map(entries) => {
+            let es: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", expr_at(k, BinaryOp::Pipe.level() + 1, false), expr(v))).collect();
+            if es.is_empty() {
+                "{}".to_string()
+            } else {
+                format!("{{ {} }}", es.join(", "))
+            }
+        }
         ExprKind::ArmFn { pattern, body } => format!("{} -> {}", expr_at(pattern, POSTFIX_LEVEL, false), expr_at(body, 0, tail)),
         // Arms on lines of their own, one column for the arms of one match; an arm's own lines
         // (a match inside it) sit further in.

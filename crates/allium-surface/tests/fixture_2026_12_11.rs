@@ -97,7 +97,12 @@ fn nested_matches_follow_their_columns() {
 fn claims_are_sequence_combinators_joined_by_pipes() {
     let spec = parse_ok(SPEC);
     let intake = component(&spec, "PaymentIntake");
-    let p = |name: &str| allium_surface::printer::expr(claim(intake, name).body.as_ref().unwrap());
+    // The public promises are the contract's (2026-12-11); the proof steps stay in the component.
+    let service = component(&spec, "PaymentService");
+    let p = |name: &str| {
+        let c = if name == "lockstep" || name == "prompt-answer" { intake } else { service };
+        allium_surface::printer::expr(claim(c, name).body.as_ref().unwrap())
+    };
     assert_eq!(p("lockstep"), "every t. postings |> contains(entry(t, _, _, _)) implies answer(key(t)) = some(paid)");
     assert_eq!(
         p("same-key-same-answer"),
@@ -110,12 +115,12 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
     // `not(p1 | p2)`: the opposite of alternatives, which print in parentheses.
     assert!(p("decisions-match-ledger").contains("take-while(not (entry(t, _, _, _) | answered(t, _)))"), "{}", p("decisions-match-ledger"));
     // The pipe is looser than arithmetic and tighter than comparison; it groups to the left.
-    let ExprKind::Quantified { body, .. } = &claim(intake, "same-entry-for-each-transfer").body.as_ref().unwrap().kind else { panic!() };
+    let ExprKind::Quantified { body, .. } = &claim(service, "same-entry-for-each-transfer").body.as_ref().unwrap().kind else { panic!() };
     let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &body.kind else { panic!("{body:?}") };
     assert!(matches!(left.kind, ExprKind::Binary { op: BinaryOp::Pipe, .. }));
     assert!(matches!(right.kind, ExprKind::Name(ref n) if n == "all-equal"));
     // `a = match ...`: a match used as a value, its arms on lines of their own.
-    let ExprKind::Quantified { body, .. } = &claim(intake, "decisions-match-ledger").body.as_ref().unwrap().kind else { panic!() };
+    let ExprKind::Quantified { body, .. } = &claim(service, "decisions-match-ledger").body.as_ref().unwrap().kind else { panic!() };
     let ExprKind::Binary { op: BinaryOp::Implies, right, .. } = &body.kind else { panic!() };
     let ExprKind::Binary { op: BinaryOp::Eq, right, .. } = &right.kind else { panic!() };
     let ExprKind::Match { scrutinee, arms } = &right.kind else { panic!("{right:?}") };
@@ -130,20 +135,73 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
     assert_eq!(claim(cache, "keeps-writes-across-restarts").kind, ClaimKind::Asserts);
 }
 
+fn world_defs(spec: &Spec) -> Vec<&Definition> {
+    spec.items.iter().filter_map(|i| match i { Item::Member(Member::Definition(d)) => Some(d), _ => None }).collect()
+}
+
 #[test]
 fn definitions_are_written_with_def() {
     let spec = parse_ok(SPEC);
-    let intake = component(&spec, "PaymentIntake");
-    let defs: Vec<&Definition> = intake.members.iter().filter_map(|m| match m { Member::Definition(d) => Some(d), _ => None }).collect();
-    assert_eq!(defs.iter().map(|d| d.name.text.as_str()).collect::<Vec<_>>(), ["ledger-balance", "ledger-step"]);
+    // Declared outside the component (2026-12-11), beside the world and the contract.
+    let defs = world_defs(&spec);
+    assert_eq!(defs.iter().map(|d| d.name.text.as_str()).collect::<Vec<_>>(), ["same-currency-as", "ledger-balance", "ledger-step", "quick", "two-transfers"]);
     assert_eq!(
-        allium_surface::printer::definition(defs[0]),
+        allium_surface::printer::definition(defs[1]),
         "def ledger-balance(a : Account, s) : Integer = s |> filter(entry(_, _, _, _)) |> distinct-by(entry(u, _, _, _) -> u) |> reduce(opening-balance(a), ledger-step(a))"
     );
     // Nested matches follow their columns: the inner arms end where `_` returns to the outer column.
-    let ExprKind::Match { arms, .. } = &defs[1].body.kind else { panic!() };
+    let ExprKind::Match { arms, .. } = &defs[2].body.kind else { panic!() };
     assert_eq!(arms.len(), 2);
     assert!(matches!(arms[0].body.kind, ExprKind::Match { .. }));
+    // A definition whose value is a function, written without a result type.
+    assert_eq!(allium_surface::printer::definition(defs[0]), "def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)");
+    assert!(matches!(defs[0].result, ResultType::Omitted));
+    // A scope: no parameters, a map of sizes.
+    assert_eq!(allium_surface::printer::definition(defs[3]), "def quick = scope(sizes: { Transfer: 1, Account: 2 }, depth: 12)");
+    let ExprKind::Apply { args, .. } = &defs[3].body.kind else { panic!() };
+    let ExprKind::Map(sizes) = &args[0].value.kind else { panic!() };
+    assert_eq!(sizes.len(), 2);
+}
+
+#[test]
+fn a_given_s_type_is_narrowed_with_filter() {
+    let spec = parse_ok(SPEC);
+    let to = spec.items.iter().find_map(|i| match i { Item::Member(Member::Given(g)) if g.name.text == "to" => Some(g), _ => None }).unwrap();
+    assert!(to.where_clause.is_none());
+    let steps: Vec<String> = to.narrowed.iter().map(allium_surface::printer::expr).collect();
+    assert_eq!(steps, ["filter(same-currency-as(from(t)))", "filter(a -> a <> from(t))"]);
+    // Uniqueness across all transfers keeps its `where`.
+    let key = spec.items.iter().find_map(|i| match i { Item::Member(Member::Given(g)) if g.name.text == "key" => Some(g), _ => None }).unwrap();
+    assert!(key.where_clause.is_some() && key.narrowed.is_empty());
+}
+
+#[test]
+fn the_contract_takes_parameters_and_the_component_satisfies_it() {
+    let spec = parse_ok(SPEC);
+    let service = component(&spec, "PaymentService");
+    assert_eq!(service.kind, ComponentKind::Contract);
+    assert_eq!(service.header().iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>(), ["source", "order", "replies", "postings"]);
+    let intake = component(&spec, "PaymentIntake");
+    assert_eq!(intake.satisfies.iter().map(allium_surface::printer::type_expr).collect::<Vec<_>>(), ["PaymentService(source, order, replies, postings)"]);
+}
+
+#[test]
+fn a_qualified_name_after_by_and_a_claim_at_the_deployment() {
+    let src = "component Auditor(intake : PaymentIntake)
+  guarantee g : every t. true
+    by intake.lockstep
+end
+
+deploy
+  a = Auditor(intake: i)
+  guarantee decided : every k. i.answer(k) = none
+end
+";
+    let spec = parse_ok(src);
+    assert_eq!(claim(component(&spec, "Auditor"), "g").by[0].text, "intake.lockstep");
+    let d = spec.items.iter().find_map(|i| match i { Item::Deploy(d) => Some(d), _ => None }).unwrap();
+    assert!(matches!(&d.members[1], DeployMember::Claim(c) if c.name.text == "decided"));
+    assert_eq!(parse_ok(&print(&spec)), spec);
 }
 
 #[test]
@@ -151,8 +209,7 @@ fn the_spec_in_allium_rnd_parses_with_its_placeholders() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RND);
     let Ok(src) = std::fs::read_to_string(&path) else { return }; // not checked out beside this one
     let spec = parse_ok(&src);
-    let intake = component(&spec, "PaymentIntake");
-    let d = intake.members.iter().find_map(|m| match m { Member::Definition(d) => Some(d), _ => None }).unwrap();
+    let d = world_defs(&spec).into_iter().find(|d| d.name.text == "ledger-balance").unwrap();
     assert!(matches!(d.result, ResultType::Placeholder(_)));
     assert_eq!(parse_ok(&print(&spec)), spec);
 }

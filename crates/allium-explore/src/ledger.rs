@@ -32,7 +32,7 @@ use allium_elab::compose::{compose, ClaimOwner, Composition, LibraryFile};
 use allium_elab::proofs::{read_proof_file, Discharge, ProofFile, Verdict as ProofVerdict};
 use allium_elab::{ClaimRole, Elaborated, NoteKind};
 use allium_surface::ast::{Item, Member, Spec};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -202,6 +202,11 @@ pub struct CellVerdict {
 pub struct ClaimEntry {
     /// `guarantee`, `provider guarantee`, `asserted`, or what the elaborator did with it.
     pub kind: String,
+    /// For a guarantee of the component: the contract that publishes it, or none where it is
+    /// private (in no contract the component satisfies; 2026-12-11).
+    pub contract: Option<String>,
+    /// A guarantee of a component that satisfies contracts, in none of them: private.
+    pub private: bool,
     /// Whose claim it is, in words.
     pub owner: String,
     pub name: String,
@@ -279,6 +284,13 @@ pub struct Ledger {
     pub reductions: Vec<String>,
     /// Components that extend a provider, each checked on its own (2026-12-11).
     pub extensions: Vec<ExtensionCheck>,
+    /// Where the scope came from: the spec's named scope or one derived from the spec, and what
+    /// was derived (2026-12-11).
+    pub scope_lines: Vec<String>,
+    /// Givens whose type is built by filtering, with the candidates the search discarded.
+    pub filtered: Vec<String>,
+    /// The options the run was asked for with, where a scope or cell was named.
+    pub asked: Option<String>,
 }
 
 struct ProofRun {
@@ -312,6 +324,8 @@ fn world_word(n: &str) -> String {
         format!("the opening value of {x}")
     } else if let Some(x) = n.strip_suffix(".where") {
         format!("the `where` of {x}")
+    } else if let Some(x) = n.strip_suffix(".filter") {
+        format!("the filter on the type of {x}")
     } else {
         n.to_string()
     }
@@ -325,7 +339,7 @@ fn errors_text(errs: &[allium_elab::ElabError]) -> Vec<String> {
 fn assignments(model: &Model) -> Vec<Vec<(String, String)>> {
     let mut out: Vec<Vec<(String, String)>> = vec![vec![]];
     for (i, (n, alts)) in model.settings.iter().enumerate() {
-        let pinned = model.pinned.iter().find(|(j, _)| *j == i).map(|(_, k)| *k);
+        let pinned = model.pinned.iter().chain(&model.restricted).find(|(j, _)| *j == i).map(|(_, k)| *k);
         let alts: Vec<&String> = alts.iter().filter(|(_, k)| pinned.is_none_or(|p| p == *k)).map(|(a, _)| a).collect();
         out = out
             .iter()
@@ -403,8 +417,67 @@ fn needs_composition(spec: &Spec) -> bool {
     })
 }
 
-/// Compose, elaborate, prove, explore and assemble the ledger.
+/// How a run's scope and cells are chosen (2026-12-11): a scope the spec names, a scope derived
+/// from the spec, or the engine options in [`Options::scope`] as given; and, optionally, one cell
+/// of the design space.
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// `--scope NAME`: a scope the spec defines (`def quick = scope(...)`).
+    pub scope: Option<String>,
+    /// No scope named and no size or depth asked for: derive the scope from the spec.
+    pub derive: bool,
+    /// Sizes, numbers and depth asked for alongside a named scope, applied over it.
+    pub overrides: Overrides,
+    /// `--cell ledger-db=VolatileStore,ack-point=on-applied` (provisional spelling): only that cell.
+    pub cell: Vec<(String, String)>,
+    /// The options as given, for the ledger's "asked for with" line.
+    pub asked: Vec<String>,
+}
+
+/// Engine options given alongside a named scope.
+#[derive(Clone, Debug, Default)]
+pub struct Overrides {
+    pub default_size: Option<u32>,
+    pub sizes: Vec<(String, u32)>,
+    pub numbers: Option<u64>,
+    pub steps: Option<u32>,
+}
+
+impl Overrides {
+    fn apply(&self, s: &mut Scope) {
+        if let Some(n) = self.default_size {
+            s.default_size = n;
+        }
+        for (t, n) in &self.sizes {
+            s.sizes.insert(t.clone(), *n);
+        }
+        if let Some(n) = self.numbers {
+            s.numbers = n;
+        }
+        if let Some(n) = self.steps {
+            s.steps = n;
+        }
+    }
+}
+
+/// Compose, elaborate, prove, explore and assemble the ledger, with the scope as given.
 pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
+    run_with(src, opts, &Request::default())
+}
+
+/// The scope a run used, and how it came about, for the ledger.
+struct ScopeChoice {
+    /// `scope `quick``, or none where the scope is the engine options as given.
+    label: Option<String>,
+    /// The ledger's lines on where the scope came from and what was derived.
+    lines: Vec<String>,
+    /// Bench types take this size where the scope does not name them.
+    bench_default: Option<u32>,
+    named: BTreeMap<String, u32>,
+}
+
+/// [`run`], with the scope and cells chosen as `req` says.
+pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<String>> {
     let t0 = Instant::now();
     let mut spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref())?;
@@ -428,15 +501,24 @@ pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
         elaborated.push((Vec::new(), allium_elab::elaborate(&spec).map_err(|e| errors_text(&e))?));
     }
     let mut tool = unread;
-    let mut designs = Vec::new();
-    let (mut elaborating, mut proving, mut searching) = (t0.elapsed(), Duration::ZERO, Duration::ZERO);
-    for (choice, mut e) in elaborated {
+    let mut elaborating = t0.elapsed();
+    // The models, every design's, before any search: the scope is checked against them.
+    let mut built = Vec::new();
+    for (choice, e) in elaborated {
         let t = Instant::now();
         let model = Model::new(&e).map_err(|m| vec![format!("the explorer cannot read the elaboration: {m}")])?;
         elaborating += t.elapsed();
+        built.push((choice, e, model));
+    }
+    select_cell(&mut built, &req.cell)?;
+    let mut opts = opts.clone();
+    let choice = choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
+    let (mut proving, mut searching) = (Duration::ZERO, Duration::ZERO);
+    let mut designs = Vec::new();
+    for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         let t = Instant::now();
-        let runs = run_proofs(&mut e, &model, opts, &mut tool, &tag);
+        let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag);
         let proved = proved_cells(&model, &runs);
         proving += t.elapsed();
         let t = Instant::now();
@@ -444,15 +526,176 @@ pub fn run(src: &str, opts: &Options) -> Result<Ledger, Vec<String>> {
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, exploration, e });
     }
-    let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, opts, &mut tool) } else { Vec::new() };
+    let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("checking the stored proofs", proving), ("searching", searching)];
-    let mut ledger = assemble(designs, opts, tool, timing);
+    let filtered = filtered_types(&designs);
+    let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
     ledger.extensions = extensions;
+    ledger.scope_lines = choice.lines;
+    ledger.filtered = filtered;
+    if !req.asked.is_empty() {
+        ledger.asked = Some(req.asked.join(" "));
+    }
     Ok(ledger)
 }
 
+/// A design before its search: the choice of alternatives, its elaboration and its model.
+type Built = (Vec<(String, String)>, Elaborated, Model);
+
+/// A setting left open, by its index: its name and alternatives.
+type OpenSetting<'m> = (usize, &'m (String, Vec<(String, u32)>));
+
+/// One group of the ledger's claims: its heading, the kind of claim, and which entries it holds.
+type ClaimGroup<'a> = (String, &'static str, Box<dyn Fn(&ClaimEntry) -> bool + 'a>);
+
+/// `--cell`: keep only the designs with the bindings asked for, and restrict each setting asked
+/// for to its one alternative. Anything not on an axis of the design space is an error.
+fn select_cell(built: &mut Vec<Built>, cell: &[(String, String)]) -> Result<(), Vec<String>> {
+    if cell.is_empty() {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    let mut axes: Vec<(String, Vec<String>)> = Vec::new();
+    for (choice, _, _) in built.iter() {
+        for (b, p) in choice {
+            match axes.iter_mut().find(|(n, _)| n == b) {
+                Some((_, ps)) if !ps.contains(p) => ps.push(p.clone()),
+                Some(_) => {}
+                None => axes.push((b.clone(), vec![p.clone()])),
+            }
+        }
+    }
+    let m0 = &built[0].2;
+    let open: Vec<OpenSetting> = m0.settings.iter().enumerate().filter(|(i, _)| !m0.pinned.iter().any(|(j, _)| j == i)).collect();
+    let mut bindings = Vec::new();
+    let mut settings = Vec::new();
+    for (k, v) in cell {
+        if let Some((_, alts)) = axes.iter().find(|(n, _)| n == k) {
+            if alts.contains(v) {
+                bindings.push((k.clone(), v.clone()));
+            } else {
+                errors.push(format!("--cell: `{k}` has no alternative `{v}` (its alternatives are {})", alts.join(", ")));
+            }
+        } else if let Some((i, (_, alts))) = open.iter().find(|(_, (n, _))| n == k) {
+            if alts.iter().any(|(a, _)| a == v) {
+                settings.push((*i, v.clone()));
+            } else {
+                errors.push(format!("--cell: `{k}` has no alternative `{v}` (its alternatives are {})", alts.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+        } else {
+            let names: Vec<String> = axes.iter().map(|(n, _)| n.clone()).chain(open.iter().map(|(_, (n, _))| n.clone())).collect();
+            errors.push(format!("--cell: `{k}` is not an axis of the design space (its axes are {})", names.join(", ")));
+        }
+    }
+    let missing: Vec<String> = axes.iter().map(|(n, _)| n.clone()).chain(open.iter().map(|(_, (n, _))| n.clone())).filter(|n| !cell.iter().any(|(k, _)| k == n)).collect();
+    if !missing.is_empty() && errors.is_empty() {
+        errors.push(format!("--cell names one cell: give a value for every axis; missing {}", missing.join(", ")));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    built.retain(|(choice, _, _)| bindings.iter().all(|(k, v)| choice.iter().any(|(b, p)| b == k && p == v)));
+    for (_, _, m) in built.iter_mut() {
+        for (i, v) in &settings {
+            if let Some((_, k)) = m.settings[*i].1.iter().find(|(a, _)| a == v) {
+                m.restricted.push((*i, *k));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The run's scope: the spec's named scope, checked against its types with the sizes it leaves
+/// out derived; a scope derived from the spec; or the engine options as given.
+fn choose_scope(spec: &Spec, libs: &[LibraryFile], m: &Model, scope: &mut Scope, req: &Request) -> Result<ScopeChoice, Vec<String>> {
+    let names = crate::scopes::names(spec);
+    let defined = if names.is_empty() { "the spec defines no scope".to_string() } else { format!("the spec defines {}", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
+    if let Some(name) = &req.scope {
+        let v = crate::scopes::evaluate(spec, name).map_err(|m| vec![m])?;
+        let mut known: Vec<String> = m.carriers.iter().map(|c| c.name.clone()).collect();
+        known.extend(bench_types(spec, libs));
+        let what = format!("scope `{name}`");
+        crate::scopes::check_types(spec, &v.sizes, &known, &what)?;
+        let r = crate::scopes::resolve(m, scope, &v.sizes, v.depth, &what)?;
+        *scope = r.scope;
+        // Sizes for the extensions' checks, which only they have.
+        for (t, n) in &v.sizes {
+            scope.sizes.insert(t.clone(), *n);
+        }
+        req.overrides.apply(scope);
+        let mut lines = vec![format!("{what} is the spec's `def {name} = {}`", crate::scopes::written(&v))];
+        lines.push(if r.derived.is_empty() {
+            "the types it leaves out take 1 each, which the spec's conditions admit".to_string()
+        } else {
+            format!("the types it leaves out take 1 each, except {} (derived: the least sizes the spec's conditions admit)", r.derived.join("; "))
+        });
+        return Ok(ScopeChoice { label: Some(what), lines, bench_default: Some(2), named: v.sizes });
+    }
+    if req.derive {
+        let d = Scope::default();
+        let r = crate::scopes::resolve(m, scope, &BTreeMap::new(), d.steps, "the scope derived from the spec")?;
+        *scope = r.scope;
+        let mut lines = vec![format!("no scope was named, so it is derived from the spec ({defined}; `--scope NAME` runs one)")];
+        lines.push(if r.derived.is_empty() {
+            format!("derived: 1 of each open type, which the spec's conditions admit; numbers up to {}; runs up to {} steps (the tool's default depth)", scope.numbers, scope.steps)
+        } else {
+            format!(
+                "derived: 1 of each open type, except {}; numbers up to {}; runs up to {} steps (the tool's default depth)",
+                r.derived.join("; "),
+                scope.numbers,
+                scope.steps
+            )
+        });
+        return Ok(ScopeChoice { label: Some("the derived scope".into()), lines, bench_default: Some(2), named: BTreeMap::new() });
+    }
+    Ok(ScopeChoice { label: None, lines: Vec::new(), bench_default: None, named: BTreeMap::new() })
+}
+
+/// The open types the extensions' checks declare (a store's `Slot` and `Value`): a scope may
+/// size them too.
+fn bench_types(spec: &Spec, libs: &[LibraryFile]) -> Vec<String> {
+    let Ok(benches) = allium_elab::compose::call::benches(spec, libs) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in benches {
+        for i in &b.composition.flat.items {
+            let Item::Component(c) = i else { continue };
+            for m in &c.members {
+                match m {
+                    Member::Type(t) if t.definition.is_none() => out.push(t.name.text.clone()),
+                    Member::Entity(e) => out.push(e.name.text.clone()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each given whose type is built by filtering, with how many candidates the instance search
+/// discarded for it, per design.
+fn filtered_types(designs: &[Design]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(d0) = designs.first() else { return out };
+    for w in d0.e.world.iter().filter(|w| w.contains(" (built by filtering): ")) {
+        let g: String = w.trim_start_matches("given ").chars().take_while(|c| *c != '(' && *c != ' ').collect();
+        let fact = format!("{g}.filter");
+        let (decl, conds) = w.trim_start_matches("given ").split_once(" (built by filtering): ").unwrap_or((w, ""));
+        let counts: BTreeSet<usize> = designs.iter().map(|d| d.exploration.census.refused.get(&fact).copied().unwrap_or(0)).collect();
+        let discarded = match counts.iter().collect::<Vec<_>>().as_slice() {
+            [n] => format!("{n} candidates discarded in the instance search of each design"),
+            _ => designs
+                .iter()
+                .map(|d| format!("{} discarded with {}", d.exploration.census.refused.get(&fact).copied().unwrap_or(0), d.label()))
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+        out.push(format!("`{decl}`: the explorer builds only values that pass, as facts about the value the proofs may use (`{g}.filter`): {conds}; {discarded}"));
+    }
+    out
+}
+
 /// Each extension's assertions, checked against the extended provider's own model.
-fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compose::LibraryFile], opts: &Options, tool: &mut Vec<String>) -> Vec<ExtensionCheck> {
+fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compose::LibraryFile], opts: &Options, choice: &ScopeChoice, tool: &mut Vec<String>) -> Vec<ExtensionCheck> {
     let benches = match allium_elab::compose::call::benches(spec, libs) {
         Ok(b) => b,
         Err(e) => {
@@ -486,8 +729,21 @@ fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compo
             }
         };
         let proved = proved_cells(&model, &[]);
-        let ex = explore(&model, &opts.scope, &proved);
-        let scope = opts.scope.describe(&model);
+        // A provider's own model: its types the scope does not name take 2 each, so that two of
+        // its values can differ (a scope named or derived; options given are used as given).
+        let mut bench_scope = opts.scope.clone();
+        if let Some(n) = choice.bench_default {
+            for c in &model.carriers {
+                if !choice.named.contains_key(&c.name) {
+                    bench_scope.sizes.insert(c.name.clone(), n);
+                }
+            }
+        }
+        let ex = explore(&model, &bench_scope, &proved);
+        let scope = match &choice.label {
+            Some(l) => format!("{l} ({}; the provider's own types the scope does not name take 2 each)", bench_scope.describe(&model)),
+            None => bench_scope.describe(&model),
+        };
         let mut claims = Vec::new();
         for (i, c) in model.claims.iter().enumerate() {
             let Some(o) = ex.cells.first().map(|cell| &cell.claims[i]) else { continue };
@@ -616,10 +872,14 @@ fn fails_under(m: &Model, t: &Trace) -> Vec<String> {
     out
 }
 
-fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing: Vec<(&'static str, Duration)>) -> Ledger {
+fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing: Vec<(&'static str, Duration)>, label: Option<&str>) -> Ledger {
     let d0 = &designs[0];
     let m0 = &d0.model;
-    let scope_text = opts.scope.describe(m0);
+    let scope_text = match label {
+        Some(l) => format!("{l}: {}", opts.scope.describe(m0)),
+        None => opts.scope.describe(m0),
+    };
+    let within = label.map(|l| format!(" within {l}")).unwrap_or_default();
     // Dimensions: bindings with alternatives, then the settings left open.
     let mut bindings: Vec<(String, Vec<String>)> = Vec::new();
     for d in &designs {
@@ -682,6 +942,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         let mut text = String::new();
         let mut owner_text = "the component".to_string();
         let mut kind = "guarantee".to_string();
+        let mut contract = None;
+        let mut private = false;
         for (di, cell, asg) in &cells {
             let d = &designs[*di];
             let Some(ci) = d.model.claims.iter().position(|x| &x.name == name) else {
@@ -697,6 +959,14 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 Some(ClaimOwner::Asserted { provider, version, binding, .. }) => {
                     kind = "asserted".into();
                     owner_text = format!("this team, added to {provider} version {version} (bound to `{binding}`)");
+                }
+                Some(ClaimOwner::Contract { contract: k }) => {
+                    owner_text = format!("contract `{k}`, which `{}` satisfies (public)", d.e.component);
+                    contract = Some(k);
+                }
+                Some(ClaimOwner::Component) if d.composition().is_some_and(|c| !c.contracts.is_empty()) => {
+                    owner_text = format!("`{}` alone (private: in no contract it satisfies)", d.e.component);
+                    private = true;
                 }
                 _ => {}
             }
@@ -763,7 +1033,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                             "a violation in {} steps, found with partial-order reduction, which may fire steps a run does not need: the shortest has between {k} and {} steps (`--no-por` finds it)",
                             t.len, t.len
                         ),
-                        None => format!("a violation in {} steps", t.len),
+                        None => format!("a violation in {} steps{within}", t.len),
                     },
                     (None, _) if proved.is_some() => "not searched for a violation, since a proof covers every size; searched only for a run that exercises it".into(),
                     (None, true) => format!("no violation in {} explorations ({})", co.explorations, scope_text),
@@ -876,7 +1146,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 }
             }
         }
-        entries.push(ClaimEntry { kind, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines });
+        entries.push(ClaimEntry { kind, contract, private, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines });
     }
     // Everything recorded instead of elaborated, assumed or found, across designs.
     let mut findings = Vec::new();
@@ -899,6 +1169,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         match note.kind {
             NoteKind::NotElaborated | NoteKind::Deferred | NoteKind::NotYetExpressible => entries.push(ClaimEntry {
                 kind: note.kind.heading().to_string(),
+                contract: None,
+                private: false,
                 owner: String::new(),
                 name: if note.line > 0 { format!("{}:{}", note.line, note.column) } else { "-".into() },
                 text: format!("{}{only}", note.text),
@@ -942,11 +1214,13 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
     for d in &designs {
         let x = &d.exploration;
         let tag = if d.choice.is_empty() { "as written".into() } else { d.label() };
+        let refused: Vec<String> = x.census.refused.iter().map(|(r, n)| format!("{n} by {}", crate::scopes::refinement_words(r))).collect();
         performance.push(format!(
-            "{tag}: {} instances ({} interpretations, {} refused by a `where`); {:.1} s",
+            "{tag}: {} instances ({} interpretations; {} candidates discarded{}); {:.1} s",
             x.instances,
             x.census.interpretations,
             x.census.rejected_by_where,
+            if refused.is_empty() { String::new() } else { format!(": {}", refused.join(", ")) },
             x.elapsed.as_secs_f64()
         ));
         for co in &x.cells {
@@ -1010,6 +1284,9 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         },
         reductions: reductions_text(opts, &designs),
         extensions: Vec::new(),
+        scope_lines: Vec::new(),
+        filtered: Vec::new(),
+        asked: None,
     }
 }
 
@@ -1150,12 +1427,25 @@ impl Ledger {
             }
         }
         let _ = writeln!(o, "scope: {}", self.scope);
-        let _ = writeln!(
-            o,
-            "  {}: `{}`; a wider scope is asked for with --size, --numbers and --steps",
-            if self.scope_is_default { "the default scope" } else { "asked for with" },
-            self.scope_options.join(" ")
-        );
+        match &self.asked {
+            Some(asked) => {
+                let _ = writeln!(o, "  asked for with: `{asked}`, the same as `{}`", self.scope_options.join(" "));
+            }
+            None => {
+                let _ = writeln!(
+                    o,
+                    "  {}: `{}`; a wider scope is asked for with --size, --numbers and --steps",
+                    if self.scope_is_default { "the default scope" } else { "asked for with" },
+                    self.scope_options.join(" ")
+                );
+            }
+        }
+        for l in &self.scope_lines {
+            let _ = writeln!(o, "  {l}");
+        }
+        for f in &self.filtered {
+            let _ = writeln!(o, "type built by filtering: {f}");
+        }
         let _ = writeln!(o, "symmetry: {}", self.symmetry);
         for r in &self.reductions {
             let _ = writeln!(o, "  {r}");
@@ -1185,20 +1475,42 @@ impl Ledger {
         }
         let _ = writeln!(o, "\n- = the claim does not exist in that design");
         self.confidence(&mut o);
-        // Per claim.
-        for (heading, kind) in [
-            ("guarantees", "guarantee"),
-            ("guarantees of the providers, checked against the composed design", "provider guarantee"),
-            ("additions this team asserted about a provider", "asserted"),
-        ] {
-            let es: Vec<&ClaimEntry> = self.entries.iter().filter(|e| e.kind == kind).collect();
+        // Per claim: the component's public promises by contract, then its private ones, then
+        // the providers' and the team's.
+        let mut contracts: Vec<&String> = Vec::new();
+        for e in &self.entries {
+            if let Some(k) = &e.contract {
+                if !contracts.contains(&k) {
+                    contracts.push(k);
+                }
+            }
+        }
+        let mut groups: Vec<ClaimGroup> = Vec::new();
+        for k in &contracts {
+            let k = (*k).clone();
+            groups.push((
+                format!("guarantees of `{k}`, a contract `{}` satisfies (public: what others may rely on)", self.component),
+                "guarantee",
+                Box::new(move |e: &ClaimEntry| e.contract.as_ref() == Some(&k)),
+            ));
+        }
+        groups.push((
+            if contracts.is_empty() { "guarantees".to_string() } else { format!("private to `{}`: guarantees in no contract it satisfies (nothing outside may rely on them)", self.component) },
+            "guarantee",
+            Box::new(|e: &ClaimEntry| e.contract.is_none()),
+        ));
+        groups.push(("guarantees of the providers, checked against the composed design".into(), "provider guarantee", Box::new(|_| true)));
+        groups.push(("additions this team asserted about a provider".into(), "asserted", Box::new(|_| true)));
+        for (heading, kind, keep) in &groups {
+            let kind = *kind;
+            let es: Vec<&ClaimEntry> = self.entries.iter().filter(|e| e.kind == kind && keep(e)).collect();
             if es.is_empty() {
                 continue;
             }
             let _ = writeln!(o, "\n== {heading} ==");
             for e in es {
                 let _ = writeln!(o, "\n{} {} : {}", if kind == "asserted" { "asserted" } else { "guarantee" }, e.name, e.text);
-                if kind != "guarantee" {
+                if kind != "guarantee" || e.contract.is_some() || e.private {
                     let _ = writeln!(o, "  by: {}", e.owner);
                 }
                 for l in &e.lines {
@@ -1467,6 +1779,8 @@ impl Ledger {
                 J::obj(vec![
                     ("kind", J::s(&e.kind)),
                     ("owner", J::s(&e.owner)),
+                    ("contract", J::opt(e.contract.as_ref(), J::s)),
+                    ("private", J::Bool(e.private)),
                     ("name", J::s(&e.name)),
                     ("text", J::s(&e.text)),
                     ("verdict", J::opt(e.word, |w| J::s(w.text()))),
@@ -1520,6 +1834,9 @@ impl Ledger {
             ("scope", J::s(&self.scope)),
             ("scope_options", J::strs(self.scope_options.iter().cloned())),
             ("scope_is_default", J::Bool(self.scope_is_default)),
+            ("scope_origin", J::strs(self.scope_lines.iter().cloned())),
+            ("asked_for_with", J::opt(self.asked.as_ref(), J::s)),
+            ("types_built_by_filtering", J::strs(self.filtered.iter().cloned())),
             (
                 "cells_by_trust",
                 J::obj(vec![

@@ -152,12 +152,20 @@ pub fn install(m: &Model, mach: &mut Machine, inst: &Instance) {
 pub struct Census {
     pub interpretations: usize,
     pub rejected_by_where: usize,
+    /// Candidates discarded, by the condition that discarded them (`to.filter`, `key.where`).
+    pub refused: BTreeMap<String, usize>,
     pub canonical: usize,
     pub errors: Vec<String>,
 }
 
 /// Every instance within the scope, up to renaming, in a fixed order: smaller sizes first.
 pub fn instances(m: &Model, mach: &mut Machine, scope: &Scope) -> (Vec<Instance>, Census) {
+    instances_skipping(m, mach, scope, &[])
+}
+
+/// [`instances`], with the refinements named in `skip` left unchecked: what a condition rules out
+/// is what it alone discards (for saying which condition forbids a scope's count).
+pub fn instances_skipping(m: &Model, mach: &mut Machine, scope: &Scope, skip: &[String]) -> (Vec<Instance>, Census) {
     let mut census = Census::default();
     let mut out = Vec::new();
     let maxes: Vec<u32> = m.carriers.iter().map(|c| scope.size_of(&c.name)).collect();
@@ -178,7 +186,7 @@ pub fn instances(m: &Model, mach: &mut Machine, scope: &Scope) -> (Vec<Instance>
         let base = Instance { sizes: sizes.clone(), values: Vec::new() };
         install(m, mach, &base);
         let mut values = Vec::new();
-        let mut checked = vec![false; m.refinements.len()];
+        let mut checked: Vec<bool> = m.refinements.iter().map(|r| skip.contains(&r.name)).collect();
         enumerate(m, mach, &sizes, scope.symmetry, 0, &mut values, &mut checked, &mut out, &mut census);
     }
     (out, census)
@@ -245,6 +253,7 @@ fn enumerate(
                     newly.push(r);
                 }
                 Ok(false) => {
+                    *census.refused.entry(refn.name.clone()).or_default() += 1;
                     ok = false;
                     break;
                 }
