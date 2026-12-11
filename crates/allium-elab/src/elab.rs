@@ -815,14 +815,6 @@ impl<'s> Elab<'s> {
         }
     }
 
-    pub(crate) fn number_literal(n: u64) -> Ex {
-        let mut e = core::cnst("Nat.zero");
-        for _ in 0..n {
-            e = core::app(core::cnst("Nat.succ"), e);
-        }
-        e
-    }
-
     pub(crate) fn decide_axiom(&mut self, sort: &Ex, span: Span, decl: &str) -> Option<Ex> {
         let sort = self.core.zonk(sort);
         let E::Const(n, _) = &*sort else {

@@ -52,9 +52,12 @@ fn nat_arithmetic_computes_through_the_recursor() {
     assert!(def_eq(&env, "(Nat.mul three Nat.zero)", "Nat.zero"));
     assert!(!def_eq(&env, "(Nat.add two two)", "three"));
     assert!(!def_eq(&env, "(Nat.mul two three)", "four"));
+    // The last addition inside the multiplication is on numerals, so it reduces natively and
+    // the normal form is a literal (accelerated literals, 2026-12-11; it was the unary chain).
+    assert_eq!(normal(&env, "(Nat.mul two two)"), "4");
     assert_eq!(
-        normal(&env, "(Nat.mul two two)"),
-        "(Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero))))"
+        normal(&env, "(Nat.succ (Nat.succ Nat.zero))"),
+        "(Nat.succ (Nat.succ Nat.zero))"
     );
 }
 

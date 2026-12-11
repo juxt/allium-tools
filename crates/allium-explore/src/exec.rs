@@ -6,7 +6,11 @@
 //! finite instance by a call-by-value machine:
 //!
 //! * a definition unfolds to its value (δ); a recursor applied to a constructor takes the
-//!   kernel's own ι rule; numbers are `Nat.zero`/`Nat.succ` kept as machine integers;
+//!   kernel's own ι rule; numbers are the kernel's literals, kept as machine integers, and a
+//!   literal is the constructor it stands for (`Nat.zero`, or `Nat.succ` of its predecessor);
+//! * a definition the kernel reduces natively (`Nat.add`, `Nat.sub`, `Nat.le`; see
+//!   `allium_kernel::nat`) applied to two numbers computes by the kernel's own native operation
+//!   ([`Code::Native`]), so the explorer has no arithmetic of its own;
 //! * an axiom gets the instance's interpretation: an open type is a finite carrier, a given is
 //!   a finite table, a `where` refinement is a proof (the instance was chosen to satisfy it),
 //!   and `T.decide` decides equality of two finite values;
@@ -38,7 +42,8 @@
 //! `Machine::eval`; whatever it pushes onto the stack it must pop before returning.
 
 use allium_kernel::env::ConstantKind;
-use allium_kernel::{Environment, Name, Term, TermKind};
+use allium_kernel::nat::{compute, NatOp, NatResult};
+use allium_kernel::{Environment, Name, Natural, Term, TermKind};
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -76,6 +81,12 @@ pub enum Code {
     Proj { ctor: Cid, at: usize, arity: usize, major: Rc<Code>, rest: Vec<Rc<Code>>, general: Rc<Code> },
     /// `true` for `Prop`.
     Sort(bool),
+    /// A number literal (a stuck value for one past the machine integer).
+    Lit(V),
+    /// A definition the kernel reduces natively, applied to at least its two arguments. Where
+    /// both are numbers the result is the kernel's native computation (what δ and ι would reach);
+    /// otherwise the definition is applied as written.
+    Native { op: NatOp, def: Cid, args: Vec<Rc<Code>> },
 }
 
 /// The body of a λ (of some arity) or of a Π (arity 1), with what it captures.
@@ -129,7 +140,7 @@ fn free_vars(t: &Term, depth: u32, out: &mut BTreeSet<u32>) {
                 out.insert(*i - depth);
             }
         }
-        TermKind::Sort(_) | TermKind::Const(..) => {}
+        TermKind::Sort(_) | TermKind::Const(..) | TermKind::NatLit(_) => {}
         TermKind::App(f, a) => {
             free_vars(f, depth, out);
             free_vars(a, depth, out);
@@ -148,7 +159,7 @@ fn free_vars(t: &Term, depth: u32, out: &mut BTreeSet<u32>) {
 
 #[derive(Debug)]
 pub enum Entry {
-    Def { term: Term, code: OnceCell<Rc<Code>> },
+    Def { term: Term, code: OnceCell<Rc<Code>>, native: Option<NatOp> },
     Ind { is_prop: bool, nparams: usize, ctors: Vec<Cid>, ty: Term },
     Ctor { ind: Cid, nparams: usize, nfields: usize, ty: Term },
     Rec { ind: Cid, major: usize, nparams: usize, nminors: usize, prop_only: bool, rules: Vec<(usize, Term)>, code: OnceCell<Vec<Rc<Code>>> },
@@ -189,7 +200,9 @@ impl Program {
         for n in &names {
             let info = env.get(n).expect("a listed name is declared");
             let e = match &info.kind {
-                ConstantKind::Definition { value, .. } => Entry::Def { term: value.clone(), code: OnceCell::new() },
+                ConstantKind::Definition { value, native, .. } => {
+                    Entry::Def { term: value.clone(), code: OnceCell::new(), native: *native }
+                }
                 ConstantKind::Inductive(iv) => Entry::Ind {
                     is_prop: iv.sort.is_zero().unwrap_or(false),
                     nparams: iv.nparams,
@@ -259,6 +272,10 @@ impl Program {
         Rc::new(match t.kind() {
             TermKind::Var(i) => Code::Var(scope.slot(*i)),
             TermKind::Sort(l) => Code::Sort(l.is_zero().unwrap_or(false)),
+            TermKind::NatLit(n) => Code::Lit(match n.to_u64() {
+                Some(n) => V::Nat(n),
+                None => V::stuck("a number too large for the explorer"),
+            }),
             TermKind::Const(n, _) => Code::Const(*self.ids.get(n).unwrap_or_else(|| {
                 panic!("a checked term names an undeclared constant `{n}`")
             })),
@@ -271,6 +288,12 @@ impl Program {
                     head = f;
                 }
                 args.reverse();
+                if let TermKind::Const(n, _) = head.kind() {
+                    let def = self.ids[n];
+                    if let (Entry::Def { native: Some(op), .. }, 2..) = (&self.entries[def as usize], args.len()) {
+                        return Rc::new(Code::Native { op: *op, def, args });
+                    }
+                }
                 let general = Code::App(self.code(head, scope), args);
                 match self.projection(t) {
                     Some((ctor, at, arity, major, rest)) => Code::Proj {
@@ -369,7 +392,7 @@ impl Program {
 
     fn def_code(&self, c: Cid) -> Option<Rc<Code>> {
         match &self.entries[c as usize] {
-            Entry::Def { term, code } => Some(code.get_or_init(|| self.compile(term)).clone()),
+            Entry::Def { term, code, .. } => Some(code.get_or_init(|| self.compile(term)).clone()),
             _ => None,
         }
     }
@@ -564,6 +587,34 @@ impl<'p> Machine<'p> {
                 _ => self.eval(general),
             },
             Code::Sort(p) => V::Sort(*p),
+            Code::Lit(v) => v.clone(),
+            Code::Native { op, def, args } => {
+                let start = self.stack.len();
+                for a in args {
+                    let v = self.eval(a);
+                    self.stack.push(v);
+                }
+                let f = match (&self.stack[start], &self.stack[start + 1]) {
+                    (V::Nat(m), V::Nat(n)) => {
+                        let out = self.native(*op, *m, *n);
+                        self.stack.drain(start..start + 2);
+                        out
+                    }
+                    _ => self.constant(*def),
+                };
+                self.apply_from(f, start)
+            }
+        }
+    }
+
+    /// The kernel's native operation on two numbers.
+    fn native(&self, op: NatOp, m: u64, n: u64) -> V {
+        match compute(op, &Natural::from(m), &Natural::from(n)) {
+            NatResult::Number(k) => match k.to_u64() {
+                Some(k) => V::Nat(k),
+                None => V::stuck("a number too large for the explorer"),
+            },
+            NatResult::Truth(b) => V::head(if b { self.prog.true_ } else { self.prog.false_ }),
         }
     }
 
@@ -736,15 +787,15 @@ impl<'p> Machine<'p> {
             Ok(xs) => xs,
             Err(e) => return V::Stuck(Rc::from(e.as_str())),
         };
-        let mut total = 0u64;
+        let mut total = V::Nat(0);
         for x in xs {
-            match self.apply(sp[1].clone(), x) {
-                V::Nat(n) => total += n,
-                V::Stuck(r) => return V::Stuck(r),
+            total = match (self.apply(sp[1].clone(), x), total) {
+                (V::Nat(n), V::Nat(t)) => self.native(NatOp::Add, t, n),
+                (V::Stuck(r), _) | (_, V::Stuck(r)) => return V::Stuck(r),
                 _ => return V::stuck("a sum of something that is not a number"),
-            }
+            };
         }
-        V::Nat(total)
+        total
     }
 
     /// ι, with the kernel's own rule for the constructor the major premise is built from.

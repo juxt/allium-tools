@@ -10,6 +10,7 @@
 //!          | (inductive NAME (binder*) term (NAME term)*)   ; since milestone 2
 //! term   ::= NAME                          ; bound variable (innermost wins) or constant
 //!          | #N                            ; bound variable by de Bruijn index
+//!          | N                             ; number literal (digits; no leading zero)
 //!          | Prop | Type | (Type N) | (sort level)
 //!          | (const NAME level*)           ; constant, explicitly
 //!          | (fun ((NAME term)+) term)     ; λ, one or more binders
@@ -32,6 +33,13 @@
 //! purely additive, so every milestone-1 file reads exactly as before. A milestone-1 reader
 //! given a file that uses it fails with a parse error rather than misreading it.
 //!
+//! Number literals were added the same way (accelerated literals, 2026-12-11): a term that is
+//! a bare numeral was a parse error before (identifiers cannot start with a digit), so every
+//! earlier file reads exactly as before, and an earlier reader rejects a file that uses one. A
+//! literal `n` means `Nat.succ^n Nat.zero` and is checked only where `Nat` is the kernel's
+//! reference `Nat` (see [`crate::nat`]). It is unbounded and written in decimal, with exactly
+//! one spelling per number, so printing then parsing still gives back the identical term.
+//!
 //! `Prop` is `Sort 0`, `Type` is `Type 0`, and `(Type n)` is `Sort (n+1)`. `_` is a binder
 //! name that cannot be referred to by name. Comments run from `;` to the end of the line.
 //!
@@ -45,6 +53,7 @@ use crate::env::Decl;
 use crate::inductive::{InductiveDecl, InductiveType};
 use crate::level::Level;
 use crate::name::Name;
+use crate::natural::Natural;
 use crate::term::{Term, TermKind};
 use std::fmt;
 
@@ -295,6 +304,13 @@ fn parse_term_in(s: &Sexp, scope: &mut Vec<Name>) -> Result<Term, ParseError> {
         Sexp::Atom(a, pos) => match a.as_str() {
             "Prop" => Ok(Term::prop()),
             "Type" => Ok(Term::type_(0)),
+            _ if a.starts_with(|c: char| c.is_ascii_digit()) => match Natural::from_decimal(a) {
+                Some(n) => Ok(Term::nat_lit(n)),
+                None => err(
+                    *pos,
+                    format!("`{a}` is not a number literal (digits only, without leading zeros)"),
+                ),
+            },
             _ if a.starts_with('#') => {
                 let i = parse_numeral(&a[1..], *pos)?;
                 match u32::try_from(i) {
@@ -583,6 +599,7 @@ fn pr(t: &Term, scope: &mut Vec<Name>, out: &mut String) {
             scope.truncate(depth);
         }
         TermKind::Pi(..) => pr_binders(t, "pi", scope, out),
+        TermKind::NatLit(n) => out.push_str(&n.to_string()),
         TermKind::Let(x, ty, v, body) => {
             out.push_str("(let (");
             out.push_str(binder_name(x));

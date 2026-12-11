@@ -11,6 +11,7 @@
 //!   Γ ⊢ f : Π x:A, B  Γ ⊢ a : A             ⟹  Γ ⊢ f a : B[a/x]
 //!   Γ ⊢ A : Sort u  Γ ⊢ v : A  Γ, x:=v:A ⊢ b : B  ⟹  Γ ⊢ let x:A:=v; b : B[v/x]
 //!   Γ ⊢ t : A    A ≡ B                      ⟹  Γ ⊢ t : B
+//!   Γ ⊢ n : Nat                    (n a literal; `Nat` the reference one, see crate::nat)
 //! ```
 //!
 //! Inductive types, constructors and recursors are constants like any other: their types
@@ -173,6 +174,9 @@ pub fn infer(genv: &Environment, ctx: &Ctx, t: &Term) -> Result<Value, ErrorKind
             let v = infer_sort(genv, &inner, body)?;
             Ok(Value::Sort(pi_level(genv, ctx, t, u, v)?))
         }
+        // A literal is a `Nat`, provided `Nat` is the one literals stand for.
+        TermKind::NatLit(_) if genv.has_literals() => Ok(crate::nat::nat_type()),
+        TermKind::NatLit(_) => Err(ErrorKind::LiteralWithoutNat(t.clone())),
         TermKind::Let(x, ty, value, body) => {
             infer_sort(genv, ctx, ty)?;
             let ty_val = eval(&ctx.env, ty);

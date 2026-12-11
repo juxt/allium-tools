@@ -255,7 +255,7 @@ impl Core {
 fn mentions_local(e: &Ex, x: u32) -> bool {
     match &**e {
         E::Local(y) => *y == x,
-        E::Sort(_) | E::Const(..) | E::Meta(_) => false,
+        E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
         E::App(f, a) => mentions_local(f, x) || mentions_local(a, x),
         E::Lam(_, t, b) | E::Pi(_, t, b) => mentions_local(t, x) || mentions_local(b, x),
     }

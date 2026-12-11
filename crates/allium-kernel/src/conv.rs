@@ -1,8 +1,9 @@
 //! Reduction, conversion and readback over the value domain.
 //!
 //! * [`unfold`] performs one head step that evaluation leaves to us: δ (a definition applied
-//!   to its spine unfolds to its value) and ι (a recursor whose major premise is, after
-//!   `whnf`, a constructor application steps to the matching minor premise; see [`iota`]).
+//!   to its spine unfolds to its value, or, for a native operation on two numerals, computes
+//!   its result; see [`crate::nat`]) and ι (a recursor whose major premise is, after `whnf`, a
+//!   constructor application or a literal steps to the matching minor premise; see [`iota`]).
 //! * [`whnf`] repeats `unfold` until the head is stuck.
 //! * [`conv`] decides definitional equality by comparing values structurally, unfolding
 //!   lazily: ι steps are taken first (they are never a choice), then same-headed neutrals are
@@ -17,6 +18,7 @@
 use crate::env::{ConstantKind, Environment};
 use crate::inductive::RecursorVal;
 use crate::level::Level;
+use crate::nat;
 use crate::name::Name;
 use crate::term::Term;
 use crate::value::{apply, eval, Env, Head, Lvl, Neutral, Value};
@@ -28,10 +30,13 @@ pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
         return None;
     };
     match &genv.get(name)?.kind {
-        // δ: a definition unfolds to its value applied to the spine.
-        ConstantKind::Definition { value_val, .. } => {
-            Some(n.spine.iter().cloned().fold(value_val.clone(), apply))
-        }
+        // A native operation on two numerals computes its result directly (see `crate::nat`).
+        // Otherwise, δ: a definition unfolds to its value applied to the spine.
+        ConstantKind::Definition {
+            value_val, native, ..
+        } => native
+            .and_then(|op| nat::reduce(genv, op, &n.spine))
+            .or_else(|| Some(n.spine.iter().cloned().fold(value_val.clone(), apply))),
         // ι: a recursor steps when its major premise is a constructor application.
         ConstantKind::Recursor(rec) => iota(genv, name, levels, rec, &n.spine),
         // Axioms, type formers and constructors never unfold.
@@ -65,6 +70,14 @@ fn iota(
 ) -> Option<Value> {
     let major_idx = rec.major_index();
     let major = whnf(genv, spine.get(major_idx)?);
+    // A literal is the constructor it stands for: `Nat.zero`, or `Nat.succ` of its predecessor.
+    if let Value::Nat(n) = &major {
+        if rec.inductive.as_str() != "Nat" || !genv.is_recognised(&rec.inductive) {
+            return None;
+        }
+        let (index, field) = nat::literal_case(n);
+        return Some(iota_rule(rec_name, levels, rec, spine, index, field.as_slice()));
+    }
     let Value::Neutral(m) = &major else {
         return None;
     };
@@ -83,16 +96,38 @@ fn iota(
     if *inductive != rec.inductive || m.spine.len() != nparams + nfields {
         return None;
     }
-    let rule = &rec.rules[*index];
+    Some(iota_rule(
+        rec_name,
+        levels,
+        rec,
+        spine,
+        *index,
+        &m.spine[*nparams..],
+    ))
+}
+
+/// The ι step itself: the rule for constructor `index`, with the constructor's `fields`.
+fn iota_rule(
+    rec_name: &Name,
+    levels: &[Level],
+    rec: &RecursorVal,
+    spine: &[Value],
+    index: usize,
+    fields: &[Value],
+) -> Value {
+    let rule = &rec.rules[index];
     let mut env = Env::empty().push(Value::constant(rec_name.clone(), levels.to_vec()));
     for v in &spine[..rec.nparams + 1 + rec.rules.len()] {
         env = env.push(v.clone());
     }
-    for v in &m.spine[*nparams..] {
+    for v in fields {
         env = env.push(v.clone());
     }
     let result = eval(&env, &rule.rhs);
-    Some(spine[major_idx + 1..].iter().cloned().fold(result, apply))
+    spine[rec.major_index() + 1..]
+        .iter()
+        .cloned()
+        .fold(result, apply)
 }
 
 /// Take ι steps at the head until none applies (no δ).
@@ -155,7 +190,14 @@ pub fn conv(genv: &Environment, lvl: Lvl, a: &Value, b: &Value) -> bool {
     }
     // Lazy δ: unfold the higher definition first; equal heights unfold both.
     match (height(genv, a), height(genv, b)) {
-        (None, None) => false,
+        // A literal against something that is not a literal (a constructor application, a
+        // stuck term): compare the constructor the literal stands for.
+        (None, None) => match (a, b) {
+            (Value::Nat(_), Value::Nat(_)) => false,
+            (Value::Nat(n), _) => conv(genv, lvl, &nat::to_constructor(n), b),
+            (_, Value::Nat(n)) => conv(genv, lvl, a, &nat::to_constructor(n)),
+            _ => false,
+        },
         (Some(_), None) => conv(genv, lvl, &unfold(genv, a).unwrap(), b),
         (None, Some(_)) => conv(genv, lvl, a, &unfold(genv, b).unwrap()),
         (Some(ha), Some(hb)) if ha > hb => conv(genv, lvl, &unfold(genv, a).unwrap(), b),
@@ -189,6 +231,7 @@ fn conv_structural(genv: &Environment, lvl: Lvl, a: &Value, b: &Value) -> bool {
             &ca.instantiate(Value::var(lvl)),
             &cb.instantiate(Value::var(lvl)),
         ),
+        (Value::Nat(m), Value::Nat(n)) => m == n,
         (Value::Neutral(na), Value::Neutral(nb)) => {
             same_head(&na.head, &nb.head)
                 && na.spine.len() == nb.spine.len()
@@ -250,6 +293,7 @@ pub fn quote(genv: &Environment, lvl: Lvl, v: &Value, unfold_defs: bool) -> Term
             ),
         ),
         Value::Neutral(n) => quote_neutral(genv, lvl, n, unfold_defs),
+        Value::Nat(n) => Term::nat_lit(n.clone()),
     }
 }
 

@@ -55,6 +55,10 @@
 
 ; ---- Numbers ------------------------------------------------------------------------------
 
+; `Nat.le`, `Nat.pred` and `Nat.sub` must stay exactly as the kernel's reference declarations
+; (allium-kernel src/nat.rs, REFERENCE): then `Nat.le` and `Nat.sub` reduce natively on numbers.
+; A changed definition is still correct, only slow (allium-elab tests/literals.rs catches it).
+
 ; `m <= n`, by computation: zero is at most anything; m+1 <= n+1 when m <= n.
 (def Nat.le (-> Nat Nat Prop)
   (fun ((m Nat))

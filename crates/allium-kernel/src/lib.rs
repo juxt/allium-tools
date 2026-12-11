@@ -10,6 +10,7 @@
 //! Module map:
 //! * [`level`]: universe levels as expressions; closed levels only for now.
 //! * [`term`]: de Bruijn-indexed terms, immutable and shared.
+//! * [`nat`]: number literals and the native operations on them; [`natural`] their numbers.
 //! * [`value`]: the semantic domain (closures, neutrals, de Bruijn levels) and evaluation.
 //! * [`conv`]: δ unfolding (the ι hook), whnf, conversion and readback.
 //! * [`check`]: `infer` and `check` in a context of binders.
@@ -26,6 +27,8 @@ pub mod format;
 pub mod inductive;
 pub mod level;
 pub mod name;
+pub mod nat;
+pub mod natural;
 pub mod term;
 pub mod value;
 
@@ -35,4 +38,6 @@ pub use format::{parse_file, parse_term, print_file, print_term};
 pub use inductive::{InductiveDecl, InductiveType};
 pub use level::Level;
 pub use name::Name;
+pub use nat::{NatOp, NatResult};
+pub use natural::Natural;
 pub use term::{Term, TermKind};

@@ -15,6 +15,7 @@
 
 use crate::level::Level;
 use crate::name::Name;
+use crate::natural::Natural;
 use crate::term::{Term, TermKind};
 use std::rc::Rc;
 
@@ -28,6 +29,8 @@ pub enum Value {
     Lam(Name, Rc<Value>, Closure),
     /// A head that cannot reduce on its own, applied to a spine of arguments.
     Neutral(Rc<Neutral>),
+    /// A natural-number literal (see [`crate::nat`]).
+    Nat(Natural),
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +137,7 @@ pub fn eval(env: &Env, t: &Term) -> Value {
             },
         ),
         TermKind::Let(_, _, v, body) => eval(&env.push(eval(env, v)), body),
+        TermKind::NatLit(n) => Value::Nat(n.clone()),
     }
 }
 
@@ -146,7 +150,7 @@ pub fn apply(f: Value, arg: Value) -> Value {
             n.spine.push(arg);
             Value::Neutral(Rc::new(n))
         }
-        Value::Pi(..) | Value::Sort(_) => {
+        Value::Pi(..) | Value::Sort(_) | Value::Nat(_) => {
             panic!("kernel invariant: application of a non-function value")
         }
     }

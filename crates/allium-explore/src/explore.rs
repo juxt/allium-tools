@@ -203,6 +203,7 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<bool> {
                     Code::Const(k) => (mach.prog.name(*k), args),
                     _ => ("", args),
                 },
+                Code::Native { def, args, .. } => (mach.prog.name(*def), args),
                 _ => ("", &[]),
             };
             match (name, args.len()) {

@@ -10,9 +10,10 @@ use crate::conv;
 use crate::error::{ErrorKind, KernelError};
 use crate::inductive::{InductiveDecl, InductiveVal, RecursorVal};
 use crate::name::Name;
+use crate::nat::{self, NatOp};
 use crate::term::Term;
 use crate::value::{eval, Env, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// A declaration as submitted to the kernel.
@@ -65,6 +66,9 @@ pub enum ConstantKind {
         /// 1 + the greatest height of any definition the value mentions (0 for none).
         /// Conversion unfolds the higher definition first, as Lean does.
         height: u32,
+        /// The native operation it reduces by on numerals, if it is one of the kernel's
+        /// reference definitions (see [`crate::nat`]).
+        native: Option<NatOp>,
     },
 }
 
@@ -106,6 +110,9 @@ pub struct Environment {
     constants: HashMap<Name, Rc<ConstantInfo>>,
     order: Vec<Name>,
     prop_rule: PropRule,
+    /// Constants declared exactly as the kernel's reference declarations of numbers and their
+    /// native operations ([`crate::nat::REFERENCE`]). Literals need `Nat` among them.
+    recognised: HashSet<Name>,
 }
 
 impl Environment {
@@ -164,6 +171,7 @@ impl Environment {
             Decl::Axiom { ty, .. } => (ty, None),
             Decl::Definition { ty, value, .. } => (ty, Some(value)),
             Decl::Inductive(d) => {
+                let recognised = nat::recognise(self, &decl);
                 // On error, remove whatever the inductive check added.
                 let mark = self.order.len();
                 let result = crate::inductive::add_inductive(self, d);
@@ -171,6 +179,8 @@ impl Environment {
                     for n in self.order.drain(mark..) {
                         self.constants.remove(&n);
                     }
+                } else {
+                    self.recognised.extend(recognised.into_iter().flatten());
                 }
                 return result.map_err(in_decl);
             }
@@ -178,6 +188,7 @@ impl Environment {
         if self.constants.contains_key(&name) {
             return Err(in_decl(ErrorKind::DuplicateDeclaration(name.clone())));
         }
+        let recognised = nat::recognise(self, &decl).is_some();
         let ctx = Ctx::empty();
         check::infer_sort(self, &ctx, ty).map_err(in_decl)?;
         let ty_val = eval(&Env::empty(), ty);
@@ -189,6 +200,7 @@ impl Environment {
                     value: value.clone(),
                     value_val: eval(&Env::empty(), value),
                     height: 1 + self.max_height(value),
+                    native: if recognised { NatOp::of(name.as_str()) } else { None },
                 }
             }
         };
@@ -200,8 +212,30 @@ impl Environment {
             kind,
         };
         self.constants.insert(name.clone(), Rc::new(info));
-        self.order.push(name);
+        self.order.push(name.clone());
+        if recognised {
+            self.recognised.insert(name);
+        }
         Ok(())
+    }
+
+    /// Was the constant declared exactly as the kernel's reference declaration of that name
+    /// (see [`crate::nat`])?
+    pub fn is_recognised(&self, name: &Name) -> bool {
+        self.recognised.contains(name)
+    }
+
+    /// Can terms contain number literals? Only once `Nat` is declared as the reference `Nat`.
+    pub fn has_literals(&self) -> bool {
+        self.recognised.contains(&Name::new("Nat"))
+    }
+
+    /// The native operation a definition reduces by on numerals, if any.
+    pub fn native_op(&self, name: &Name) -> Option<NatOp> {
+        match &self.constants.get(name)?.kind {
+            ConstantKind::Definition { native, .. } => *native,
+            _ => None,
+        }
     }
 
     /// Insert or replace a checked constant (used by the inductive checker, which inserts

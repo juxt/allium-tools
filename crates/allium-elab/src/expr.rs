@@ -105,14 +105,18 @@ impl<'s> Elab<'s> {
                 }
                 _ => Err(self.e(cx, e.span, "only a name can be applied")),
             },
-            ExprKind::Number(n) => match n.parse::<u64>() {
-                Ok(v) if v <= 64 => Ok((Elab::number_literal(v), core::cnst("Nat"))),
-                _ => Err(self.e(
-                    cx,
-                    e.span,
-                    format!("the number `{n}` is not yet supported (small whole numbers only)"),
-                )),
-            },
+            ExprKind::Number(n) => {
+                // Leading zeros are a spelling; the kernel's numeral has one spelling per number.
+                let digits = n.trim_start_matches('0');
+                match allium_kernel::Natural::from_decimal(if digits.is_empty() { "0" } else { digits }) {
+                    Some(v) => Ok((core::nat(v), core::cnst("Nat"))),
+                    None => Err(self.e(
+                        cx,
+                        e.span,
+                        format!("the number `{n}` is not yet supported (whole numbers only)"),
+                    )),
+                }
+            }
             ExprKind::Not(x) => {
                 let p = self.truth(cx, x)?;
                 Ok((core::app(core::cnst("Not"), p), core::prop()))
@@ -376,7 +380,7 @@ impl<'s> Elab<'s> {
         let h = self.core.fresh_local("same", eq.clone());
         let yes = self.core.lam(h, val);
         let n = self.core.fresh_local("other", core::app(core::cnst("Not"), eq.clone()));
-        let no = self.core.lam(n, core::cnst("Nat.zero"));
+        let no = self.core.lam(n, core::nat(0));
         let term = core::apps(core::cnst_l("Decision.rec", 1), [eq, motive, yes, no, core::apps(decide, [ix_a, c])]);
         let sum = core::apps(core::cnst("finite-sum"), [pty, self.core.lam(a, term)]);
         Ok((sum, core::cnst("Nat")))
@@ -876,10 +880,11 @@ impl<'s> Elab<'s> {
     }
 }
 
-fn nat_literal(e: &Ex) -> Option<u64> {
+fn nat_literal(e: &Ex) -> Option<allium_kernel::Natural> {
     match &**e {
-        E::Const(n, _) if n.as_str() == "Nat.zero" => Some(0),
-        E::App(f, a) if core::const_name(f) == Some("Nat.succ") => nat_literal(a).map(|n| n + 1),
+        E::Nat(n) => Some(n.clone()),
+        E::Const(n, _) if n.as_str() == "Nat.zero" => Some(allium_kernel::Natural::ZERO),
+        E::App(f, a) if core::const_name(f) == Some("Nat.succ") => nat_literal(a).map(|n| n.succ()),
         _ => None,
     }
 }

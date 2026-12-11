@@ -41,6 +41,8 @@
   (fun ((C (Type 0)) (h False)) ((const False.rec 1) (fun ((_ False)) C) h)))
 
 ; ---- Naturals -----------------------------------------------------------------------------
+; `False`, `True`, `Nat` and `Nat.add` are exactly the kernel's reference declarations
+; (src/nat.rs, REFERENCE), so number literals are available and `Nat.add` reduces natively.
 
 (inductive Nat () (Type 0)
   (Nat.zero Nat)

@@ -9,6 +9,7 @@
 
 use crate::level::Level;
 use crate::name::Name;
+use crate::natural::Natural;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
@@ -30,6 +31,9 @@ pub enum TermKind {
     Pi(Name, Term, Term),
     /// `let x : ty := value; body`
     Let(Name, Term, Term, Term),
+    /// A natural-number literal, definitionally equal to the numeral `Nat.succ^n Nat.zero`
+    /// (see [`crate::nat`]).
+    NatLit(Natural),
 }
 
 impl Term {
@@ -85,6 +89,10 @@ impl Term {
         Term::pi(Name::anonymous(), a, b.shift(1, 0))
     }
 
+    pub fn nat_lit(n: impl Into<Natural>) -> Term {
+        Term::mk(TermKind::NatLit(n.into()))
+    }
+
     pub fn let_(x: impl Into<Name>, ty: Term, value: Term, body: Term) -> Term {
         Term::mk(TermKind::Let(x.into(), ty, value, body))
     }
@@ -96,7 +104,9 @@ impl Term {
         }
         match self.kind() {
             TermKind::Var(i) if *i >= cutoff => Term::var(i + by),
-            TermKind::Var(_) | TermKind::Sort(_) | TermKind::Const(..) => self.clone(),
+            TermKind::Var(_) | TermKind::Sort(_) | TermKind::Const(..) | TermKind::NatLit(_) => {
+                self.clone()
+            }
             TermKind::App(f, a) => Term::app(f.shift(by, cutoff), a.shift(by, cutoff)),
             TermKind::Lam(x, t, b) => {
                 Term::lam(x.clone(), t.shift(by, cutoff), b.shift(by, cutoff + 1))
@@ -117,7 +127,7 @@ impl Term {
     fn has_var_at_least(&self, depth: u32) -> bool {
         match self.kind() {
             TermKind::Var(i) => *i >= depth,
-            TermKind::Sort(_) | TermKind::Const(..) => false,
+            TermKind::Sort(_) | TermKind::Const(..) | TermKind::NatLit(_) => false,
             TermKind::App(f, a) => f.has_var_at_least(depth) || a.has_var_at_least(depth),
             TermKind::Lam(_, t, b) | TermKind::Pi(_, t, b) => {
                 t.has_var_at_least(depth) || b.has_var_at_least(depth + 1)
@@ -134,7 +144,7 @@ impl Term {
     pub fn has_loose_var(&self, i: u32) -> bool {
         match self.kind() {
             TermKind::Var(j) => *j == i,
-            TermKind::Sort(_) | TermKind::Const(..) => false,
+            TermKind::Sort(_) | TermKind::Const(..) | TermKind::NatLit(_) => false,
             TermKind::App(f, a) => f.has_loose_var(i) || a.has_loose_var(i),
             TermKind::Lam(_, t, b) | TermKind::Pi(_, t, b) => {
                 t.has_loose_var(i) || b.has_loose_var(i + 1)
@@ -157,7 +167,7 @@ impl Term {
         }
         let go = |t: &Term| t.instantiate_levels(params, levels);
         match self.kind() {
-            TermKind::Var(_) => self.clone(),
+            TermKind::Var(_) | TermKind::NatLit(_) => self.clone(),
             TermKind::Sort(l) => Term::sort(l.instantiate(params, levels)),
             TermKind::Const(n, ls) => Term::constant(
                 n.clone(),
@@ -173,7 +183,7 @@ impl Term {
     /// Does the constant `c` occur in the term?
     pub fn mentions(&self, c: &Name) -> bool {
         match self.kind() {
-            TermKind::Var(_) | TermKind::Sort(_) => false,
+            TermKind::Var(_) | TermKind::Sort(_) | TermKind::NatLit(_) => false,
             TermKind::Const(n, _) => n == c,
             TermKind::App(f, a) => f.mentions(c) || a.mentions(c),
             TermKind::Lam(_, t, b) | TermKind::Pi(_, t, b) => t.mentions(c) || b.mentions(c),
@@ -184,7 +194,7 @@ impl Term {
     /// Every constant mentioned in the term.
     pub fn constants(&self, out: &mut BTreeSet<Name>) {
         match self.kind() {
-            TermKind::Var(_) | TermKind::Sort(_) => {}
+            TermKind::Var(_) | TermKind::Sort(_) | TermKind::NatLit(_) => {}
             TermKind::Const(n, _) => {
                 out.insert(n.clone());
             }

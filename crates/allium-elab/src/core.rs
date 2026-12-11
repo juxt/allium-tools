@@ -14,7 +14,7 @@
 
 use allium_kernel::conv;
 use allium_kernel::value::{eval, Env};
-use allium_kernel::{Environment, Level, Name, Term, TermKind};
+use allium_kernel::{Environment, Level, Name, Natural, Term, TermKind};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -31,6 +31,8 @@ pub enum E {
     /// `fun (x : ty) => body`, where `x` is the id of a local.
     Lam(u32, Ex, Ex),
     Pi(u32, Ex, Ex),
+    /// A number literal: the kernel's, which stands for `Nat.succ^n Nat.zero`.
+    Nat(Natural),
 }
 
 pub fn sort(l: Level) -> Ex {
@@ -47,6 +49,9 @@ pub fn cnst(n: &str) -> Ex {
 }
 pub fn cnst_l(n: &str, level: u64) -> Ex {
     Rc::new(E::Const(Name::new(n), vec![Level::of_nat(level)]))
+}
+pub fn nat(n: impl Into<Natural>) -> Ex {
+    Rc::new(E::Nat(n.into()))
 }
 pub fn local(id: u32) -> Ex {
     Rc::new(E::Local(id))
@@ -195,7 +200,7 @@ impl Core {
                 Some(s) => self.zonk(s),
                 None => e.clone(),
             },
-            E::Sort(_) | E::Const(..) | E::Local(_) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(self.zonk(f), self.zonk(a)),
             E::Lam(x, t, b) => Rc::new(E::Lam(*x, self.zonk(t), self.zonk(b))),
             E::Pi(x, t, b) => Rc::new(E::Pi(*x, self.zonk(t), self.zonk(b))),
@@ -216,7 +221,7 @@ impl Core {
     pub fn has_unsolved(&self, e: &Ex) -> Option<u32> {
         match &*self.zonk_head(e) {
             E::Meta(m) => Some(*m),
-            E::Sort(_) | E::Const(..) | E::Local(_) => None,
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => None,
             E::App(f, a) => self.has_unsolved(f).or_else(|| self.has_unsolved(a)),
             E::Lam(_, t, b) | E::Pi(_, t, b) => {
                 self.has_unsolved(t).or_else(|| self.has_unsolved(b))
@@ -227,7 +232,7 @@ impl Core {
     fn occurs(&self, m: u32, e: &Ex) -> bool {
         match &*self.zonk_head(e) {
             E::Meta(n) => *n == m,
-            E::Sort(_) | E::Const(..) | E::Local(_) => false,
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => false,
             E::App(f, a) => self.occurs(m, f) || self.occurs(m, a),
             E::Lam(_, t, b) | E::Pi(_, t, b) => self.occurs(m, t) || self.occurs(m, b),
         }
@@ -237,7 +242,7 @@ impl Core {
     fn escapes(&self, e: &Ex, from: u32, bound: &mut Vec<u32>) -> bool {
         match &*self.zonk_head(e) {
             E::Local(x) => *x >= from && !bound.contains(x),
-            E::Sort(_) | E::Const(..) | E::Meta(_) => false,
+            E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
             E::App(f, a) => self.escapes(f, from, bound) || self.escapes(a, from, bound),
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
                 if self.escapes(t, from, bound) {
@@ -255,7 +260,7 @@ impl Core {
     pub fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
         match &**e {
             E::Local(y) if *y == x => v.clone(),
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(self.subst(f, x, v), self.subst(a, x, v)),
             E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.subst(t, x, v), self.subst(b, x, v))),
             E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.subst(t, x, v), self.subst(b, x, v))),
@@ -266,7 +271,7 @@ impl Core {
     pub fn replace_locals(&self, e: &Ex, map: &HashMap<u32, Ex>) -> Ex {
         match &**e {
             E::Local(y) => map.get(y).cloned().unwrap_or_else(|| e.clone()),
-            E::Sort(_) | E::Const(..) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::Nat(_) => e.clone(),
             E::Meta(_) => {
                 let z = self.zonk_head(e);
                 if &z == e {
@@ -295,7 +300,7 @@ impl Core {
             return local(x);
         }
         match &**e {
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(
                 self.abstract_term(f, target, x),
                 self.abstract_term(a, target, x),
@@ -338,6 +343,7 @@ impl Core {
                 None => Term::constant(format!("{LOCAL_PREFIX}{x}").as_str(), vec![]),
             },
             E::Meta(m) => Term::constant(format!("{META_PREFIX}{m}").as_str(), vec![]),
+            E::Nat(n) => Term::nat_lit(n.clone()),
             E::App(f, a) => Term::app(self.to_kernel_in(f, stack), self.to_kernel_in(a, stack)),
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
                 let ty = self.to_kernel_in(t, stack);
@@ -372,6 +378,7 @@ impl Core {
         match t.kind() {
             TermKind::Var(i) => local(stack[stack.len() - 1 - *i as usize]),
             TermKind::Sort(l) => sort(l.clone()),
+            TermKind::NatLit(n) => nat(n.clone()),
             TermKind::Const(n, ls) => {
                 let s = n.as_str();
                 if let Some(id) = s.strip_prefix(LOCAL_PREFIX).and_then(|r| r.parse().ok()) {
@@ -463,6 +470,7 @@ impl Core {
             }
             E::Local(x) => Ok(self.locals[*x as usize].ty.clone()),
             E::Meta(m) => Ok(self.metas[*m as usize].ty.clone()),
+            E::Nat(_) => Ok(cnst("Nat")),
             E::App(f, a) => {
                 let tf = self.infer(f)?;
                 match &*self.whnf(&tf) {
@@ -566,6 +574,7 @@ impl Core {
             (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
             (E::Const(n, ls), E::Const(m, ks)) => n == m && ls == ks,
             (E::Local(x), E::Local(y)) => x == y,
+            (E::Nat(m), E::Nat(n)) => m == n,
             _ => false,
         };
         if ok {

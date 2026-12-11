@@ -117,6 +117,8 @@ pub enum ErrorKind {
         inductive: Name,
         reason: String,
     },
+    /// A number literal where `Nat` is not declared as the kernel's reference `Nat`.
+    LiteralWithoutNat(Term),
     Parse(ParseError),
 }
 
@@ -246,6 +248,10 @@ impl fmt::Display for ErrorKind {
             } => write!(
                 f,
                 "`{recursor}` eliminates only into Prop: `{inductive}` is a proposition that {reason}, so it cannot be eliminated into a higher sort"
+            ),
+            ErrorKind::LiteralWithoutNat(t) => write!(
+                f,
+                "the number literal `{t}` needs `Nat` declared exactly as the kernel's reference declaration (zero and successor), and it is not"
             ),
             ErrorKind::Parse(e) => write!(f, "{e}"),
         }

@@ -173,7 +173,7 @@ impl<'s> Elab<'s> {
             }
             let v = match st.kind {
                 StateKind::Predicate => self.core.lams(&st.params, core::cnst("False")),
-                StateKind::Number => self.core.lams(&st.params, core::cnst("Nat.zero")),
+                StateKind::Number => self.core.lams(&st.params, core::nat(0)),
                 StateKind::Other => {
                     let fty = self.core.pis(&st.params, st.result.clone());
                     let fty = self.core.zonk(&fty);

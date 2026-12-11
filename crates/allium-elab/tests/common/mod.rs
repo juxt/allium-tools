@@ -3,7 +3,8 @@
 
 use allium_elab::compose::{compose, Composition, LibraryFile};
 
-pub const TARGET: &str = include_str!("../../../allium-surface/tests/fixtures/PaymentIntakeOnLibrary.allium");
+pub const TARGET: &str =
+    include_str!("../../../allium-surface/tests/fixtures/PaymentIntakeOnLibrary.allium");
 pub const LOG: &str = include_str!("../../../allium-surface/tests/fixtures/library/log.allium");
 pub const STORE: &str = include_str!("../../../allium-surface/tests/fixtures/library/store.allium");
 pub const PROOFS: &str = include_str!("../fixtures/PaymentIntakeOnLibrary.proofs");
@@ -11,14 +12,21 @@ pub const ACKED_PROOFS: &str = include_str!("../fixtures/PaymentIntakeOnLibrary.
 
 pub fn libs() -> Vec<LibraryFile> {
     vec![
-        LibraryFile { path: "log.allium".into(), spec: allium_surface::parse(LOG).unwrap() },
-        LibraryFile { path: "store.allium".into(), spec: allium_surface::parse(STORE).unwrap() },
+        LibraryFile {
+            path: "log.allium".into(),
+            spec: allium_surface::parse(LOG).unwrap(),
+        },
+        LibraryFile {
+            path: "store.allium".into(),
+            spec: allium_surface::parse(STORE).unwrap(),
+        },
     ]
 }
 
 /// Every design of `src`, composed with the library.
 pub fn designs(src: &str) -> Result<Vec<Composition>, Vec<String>> {
-    let spec = allium_surface::parse(src).map_err(|es| es.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
+    let spec = allium_surface::parse(src)
+        .map_err(|es| es.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     compose(&spec, &libs()).map_err(|es| es.iter().map(|e| e.to_string()).collect())
 }
 
@@ -33,7 +41,10 @@ pub fn design(src: &str, store: &str) -> Composition {
 
 pub fn elaborate(src: &str, store: &str) -> allium_elab::Elaborated {
     allium_elab::elaborate_composition(&design(src, store)).unwrap_or_else(|errs| {
-        let lines: Vec<String> = errs.iter().map(|e| format!("{e} {}", e.internal.clone().unwrap_or_default())).collect();
+        let lines: Vec<String> = errs
+            .iter()
+            .map(|e| format!("{e} {}", e.internal.clone().unwrap_or_default()))
+            .collect();
         panic!("elaboration failed:\n{}", lines.join("\n"))
     })
 }
@@ -58,7 +69,10 @@ pub fn variant(src: &str, from: &str, to: &str) -> String {
 
 /// The 1-based line of the first line containing `needle`.
 pub fn line_of(src: &str, needle: &str) -> usize {
-    src.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle}")) + 1
+    src.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle}"))
+        + 1
 }
 
 /// Atoms in kernel-format or proof-file source: comments dropped, each quoted string one atom.
