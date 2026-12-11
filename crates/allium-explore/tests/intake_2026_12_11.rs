@@ -1,6 +1,6 @@
 //! The payment intake as it stands after the decisions of 2026-12-11, explored (allium-rnd
-//! frontier/showcase/allium/PaymentIntakeOnLibrary.allium; the fixture writes its history
-//! placeholders in provisional forms over the logs' contents).
+//! frontier/showcase/allium/PaymentIntakeOnLibrary.allium: claims as sequence combinators over the
+//! published logs, logs indexed by their order; the fixture's header lists what it changes).
 //!
 //! The scope is small and explicit: one record, transfer and key, two accounts, two values per
 //! store slot, numbers up to 1, runs up to 8 steps. The verdicts and shortest runs below are what
@@ -79,62 +79,87 @@ fn the_design_space_is_ledger_db_by_out_by_ack_point() {
 }
 
 #[test]
-fn prompt_answer_fails_for_every_combination_under_on_applied() {
-    // The known bug: `commit` has no guard (agrees with the hand-worked expectation).
+fn prompt_answer_is_reported_not_yet_expressible() {
+    // Written with a placeholder (it cannot be stated from outside unless the source's commits and
+    // the replies share an order): reported, never checked, never silent.
     let l = gate();
+    assert!(!l.entries.iter().any(|e| e.name == "prompt-answer" && !e.cells.is_empty()));
+    assert!(
+        l.entries.iter().any(|e| e.word == Some(Word::NotElaborated)
+            && e.kind == "not yet expressible"
+            && e.text.contains("guarantee `prompt-answer`")
+            && e.text.contains("contains a placeholder")),
+        "{:?}",
+        l.entries.iter().filter(|e| e.word == Some(Word::NotElaborated)).map(|e| &e.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn conserved_is_gone_and_one_entry_per_transfer_holds() {
+    // Conservation by construction (one journal entry); an outbox may publish an entry twice, and
+    // every copy is the same entry (agrees with the hand-worked expectation).
+    let l = gate();
+    assert!(!l.entries.iter().any(|e| e.name == "conserved"));
     for store in STORES {
         for out in OUTS {
-            let v = cell(l, "prompt-answer", store, out, "on-applied");
-            assert_eq!(word_len(&v), (F, Some(3)), "{store}, {out}");
-            assert!(v.trace.as_ref().unwrap().summary.ends_with("commit(p1)"), "{}", v.trace.as_ref().unwrap().summary);
-            assert_eq!(cell(l, "prompt-answer", store, out, "on-take").word, Word::NotClaimed);
+            for ack in ["on-take", "on-applied"] {
+                assert_eq!(cell(l, "same-entry-for-each-transfer", store, out, ack).word, Word::NoViolationWithin, "{store}, {out}, {ack}");
+            }
         }
     }
 }
 
 #[test]
-fn the_dual_write_sends_paid_without_its_debit() {
-    // Agrees with the hand-worked expectation for TransactionalStore: the store commits, the
-    // intake restarts before its postings are taken by the log, the transfer is handed again and
-    // answered as a duplicate.
+fn lockstep_one_way_holds_with_a_transactional_store() {
+    // Published implies decided: no longer failing everywhere. It holds with a transactional store;
+    // with a volatile one the cache forgets the answer after the entry is published, and with a
+    // durable one the intake restarts before the answer's write lands.
     let l = gate();
-    let v = cell(l, "paid-means-debited", "TransactionalStore", "payments-out", "on-applied");
-    assert_eq!(word_len(&v), (F, Some(7)));
+    for out in OUTS {
+        for ack in ["on-take", "on-applied"] {
+            assert_eq!(cell(l, "lockstep", "TransactionalStore", out, ack).word, Word::NoViolationWithin, "{out}, {ack}");
+        }
+    }
+    let v = cell(l, "lockstep", "VolatileStore", "payments-out", "on-applied");
+    assert_eq!(word_len(&v), (F, Some(5)));
     assert_eq!(
         v.trace.as_ref().unwrap().summary,
-        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), intake.restarts, receive [some(t), on-applied](r1), settle [some(a)](t1), payments-out.append(answered(t1, paid))"
+        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), payments-out.append(entry(t1, a1, a2, 1)), ledger-db.restarts"
     );
-    // Differs from the hand-worked expectation, which names only TransactionalStore: the same
-    // run fails with a volatile store (a cache server keeps its answers across the intake's
-    // restart) and with a durable one (the answer's write lands, the postings are lost).
-    assert_eq!(word_len(&cell(l, "paid-means-debited", "VolatileStore", "payments-out", "on-applied")), (F, Some(7)));
-    assert_eq!(word_len(&cell(l, "paid-means-debited", "DurableStore", "payments-out", "on-applied")), (F, Some(8)));
-    // With the outbox and a transactional store, no violation within the scope.
-    assert_eq!(cell(l, "paid-means-debited", "TransactionalStore", "Outbox", "on-applied").word, Word::NoViolationWithin);
+    let v = cell(l, "lockstep", "DurableStore", "payments-out", "on-applied");
+    assert_eq!(word_len(&v), (F, Some(5)));
+    assert!(v.trace.as_ref().unwrap().summary.ends_with("payments-out.append(entry(t1, a1, a2, 1)), intake.restarts"));
 }
 
 #[test]
-fn a_durable_store_breaks_decisions_match_ledger_inside_one_settle() {
-    // Agrees with the hand-worked expectation (the restart falls inside one action: the
-    // balance's write lands, the answer's does not), with one transfer: handed again, the
-    // transfer is declined against the debited balance, though the published ledger has no debit.
-    let l = gate();
-    let v = cell(l, "decisions-match-ledger", "DurableStore", "payments-out", "on-applied");
-    assert_eq!(word_len(&v), (F, Some(8)));
-    assert!(v.trace.as_ref().unwrap().summary.contains("ledger-db.write-lands(balance(a1)), intake.restarts"), "{}", v.trace.as_ref().unwrap().summary);
-    assert_eq!(cell(l, "decisions-match-ledger", "TransactionalStore", "Outbox", "on-applied").word, Word::NoViolationWithin);
-}
-
-#[test]
-fn claims_over_a_log_fail_between_two_appends() {
-    // Differs from the hand-worked expectation ("all guarantees except prompt-answer hold" with
-    // the outbox): `lockstep` compares the store with the published log, which lags it, and
-    // `conserved` is false between a debit's append and its credit's.
+fn paid_means_debited_fails_before_any_step() {
+    // Differs from the hand-worked expectation. As written the claim is for every transfer, paid or
+    // not: where `answered(t, paid)` is not in the merged log, `until` keeps all of it, and an
+    // empty log contains no entry. The spec, not the tool or the library.
     let l = gate();
     for store in STORES {
         for out in OUTS {
-            assert_eq!(word_len(&cell(l, "lockstep", store, out, "on-applied")), (F, Some(3)), "{store}, {out}");
-            assert_eq!(cell(l, "conserved", store, out, "on-applied").word, F, "{store}, {out}");
+            let v = cell(l, "paid-means-debited", store, out, "on-applied");
+            assert_eq!(word_len(&v), (F, Some(0)), "{store}, {out}");
+        }
+    }
+}
+
+#[test]
+fn decisions_match_ledger_fails_on_the_happy_path() {
+    // Differs from the hand-worked expectation. The prefix up to `answered(t, paid)` holds t's own
+    // entry (appended just before the answer), so the published balance is already debited by t:
+    // with an opening balance of 1 and an amount of 1 it is 0, and `0 >= 1` says `declined`.
+    let l = gate();
+    let v = cell(l, "decisions-match-ledger", "TransactionalStore", "Outbox", "on-applied");
+    assert_eq!(word_len(&v), (F, Some(6)));
+    assert_eq!(
+        v.trace.as_ref().unwrap().summary,
+        "source.append(r1), receive [some(t), on-applied](r1), settle [none, true](t1), out.relay(entry(t1, a1, a2, 1)), out.mark-relayed(entry(t1, a1, a2, 1)), out.relay(answered(t1, paid))"
+    );
+    for store in STORES {
+        for out in OUTS {
+            assert_eq!(cell(l, "decisions-match-ledger", store, out, "on-applied").word, F, "{store}, {out}");
         }
     }
 }

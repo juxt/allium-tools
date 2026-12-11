@@ -711,7 +711,7 @@ impl<'s> Elab<'s> {
             );
             return None;
         }
-        if let Some((kind, reason)) = deferral(body) {
+        if let Some((kind, reason)) = self.deferral_through_definitions(body) {
             self.note(kind, c.span, format!("{decl} : {text}: {reason}"));
             return None;
         }
@@ -834,6 +834,40 @@ pub(crate) fn mentions(e: &Ex, x: u32) -> bool {
     }
 }
 
+impl<'s> Elab<'s> {
+    /// Why a claim is not elaborated, if it is not: in its body, or in a definition it uses.
+    fn deferral_through_definitions(&self, e: &Expr) -> Option<(NoteKind, String)> {
+        if let Some(d) = deferral(e) {
+            return Some(d);
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut todo = vec![e.clone()];
+        while let Some(x) = todo.pop() {
+            let mut used = Vec::new();
+            walk(&x, &mut |y| {
+                if let ExprKind::Name(n) = &y.kind {
+                    used.push(n.clone());
+                }
+            });
+            for n in used {
+                let Some(d) = self.definition(&n) else { continue };
+                if seen.contains(&n) {
+                    continue;
+                }
+                seen.push(n.clone());
+                if let ResultType::Placeholder(_) = d.result {
+                    return Some((NoteKind::NotYetExpressible, format!("uses `{n}`, whose result type is a placeholder")));
+                }
+                if let Some((k, why)) = deferral(&d.body) {
+                    return Some((k, format!("uses `{n}`, which {why}")));
+                }
+                todo.push(d.body.clone());
+            }
+        }
+        None
+    }
+}
+
 /// Why a claim is not elaborated, if it is not.
 fn deferral(e: &Expr) -> Option<(NoteKind, String)> {
     let mut found = None;
@@ -865,29 +899,7 @@ fn deferral(e: &Expr) -> Option<(NoteKind, String)> {
 
 fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
-    match &e.kind {
-        ExprKind::Apply { function, args } => {
-            walk(function, f);
-            for a in args {
-                walk(&a.value, f);
-            }
-        }
-        ExprKind::Field { target, .. } => walk(target, f),
-        ExprKind::At { expr, context } => {
-            walk(expr, f);
-            walk(context, f);
-        }
-        ExprKind::Not(x) => walk(x, f),
-        ExprKind::Binary { left, right, .. } => {
-            walk(left, f);
-            walk(right, f);
-        }
-        ExprKind::Quantified { body, .. } => walk(body, f),
-        ExprKind::Before { answer, frame, bound } => {
-            walk(answer, f);
-            walk(frame, f);
-            walk(bound, f);
-        }
-        _ => {}
+    for c in e.children() {
+        walk(c, f);
     }
 }

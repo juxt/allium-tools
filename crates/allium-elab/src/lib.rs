@@ -28,8 +28,9 @@
 //!   [`compose::call`] for the form of 2026-12-11 (a header of typed parameters, state declared
 //!   through its store, logs typed by their messages, matches, a call-style deployment), and the
 //!   check of what a team asserts about a provider it extends.
-//! * `logs`: a log's contents as a sequence, and the provisional claim forms over them
-//!   (`x in log`, `every pattern in log. P`, `sum(...)`).
+//! * `sequences`: a log's contents as a sequence, the sequence combinators claims are written
+//!   with (`filter`, `map`, `contains`, `until`, ...), patterns, `match` as a value, and pure
+//!   definitions (`def`).
 //! * [`elab`], [`expr`], [`behaviour`], [`system`]: the spec, from the world to the obligations.
 //! * [`proofs`]: discharging obligations for a choice of settings, and the verdicts.
 //! * [`report`]: the elaboration printed in the spec's words.
@@ -44,7 +45,7 @@ pub mod elab;
 pub mod error;
 pub mod expr;
 pub mod implicits;
-mod logs;
+mod sequences;
 pub mod preterm;
 pub mod proofs;
 pub mod report;

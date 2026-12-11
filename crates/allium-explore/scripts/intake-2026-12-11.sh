@@ -1,8 +1,8 @@
 #!/bin/sh
 # The payment intake as it stands after the decisions of 2026-12-11 (allium-rnd
 # frontier/showcase/allium/PaymentIntakeOnLibrary.allium, as the fixture copy in
-# allium-surface tests/fixtures/2026-12-11 with its history placeholders in provisional forms),
-# with its libraries (allium-pkg tests/fixtures/library-2026-12-11) given directly.
+# allium-surface tests/fixtures/2026-12-11; its header lists what the copy changes), with its
+# libraries (allium-pkg tests/fixtures/library-2026-12-11) given directly.
 #
 # The default scope is undecided, so every run states its own. Two that the report of 2026-12-11
 # used:

@@ -62,7 +62,7 @@ fn group(m: &Member) -> u8 {
         Member::State(_) => 2,
         Member::Setting(_) => 3,
         Member::Action(_) => 4,
-        Member::Claim(_) => 5,
+        Member::Claim(_) | Member::Definition(_) => 5,
         Member::Placeholder(_) => 6,
     }
 }
@@ -179,6 +179,7 @@ fn member_at(m: &Member, col: usize) -> String {
         }
         Member::Action(a) => action(a, col),
         Member::Claim(c) => claim(c),
+        Member::Definition(d) => definition(d),
         Member::Placeholder(p) => placeholder(p),
     }
 }
@@ -261,12 +262,12 @@ fn claim(c: &Claim) -> String {
     s
 }
 
-/// ` before y`, after a log.
-fn prefix(before: &Option<Box<Expr>>) -> String {
-    match before {
-        Some(y) => format!(" before {}", expr_at(y, BinaryOp::Eq.level() + 1, false)),
-        None => String::new(),
-    }
+pub fn definition(d: &Definition) -> String {
+    let result = match &d.result {
+        ResultType::Type(t) => type_expr(t),
+        ResultType::Placeholder(text) => format!("<placeholder: {text}>"),
+    };
+    format!("def {}{} : {result} = {}", d.name.text, params(&d.params), expr(&d.body))
 }
 
 fn where_clause(w: &Option<Expr>) -> String {
@@ -296,6 +297,9 @@ pub fn type_expr(t: &TypeExpr) -> String {
     }
 }
 
+/// How far a `match` expression's arms sit in from the start of their line.
+const MATCH_INDENT: usize = 6;
+
 /// Print an expression with the fewest parentheses that keep its structure.
 pub fn expr(e: &Expr) -> String {
     expr_at(e, 0, true)
@@ -306,8 +310,8 @@ fn precedence(e: &Expr) -> u8 {
         ExprKind::Binary { op, .. } => op.level(),
         ExprKind::Not(_) => NOT_LEVEL,
         ExprKind::Before { .. } => BEFORE_LEVEL,
-        ExprKind::Quantified { .. } | ExprKind::OverLog { .. } => 0,
-        ExprKind::In { .. } => BinaryOp::Eq.level(),
+        // These run as far right as they can.
+        ExprKind::Quantified { .. } | ExprKind::ArmFn { .. } | ExprKind::Match { .. } => 0,
         _ => POSTFIX_LEVEL,
     }
 }
@@ -316,7 +320,7 @@ fn precedence(e: &Expr) -> u8 {
 /// in its enclosing parentheses: a quantifier's body runs as far right as it can, so a
 /// quantifier in tail position needs no parentheses of its own.
 fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
-    let quantified = matches!(e.kind, ExprKind::Quantified { .. } | ExprKind::OverLog { .. });
+    let quantified = matches!(e.kind, ExprKind::Quantified { .. } | ExprKind::ArmFn { .. } | ExprKind::Match { .. });
     let parens = precedence(e) < min && !(quantified && tail);
     let tail = parens || tail;
     let s = match &e.kind {
@@ -382,27 +386,17 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         }
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
-        ExprKind::In { item, log, before } => {
-            let level = BinaryOp::Eq.level();
-            format!("{} in {}{}", expr_at(item, level + 1, false), expr_at(log, level + 1, false), prefix(before))
+        ExprKind::ArmFn { pattern, body } => format!("{} -> {}", expr_at(pattern, POSTFIX_LEVEL, false), expr_at(body, 0, tail)),
+        // Arms on lines of their own, one column for the arms of one match; an arm's own lines
+        // (a match inside it) sit further in.
+        ExprKind::Match { scrutinee, arms } => {
+            let mut s = format!("match {}", expr(scrutinee));
+            for a in arms {
+                let body = expr(&a.body).replace('\n', &format!("\n{}", " ".repeat(MATCH_INDENT)));
+                s.push_str(&format!("\n{}{} -> {body}", " ".repeat(MATCH_INDENT), expr_at(&a.pattern, POSTFIX_LEVEL, false)));
+            }
+            s
         }
-        ExprKind::OverLog { quantifier, pattern, log, before, body } => format!(
-            "{} {} in {}{}. {}",
-            quantifier.keyword(),
-            expr_at(pattern, POSTFIX_LEVEL, false),
-            expr_at(log, BinaryOp::Eq.level() + 1, false),
-            prefix(before),
-            expr_at(body, 0, tail)
-        ),
-        ExprKind::Sum { value, distinct, pattern, log, before, filter } => format!(
-            "sum({} for each {}{} in {}{}{})",
-            expr(value),
-            if *distinct { "distinct " } else { "" },
-            expr_at(pattern, POSTFIX_LEVEL, false),
-            expr_at(log, BinaryOp::Eq.level() + 1, false),
-            prefix(before),
-            filter.as_ref().map(|f| format!(" where {}", expr(f))).unwrap_or_default()
-        ),
     };
     if parens {
         format!("({s})")

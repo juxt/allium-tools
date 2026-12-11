@@ -319,7 +319,7 @@ fn qualify_fields(e: &Expr, boundaries: &HashSet<String>) -> Expr {
             frame: Box::new(qualify_fields(frame, boundaries)),
             bound: Box::new(qualify_fields(bound, boundaries)),
         },
-        other => other.clone(),
+        _ => return e.map_children(&mut |c| qualify_fields(c, boundaries)),
     };
     ex(kind, span)
 }
@@ -809,6 +809,7 @@ impl<'a> Flattener<'a> {
                 }
                 Member::Requires(r) => self.errors.push(err(r.span, &format!("component `{pname}`"), "a provider that itself requires providers is not yet supported")),
                 Member::Dimension(d) => self.errors.push(err(d.span, &format!("component `{pname}`"), "a provider declaring a dimension is not yet supported")),
+                Member::Definition(d) => self.errors.push(err(d.span, &format!("component `{pname}`"), "a provider declaring a definition is not yet supported")),
                 Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("in `{pname}`: <placeholder: {}>", p.text)),
             }
         }
@@ -1014,7 +1015,7 @@ impl<'a> Flattener<'a> {
                     self.claims.insert(c.name.text.clone(), ClaimOwner::Component);
                     self.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
                 }
-                Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) | Member::Placeholder(_) => self.members.push(m.clone()),
+                Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) | Member::Placeholder(_) | Member::Definition(_) => self.members.push(m.clone()),
             }
         }
     }
@@ -1710,27 +1711,8 @@ fn has_placeholder(e: &Expr) -> bool {
 
 fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
-    match &e.kind {
-        ExprKind::Apply { function, args } => {
-            walk(function, f);
-            for a in args {
-                walk(&a.value, f);
-            }
-        }
-        ExprKind::Field { target, .. } => walk(target, f),
-        ExprKind::At { expr, .. } => walk(expr, f),
-        ExprKind::Not(x) => walk(x, f),
-        ExprKind::Binary { left, right, .. } => {
-            walk(left, f);
-            walk(right, f);
-        }
-        ExprKind::Quantified { body, .. } => walk(body, f),
-        ExprKind::Before { answer, frame, bound } => {
-            walk(answer, f);
-            walk(frame, f);
-            walk(bound, f);
-        }
-        _ => {}
+    for c in e.children() {
+        walk(c, f);
     }
 }
 

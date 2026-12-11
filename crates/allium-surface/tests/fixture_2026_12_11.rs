@@ -1,11 +1,13 @@
 //! The payment intake as it stands after the decisions of 2026-12-11 (allium-rnd
-//! frontier/showcase/allium/PaymentIntakeOnLibrary.allium, with its history placeholders written in
-//! provisional forms; see the fixture's header), and the library files it is composed with.
+//! frontier/showcase/allium/PaymentIntakeOnLibrary.allium; the fixture's header lists what it
+//! changes), and the library files it is composed with.
 
 use allium_surface::ast::*;
 use allium_surface::{parse, parse_with_recovery, print};
 
 const SPEC: &str = include_str!("fixtures/2026-12-11/PaymentIntakeOnLibrary.allium");
+/// The spec as it stands in allium-rnd, read where that checkout sits beside this one.
+const RND: &str = "../../../allium-rnd/frontier/showcase/allium/PaymentIntakeOnLibrary.allium";
 const LOG: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/log/log.allium");
 const STORE: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/store/store.allium");
 const KAFKA: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/kafka-3-7-1/kafka-3-7-1.allium");
@@ -57,12 +59,13 @@ fn the_world_sits_outside_the_component_and_the_header_is_a_telescope() {
     assert_eq!(money.carrier.name.text, "Natural");
     let Some(Member::Type(posting)) = world.iter().copied().find(|m| matches!(m, Member::Type(t) if t.name.text == "Posting")) else { panic!() };
     let Some(TypeDef::Sum(alts)) = &posting.definition else { panic!() };
-    assert_eq!(alts.iter().map(|a| a.name.text.as_str()).collect::<Vec<_>>(), ["debited", "credited"]);
-    assert_eq!(alts[0].payload.len(), 3);
+    assert_eq!(alts.iter().map(|a| a.name.text.as_str()).collect::<Vec<_>>(), ["entry"]);
+    assert_eq!(alts[0].payload.len(), 4);
     let intake = component(&spec, "PaymentIntake");
     let header: Vec<&str> = intake.header().iter().map(|p| p.name.text.as_str()).collect();
-    assert_eq!(header, ["source", "ack-point", "ledger", "scratch", "replies", "postings", "dead-letters"]);
-    assert_eq!(allium_surface::printer::type_expr(intake.header()[6].ty.as_ref().unwrap()), "AppendLog(source.Record)");
+    assert_eq!(header, ["source", "ack-point", "ledger", "scratch", "order", "replies", "postings", "dead-letters"]);
+    assert_eq!(allium_surface::printer::type_expr(intake.header()[5].ty.as_ref().unwrap()), "AppendLog(Reply, order)");
+    assert_eq!(allium_surface::printer::type_expr(intake.header()[7].ty.as_ref().unwrap()), "AppendLog(source.Record)");
     let balance = intake.members.iter().find_map(|m| match m { Member::State(s) if s.name.text == "balance" => Some(s), _ => None }).unwrap();
     assert_eq!(balance.store.as_ref().unwrap().text, "ledger");
     assert_eq!(allium_surface::printer::expr(balance.start.as_ref().unwrap()), "opening-balance(a)");
@@ -86,31 +89,76 @@ fn nested_matches_follow_their_columns() {
     let [Effect::Match(on_balance)] = m.arms[1].effects.as_slice() else { panic!() };
     let arms: Vec<String> = on_balance.arms.iter().map(|a| allium_surface::printer::expr(&a.pattern)).collect();
     assert_eq!(arms, ["true", "false"]);
-    assert_eq!(on_balance.arms[0].effects.len(), 7);
+    assert_eq!(on_balance.arms[0].effects.len(), 6);
     assert!(action(intake, "commit").effects.is_none());
 }
 
 #[test]
-fn the_provisional_claim_forms_read() {
+fn claims_are_sequence_combinators_joined_by_pipes() {
     let spec = parse_ok(SPEC);
     let intake = component(&spec, "PaymentIntake");
     let p = |name: &str| allium_surface::printer::expr(claim(intake, name).body.as_ref().unwrap());
-    assert_eq!(p("lockstep"), "every t. (answer(key(t)) = some(paid)) = (debited(from(t), amount(t), t) in postings)");
+    assert_eq!(p("lockstep"), "every t. postings |> contains(entry(t, _, _, _)) implies answer(key(t)) = some(paid)");
     assert_eq!(
-        p("paid-means-debited"),
-        "every t. answered(t, paid) in replies implies debited(from(t), amount(t), t) in postings before answered(t, paid)"
+        p("same-key-same-answer"),
+        "every t u. key(t) = key(u) implies replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal"
     );
-    let ExprKind::Quantified { body, .. } = &claim(intake, "same-key-same-answer").body.as_ref().unwrap().kind else { panic!() };
-    let ExprKind::Binary { right, .. } = &body.kind else { panic!() };
-    assert!(matches!(right.kind, ExprKind::OverLog { quantifier: Quantifier::Every, .. }));
-    assert!(p("decisions-match-ledger").contains("sum(m for each distinct credited(from(t), m, u) in postings before answered(t, a) where u <> t)"));
-    // The frame bound's `before` is not read as a log's prefix.
+    assert_eq!(p("paid-means-debited"), "every t. merge(postings, replies) |> until(answered(t, paid)) |> contains(entry(t, _, _, _))");
+    // The pipe is looser than arithmetic and tighter than comparison; it groups to the left.
+    let ExprKind::Quantified { body, .. } = &claim(intake, "same-entry-for-each-transfer").body.as_ref().unwrap().kind else { panic!() };
+    let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &body.kind else { panic!("{body:?}") };
+    assert!(matches!(left.kind, ExprKind::Binary { op: BinaryOp::Pipe, .. }));
+    assert!(matches!(right.kind, ExprKind::Name(ref n) if n == "all-equal"));
+    // `a = match ...`: a match used as a value, its arms on lines of their own.
+    let ExprKind::Quantified { body, .. } = &claim(intake, "decisions-match-ledger").body.as_ref().unwrap().kind else { panic!() };
+    let ExprKind::Binary { op: BinaryOp::Implies, right, .. } = &body.kind else { panic!() };
+    let ExprKind::Binary { op: BinaryOp::Eq, right, .. } = &right.kind else { panic!() };
+    let ExprKind::Match { scrutinee, arms } = &right.kind else { panic!("{right:?}") };
+    assert!(matches!(scrutinee.kind, ExprKind::Binary { op: BinaryOp::Ge, .. }));
+    assert_eq!(arms.iter().map(|a| allium_surface::printer::expr(&a.pattern)).collect::<Vec<_>>(), ["true", "false"]);
+    // The frame bound's `before` is still read; its answer is a placeholder.
     let ExprKind::Binary { right, .. } = &claim(intake, "prompt-answer").body.as_ref().unwrap().kind else { panic!() };
     let ExprKind::Quantified { body, .. } = &right.kind else { panic!() };
     assert!(matches!(body.kind, ExprKind::Before { .. }), "{body:?}");
     let cache = component(&spec, "TrustedCache");
     assert_eq!(cache.extends.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["VolatileStore"]);
     assert_eq!(claim(cache, "keeps-writes-across-restarts").kind, ClaimKind::Asserts);
+}
+
+#[test]
+fn definitions_are_written_with_def() {
+    let spec = parse_ok(SPEC);
+    let intake = component(&spec, "PaymentIntake");
+    let defs: Vec<&Definition> = intake.members.iter().filter_map(|m| match m { Member::Definition(d) => Some(d), _ => None }).collect();
+    assert_eq!(defs.iter().map(|d| d.name.text.as_str()).collect::<Vec<_>>(), ["ledger-balance", "ledger-step"]);
+    assert_eq!(
+        allium_surface::printer::definition(defs[0]),
+        "def ledger-balance(a : Account, s) : Integer = s |> filter(entry(_, _, _, _)) |> distinct-by(entry(u, _, _, _) -> u) |> reduce(opening-balance(a), ledger-step(a))"
+    );
+    // Nested matches follow their columns: the inner arms end where `_` returns to the outer column.
+    let ExprKind::Match { arms, .. } = &defs[1].body.kind else { panic!() };
+    assert_eq!(arms.len(), 2);
+    assert!(matches!(arms[0].body.kind, ExprKind::Match { .. }));
+}
+
+#[test]
+fn the_spec_in_allium_rnd_parses_with_its_placeholders() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RND);
+    let Ok(src) = std::fs::read_to_string(&path) else { return }; // not checked out beside this one
+    let spec = parse_ok(&src);
+    let intake = component(&spec, "PaymentIntake");
+    let d = intake.members.iter().find_map(|m| match m { Member::Definition(d) => Some(d), _ => None }).unwrap();
+    assert!(matches!(d.result, ResultType::Placeholder(_)));
+    assert_eq!(parse_ok(&print(&spec)), spec);
+}
+
+#[test]
+fn the_rejected_forms_say_what_replaces_them() {
+    for body in ["every t. entry(t, a, b, m) in postings", "every answered(t, a) in replies. a = a", "sum(m for each entry(t, a, b, m) in postings) = 0"] {
+        let src = format!("component C\n  guarantee g : {body}\nend\n");
+        let errs = parse_with_recovery(&src).errors;
+        assert!(errs.iter().any(|e| e.message.contains("rejected (2026-12-11)") && e.message.contains("|>")), "{body}: {errs:?}");
+    }
 }
 
 #[test]
@@ -132,7 +180,8 @@ fn the_libraries_publish_contracts_with_parameters() {
     let log = parse_ok(LOG);
     let append = component(&log, "AppendLog");
     assert_eq!(append.kind, ComponentKind::Contract);
-    assert_eq!(append.header().len(), 1);
+    // Indexed by its messages and its order (the order index added in the fixture copy).
+    assert_eq!(append.header().len(), 2);
     assert!(action(append, "append").effects.is_none());
     let kafka = parse_ok(KAFKA);
     let k = component(&kafka, "Kafka-3-7-1");

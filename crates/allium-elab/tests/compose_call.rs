@@ -1,7 +1,7 @@
 //! The form of 2026-12-11 composed: the world outside the component, a header of typed
 //! parameters, state declared through its store, logs typed by their messages, matches, and a
-//! call-style deployment (allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium, with
-//! its history placeholders in provisional forms).
+//! call-style deployment (allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium; the
+//! fixture's header lists what it changes), and logs indexed by their order.
 
 use allium_elab::compose::call::benches;
 use allium_elab::compose::{compose, Composition, LibraryFile, StepRole};
@@ -119,7 +119,7 @@ fn a_match_must_cover_every_case() {
     );
     let e = errors(&src);
     assert!(e[0].contains("the match on `parse(r)` does not cover `none`: a match must cover every case"), "{e:?}");
-    let src = variant(&spec_text(), "          false ->", "          true ->");
+    let src = variant(&spec_text(), "          false ->                                            -- the source", "          true ->                                            -- the source");
     let e = errors(&src);
     assert!(e[0].contains("`true` is covered twice"), "{e:?}");
 }
@@ -179,4 +179,70 @@ fn every_design_elaborates() {
             panic!("{}: {}", c.choice_text(), e.iter().map(|x| format!("{x} [{:?}]", x.internal)).collect::<Vec<_>>().join("\n"));
         }
     }
+}
+
+// ---- Logs indexed by their order (2026-12-11) ---------------------------------------------------
+
+#[test]
+fn logs_sharing_an_order_must_be_bound_to_one_log() {
+    // `replies` and `postings` are both `AppendLog(..., order)`: bound to two logs, the call is
+    // wrong. (An outbox relaying into `payments-out` puts its messages in `payments-out`'s order,
+    // so `out` and `payments-out` are one log here; a second Kafka is not.)
+    let src = variant(&spec_text(), "    postings:     out,\n", "    postings:     audit-log,\n");
+    let src = variant(&src, "  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n", "  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n  audit-log    = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n");
+    let e = errors(&src);
+    assert!(
+        e.iter().any(|x| x.contains("`replies` and `postings` share the order `order` in `PaymentIntake`'s header, so they must be bound to logs in one order; here intake binds `replies` to `payments-out` and `postings` to `audit-log`")
+            && x.contains("(PRIN-8")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn the_order_is_read_from_the_logs_never_passed() {
+    let src = variant(&spec_text(), "    replies:      out,\n", "    order:        out,\n    replies:      out,\n");
+    let e = errors(&src);
+    assert!(e.iter().any(|x| x.contains("`order` is not passed: it is the order the logs given for it share")), "{e:?}");
+}
+
+#[test]
+fn merging_logs_in_different_orders_is_a_type_error() {
+    // The source log has its own order; so has `dead-letters` (its type names no order index),
+    // even where the deployment binds it to the same log as `replies`.
+    for (merged, other) in [
+        ("merge(source |> filter(_), replies)", "`source` in an order of its own"),
+        ("merge(dead-letters, replies)", "`dead-letters` in an order of its own"),
+    ] {
+        let src = variant(
+            &spec_text(),
+            "  -- What a client relies on (replaces exactly-once).\n",
+            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(t, paid))\n\n  -- What a client relies on (replaces exactly-once).\n"),
+        );
+        let e = errors(&src);
+        assert!(
+            e.iter().any(|x| x.contains(&format!("`{merged}` is a type error"))
+                && x.contains(other)
+                && x.contains("`replies` in the order `order`")
+                && x.contains("there is no order between two logs (PRIN-8)")),
+            "{merged}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn merging_logs_in_one_order_reads_one_log() {
+    // `postings` and `replies` share `order`; bound to one log, their merge is that log's messages
+    // of either kind as they stand in it (here with dead letters among them: `$merge`).
+    let ds = designs(&spec_text()).unwrap();
+    let c = design(&ds, "TransactionalStore", "payments-out");
+    let Item::Component(flat) = &c.flat.items[0] else { panic!() };
+    let body = flat
+        .members
+        .iter()
+        .find_map(|m| match m {
+            Member::Claim(k) if k.name.text == "paid-means-debited" => k.body.as_ref().map(allium_surface::printer::expr),
+            _ => None,
+        })
+        .unwrap();
+    assert!(body.contains("$merge(payments-out.contents, $payments-out:Posting, $payments-out:Reply)"), "{body}");
 }

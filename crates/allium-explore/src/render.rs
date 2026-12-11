@@ -47,7 +47,10 @@ pub fn data(m: &Model, d: &Data) -> String {
             if m.prog.name(*c).rsplit('.').next().is_some_and(|n| n.starts_with('$')) && fields.len() == 1 {
                 return data(m, &fields[0]);
             }
-            let one_ctor = matches!(&m.prog.entries[*ind as usize], Entry::Ind { ctors, .. } if ctors.len() == 1);
+            // A dimension's value (`of`) or a generated record (`mk`) shows its fields; a sum with
+            // one alternative (`entry(...)`) keeps the alternative's name.
+            let record = matches!(short_name(m.prog.name(*c)), "of" | "mk");
+            let one_ctor = record && matches!(&m.prog.entries[*ind as usize], Entry::Ind { ctors, .. } if ctors.len() == 1);
             let shown: Vec<String> = fields.iter().map(|f| data(m, f)).collect();
             if one_ctor {
                 // A dimension's value, or a record: its fields.

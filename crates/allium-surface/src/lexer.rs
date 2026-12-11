@@ -33,8 +33,10 @@ pub const KEYWORDS: &[&str] = &[
     "dimension", "entity", "given", "ghost", "state", "setting", "action", "guarantee",
     "guarantees", "watch", "with", "when", "then", "becomes", "where", "by", "within", "over",
     "before", "passes", "every", "some", "no", "not", "and", "or", "implies",
-    // 2026-12-11 (provisional): matching, extension, asserted knowledge, membership in a log
-    "match", "extends", "asserts", "in",
+    // 2026-12-11 (provisional): matching, extension, asserted knowledge
+    "match", "extends", "asserts", "def",
+    // rejected (2026-12-11): `x in log`, `every m in log.`; reserved so the error says what replaces it
+    "in",
     // withdrawn (claim semantics, 2026-12-08)
     "hazard", "rely", "withdraws", "tolerates", "assuming",
 ];
@@ -72,8 +74,8 @@ pub fn is_keyword(s: &str) -> bool {
 const PLACEHOLDER_OPEN: &str = "<placeholder:";
 
 const SYMBOLS: &[&str] = &[
-    "<>", "<=", ">=", "..", "->", ":=", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/", ".",
-    "@", "|", "?",
+    "<>", "<=", ">=", "..", "->", ":=", "|>", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
+    ".", "@", "|", "?",
 ];
 
 pub fn lex(src: &str) -> (Vec<Token>, Vec<ParseError>) {

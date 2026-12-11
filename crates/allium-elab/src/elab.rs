@@ -176,6 +176,8 @@ pub struct Elab<'s> {
     /// Per claim with a frame bound: the state that witnesses it is exercised.
     pub(crate) witnesses: HashMap<String, String>,
     pub(crate) offset_noted: bool,
+    /// The definitions being expanded, innermost last (a definition may not refer to itself).
+    pub(crate) def_stack: Vec<String>,
 }
 
 /// Names the elaborator generates inside a component's namespace.
@@ -220,6 +222,7 @@ impl<'s> Elab<'s> {
             markers: Vec::new(),
             witnesses: HashMap::new(),
             offset_noted: false,
+            def_stack: Vec::new(),
         }
     }
 
@@ -320,6 +323,8 @@ impl<'s> Elab<'s> {
         self.types.insert("Steps".into(), TypeKind::Number);
         self.types.insert("Natural".into(), TypeKind::Number);
         self.types.insert("Boolean".into(), TypeKind::Truth);
+        // A signed whole number (provisional; the fixture's signed amount, 2026-12-11).
+        self.types.insert("Integer".into(), TypeKind::Const(core::cnst("Int")));
         // A position in a log (the library's `Offset`), not declared by any library yet.
         self.types.insert("Offset".into(), TypeKind::Number);
         let members = self.members();
@@ -1093,24 +1098,9 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
                 expr_mentions(a, out);
             }
         }
-        ExprKind::In { item, log, before } => {
-            expr_mentions(item, out);
-            expr_mentions(log, out);
-            if let Some(b) = before {
-                expr_mentions(b, out);
-            }
-        }
-        ExprKind::OverLog { pattern, log, before, body, .. } => {
-            expr_mentions(pattern, out);
-            expr_mentions(log, out);
-            if let Some(b) = before {
-                expr_mentions(b, out);
-            }
-            expr_mentions(body, out);
-        }
-        ExprKind::Sum { value, pattern, log, before, filter, .. } => {
-            for e in [Some(value), Some(pattern), Some(log), before.as_ref(), filter.as_ref()].into_iter().flatten() {
-                expr_mentions(e, out);
+        ExprKind::ArmFn { .. } | ExprKind::Match { .. } => {
+            for c in e.children() {
+                expr_mentions(c, out);
             }
         }
         ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_) => {}

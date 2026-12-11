@@ -121,6 +121,15 @@ impl<'s> Elab<'s> {
                 let p = self.truth(cx, x)?;
                 Ok((core::app(core::cnst("Not"), p), core::prop()))
             }
+            // `x |> f(a)` is `f(a, x)`.
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match right.piped(left) {
+                Some(call) => self.expr(cx, &call),
+                None => Err(self.e(
+                    cx,
+                    right.span,
+                    format!("after `|>` comes a combinator or a definition (`s |> filter(p)`), not `{}`", printer::expr(right)),
+                )),
+            },
             ExprKind::Binary { op, left, right } => self.binary(cx, e, *op, left, right),
             ExprKind::Quantified {
                 quantifier,
@@ -165,20 +174,33 @@ impl<'s> Elab<'s> {
             ExprKind::Before { answer, frame, bound } => self.frame_bound(cx, e, answer, frame, bound),
             ExprKind::Placeholder(_) => Err(self.e(cx, e.span, "a placeholder cannot be elaborated")),
             ExprKind::Choice(_) => Err(self.e(cx, e.span, "alternatives (`a | b`) belong in a deployment's call")),
-            ExprKind::In { item, log, before } => self.log_in(cx, item, log, before.as_deref()),
-            ExprKind::OverLog { quantifier, pattern, log, before, body } => {
-                self.log_quantified(cx, *quantifier, pattern, log, before.as_deref(), body)
-            }
-            ExprKind::Sum { value, distinct, pattern, log, before, filter } => {
-                self.log_sum(cx, e, value, *distinct, pattern, log, before.as_deref(), filter.as_deref())
-            }
+            ExprKind::ArmFn { .. } => Err(self.e(
+                cx,
+                e.span,
+                format!("`{}`: a match arm used as a function is an argument of `map` or `distinct-by`", printer::expr(e)),
+            )),
+            ExprKind::Match { scrutinee, arms } => self.match_value(cx, e, scrutinee, arms),
         }
     }
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
         // The composition's internal operations on sequences (never written in a spec).
-        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first") {
+        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$view" | "$merge") {
             return self.sequence_op(cx, e, x, args);
+        }
+        // A combinator over sequences, and a pure definition.
+        if self.is_combinator(cx, x) {
+            return self.combinator(cx, e, x, args);
+        }
+        if cx.local(x).is_none() {
+            if let Some(d) = self.definition(x) {
+                let mut terms = Vec::new();
+                for a in args {
+                    let (t, ty) = self.expr(cx, a)?;
+                    terms.push((t, ty, (*a).clone()));
+                }
+                return self.apply_definition(cx, e, d, terms);
+            }
         }
         if x == "total" && args.len() == 2 && cx.local(x).is_none() && !self.givens.contains_key(x) {
             return self.total(cx, e, args);
@@ -597,6 +619,12 @@ impl<'s> Elab<'s> {
         if self.core.unify(actual, expected) {
             return Ok(v);
         }
+        // A whole number or an amount, where a signed whole number is needed (provisional).
+        if self.numeric_kind(expected) == Some(true) {
+            if let Some(i) = self.as_int(&v, actual) {
+                return Ok(i);
+            }
+        }
         // A whole-number literal is a value of a dimension in minor units: `0` money.
         if let (ExprKind::Number(_), Some((d, ix))) = (&src.kind, self.dim_of(expected)) {
             if self.is_number(actual) {
@@ -706,6 +734,17 @@ impl<'s> Elab<'s> {
                     eq
                 };
                 Ok((eq, core::prop()))
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if self.either_int(cx, l, r)? => {
+                let (_, a, b) = self.comparable(cx, e, l, r)?;
+                let (x, y) = if matches!(op, BinaryOp::Le | BinaryOp::Lt) { (a, b) } else { (b, a) };
+                let k = if matches!(op, BinaryOp::Le | BinaryOp::Ge) { "Int.le" } else { "Int.lt" };
+                Ok((core::apps(core::cnst(k), [x, y]), core::prop()))
+            }
+            BinaryOp::Add | BinaryOp::Sub if self.either_int(cx, l, r)? => {
+                let (_, a, b) = self.comparable(cx, e, l, r)?;
+                let k = if op == BinaryOp::Add { "Int.add" } else { "Int.sub" };
+                Ok((core::apps(core::cnst(k), [a, b]), core::cnst("Int")))
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 let (a, aty) = self.expr(cx, l)?;
@@ -845,6 +884,66 @@ impl<'s> Elab<'s> {
             e.span,
             format!("cannot {what} `{}`: it is {}", printer::expr(ae), shown_type(&shown)),
         ))
+    }
+
+    /// `Some(true)` for a signed whole number, `Some(false)` for a whole number or an amount.
+    pub(crate) fn numeric_kind(&mut self, ty: &Ex) -> Option<bool> {
+        let w = self.core.whnf(ty);
+        match core::const_name(&w) {
+            Some("Int") => Some(true),
+            Some("Nat") => Some(false),
+            _ => self.dim_of(ty).map(|_| false),
+        }
+    }
+
+    /// `v : ty` as a signed whole number, where it is a number or an amount (whose currency is
+    /// then not kept: provisional).
+    pub(crate) fn as_int(&mut self, v: &Ex, ty: &Ex) -> Option<Ex> {
+        let w = self.core.whnf(ty);
+        match core::const_name(&w) {
+            Some("Int") => Some(v.clone()),
+            Some("Nat") => Some(core::app(core::cnst("Int.of-nat"), v.clone())),
+            _ => {
+                let (d, ix) = self.dim_of(ty)?;
+                let k = self.dims[d].kname.clone();
+                Some(core::app(core::cnst("Int.of-nat"), core::apps(core::cnst(&format!("{k}.value")), [ix, v.clone()])))
+            }
+        }
+    }
+
+    /// Whether either side of an operator is a signed whole number (elaborated twice where so;
+    /// elaboration has no effects but metavariables).
+    fn either_int(&mut self, cx: &mut Cx, l: &Expr, r: &Expr) -> R<bool> {
+        let n = self.errors.len();
+        let mut probe = |this: &mut Self, x: &Expr| -> bool {
+            match this.expr(cx, x) {
+                Ok((_, ty)) => this.numeric_kind(&ty) == Some(true),
+                Err(_) => false,
+            }
+        };
+        let r = probe(self, l) || probe(self, r);
+        self.errors.truncate(n);
+        Ok(r)
+    }
+
+    /// Two operands made comparable: both signed (`true`) where either is, else both whole
+    /// numbers (the carriers of amounts of one currency).
+    pub(crate) fn comparable(&mut self, cx: &mut Cx, e: &Expr, l: &Expr, r: &Expr) -> R<(bool, Ex, Ex)> {
+        let (a, aty) = self.expr(cx, l)?;
+        let (b, bty) = self.expr(cx, r)?;
+        if self.numeric_kind(&aty) == Some(true) || self.numeric_kind(&bty) == Some(true) {
+            let conv = |this: &mut Self, v: &Ex, ty: &Ex, x: &Expr| {
+                this.as_int(v, ty).ok_or_else(|| {
+                    let shown = this.render(ty);
+                    this.e(cx, x.span, format!("`{}` is {}, not a number", printer::expr(x), shown_type(&shown)))
+                })
+            };
+            let a = conv(self, &a, &aty, l)?;
+            let b = conv(self, &b, &bty, r)?;
+            return Ok((true, a, b));
+        }
+        let (x, y) = self.numeric_pair(cx, e, "compare", (a, aty, l), (b, bty, r))?;
+        Ok((false, x.0, y.0))
     }
 
     /// A guard condition that proves `need`, if one is in force.

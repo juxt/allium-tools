@@ -52,7 +52,10 @@ end
 -- contents in the order appended. The contents are the log's history of appends, which an observer can see
 -- (PRIN-9): claims about what a component sent are stated over them. Written without an argument (`AppendLog`),
 -- a log of any messages: one log may carry several kinds, each through its own typed view.
-contract AppendLog(Entry : Type)
+-- FIXTURE (allium-tools, 2026-12-11): indexed by its order as well (`AppendLog(Reply, order)`, as the payment intake
+-- writes it): two logs can be merged only at one order index (PRIN-8). Written with one argument, a log in an
+-- order of its own, shared with no other. Not yet in allium-rnd frontier/library.
+contract AppendLog(Entry : Type, o : Order)
   action append(m : Entry)
 
   guarantees in-order :

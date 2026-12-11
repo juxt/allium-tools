@@ -184,6 +184,23 @@ struct View {
     message: String,
 }
 
+/// The order a sequence's messages stand in: a header's order index shared by the logs given
+/// for it, or one log's own order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Order {
+    Index(String),
+    Own(String),
+}
+
+impl Order {
+    fn shown(&self, of: &str) -> String {
+        match self {
+            Order::Index(o) => format!("`{of}` in the order `{o}`"),
+            Order::Own(p) => format!("`{p}` in an order of its own"),
+        }
+    }
+}
+
 /// A log instance: where views publish.
 #[derive(Clone, Debug)]
 struct Log {
@@ -463,6 +480,11 @@ struct Design<'a> {
     store_params: HashMap<String, String>,
     stores: Vec<Store>,
     views: HashMap<String, View>,
+    /// Each log parameter's order index: the header's `Order` parameter it names
+    /// (`replies : AppendLog(Reply, order)`), or none (a log in an order of its own).
+    view_orders: HashMap<String, Option<String>>,
+    /// The header's `Order` parameters (read from the logs bound, never passed).
+    order_params: Vec<String>,
     logs: BTreeMap<String, Log>,
     outboxes: BTreeMap<String, Outbox>,
     /// Types the setting parameters declare (their sums are declared as settings).
@@ -515,6 +537,8 @@ impl<'a> Design<'a> {
             store_params: HashMap::new(),
             stores: Vec::new(),
             views: HashMap::new(),
+            view_orders: HashMap::new(),
+            order_params: Vec::new(),
             logs: BTreeMap::new(),
             outboxes: BTreeMap::new(),
             setting_types: HashSet::new(),
@@ -660,6 +684,17 @@ impl<'a> Design<'a> {
                 self.error(p.name.span, &cdecl, format!("the parameter `{}` needs a type", p.name.text));
                 continue;
             };
+            // An order index (`order : Order`): read from the logs bound, never passed.
+            if self.is_order_type(&ty.name.text) {
+                if let Some(arg) = args.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) {
+                    self.error(arg.value.span, "the deployment", format!(
+                        "`{}` is not passed: it is the order the logs given for it share, read from them (`order` is inferred at the call)",
+                        p.name.text
+                    ));
+                }
+                self.order_params.push(p.name.text.clone());
+                continue;
+            }
             let Some(arg) = args.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) else {
                 self.error(call.span, "the deployment", format!("`{}` needs `{}`", comp.name.text, p.name.text));
                 continue;
@@ -698,11 +733,24 @@ impl<'a> Design<'a> {
                         self.error(ty.span, &cdecl, format!("`{pname} : AppendLog` needs the type of message the log carries: `AppendLog(Reply)`"));
                         continue;
                     };
+                    let order = match ty.args.get(1).map(|a| &a.kind) {
+                        None => None,
+                        Some(ExprKind::Name(o)) if self.order_params.contains(o) => Some(o.clone()),
+                        Some(_) => {
+                            self.error(ty.args[1].span, &cdecl, format!(
+                                "the order of `{pname}` is an `Order` parameter declared earlier in the header (`order : Order`, then `AppendLog(Reply, order)`); found `{}`",
+                                printer::expr(&ty.args[1])
+                            ));
+                            continue;
+                        }
+                    };
+                    self.view_orders.insert(pname.clone(), order);
                     self.view(&pname, &inst, &message, arg.span);
                 }
                 other => self.error(ty.span, &cdecl, format!("a parameter of contract `{other}` is not yet supported")),
             }
         }
+        self.shared_orders(call);
         // Stores: one per instance a store parameter or an outbox names.
         let mut store_insts: Vec<String> = self.store_params.values().cloned().collect();
         store_insts.extend(self.outboxes.values().map(|o| o.store.clone()));
@@ -710,6 +758,41 @@ impl<'a> Design<'a> {
         store_insts.dedup();
         for s in store_insts {
             self.store(&s);
+        }
+    }
+
+    /// Is `t` the type of a log's order index (`Order`, the type of `AppendLog`'s second
+    /// parameter in the log library)?
+    fn is_order_type(&self, t: &str) -> bool {
+        self.lib.contracts.get("AppendLog").is_some_and(|(c, _)| c.header().iter().skip(1).any(|p| p.ty.as_ref().is_some_and(|ty| ty.name.text == t)))
+    }
+
+    /// Logs that share an order index must be bound to logs in one order: here, one log (PRIN-8).
+    fn shared_orders(&mut self, call: &Expr) {
+        let comp = self.comp;
+        for o in self.order_params.clone() {
+            let mut sharing: Vec<(String, String)> = comp
+                .header()
+                .iter()
+                .filter(|p| self.view_orders.get(&p.name.text).is_some_and(|x| x.as_deref() == Some(o.as_str())))
+                .filter_map(|p| self.views.get(&p.name.text).map(|v| (p.name.text.clone(), v.log.clone())))
+                .collect();
+            sharing.dedup();
+            let mut logs: Vec<&String> = sharing.iter().map(|(_, l)| l).collect();
+            logs.sort();
+            logs.dedup();
+            if logs.len() > 1 {
+                let bound = sharing.iter().map(|(p, l)| format!("`{p}` to `{l}`")).collect::<Vec<_>>();
+                let params = sharing.iter().map(|(p, _)| format!("`{p}`")).collect::<Vec<_>>();
+                let span = call_args(call).iter().find(|a| a.label.as_deref() == Some(sharing[1].0.as_str())).map(|a| a.value.span).unwrap_or(call.span);
+                self.error(span, "the deployment", format!(
+                    "{} share the order `{o}` in `{}`'s header, so they must be bound to logs in one order; here {} binds {}, logs with no order between them (PRIN-8: there is no global order, so which came first is not something an observer of the two can see)",
+                    crate::system::and_list(&params),
+                    comp.name.text,
+                    self.process,
+                    crate::system::and_list(&bound)
+                ));
+            }
         }
     }
 
@@ -945,6 +1028,13 @@ impl<'a> Design<'a> {
                     }
                 }
                 Member::Claim(c) => self.component_claim(c),
+                Member::Definition(d) => {
+                    let decl = format!("definition `{}`", d.name.text);
+                    match self.sequences_in(&qualify_fields(&d.body, &bounds), &decl) {
+                        Ok(body) => self.f.members.push(Member::Definition(Definition { body, ..d.clone() })),
+                        Err(e) => self.f.errors.push(e),
+                    }
+                }
                 Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text)),
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) => {
                     self.error(Span::default(), &cdecl, "the world's types are declared outside the component (2026-12-11), so its header can refer to them")
@@ -1396,7 +1486,11 @@ impl<'a> Design<'a> {
             return;
         };
         let decl = format!("guarantee `{}`", c.name.text);
-        let body = match self.views_in(body, &decl) {
+        if let Err(e) = self.order_of(body, &HashMap::new(), &decl, 0) {
+            self.f.errors.push(e);
+            return;
+        }
+        let body = match self.sequences_in(body, &decl) {
             Ok(b) => b,
             Err(e) => {
                 self.f.errors.push(e);
@@ -1411,80 +1505,146 @@ impl<'a> Design<'a> {
         self.f.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
     }
 
-    /// The message type an expression builds, from its constructor.
-    fn message_type(&self, e: &Expr) -> Option<String> {
-        self.ctor_sum.get(head_name(e)?).cloned()
+    // ---- Orders: logs combine only in a shared order (2026-12-11) ---------------------------
+
+    /// The order of a sequence a claim names, checking every `merge` inside it: a log parameter's
+    /// order index (or its own order), carried through the combinators that keep a sequence's
+    /// order and through definitions; none for anything that is not a sequence. `env` gives a
+    /// definition's parameters the orders of its arguments.
+    fn order_of(&self, e: &Expr, env: &HashMap<String, Order>, decl: &str, depth: usize) -> Result<Option<Order>, ElabError> {
+        if depth > 32 {
+            return Ok(None);
+        }
+        if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
+            if let Some(call) = right.piped(left) {
+                return self.order_of(&call, env, decl, depth);
+            }
+        }
+        match &e.kind {
+            ExprKind::Name(n) => {
+                if let Some(o) = env.get(n) {
+                    return Ok(Some(o.clone()));
+                }
+                if let Some(o) = self.view_orders.get(n) {
+                    return Ok(Some(match o {
+                        Some(idx) => Order::Index(idx.clone()),
+                        None => Order::Own(n.clone()),
+                    }));
+                }
+                Ok(self.record_logs.contains(n).then(|| Order::Own(n.clone())))
+            }
+            ExprKind::Apply { function, args } => {
+                let mut orders = Vec::new();
+                for a in args {
+                    orders.push(self.order_of(&a.value, env, decl, depth)?);
+                }
+                let ExprKind::Name(f) = &function.kind else { return Ok(None) };
+                let def = self.comp.members.iter().find_map(|m| match m {
+                    Member::Definition(d) if &d.name.text == f => Some(d),
+                    _ => None,
+                });
+                if let Some(d) = def {
+                    let inner: HashMap<String, Order> =
+                        d.params.iter().zip(&orders).filter_map(|(p, o)| o.clone().map(|o| (p.name.text.clone(), o))).collect();
+                    return self.order_of(&d.body, &inner, &format!("definition `{}`", d.name.text), depth + 1);
+                }
+                match f.as_str() {
+                    "merge" => {
+                        let shown: Vec<String> = args.iter().map(|a| format!("`{}`", printer::expr(&a.value))).collect();
+                        let mut first: Option<Order> = None;
+                        for (a, o) in args.iter().zip(&orders) {
+                            let Some(o) = o else {
+                                return Err(err(a.value.span, decl, format!("`merge` combines logs; `{}` is not one", printer::expr(&a.value))));
+                            };
+                            match &first {
+                                None => first = Some(o.clone()),
+                                Some(f0) if f0 != o => {
+                                    return Err(err(e.span, decl, format!(
+                                        "`{}` is a type error: {} are in different orders ({} and {}), and there is no order between two logs (PRIN-8), so which came first is not something any observer can see. Logs combine only where their types share one order index, as amounts add only in one currency",
+                                        printer::expr(e),
+                                        crate::system::and_list(&shown),
+                                        f0.shown(&printer::expr(&args[0].value)),
+                                        o.shown(&printer::expr(&a.value)),
+                                    )));
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(first)
+                    }
+                    "filter" | "map" | "until" | "distinct-by" => Ok(orders.last().cloned().flatten()),
+                    _ => Ok(None),
+                }
+            }
+            _ => {
+                for c in e.children() {
+                    self.order_of(c, env, decl, depth)?;
+                }
+                Ok(None)
+            }
+        }
     }
 
-    /// Views in the provisional log forms become the log's contents, their messages its entries.
-    fn views_in(&self, e: &Expr, decl: &str) -> Result<Expr, ElabError> {
+    /// The log parameters in a claim become the sequences of what they carry, kept by the
+    /// composition: a log's contents (one kind of message), the messages of one kind in it, or
+    /// for `merge` of two logs in one order, the messages of either kind as they stand in it.
+    fn sequences_in(&self, e: &Expr, decl: &str) -> Result<Expr, ElabError> {
         let span = e.span;
-        let view_of = |log: &Expr| -> Option<View> {
-            match &log.kind {
-                ExprKind::Name(n) => self.views.get(n).cloned(),
-                _ => None,
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if matches!(&function.kind, ExprKind::Name(n) if n == "merge") {
+                let mut views = Vec::new();
+                for a in args {
+                    match &a.value.kind {
+                        ExprKind::Name(n) if self.views.contains_key(n) => views.push(self.views[n].clone()),
+                        _ => {
+                            return Err(err(a.value.span, decl, format!(
+                                "`merge` of `{}` is not yet supported: the tool merges logs the component is given, as they are",
+                                printer::expr(&a.value)
+                            )))
+                        }
+                    }
+                }
+                let log = views[0].log.clone();
+                let mut kinds: Vec<String> = Vec::new();
+                for v in &views {
+                    if v.log != log {
+                        return Err(err(span, decl, "internal error: merged logs in one order are bound to two logs"));
+                    }
+                    if !kinds.contains(&v.message) {
+                        kinds.push(v.message.clone());
+                    }
+                }
+                let contents = name_e(&Log::contents(&log), span);
+                let all = &self.logs[&log].messages;
+                if all.iter().all(|m| kinds.contains(m)) {
+                    return Ok(contents);
+                }
+                let mut xs = vec![contents];
+                xs.extend(kinds.iter().filter_map(|k| self.logs[&log].injection(&log, k)).map(|c| name_e(&c, span)));
+                return Ok(apply_e("$merge", xs, span));
             }
-        };
-        let rec = |x: &Expr| self.views_in(x, decl);
-        let before_of = |v: &View, y: &Option<Box<Expr>>| -> Result<Option<Box<Expr>>, ElabError> {
-            let Some(y) = y else { return Ok(None) };
-            let y = rec(y)?;
-            let ty = self.message_type(&y).unwrap_or_else(|| v.message.clone());
-            if !self.logs[&v.log].messages.contains(&ty) {
-                return Err(err(y.span, decl, format!(
-                    "`before {}`: `{}` is not carried by `{}`, where `{}`'s messages are: there is no order between two logs (PRIN-8)",
-                    printer::expr(&y), ty, v.log, v.message
-                )));
+        }
+        if let ExprKind::Name(n) = &e.kind {
+            if let Some(v) = self.views.get(n) {
+                let contents = name_e(&Log::contents(&v.log), span);
+                return Ok(match self.logs[&v.log].injection(&v.log, &v.message) {
+                    Some(c) => apply_e("$view", vec![contents, name_e(&c, span)], span),
+                    None => contents,
+                });
             }
-            Ok(Some(Box::new(self.inject(&v.log, &ty, y))))
-        };
-        let kind = match &e.kind {
-            ExprKind::In { item, log, before } => match view_of(log) {
-                Some(v) => ExprKind::In {
-                    item: Box::new(self.inject(&v.log, &v.message, rec(item)?)),
-                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
-                    before: before_of(&v, before)?,
-                },
-                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
-            },
-            ExprKind::OverLog { quantifier, pattern, log, before, body } => match view_of(log) {
-                Some(v) => ExprKind::OverLog {
-                    quantifier: *quantifier,
-                    pattern: Box::new(self.inject(&v.log, &v.message, (**pattern).clone())),
-                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
-                    before: before_of(&v, before)?,
-                    body: Box::new(rec(body)?),
-                },
-                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
-            },
-            ExprKind::Sum { value, distinct, pattern, log, before, filter } => match view_of(log) {
-                Some(v) => ExprKind::Sum {
-                    value: value.clone(),
-                    distinct: *distinct,
-                    pattern: Box::new(self.inject(&v.log, &v.message, (**pattern).clone())),
-                    log: Box::new(name_e(&Log::contents(&v.log), log.span)),
-                    before: before_of(&v, before)?,
-                    filter: match filter {
-                        Some(f) => Some(Box::new(rec(f)?)),
-                        None => None,
-                    },
-                },
-                None => return Err(err(log.span, decl, format!("`{}` is not a log the component is given", printer::expr(log)))),
-            },
-            ExprKind::Apply { function, args } => ExprKind::Apply {
-                function: Box::new(rec(function)?),
-                args: args.iter().map(|a| Ok(Arg { label: a.label.clone(), value: rec(&a.value)? })).collect::<Result<_, ElabError>>()?,
-            },
-            ExprKind::Not(x) => ExprKind::Not(Box::new(rec(x)?)),
-            ExprKind::Binary { op, left, right } => ExprKind::Binary { op: *op, left: Box::new(rec(left)?), right: Box::new(rec(right)?) },
-            ExprKind::Quantified { quantifier, binders, body } => ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: Box::new(rec(body)?) },
-            ExprKind::Before { answer, frame, bound } => ExprKind::Before { answer: Box::new(rec(answer)?), frame: frame.clone(), bound: bound.clone() },
-            ExprKind::Name(n) if self.views.contains_key(n) => {
-                return Err(err(span, decl, format!("`{n}` is a log: a claim speaks of its contents (`x in {n}`, `every ... in {n}. ...`)")));
+        }
+        let mut failed = None;
+        let out = e.map_children(&mut |c| match self.sequences_in(c, decl) {
+            Ok(x) => x,
+            Err(er) => {
+                failed.get_or_insert(er);
+                c.clone()
             }
-            other => other.clone(),
-        };
-        Ok(ex(kind, span))
+        });
+        match failed {
+            Some(er) => Err(er),
+            None => Ok(out),
+        }
     }
 
     /// `source.hand(r)` → `source.hand(source.me, r)`, and `source.committed` →
@@ -1523,14 +1683,7 @@ impl<'a> Design<'a> {
                 frame: Box::new(self.consumer_view(frame)),
                 bound: Box::new(self.consumer_view(bound)),
             },
-            ExprKind::OverLog { quantifier, pattern, log, before, body } => ExprKind::OverLog {
-                quantifier: *quantifier,
-                pattern: pattern.clone(),
-                log: log.clone(),
-                before: before.clone(),
-                body: Box::new(self.consumer_view(body)),
-            },
-            other => other.clone(),
+            _ => return e.map_children(&mut |c| self.consumer_view(c)),
         };
         ex(kind, span)
     }

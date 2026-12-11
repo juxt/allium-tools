@@ -139,14 +139,6 @@
       (fun ((h A) (t (List A)) (ih (Maybe A))) (Maybe.some A h))
       l)))
 
-; `x` appears in `l`.
-(def List.mem (pi ((A (Type 0))) (-> A (List A) Prop))
-  (fun ((A (Type 0)) (x A) (l (List A)))
-    ((const List.rec 1) A (fun ((_ (List A))) Prop)
-      False
-      (fun ((h A) (t (List A)) (ih Prop)) (Or (Eq A x h) ih))
-      l)))
-
 ; `P` holds of every message of `l`; of some message of `l`.
 (def List.all (pi ((A (Type 0))) (-> (-> A Prop) (List A) Prop))
   (fun ((A (Type 0)) (P (-> A Prop)) (l (List A)))
@@ -161,50 +153,146 @@
       (fun ((h A) (t (List A)) (ih Prop)) (Or (P h) ih))
       l)))
 
-; The messages of `l` before the first `y` (all of `l` where `y` does not appear).
-(def List.before (pi ((A (Type 0))) (-> (Decider A) A (List A) (List A)))
-  (fun ((A (Type 0)) (d (Decider A)) (y A) (l (List A)))
+;; ---- Sequence combinators (2026-12-11) ---------------------------------------------------------
+; Claims about what has happened are ordinary combinators over a log's contents, joined by `|>`
+; (allium-rnd DECISIONS.md, 2026-12-11: history is sequences with combinators). The surface names
+; (`filter`, `map`, `all-equal`, `contains`, `until`, `distinct-by`, `reduce`, `merge`) are the
+; authority's, provisional; these are their kernel definitions. A predicate computes a `Bool`, so a
+; sequence can be filtered; `contains` is `List.any` of the predicate.
+
+; Truth values that compute, for choosing among messages.
+(inductive Bool () (Type 0)
+  (Bool.false Bool)
+  (Bool.true Bool))
+(def Bool.and (-> Bool Bool Bool)
+  (fun ((a Bool) (b Bool)) ((const Bool.rec 1) (fun ((_ Bool)) Bool) Bool.false b a)))
+(def Bool.or (-> Bool Bool Bool)
+  (fun ((a Bool) (b Bool)) ((const Bool.rec 1) (fun ((_ Bool)) Bool) b Bool.true a)))
+(def Bool.not (-> Bool Bool)
+  (fun ((a Bool)) ((const Bool.rec 1) (fun ((_ Bool)) Bool) Bool.true Bool.false a)))
+
+; The messages of `l` for which `p` is true, in order.
+(def List.filter (pi ((A (Type 0))) (-> (-> A Bool) (List A) (List A)))
+  (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))
       (List.nil A)
       (fun ((h A) (t (List A)) (ih (List A)))
-        ((const Decision.rec 1) (Eq A h y) (fun ((_ (Decision (Eq A h y)))) (List A))
-          (fun ((e (Eq A h y))) (List.nil A))
-          (fun ((n (Not (Eq A h y)))) (List.cons A h ih))
-          (d h y)))
+        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.cons A h ih) (p h)))
       l)))
 
-; How many times `x` appears in `l`.
-(def List.count (pi ((A (Type 0))) (-> (Decider A) A (List A) Nat))
+; `f` of each message of `l`, in order, leaving out the messages where it gives none (a match arm
+; used as a function gives none where its pattern does not match).
+(def List.filter-map (pi ((A (Type 0)) (B (Type 0))) (-> (-> A (Maybe B)) (List A) (List B)))
+  (fun ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List B))
+      (List.nil B)
+      (fun ((h A) (t (List A)) (ih (List B)))
+        ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B)) ih (fun ((y B)) (List.cons B y ih)) (f h)))
+      l)))
+
+; The prefix of `l` up to and including its first message for which `p` is true; all of `l` where
+; there is none.
+(def List.until (pi ((A (Type 0))) (-> (-> A Bool) (List A) (List A)))
+  (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.nil A)
+      (fun ((h A) (t (List A)) (ih (List A)))
+        (List.cons A h ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.nil A) (p h))))
+      l)))
+
+; `x` appears in `l`, computed.
+(def List.has (pi ((A (Type 0))) (-> (Decider A) A (List A) Bool))
   (fun ((A (Type 0)) (d (Decider A)) (x A) (l (List A)))
-    ((const List.rec 1) A (fun ((_ (List A))) Nat)
-      Nat.zero
-      (fun ((h A) (t (List A)) (ih Nat))
-        (Nat.add
-          ((const Decision.rec 1) (Eq A x h) (fun ((_ (Decision (Eq A x h)))) Nat)
-            (fun ((e (Eq A x h))) one)
-            (fun ((n (Not (Eq A x h)))) Nat.zero)
-            (d x h))
-          ih))
+    ((const List.rec 1) A (fun ((_ (List A))) Bool)
+      Bool.false
+      (fun ((h A) (t (List A)) (ih Bool))
+        ((const Decision.rec 1) (Eq A x h) (fun ((_ (Decision (Eq A x h)))) Bool)
+          (fun ((e (Eq A x h))) Bool.true)
+          (fun ((n (Not (Eq A x h)))) ih)
+          (d x h)))
       l)))
 
-; `x` where `k` is zero, and zero otherwise.
-(def only-if-zero (-> Nat Nat Nat)
-  (fun ((k Nat) (x Nat))
-    ((const Nat.rec 1) (fun ((_ Nat)) Nat) x (fun ((j Nat) (ih Nat)) Nat.zero) k)))
-
-; The sum of `f` over the messages of `l`; over its distinct messages, each counted where it
-; first appears.
-(def List.sum (pi ((A (Type 0))) (-> (-> A Nat) (List A) Nat))
-  (fun ((A (Type 0)) (f (-> A Nat)) (l (List A)))
-    ((const List.rec 1) A (fun ((_ (List A))) Nat)
-      Nat.zero
-      (fun ((h A) (t (List A)) (ih Nat)) (Nat.add (f h) ih))
-      l)))
-(def List.sum-distinct (pi ((A (Type 0))) (-> (Decider A) (-> A Nat) (List A) Nat))
-  (fun ((A (Type 0)) (d (Decider A)) (f (-> A Nat)) (l (List A)))
-    (((const List.rec 1) A (fun ((_ (List A))) (-> (List A) Nat))
-       (fun ((seen (List A))) Nat.zero)
-       (fun ((h A) (t (List A)) (ih (-> (List A) Nat)) (seen (List A)))
-         (Nat.add (only-if-zero (List.count A d h seen) (f h)) (ih (List.cons A h seen))))
+; The first message of `l` for each key `k` gives, in order; a message with no key is left out.
+(def List.distinct-by (pi ((A (Type 0)) (K (Type 0))) (-> (Decider K) (-> A (Maybe K)) (List A) (List A)))
+  (fun ((A (Type 0)) (K (Type 0)) (d (Decider K)) (k (-> A (Maybe K))) (l (List A)))
+    (((const List.rec 1) A (fun ((_ (List A))) (-> (List K) (List A)))
+       (fun ((seen (List K))) (List.nil A))
+       (fun ((h A) (t (List A)) (ih (-> (List K) (List A))) (seen (List K)))
+         ((const Maybe.rec 1) K (fun ((_ (Maybe K))) (List A))
+           (ih seen)
+           (fun ((x K))
+             ((fun ((dup Bool))
+                ((fun ((r (List A)))
+                   ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.cons A h r) r dup))
+                 (ih ((const Bool.rec 1) (fun ((_ Bool)) (List K)) (List.cons K x seen) seen dup))))
+              (List.has K d x seen)))
+           (k h)))
        l)
-     (List.nil A))))
+     (List.nil K))))
+
+; `f` applied along `l` from `init`, first message first.
+(def List.reduce (pi ((A (Type 0)) (B (Type 0))) (-> B (-> B A B) (List A) B))
+  (fun ((A (Type 0)) (B (Type 0)) (init B) (f (-> B A B)) (l (List A)))
+    (((const List.rec 1) A (fun ((_ (List A))) (-> B B))
+       (fun ((acc B)) acc)
+       (fun ((h A) (t (List A)) (ih (-> B B)) (acc B)) (ih (f acc h)))
+       l)
+     init)))
+
+; Every two messages of `l` are equal.
+(def List.all-equal (pi ((A (Type 0))) (-> (List A) Prop))
+  (fun ((A (Type 0)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      True
+      (fun ((h A) (t (List A)) (ih Prop)) (And (List.all A (fun ((x A)) (Eq A h x)) t) ih))
+      l)))
+
+;; ---- Numbers that compute, and integers (2026-12-11) ---------------------------------------------
+
+; `m <= n`, computed: `m - n` (the kernel's native truncated subtraction) is zero.
+(def Nat.ble (-> Nat Nat Bool)
+  (fun ((m Nat) (n Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Bool) Bool.true (fun ((k Nat) (ih Bool)) Bool.false) (Nat.sub m n))))
+
+; A signed whole number (the surface's `Integer`, provisional): `n`, or `-(n + 1)`.
+(inductive Int () (Type 0)
+  (Int.of-nat (-> Nat Int))
+  (Int.neg-succ (-> Nat Int)))
+
+; `m - n` as an integer.
+(def Int.sub-nat (-> Nat Nat Int)
+  (fun ((m Nat) (n Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Int)
+      (Int.of-nat (Nat.sub m n))
+      (fun ((k Nat) (ih Int)) (Int.neg-succ k))
+      (Nat.sub n m))))
+(def Int.neg (-> Int Int)
+  (fun ((a Int))
+    ((const Int.rec 1) (fun ((_ Int)) Int)
+      (fun ((n Nat)) (Int.sub-nat Nat.zero n))
+      (fun ((n Nat)) (Int.of-nat (Nat.succ n)))
+      a)))
+(def Int.add (-> Int Int Int)
+  (fun ((a Int) (b Int))
+    ((const Int.rec 1) (fun ((_ Int)) Int)
+      (fun ((m Nat))
+        ((const Int.rec 1) (fun ((_ Int)) Int)
+          (fun ((n Nat)) (Int.of-nat (Nat.add m n)))
+          (fun ((n Nat)) (Int.sub-nat m (Nat.succ n)))
+          b))
+      (fun ((m Nat))
+        ((const Int.rec 1) (fun ((_ Int)) Int)
+          (fun ((n Nat)) (Int.sub-nat n (Nat.succ m)))
+          (fun ((n Nat)) (Int.neg-succ (Nat.succ (Nat.add m n))))
+          b))
+      a)))
+(def Int.sub (-> Int Int Int)
+  (fun ((a Int) (b Int)) (Int.add a (Int.neg b))))
+; `a <= b`, computed: `b - a` is not negative.
+(def Int.ble (-> Int Int Bool)
+  (fun ((a Int) (b Int))
+    ((const Int.rec 1) (fun ((_ Int)) Bool) (fun ((n Nat)) Bool.true) (fun ((n Nat)) Bool.false) (Int.sub b a))))
+(def Int.le (-> Int Int Prop)
+  (fun ((a Int) (b Int)) (Eq Bool (Int.ble a b) Bool.true)))
+(def Int.lt (-> Int Int Prop)
+  (fun ((a Int) (b Int)) (Eq Bool (Int.ble b a) Bool.false)))

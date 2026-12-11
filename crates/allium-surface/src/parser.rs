@@ -41,9 +41,14 @@ pub fn parse(src: &str) -> Result<Spec, Vec<ParseError>> {
     }
 }
 
+/// The SQL-like claim forms over a log's contents, rejected by the authority (2026-12-11).
+const REJECTED_IN: &str = "`x in log`, `every pattern in log. P` and `sum(... for each ... in log)` are rejected (2026-12-11): \
+     a log's contents are a sequence; state the claim with sequence combinators joined by `|>` \
+     (`postings |> contains(entry(t, _, _, _))`, `replies |> filter(answered(t, _)) |> all-equal`)";
+
 const MEMBER_KEYWORDS: &[&str] = &[
     "requires", "type", "dimension", "entity", "given", "ghost", "state", "setting", "action",
-    "guarantee", "guarantees", "watch", "asserts",
+    "guarantee", "guarantees", "watch", "asserts", "def",
     // withdrawn: still recognised, so the error can say where the content now belongs
     "hazard", "rely",
 ];
@@ -449,7 +454,8 @@ impl Parser {
                 last = None;
                 continue;
             }
-            match self.member() {
+            let parsed = if self.at_kw("def") { self.definition().map(Member::Definition) } else { self.member() };
+            match parsed {
                 Ok(m) => {
                     members.push(m);
                     last = self.decl.clone();
@@ -628,6 +634,27 @@ impl Parser {
             _ => unreachable!("not a member keyword: {kw}"),
         };
         Ok(m)
+    }
+
+    /// `def ledger-balance(a : Account, s) : T = body` (2026-12-11; spelling provisional). The
+    /// result type may be a placeholder.
+    fn definition(&mut self) -> PResult<Definition> {
+        let start = self.advance().span; // `def`
+        self.decl = Some("`def`".into());
+        let name = self.name("the name of a definition")?;
+        self.decl = Some(format!("definition `{}`", name.text));
+        let params = self.params()?;
+        self.expect_sym(":", &format!("`:` and a result type after the parameters of {}", self.decl_name()))?;
+        let result = match self.tok().clone() {
+            Tok::Placeholder(text) => {
+                self.advance();
+                ResultType::Placeholder(text)
+            }
+            _ => ResultType::Type(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?),
+        };
+        self.expect_sym("=", &format!("`=` and a body after the result type of {}", self.decl_name()))?;
+        let body = self.expr(&format!("the body of {} after `=`", self.decl_name()))?;
+        Ok(Definition { name, params, result, body, span: self.span_from(start) })
     }
 
     fn where_clause(&mut self) -> PResult<Option<Expr>> {
@@ -928,7 +955,7 @@ impl Parser {
 
     fn can_start_expr(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no"),
+            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match"),
             Tok::Number(_) | Tok::Placeholder(_) => true,
             Tok::Sym(s) => *s == "(",
             Tok::Eof => false,
@@ -947,6 +974,7 @@ impl Parser {
             },
             Tok::Sym(s) => match *s {
                 "=" => BinaryOp::Eq,
+                "|>" => BinaryOp::Pipe,
                 "<>" => BinaryOp::NotEq,
                 "<" => BinaryOp::Lt,
                 "<=" => BinaryOp::Le,
@@ -992,13 +1020,8 @@ impl Parser {
                 };
                 continue;
             }
-            // PROVISIONAL: `x in log [before y]`, at the level of comparisons.
-            if self.at_kw("in") && BinaryOp::Eq.level() >= min {
-                self.advance();
-                let (log, before) = self.log_and_prefix()?;
-                let span = Span { end: self.prev_end(), ..lhs.span };
-                lhs = Expr { kind: ExprKind::In { item: Box::new(lhs), log: Box::new(log), before }, span };
-                continue;
+            if self.at_kw("in") {
+                return Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())));
             }
             let Some(op) = self.binary_op() else { break };
             let level = op.level();
@@ -1070,50 +1093,13 @@ impl Parser {
             && !(matches!(self.tok_at(2), Tok::Ident(_)) && matches!(self.tok_at(3), Tok::Sym(":")))
     }
 
-    /// After `in`: the log, and `before y` where it follows (but not the `before` of a frame
-    /// bound, `... before F passes B`).
-    fn log_and_prefix(&mut self) -> PResult<(Expr, Option<Box<Expr>>)> {
-        let d = self.in_decl();
-        if !self.can_start_expr() {
-            return Err(self.expected(&format!("a log after `in`{d}")));
-        }
-        let log = self.expr_level(BinaryOp::Range.level())?;
-        let mut before = None;
-        if self.at_kw("before") {
-            let (save_pos, save_errs) = (self.pos, self.errors.len());
-            self.advance();
-            match self.expr_level(BinaryOp::Range.level()) {
-                Ok(y) if !self.at_kw("passes") => before = Some(Box::new(y)),
-                _ => {
-                    self.pos = save_pos;
-                    self.errors.truncate(save_errs);
-                }
-            }
-        }
-        Ok((log, before))
-    }
-
     /// `every t u. body`, `every (n : Node) r. body`. The body runs as far right as it can.
-    /// PROVISIONAL: `every answered(t, a) in replies. body`, over a log's matching entries.
     fn quantified(&mut self, quantifier: Quantifier, start: Span) -> PResult<Expr> {
         let kw = quantifier.keyword();
         if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some")
             && (matches!(self.tok_at(1), Tok::Sym("(")) || matches!(self.tok_at(1), Tok::Ident(s) if s == "in"))
         {
-            let pattern = self.pattern(&format!("a pattern after `{kw}`"))?;
-            if !self.eat_kw("in") {
-                return Err(self.expected(&format!("`in` and a log after the pattern `{}`{}", crate::printer::expr(&pattern), self.in_decl())));
-            }
-            let (log, before) = self.log_and_prefix()?;
-            self.expect_sym(".", &format!("`.` after the log in `{kw} ... in ...`{}", self.in_decl()))?;
-            if !self.can_start_expr() {
-                return Err(self.expected(&format!("the body of `{kw}` after `.`{}", self.in_decl())));
-            }
-            let body = self.expr_level(0)?;
-            return Ok(Expr {
-                kind: ExprKind::OverLog { quantifier, pattern: Box::new(pattern), log: Box::new(log), before, body: Box::new(body) },
-                span: self.span_from(start),
-            });
+            return Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())));
         }
         let mut binders = Vec::new();
         loop {
@@ -1188,7 +1174,10 @@ impl Parser {
     fn primary(&mut self) -> PResult<Expr> {
         let start = self.span();
         match self.tok().clone() {
-            Tok::Ident(s) if s == "sum" && matches!(self.tok_at(1), Tok::Sym("(")) && self.sum_ahead() => self.sum(start),
+            Tok::Ident(s) if s == "sum" && matches!(self.tok_at(1), Tok::Sym("(")) && self.sum_ahead() => {
+                Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())))
+            }
+            Tok::Ident(s) if s == "match" => self.match_expr(),
             Tok::Ident(s) if !is_keyword(&s) => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Name(s), span: start })
@@ -1260,36 +1249,37 @@ impl Parser {
         false
     }
 
-    /// PROVISIONAL: `sum(value for each [distinct] pattern in log [before y] [where c])`.
-    fn sum(&mut self, start: Span) -> PResult<Expr> {
-        self.advance(); // `sum`
-        self.advance(); // `(`
+    /// `match e` as an expression: arms `pattern -> value` on lines of their own, at one column
+    /// (as a `match` among an action's effects). The match ends at the first token that is not
+    /// on a new line at that column.
+    fn match_expr(&mut self) -> PResult<Expr> {
+        let start = self.advance().span; // `match`
         let d = self.in_decl();
-        let value = self.expr(&format!("what to add up after `sum(`{d}"))?;
-        let word = |p: &Self, w: &str| matches!(p.tok(), Tok::Ident(s) if s == w);
-        if !word(self, "for") {
-            return Err(self.expected(&format!("`for each` after what `sum` adds up{d}")));
+        let scrutinee = self.expr(&format!("a value to match after `match`{d}"))?;
+        let first = self.span();
+        if first.line == self.toks[self.pos.saturating_sub(1)].span.line {
+            return Err(self.expected(&format!(
+                "the arms of the match on a new line after `match {}`{d}",
+                crate::printer::expr(&scrutinee)
+            )));
         }
-        self.advance();
-        if !word(self, "each") {
-            return Err(self.expected(&format!("`each` after `for` in `sum`{d}")));
+        let column = first.column;
+        let mut arms = Vec::new();
+        loop {
+            let pattern = self.pattern(&format!("a pattern (`true ->`, `some(t) ->`, `_ ->`) in the match{d}"))?;
+            self.expect_sym("->", &format!("`->` after the pattern `{}`{d}", crate::printer::expr(&pattern)))?;
+            let body = self.expr(&format!("a value after `->`{d}"))?;
+            arms.push(ExprArm { pattern, body });
+            let next = self.span();
+            let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
+            let is_arm = on_new_line
+                && next.column == column
+                && matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some");
+            if !is_arm {
+                break;
+            }
         }
-        self.advance();
-        let distinct = word(self, "distinct");
-        if distinct {
-            self.advance();
-        }
-        let pattern = self.pattern(&format!("a pattern after `for each` in `sum`{d}"))?;
-        if !self.eat_kw("in") {
-            return Err(self.expected(&format!("`in` and a log after the pattern in `sum`{d}")));
-        }
-        let (log, before) = self.log_and_prefix()?;
-        let filter = if self.eat_kw("where") { Some(Box::new(self.expr(&format!("a condition after `where` in `sum`{d}"))?)) } else { None };
-        self.expect_sym(")", &format!("`)` to close `sum(`{d}"))?;
-        Ok(Expr {
-            kind: ExprKind::Sum { value: Box::new(value), distinct, pattern: Box::new(pattern), log: Box::new(log), before, filter },
-            span: self.span_from(start),
-        })
+        Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span: self.span_from(start) })
     }
 
     /// Application `f(args)`, field access `.name` and the context `@ ctx`.
@@ -1322,6 +1312,12 @@ impl Parser {
                             }
                             let span = Span { end: self.prev_end(), ..alts[0].span };
                             value = Expr { kind: ExprKind::Choice(alts), span };
+                        }
+                        // `answered(_, a) -> a`: a match arm used as a function (2026-12-11).
+                        if self.eat_sym("->") {
+                            let body = self.expr(&format!("a value after `->` in an argument of {callee}{}", self.in_decl()))?;
+                            let span = Span { end: self.prev_end(), ..value.span };
+                            value = Expr { kind: ExprKind::ArmFn { pattern: Box::new(value), body: Box::new(body) }, span };
                         }
                         args.push(Arg { label, value });
                         if self.eat_sym(",") {

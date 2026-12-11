@@ -1,12 +1,12 @@
 -- FIXTURE (allium-tools): a copy of allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium as of
--- 2026-12-11, changed in two ways only, each marked PROVISIONAL or FIXTURE below:
---   * the imports also name `AppendLog`, `RecordStore` and `Outbox`, which the spec uses (PRIN-1: an undeclared
---     name is an error);
---   * each history placeholder in a claim is written in a provisional form over the logs' contents (`x in log`,
---     `every pattern in log. P`, `sum(v for each distinct pattern in log ...)`, `before y`), and the extension's
---     assertion over the store's published reads and writes (`read(s)`, `last-written(s)`). The forms are recorded
---     for the authority in allium-rnd frontier/increments/provisional-names.md; none is decided.
--- `prompt-answer`, the unguarded `commit` and the `<placeholder: nothing more>` arm are kept as they are.
+-- 2026-12-11 (commit 0f437c1), changed only where marked FIXTURE below:
+--   * the imports also name `AppendLog`, `RecordStore` and `Outbox`, which the spec uses (PRIN-1);
+--   * `ledger-balance`'s two placeholders are filled in the simplest provisional way: the signed amount is
+--     `Integer` (a signed whole number; the currency index is dropped), and the step is the definition
+--     `ledger-step`, given all but its last two arguments (the running value and the message);
+--   * the extension's assertion is written over the store's published reads and writes (`read(s)`,
+--     `last-written(s)`), as in the previous fixture.
+-- `prompt-answer`, `answer-latency`, the unguarded `commit` and `<placeholder: nothing more>` are kept as written.
 --
 -- new syntax; read by allium-explore (allium-tools, branch v4-open). Its libraries come through the package
 -- process (2026-12-11): the imports below name them without versions; the project's allium.project says which
@@ -50,8 +50,8 @@ type AckPoint = on-take | on-applied                -- whether the client is tol
 -- so appending the wrong kind of message is a type error. `AppendLog` is a provisional name: a log that
 -- accepts appends, possibly more than once.
 type Reply   = accepted(t : Transfer) | answered(t : Transfer, a : Answer)
-type Posting = debited(a : Account, m : Money(ccy(a)), t : Transfer)
-             | credited(a : Account, m : Money(ccy(a)), t : Transfer)
+-- One journal entry carries both legs (2026-12-11), so the published ledger is never half a transfer.
+type Posting = entry(t : Transfer, debit : Account, credit : Account, m : Money(ccy(debit)))
 
 -- ── THE COMPONENT ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -65,8 +65,9 @@ component PaymentIntake(
   ack-point    : AckPoint,
   ledger       : RecordStore,                   -- balances and answers: must commit together
   scratch      : RecordStore,                   -- work in progress
-  replies      : AppendLog(Reply),              -- what the client is told
-  postings     : AppendLog(Posting),            -- the published ledger: debits and credits
+  order        : Order,                         -- one order the two published logs share (inferred at the call)
+  replies      : AppendLog(Reply, order),       -- what the client is told
+  postings     : AppendLog(Posting, order),     -- the published ledger
   dead-letters : AppendLog(source.Record))      -- records that do not parse, set aside as they came
 
   -- What a log record carries: a transfer, if it parses as one (decided 2026-12-11: the mapping runs from
@@ -114,8 +115,7 @@ component PaymentIntake(
             balance(to(t))   := balance(to(t))   + amount(t),
             answer(key(t))   := some(paid),
             waiting(t)       := false,
-            postings.append(debited(from(t), amount(t), t)),  -- the ledger's two legs, published
-            postings.append(credited(to(t), amount(t), t)),   -- (double entry; 2026-12-11)
+            postings.append(entry(t, from(t), to(t), amount(t))),   -- both legs in one journal entry
             replies.append(answered(t, paid))
           false ->                                            -- the source cannot cover it (PRIN-6)
             answer(key(t))   := some(declined),
@@ -131,56 +131,74 @@ component PaymentIntake(
 
   -- ── THE INTENT ───────────────────────────────────────────────────────────────────────────────────────
 
-  -- Claims are made from the outside (PRIN-9, 2026-12-11): the promises below speak of the messages the intake
-  -- sends and the ledger entries it publishes. The ghost `applied` is gone.
+  -- Claims are made from the outside (PRIN-9). A log's contents are a sequence, so claims about what has happened
+  -- are ordinary sequence combinators joined with pipes (2026-12-11): no history vocabulary. A pattern with
+  -- `_` used as a predicate matches the messages of that shape. Combinator names are provisional.
+  --
+  -- Two logs can be combined only if they share one order: a log's type is indexed by its order, as money is by
+  -- its currency, and `merge` needs the same index on both. `replies` and `postings` share `order`, so the
+  -- deployment must bind them to logs in one order (here, one log); the call need not pass `order`, it is read
+  -- from the logs given, but the header states it. Combining logs in different orders is a type error (PRIN-8).
 
-  -- A fact used in a proof, not a promise: it explains why the promises hold and may change without changing
-  -- them. (How to mark proof steps apart from promises is an open issue; for now it is still written as a
-  -- guarantee.)
-  guarantee lockstep :                                     -- PROVISIONAL: `x in log`
-    every t. (answer(key(t)) = some(paid)) = (debited(from(t), amount(t), t) in postings)
+  -- A fact used in a proof, not a promise. One direction only (2026-12-11): what is published has been decided.
+  -- The other direction compared the store now with a log that lags it, mixing two frames; the explorer
+  -- reported it failing everywhere.
+  guarantee lockstep :
+    every t. postings |> contains(entry(t, _, _, _)) implies answer(key(t)) = some(paid)
 
-  -- What a client relies on (replaces exactly-once; catches the declined-then-paid bug directly).
-  guarantee same-key-same-answer :                         -- PROVISIONAL: `every pattern in log. P`
+  -- What a client relies on (replaces exactly-once).
+  guarantee same-key-same-answer :
     every t, u. key(t) = key(u) implies
-      (every answered(t, a) in replies. every answered(u, b) in replies. a = b)
+      replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal
 
-  -- What an account holder and an auditor rely on, stated over the published ledger. A debit may be published
-  -- more than once (an outbox relays at least once); readers count each transfer once, so what matters is that
-  -- every copy is the same debit (restated 2026-12-11, the same shape as same-key-same-answer).
-  guarantee same-debit-for-each-transfer :                 -- PROVISIONAL: `every pattern in log. P`
-    every t.
-      (every debited(a, m, t) in postings. every debited(b, n, t) in postings. debited(a, m, t) = debited(b, n, t))
-      and (every credited(a, m, t) in postings. every credited(b, n, t) in postings. credited(a, m, t) = credited(b, n, t))
+  -- What an account holder and an auditor rely on. An entry may be published more than once (an outbox relays
+  -- at least once); readers count each transfer once, so every copy must be the same entry.
+  guarantee same-entry-for-each-transfer :
+    every t. postings |> filter(entry(t, _, _, _)) |> all-equal
     by lockstep
 
-  -- With duplicates allowed, a double debit inside the store is no longer visible as two postings; it shows as
-  -- a decision the published ledger does not support. (Added 2026-12-11 so the restatement loses no bug.)
-  -- PROVISIONAL: `sum(v for each distinct pattern in log before y where c)`. "At the point t is settled" is read
-  -- as: before the first `answered(t, a)` in the log both views share, leaving out t's own postings; "minus" is
-  -- moved to the other side, as money is never negative.
+  -- Conservation holds by construction: one entry carries the debit and the credit, of one amount. The former
+  -- `conserved` guarantee is removed; the explorer reported it false between two separate appends.
+
+  guarantee paid-means-debited :
+    every t. merge(postings, replies) |> until(answered(t, paid)) |> contains(entry(t, _, _, _))
+
+  -- A double debit inside the store shows from outside as a decision the published ledger does not support.
+  -- `ledger-balance` is a pure definition, not state: what "the balance by the published ledger" means, which
+  -- any reader of the log can compute. Written `def name(params) : T = body` (provisional; the authority
+  -- found a bare definition uneasy, 2026-12-11).
+  def ledger-balance(a : Account, s) : Integer =           -- FIXTURE (provisional): `Integer` for the signed amount
+    s |> filter(entry(_, _, _, _))
+      |> distinct-by(entry(u, _, _, _) -> u)
+      |> reduce(opening-balance(a), ledger-step(a))        -- FIXTURE (provisional): the step is `ledger-step`
+
+  -- FIXTURE (provisional): "add m if a is the credit, subtract m if a is the debit". The messages before it in
+  -- `ledger-balance` are all entries; `_` covers the replies the merged sequence also carries.
+  def ledger-step(a : Account, b : Integer, p) : Integer =
+    match p
+      entry(_, debit, credit, m) ->
+        match a = credit
+          true -> b + m
+          false ->
+            match a = debit
+              true -> b - m
+              false -> b
+      _ -> b
+
   guarantee decisions-match-ledger :
-    every answered(t, a) in replies.
-      (a = paid) =
-        (opening-balance(from(t))
-           + sum(m for each distinct credited(from(t), m, u) in postings before answered(t, a) where u <> t)
-         >= amount(t)
-           + sum(m for each distinct debited(from(t), m, u) in postings before answered(t, a) where u <> t))
+    every t, a. replies |> contains(answered(t, a)) implies
+      a = match (merge(postings, replies) |> until(answered(t, a)) |> ledger-balance(from(t))) >= amount(t)
+            true  -> paid
+            false -> declined
 
-  -- PROVISIONAL: `some pattern in log. P`. Weaker than the placeholder: "the same m" across two accounts cannot be
-  -- written without a cast, since m's type is indexed by the account's currency (Money(ccy(a))).
-  guarantee conserved :                                    -- double entry: every debit has its credit
-    every t. (some debited(a, m, t) in postings. true) = (some credited(b, n, t) in postings. true)
-
-  guarantee paid-means-debited :                           -- PROVISIONAL: `x in log before y`
-    every t. answered(t, paid) in replies implies debited(from(t), amount(t), t) in postings before answered(t, paid)
-
-  -- A bound in the log's own frame (PRIN-8): no global steps. (`source.offset`, not `offset`: the
-  -- offset belongs to what `source` is bound to; the tool rejected the unqualified name, 2026-12-10.)
-  -- Stated per record (2026-12-11), so it covers records that do not parse.
-  guarantee prompt-answer :                                -- PROVISIONAL: `some pattern in log. P`, `x in log`
+  -- A bound in the log's own frame (PRIN-8): no global steps. Stated per record, so it covers records that do
+  -- not parse. FINDING (2026-12-11): under the shared-order rule this cannot be stated from outside as written:
+  -- the source's commits and the replies are in two different logs, so "answered before committed" has no
+  -- meaning to an observer, unless the deployment puts them in one order (Kafka transactions do exactly this,
+  -- committing consumer offsets and produced messages together). Otherwise the guard on `commit` is internal.
+  guarantee prompt-answer :
     ack-point = on-applied implies
-      (every r. ((some answered(t, a) in replies. parse(r) = some(t)) or r in dead-letters)
+      (every r. <placeholder: r has been answered, or set aside as undecodable>
          before source.committed passes source.offset(r))
 
   -- Measured on the monitor's own clock (PRIN-8): from the record being handed over to its answer.
@@ -216,8 +234,8 @@ end
 -- guarantee and reports the contradiction. Passing `TrustedCache` as `ledger` would show every guarantee that
 -- rests on the contradicted assertion.
 component TrustedCache extends VolatileStore
-  asserts keeps-writes-across-restarts :                   -- PROVISIONAL: `read(s)`, `last-written(s)`
-    every s. read(s) = last-written(s)
+  asserts keeps-writes-across-restarts :
+    every s. read(s) = last-written(s)                     -- FIXTURE (provisional): `read(s)`, `last-written(s)`
 end
 
 -- ── WHAT THE TOOL SHOULD REPORT (the target for reworking the toolchain) ───────────────────────────────

@@ -171,6 +171,9 @@ pub enum Member {
     Setting(Setting),
     Action(Action),
     Claim(Claim),
+    /// `def ledger-balance(a : Account, s) : T = body`: a pure definition (2026-12-11; spelling
+    /// provisional).
+    Definition(Definition),
     Placeholder(Placeholder),
 }
 
@@ -385,6 +388,24 @@ pub struct Claim {
     pub span: Span,
 }
 
+/// `def name(params) : T = body`: a pure definition, not state: a value any reader can compute from
+/// its arguments (`ledger-balance`). Written as types are (2026-12-11; provisional).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition {
+    pub name: Name,
+    pub params: Vec<Param>,
+    pub result: ResultType,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// A definition's result type: a type, or a placeholder for one the surface cannot yet say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultType {
+    Type(TypeExpr),
+    Placeholder(String),
+}
+
 /// `deploy Name ... end`, or (2026-12-11) `deploy ... end` with call-style bindings
 /// (`intake = PaymentIntake(source: ..., ack-point: on-take | on-applied)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,24 +462,83 @@ pub enum ExprKind {
     /// `a | b | c` inside a deployment's call: alternatives explored as the design space
     /// (`ack-point: on-take | on-applied`).
     Choice(Vec<Expr>),
-    /// PROVISIONAL claim form over a log's contents (for the authority, 2026-12-11):
-    /// `x in log`, the message `x` appears among the log's entries; `x in log before y`, it
-    /// appears earlier than the first `y`.
-    In { item: Box<Expr>, log: Box<Expr>, before: Option<Box<Expr>> },
-    /// PROVISIONAL: `every answered(t, a) in replies. P` / `some ... in log. P`: over the log's
-    /// entries that match the pattern. A name in the pattern that is not yet bound binds the
-    /// entry's field; a bound name or any other expression must equal it.
-    OverLog { quantifier: Quantifier, pattern: Box<Expr>, log: Box<Expr>, before: Option<Box<Expr>>, body: Box<Expr> },
-    /// PROVISIONAL: `sum(m for each [distinct] debited(a, m, u) in log [before y] [where c])`:
-    /// the sum of `value` over the matching entries (each distinct entry once, with `distinct`).
-    Sum {
-        value: Box<Expr>,
-        distinct: bool,
-        pattern: Box<Expr>,
-        log: Box<Expr>,
-        before: Option<Box<Expr>>,
-        filter: Option<Box<Expr>>,
-    },
+    /// `pattern -> body`: a match arm used as a function (`answered(_, a) -> a`), as an argument
+    /// of a sequence combinator (2026-12-11; spelling provisional).
+    ArmFn { pattern: Box<Expr>, body: Box<Expr> },
+    /// `match e` with arms `pattern -> value` on lines of their own: a value chosen by the arm
+    /// whose pattern the scrutinee matches (2026-12-11; spelling provisional).
+    Match { scrutinee: Box<Expr>, arms: Vec<ExprArm> },
+}
+
+/// One arm of a `match` used as an expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExprArm {
+    pub pattern: Expr,
+    pub body: Expr,
+}
+
+impl Expr {
+    /// `x |> f(a)` read as `f(a, x)` (with `self` the right-hand side `f(a)` or `f`); none
+    /// where the right-hand side is not a name applied to arguments.
+    pub fn piped(&self, value: &Expr) -> Option<Expr> {
+        let arg = Arg { label: None, value: value.clone() };
+        let kind = match &self.kind {
+            ExprKind::Name(_) => ExprKind::Apply { function: Box::new(self.clone()), args: vec![arg] },
+            ExprKind::Apply { function, args } if matches!(function.kind, ExprKind::Name(_)) => {
+                let mut args = args.clone();
+                args.push(arg);
+                ExprKind::Apply { function: function.clone(), args }
+            }
+            _ => return None,
+        };
+        Some(Expr { kind, span: Span { start: value.span.start, line: value.span.line, column: value.span.column, end: self.span.end } })
+    }
+
+    /// The expressions directly inside this one, in reading order.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Name(_) | ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_) => Vec::new(),
+            ExprKind::Apply { function, args } => std::iter::once(&**function).chain(args.iter().map(|a| &a.value)).collect(),
+            ExprKind::Field { target, .. } => vec![target],
+            ExprKind::At { expr, context } => vec![expr, context],
+            ExprKind::Not(x) => vec![x],
+            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::Quantified { body, .. } => vec![body],
+            ExprKind::Before { answer, frame, bound } => vec![answer, frame, bound],
+            ExprKind::Choice(xs) => xs.iter().collect(),
+            ExprKind::ArmFn { pattern, body } => vec![pattern, body],
+            ExprKind::Match { scrutinee, arms } => {
+                std::iter::once(&**scrutinee).chain(arms.iter().flat_map(|a| [&a.pattern, &a.body])).collect()
+            }
+        }
+    }
+
+    /// This expression with each expression directly inside it replaced by `f` of it.
+    pub fn map_children(&self, f: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
+        let b = |f: &mut dyn FnMut(&Expr) -> Expr, x: &Expr| Box::new(f(x));
+        let kind = match &self.kind {
+            k @ (ExprKind::Name(_) | ExprKind::Number(_) | ExprKind::Quantity { .. } | ExprKind::Placeholder(_)) => k.clone(),
+            ExprKind::Apply { function, args } => ExprKind::Apply {
+                function: b(f, function),
+                args: args.iter().map(|a| Arg { label: a.label.clone(), value: f(&a.value) }).collect(),
+            },
+            ExprKind::Field { target, field } => ExprKind::Field { target: b(f, target), field: field.clone() },
+            ExprKind::At { expr, context } => ExprKind::At { expr: b(f, expr), context: b(f, context) },
+            ExprKind::Not(x) => ExprKind::Not(b(f, x)),
+            ExprKind::Binary { op, left, right } => ExprKind::Binary { op: *op, left: b(f, left), right: b(f, right) },
+            ExprKind::Quantified { quantifier, binders, body } => {
+                ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: b(f, body) }
+            }
+            ExprKind::Before { answer, frame, bound } => ExprKind::Before { answer: b(f, answer), frame: b(f, frame), bound: b(f, bound) },
+            ExprKind::Choice(xs) => ExprKind::Choice(xs.iter().map(&mut *f).collect()),
+            ExprKind::ArmFn { pattern, body } => ExprKind::ArmFn { pattern: b(f, pattern), body: b(f, body) },
+            ExprKind::Match { scrutinee, arms } => ExprKind::Match {
+                scrutinee: b(f, scrutinee),
+                arms: arms.iter().map(|a| ExprArm { pattern: f(&a.pattern), body: f(&a.body) }).collect(),
+            },
+        };
+        Expr { kind, span: self.span }
+    }
 }
 
 /// A call argument, optionally labelled: `retention: 7d`.
@@ -501,6 +581,9 @@ pub enum BinaryOp {
     Le,
     Gt,
     Ge,
+    /// `x |> f(a)`: `f(a, x)`, the value passed on as the last argument (2026-12-11, as in F#,
+    /// Elm and OCaml).
+    Pipe,
     Range,
     Add,
     Sub,
@@ -522,7 +605,7 @@ pub const NOT_LEVEL: u8 = 4;
 /// Binding strength of `before ... passes ...` (with `within` and `over`).
 pub const BEFORE_LEVEL: u8 = 5;
 /// Binding strength of application, field access and `@`.
-pub const POSTFIX_LEVEL: u8 = 10;
+pub const POSTFIX_LEVEL: u8 = 11;
 
 impl BinaryOp {
     pub fn symbol(self) -> &'static str {
@@ -538,6 +621,7 @@ impl BinaryOp {
             BinaryOp::Le => "<=",
             BinaryOp::Gt => ">",
             BinaryOp::Ge => ">=",
+            BinaryOp::Pipe => "|>",
             BinaryOp::Range => "..",
             BinaryOp::Add => "+",
             BinaryOp::Sub => "-",
@@ -560,9 +644,11 @@ impl BinaryOp {
             | BinaryOp::Le
             | BinaryOp::Gt
             | BinaryOp::Ge => 6,
-            BinaryOp::Range => 7,
-            BinaryOp::Add | BinaryOp::Sub => 8,
-            BinaryOp::Mul | BinaryOp::Div => 9,
+            // Looser than arithmetic, tighter than comparison: `x |> f = y` compares `x |> f`.
+            BinaryOp::Pipe => 7,
+            BinaryOp::Range => 8,
+            BinaryOp::Add | BinaryOp::Sub => 9,
+            BinaryOp::Mul | BinaryOp::Div => 10,
         }
     }
 
@@ -570,7 +656,7 @@ impl BinaryOp {
         match self {
             BinaryOp::Implies => Assoc::Right,
             BinaryOp::Or | BinaryOp::And => Assoc::Left,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => Assoc::Left,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pipe => Assoc::Left,
             _ => Assoc::None,
         }
     }
