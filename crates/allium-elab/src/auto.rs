@@ -20,6 +20,17 @@
 //!   (two values are equal or not, a truth value is true or false);
 //! * applying a hypothesis, or one of the prelude's facts about the combinators ([`LEMMAS`]),
 //!   whose conclusion matches the goal once its every-value parameters are worked out.
+//!
+//! For proofs that satisfy `Invariant` (2026-12-12; [`Core::proof_moves`] set), three more, each
+//! still checked by the kernel:
+//! * equal alternatives have equal fields: from `some(x) = some(y)`, `x = y`;
+//! * a fact's premise whose parameters its conclusion leaves unknown is matched against the
+//!   hypotheses (the premise `first(u) = some(m)` finds `m` in a guard);
+//! * the value a claim pins: where the goal is `all-equal` of a filtered, mapped sequence and a
+//!   hypothesis says `every x... implies v = some(a)`, `List.agree-all-equal` is applied with `v`
+//!   at the values in scope.
+//!
+//! What the proof found used is kept in [`Core::trail`] (the proof record, src/record.rs).
 
 use crate::core::{self, Core, Ex, E};
 use allium_kernel::env::ConstantKind;
@@ -39,6 +50,11 @@ pub const ARGUMENT_STEPS: u64 = 1_000;
 /// when the prelude loads; none is an axiom).
 pub const LEMMAS: &[&str] = &["List.all-filter-none"];
 
+/// The facts the search may apply in a proof that satisfies `Invariant` (2026-12-12): those above,
+/// and those about a log followed by what is pending for it, and about values a claim pins.
+/// `List.agree-all-equal` is applied by the move "the value a claim pins" (below).
+pub const PROOF_LEMMAS: &[&str] = &["List.all-filter-none", "List.any-concat-left", "List.any-weaken-concat", "List.agree-all-equal"];
+
 /// The most facts forward chaining adds at one goal.
 const FORWARD_FACTS: usize = 12;
 
@@ -51,6 +67,12 @@ const SPLITS: u32 = 4;
 /// plain obligation, larger for a case of a stronger claim's step, where the argument is.
 pub const PLAIN_ALLOWANCE: u64 = 40;
 pub const ARGUMENT_ALLOWANCE: u64 = 4000;
+
+/// The goals and costly moves one search of an obligation of a proof that satisfies `Invariant`
+/// may take (2026-12-12): each such obligation is the whole step at once, not split by the
+/// prefix of a queue, so it carries the argument of every case.
+pub const PROOF_STEPS: u64 = 5_000;
+pub const PROOF_ALLOWANCE: u64 = 10_000;
 
 #[derive(Clone)]
 struct Hyp {
@@ -93,7 +115,18 @@ impl Core {
         self.search_steps = steps;
         self.search_splits = 0;
         self.search_costly = allowance;
+        self.trail.clear();
         self.search(&mut hyps, goal, depth, 0)
+    }
+
+    /// Search with the moves for proofs that satisfy `Invariant`, applying exactly the facts
+    /// `lemmas` (all of [`PROOF_LEMMAS`], or a recorded proof's own when it is replayed), or
+    /// without them (`None`).
+    pub fn set_proof_moves(&mut self, lemmas: Option<Vec<String>>) {
+        if self.proof_moves != lemmas {
+            self.proof_moves = lemmas;
+            self.lemmas = None;
+        }
     }
 
     /// A hypothesis's statement in normal form (worked out once).
@@ -106,16 +139,21 @@ impl Core {
         n
     }
 
-    /// The statements of [`LEMMAS`], read once.
+    /// The statements of the facts the search applies ([`LEMMAS`], or the proof moves' own),
+    /// read once.
     fn lemma_statements(&mut self) -> Vec<(String, Ex)> {
         if self.lemmas.is_none() {
             let mut out = Vec::new();
-            for l in LEMMAS {
+            let names: Vec<String> = match &self.proof_moves {
+                Some(ls) => ls.iter().filter(|l| l.as_str() != "List.agree-all-equal").cloned().collect(),
+                None => LEMMAS.iter().map(|l| l.to_string()).collect(),
+            };
+            for l in &names {
                 if let Some(info) = self.env.get(&Name::new(l)) {
                     let ty = info.ty.clone();
                     let ty = self.from_kernel(&ty);
                     let w = self.whnf(&ty);
-                    out.push((l.to_string(), w));
+                    out.push((l.clone(), w));
                 }
             }
             self.lemmas = Some(out);
@@ -139,11 +177,183 @@ impl Core {
             let r = core::apps(core::cnst("And.right"), [a.clone(), b.clone(), proof]);
             self.push_hyp(hyps, l, a);
             self.push_hyp(hyps, r, b);
+        } else if core::const_name(&head) == Some("Eq") && args.len() == 3 && self.proof_moves.is_some() {
+            for (p, t) in self.injection(&args[0], &args[1], &args[2], &proof) {
+                self.push_hyp(hyps, p, t);
+            }
         }
     }
 
-    /// `chained`: the clock when forward chaining last ran above this goal.
+    /// Equal alternatives have equal fields (a move for proofs): from `h : C(xs) = C(ys)`, each
+    /// `xi = yi` whose type does not depend on an earlier field, proved by applying to `h` the
+    /// function that reads field `i` (`xi` where the value is another alternative).
+    fn injection(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: &Ex) -> Vec<(Ex, Ex)> {
+        let mut out = Vec::new();
+        let (wa, wb) = (self.whnf(a), self.whnf(b));
+        let (ha, xs) = core::spine(&wa);
+        let (hb, ys) = core::spine(&wb);
+        let (Some(ca), Some(cb)) = (core::const_name(&ha), core::const_name(&hb)) else { return out };
+        if ca != cb {
+            return out;
+        }
+        let Some(info) = self.env.get(&Name::new(ca)) else { return out };
+        let ConstantKind::Constructor { inductive, index, nparams, nfields } = info.kind.clone() else { return out };
+        if xs.len() != nparams + nfields || ys.len() != xs.len() || nfields == 0 {
+            return out;
+        }
+        let Some(ConstantKind::Inductive(ind)) = self.env.get(&inductive).map(|i| i.kind.clone()) else { return out };
+        if ind.nindices != 0 {
+            return out;
+        }
+        let params = &xs[..nparams];
+        for i in 0..nfields {
+            let (x, y) = (xs[nparams + i].clone(), ys[nparams + i].clone());
+            if self.defeq(&x, &y) {
+                continue;
+            }
+            let Ok(fty) = self.infer(&x) else { continue };
+            // A field whose type mentions an earlier field is left alone.
+            if xs[nparams..nparams + i].iter().any(|e| contains(&fty, e)) {
+                continue;
+            }
+            let rec = Rc::new(E::Const(ind.recursor.clone(), vec![allium_kernel::Level::of_nat(1)]));
+            let o = self.fresh_local("o", ty.clone());
+            let m = self.fresh_local("_", ty.clone());
+            let motive = self.lam(m, fty.clone());
+            let mut f = core::apps(rec, params.iter().cloned());
+            f = core::app(f, motive);
+            let Ok(mut fty_all) = self.infer(&f) else { continue };
+            let mut ok = true;
+            for k in 0..ind.ctors.len() {
+                let E::Pi(z, dom, cod) = &*self.whnf(&fty_all) else {
+                    ok = false;
+                    break;
+                };
+                // The minor: its fields, then field `i` of this alternative, or `x` for another.
+                let mut fields = Vec::new();
+                let mut mt = dom.clone();
+                while let E::Pi(v, vdom, vcod) = &*self.whnf(&mt) {
+                    let id = self.fresh_local(&self.local_info(*v).name.clone(), vdom.clone());
+                    fields.push(id);
+                    mt = self.subst(vcod, *v, &core::local(id));
+                }
+                let body = if k == index { core::local(fields[i]) } else { x.clone() };
+                let minor = self.lams(&fields, body);
+                f = core::app(f, minor.clone());
+                fty_all = self.subst(cod, *z, &minor);
+            }
+            if !ok {
+                continue;
+            }
+            let read = self.lam(o, core::app(f, core::local(o)));
+            let p = core::apps(core::cnst("Eq.congr"), [ty.clone(), fty.clone(), read, a.clone(), b.clone(), h.clone()]);
+            let t = core::apps(core::cnst("Eq"), [fty, x, y]);
+            self.trail.push("equal alternatives have equal fields".into());
+            out.push((p, t));
+        }
+        out
+    }
+
+    /// The value a claim pins (a move for proofs): where the goal is `all-equal` of a filtered,
+    /// mapped sequence, and a hypothesis says `every x... (premises) implies v = some(a)` with `a`
+    /// its last value, `List.agree-all-equal` applied with `v` at each choice of values in scope
+    /// for the other `x`s.
+    fn pinned(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, g: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        if !self.proof_moves.as_ref().is_some_and(|ls| ls.iter().any(|l| l == "List.agree-all-equal")) {
+            return None;
+        }
+        // The goal, in normal form, is `all-equal` unfolded; look for the fact's conclusion there
+        // rather than by name.
+        let lemma = Name::new("List.agree-all-equal");
+        self.env.get(&lemma)?;
+        let mut in_scope = Vec::new();
+        free_locals(&self.normalise(goal), &mut Vec::new(), &mut in_scope);
+        for h in hyps.iter() {
+            free_locals(&h.ty, &mut Vec::new(), &mut in_scope);
+        }
+        in_scope.retain(|x| self.is_value_local(*x));
+        let cands: Vec<(Ex, Ex)> = hyps.iter().map(|h| (h.proof.clone(), h.w.clone())).collect();
+        for (_, w) in cands {
+            // Its value binders, then its conclusion.
+            let mut binders: Vec<(u32, Ex)> = Vec::new();
+            let mut t = w.clone();
+            while let E::Pi(x, dom, cod) = &*t.clone() {
+                if self.is_prop(dom) {
+                    t = cod.clone();
+                    continue;
+                }
+                binders.push((*x, dom.clone()));
+                t = cod.clone();
+            }
+            let concl = self.whnf(&t);
+            let (head, args) = core::spine(&concl);
+            if core::const_name(&head) != Some("Eq") || args.len() != 3 || binders.is_empty() {
+                continue;
+            }
+            let (v, rhs) = (args[1].clone(), args[2].clone());
+            let wr = self.whnf(&rhs);
+            let (rh, rargs) = core::spine(&wr);
+            if core::const_name(&rh) != Some("Maybe.some") || rargs.len() != 2 {
+                continue;
+            }
+            let E::Local(last) = &*rargs[1] else { continue };
+            let bty = rargs[0].clone();
+            // The other binders, each at a value in scope of its type (a few choices at most).
+            let others: Vec<(u32, Ex)> = binders.iter().filter(|(x, _)| x != last).cloned().collect();
+            let mut choices: Vec<Vec<Ex>> = vec![vec![]];
+            for (_, ty) in &others {
+                let fits: Vec<Ex> = in_scope.iter().filter(|y| self.defeq(&self.local_info(**y).ty.clone(), ty)).map(|y| core::local(*y)).collect();
+                choices = choices.iter().flat_map(|c| fits.iter().map(move |f| { let mut c = c.clone(); c.push(f.clone()); c })).take(8).collect();
+            }
+            for choice in choices {
+                let mut k = v.clone();
+                for ((x, _), val) in others.iter().zip(&choice) {
+                    k = self.subst(&k, *x, val);
+                }
+                if mentions_local(&k, *last) || others.iter().any(|(x, _)| mentions_local(&k, *x)) {
+                    continue;
+                }
+                let f = core::apps(core::cnst("List.agree-all-equal"), [bty.clone(), k.clone()]);
+                let Ok(fty) = self.infer(&f) else { continue };
+                let fw = self.whnf(&fty);
+                let mark = self.trail.len();
+                if let Some(p) = self.apply_fact(hyps, &f, &fw, g, depth, chained) {
+                    let shown = self.shown_term(&k);
+                    self.trail.insert(mark, format!("the value a claim pins, `{shown}` (fact `List.agree-all-equal`)"));
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    /// A term as the proof record shows it: the kernel's form, with the component's prefix off.
+    pub(crate) fn shown_term(&self, e: &Ex) -> String {
+        // Locals by their names.
+        let mut free = Vec::new();
+        free_locals(e, &mut Vec::new(), &mut free);
+        let mut e = e.clone();
+        for x in free {
+            let name = self.local_info(x).name.clone();
+            e = self.subst(&e, x, &core::cnst(&name));
+        }
+        let t = self.to_kernel(&e);
+        let s = allium_kernel::format::print_term(&t, &[]);
+        strip_component(&s)
+    }
+
+    /// `chained`: the clock when forward chaining last ran above this goal. What a failed
+    /// search noted in the trail is taken back out.
     fn search(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let mark = self.trail.len();
+        let r = self.search_goal(hyps, goal, depth, chained);
+        if r.is_none() {
+            self.trail.truncate(mark);
+        }
+        r
+    }
+
+    fn search_goal(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         if depth == 0 || self.search_steps == 0 {
             return None;
         }
@@ -272,9 +482,14 @@ impl Core {
             }
         }
         for (l, w) in self.lemma_statements() {
+            let mark = self.trail.len();
             if let Some(p) = self.apply_fact(hyps, &core::cnst(&l), &w, &g, depth, chained) {
+                self.trail.insert(mark, format!("fact `{l}`"));
                 return Some(p);
             }
+        }
+        if let Some(p) = self.pinned(hyps, goal, &g, depth, chained) {
+            return Some(p);
         }
         // Cases on a choice the goal or a hypothesis is stuck on.
         self.split(hyps, &g, depth, chained)
@@ -593,37 +808,57 @@ impl Core {
             self.restore(snap);
             return None;
         }
-        // Premises, in order, with every parameter known.
-        let mut applied = proof.clone();
+        // Premises, in order, with every parameter known; for proofs, a premise whose
+        // parameters are still unknown is matched against the hypotheses first.
+        let mark = self.trail.len();
         let mut premise_map: Vec<(u32, Ex)> = Vec::new();
         for (a, prem) in &args {
-            match prem {
-                None => {
-                    let v = self.zonk(a);
-                    if self.has_unsolved(&v).is_some() {
-                        self.restore(snap);
-                        return None;
-                    }
-                    applied = core::app(applied, v);
-                }
-                Some(pty) => {
-                    let mut pty = self.zonk(pty);
-                    for (hole, pf) in &premise_map {
-                        pty = self.subst(&pty, *hole, pf);
-                    }
-                    if self.has_unsolved(&pty).is_some() {
-                        self.restore(snap);
-                        return None;
-                    }
-                    let Some(pf) = self.search(hyps, &pty, depth - 1, chained) else {
-                        self.restore(snap);
-                        return None;
-                    };
-                    let E::Local(hole) = &**a else { unreachable!() };
-                    premise_map.push((*hole, pf.clone()));
-                    applied = core::app(applied, pf);
-                }
+            let Some(pty) = prem else { continue };
+            let mut pty = self.zonk(pty);
+            for (hole, pf) in &premise_map {
+                pty = self.subst(&pty, *hole, pf);
             }
+            let pf = if self.has_unsolved(&pty).is_some() {
+                if self.proof_moves.is_none() {
+                    self.restore(snap);
+                    return None;
+                }
+                let pn = self.normalise(&pty);
+                let mut found = None;
+                for j in (0..hyps.len()).rev() {
+                    let hn = self.norm_of(hyps, j);
+                    if self.unify_normal(&pn, &hn) {
+                        found = Some(hyps[j].proof.clone());
+                        break;
+                    }
+                }
+                found
+            } else {
+                self.search(hyps, &pty, depth - 1, chained)
+            };
+            let Some(pf) = pf else {
+                self.restore(snap);
+                self.trail.truncate(mark);
+                return None;
+            };
+            let E::Local(hole) = &**a else { unreachable!() };
+            premise_map.push((*hole, pf));
+        }
+        let mut applied = proof.clone();
+        for (a, prem) in &args {
+            let v = match prem {
+                None => self.zonk(a),
+                Some(_) => {
+                    let E::Local(hole) = &**a else { unreachable!() };
+                    premise_map.iter().find(|(h, _)| h == hole).map(|(_, p)| p.clone()).unwrap()
+                }
+            };
+            if self.has_unsolved(&v).is_some() {
+                self.restore(snap);
+                self.trail.truncate(mark);
+                return None;
+            }
+            applied = core::app(applied, v);
         }
         Some(self.zonk(&applied))
     }
@@ -707,11 +942,25 @@ impl Core {
             term = core::app(term, minor.clone());
             tty = self.subst(cod, *y, &minor);
         }
+        let shown = self.split_words(&scrut, &sty);
         term = core::app(term, scrut);
         for (h, _) in &reverted {
             term = core::app(term, h.proof.clone());
         }
+        self.trail.push(shown);
         Some(term)
+    }
+
+    /// A case split as the proof record shows it: "cases on whether two `Transfer` are equal",
+    /// "cases on a `Reply`".
+    fn split_words(&mut self, scrut: &Ex, sty: &Ex) -> String {
+        let (head, _) = core::spine(scrut);
+        if let Some(n) = core::const_name(&head) {
+            if let Some(t) = n.strip_suffix(".decide") {
+                return format!("cases on whether two `{}` are equal", strip_component(t));
+            }
+        }
+        format!("cases on a `{}`", self.shown_term(sty))
     }
 
     /// Values a recursor is stuck on in `e` (free of the binders inside `e`), each with whether
@@ -765,6 +1014,25 @@ impl Core {
         // appear in a field too.
         v.ctors.iter().all(|c| self.env.get(c).is_some_and(|ci| count_const(&ci.ty, ind) <= 1))
     }
+}
+
+/// `PaymentIntake.Transfer` reads `Transfer`: the component's prefix off every generated name
+/// (the first segment of a dotted name followed by an upper-case or lower-case word).
+pub(crate) fn strip_component(s: &str) -> String {
+    let mut out = String::new();
+    for tok in s.split_inclusive([' ', '(', ')']) {
+        let (word, rest) = match tok.char_indices().last() {
+            Some((i, c)) if c == ' ' || c == '(' || c == ')' => (&tok[..i], &tok[i..]),
+            _ => (tok, ""),
+        };
+        let w = match word.split_once('.') {
+            Some((first, more)) if first.starts_with(|c: char| c.is_ascii_uppercase()) && !matches!(first, "List" | "Maybe" | "Bool" | "Eq" | "Nat" | "Int" | "Or" | "And" | "Decision" | "True" | "False") => more,
+            _ => word,
+        };
+        out.push_str(w);
+        out.push_str(rest);
+    }
+    out
 }
 
 fn count_const(t: &allium_kernel::Term, n: &Name) -> usize {

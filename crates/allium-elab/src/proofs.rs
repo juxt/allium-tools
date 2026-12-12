@@ -107,6 +107,9 @@ pub struct Verdict {
     pub time: std::time::Duration,
     /// Every stronger claim tried that did not close, with its obligations left open and why.
     pub tried: Vec<Tried>,
+    /// For a promise linked to a proof (`promise by proof`, 2026-12-12): the proof, and what
+    /// each of its obligations rested on.
+    pub invariant: Option<crate::invariant::InvariantUsed>,
 }
 
 /// A stronger claim tried for a claim, and what it left open.
@@ -191,7 +194,7 @@ impl Elaborated {
         Ok((mk, opens, covers.join(", ")))
     }
 
-    fn add_def(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<(), String> {
+    pub(crate) fn add_def(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<(), String> {
         let decl = Decl::Definition {
             name: Name::new(name),
             ty: self.core.to_kernel(ty),
@@ -255,6 +258,12 @@ impl Elaborated {
                 return Err(format!("there is no elaborated guarantee `{g}`"));
             };
             let started = std::time::Instant::now();
+            // A promise linked to a proof (2026-12-12) is proved by that proof or not at all.
+            if let Some(p) = self.link_of(g) {
+                let v = self.verdict_by_invariant(g, &info, &p, file, &cfg, &opens, &covers, tag, &mut done, started)?;
+                verdicts.push(v);
+                continue;
+            }
             let plain = self.discharge(&info, file, &cfg, &opens, tag, &mut done);
             let mut tried: Vec<Tried> = Vec::new();
             let mut checked = None;
@@ -327,13 +336,14 @@ impl Elaborated {
                 route: route.map(|r| RouteUsed { log: r.log, queue: r.queue, steps: r.steps }),
                 time: started.elapsed(),
                 tried,
+                invariant: None,
             });
         }
         Ok(verdicts)
     }
 
     /// Discharge the obligations of a guarantee and of everything it rests on.
-    fn discharge(&mut self, info: &GuaranteeInfo, file: &ProofFile, cfg: &Ex, opens: &[u32], tag: usize, done: &mut HashMap<usize, (String, Discharge)>) -> Attempt {
+    pub(crate) fn discharge(&mut self, info: &GuaranteeInfo, file: &ProofFile, cfg: &Ex, opens: &[u32], tag: usize, done: &mut HashMap<usize, (String, Discharge)>) -> Attempt {
         let mut proofs = Vec::new();
         let mut report = Vec::new();
         let mut complete = true;
@@ -348,6 +358,21 @@ impl Elaborated {
                         Ok(()) => Discharge::Given,
                         Err(e) => Discharge::Open(format!("line {line}: {e}")),
                     },
+                    // A proof's `holds` (2026-12-12): replayed from the proof record, else automation.
+                    None if self.is_proof_claim(&ob.claim) => {
+                        let lemmas_ob = ob.clone();
+                        let r = self.recorded(&ob.claim, &ob.headline, &mut |this: &mut Elaborated, lemmas: &[String]| this.prove_holds(&lemmas_ob, cfg, opens, lemmas));
+                        match r {
+                            Ok((p, how)) => {
+                                self.proof_hows.insert(*o, how);
+                                match self.add_def(&name, &target, &p) {
+                                    Ok(()) => Discharge::Search,
+                                    Err(e) => Discharge::Open(e),
+                                }
+                            }
+                            Err(why) => Discharge::Open(why),
+                        }
+                    }
                     None if crate::pending::strengthens(&ob.claim).is_some() => match self.prove_pending(&ob, cfg, opens) {
                         Ok(p) => match self.add_def(&name, &target, &p) {
                             Ok(()) => Discharge::Search,
@@ -451,11 +476,11 @@ impl Elaborated {
 }
 
 /// The obligations of one attempt at a guarantee, and their proofs.
-struct Attempt {
-    report: Vec<(String, Discharge)>,
-    complete: bool,
-    proofs: Vec<Ex>,
-    asm_proofs: Vec<Ex>,
+pub(crate) struct Attempt {
+    pub(crate) report: Vec<(String, Discharge)>,
+    pub(crate) complete: bool,
+    pub(crate) proofs: Vec<Ex>,
+    pub(crate) asm_proofs: Vec<Ex>,
 }
 
 impl Attempt {

@@ -29,7 +29,7 @@ fn quick() -> &'static Ledger {
     static L: OnceLock<Ledger> = OnceLock::new();
     L.get_or_init(|| {
         let src: String = SPEC.lines().filter(|l| !l.starts_with("import ")).collect::<Vec<_>>().join("\n");
-        let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None };
+        let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None, record: None };
         let req = Request { scope: Some("quick".into()), ..Request::default() };
         run_with(&src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
     })
@@ -92,4 +92,45 @@ fn where_the_search_has_a_counterexample_no_proof_is_found() {
         assert_eq!(v.word, Word::Fails);
         assert!(v.proof.starts_with("not proved"), "{}", v.proof);
     }
+}
+
+// ---- Proofs that satisfy `Invariant` (2026-12-12) ----------------------------------------------
+
+#[test]
+fn same_key_same_answer_is_proved_through_its_proof_on_transactional_cells_with_the_dual_write() {
+    let l = quick();
+    for ack in ACKS {
+        let v = cell(l, "same-key-same-answer", "TransactionalStore", "payments-out", ack);
+        assert_eq!(v.word, Word::Holds, "{}", v.proof);
+        assert!(v.proof.starts_with("proved for every size by the proof `replies-match-store`, which satisfies `Invariant(PaymentIntake, same-key-same-answer)`"), "{}", v.proof);
+        assert!(v.trace.is_none());
+        // Its `holds` too, as a claim: proved, and the search agrees.
+        let h = cell(l, "replies-match-store", "TransactionalStore", "payments-out", ack);
+        assert_eq!(h.word, Word::Holds, "{}", h.proof);
+    }
+}
+
+#[test]
+fn where_the_proof_does_not_satisfy_invariant_the_counterexample_to_induction_is_shown() {
+    let l = quick();
+    // The cache forgets on its own restart; the durable store keeps only what had landed.
+    for (store, step) in [("VolatileStore", "ledger-db.restarts"), ("DurableStore", "intake.restarts")] {
+        for ack in ACKS {
+            let v = cell(l, "same-key-same-answer", store, "payments-out", ack);
+            assert_ne!(v.word, Word::Holds);
+            assert!(v.proof.starts_with("not proved: the proof `replies-match-store` does not satisfy `Invariant(PaymentIntake, same-key-same-answer)` here"), "{}", v.proof);
+            let cti = format!("counterexample to induction (searched among reachable states only): `replies-match-store` is true in every state of the run below up to the last step, and the last step, `{step}`, makes it false, the step whose obligation is open:");
+            assert!(v.proof.contains(&cti), "{store} {ack}: {}", v.proof);
+            // The `holds` row fails there, at that step.
+            let h = cell(l, "replies-match-store", store, "payments-out", ack);
+            assert_eq!(h.word, Word::Fails);
+            assert!(h.trace.as_ref().unwrap().summary.ends_with(step), "{}", h.trace.as_ref().unwrap().summary);
+        }
+    }
+    // With an outbox and a transactional store, `holds` is not violated in any reachable state, yet
+    // automation proves no step that moves a message out of a queue `holds` does not read; the
+    // ledger says plainly that only reachable states were searched.
+    let v = cell(l, "same-key-same-answer", "TransactionalStore", "Outbox", "on-take");
+    assert!(v.proof.contains("counterexample to induction: none among the reachable states within the scope"), "{}", v.proof);
+    assert!(v.proof.contains("environment step `out.relay(m)` preserves `replies-match-store`"), "{}", v.proof);
 }

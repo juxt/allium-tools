@@ -54,7 +54,7 @@ fn sizes(xs: &[(&str, u32)]) -> BTreeMap<String, u32> {
 }
 
 fn options() -> Options {
-    Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries: library_sources(), imports: None }
+    Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries: library_sources(), imports: None, record: None }
 }
 
 fn run(req: &Request) -> Result<Ledger, Vec<String>> {

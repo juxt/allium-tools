@@ -129,10 +129,45 @@ impl Parser {
 
     fn at_member_start(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()),
+            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_supply() || self.at_link(),
             Tok::Placeholder(_) => true,
             _ => false,
         }
+    }
+
+    /// `name do` or `name(...) do`: a block supplying a name a contract leaves open (2026-12-12).
+    fn at_supply(&self) -> bool {
+        if !matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
+            return false;
+        }
+        match self.tok_at(1) {
+            Tok::Ident(s) => s == "do",
+            Tok::Sym("(") => {
+                let mut depth = 0usize;
+                let mut i = self.pos + 1;
+                while i < self.toks.len() {
+                    match &self.toks[i].tok {
+                        Tok::Sym("(") => depth += 1,
+                        Tok::Sym(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return matches!(self.toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(s)) if s == "do");
+                            }
+                        }
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// `promise by proof`: a promise linked to its proof (2026-12-12).
+    fn at_link(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Ident(s) if s == "by")
     }
 
     fn at_container_boundary(&self) -> bool {
@@ -146,6 +181,7 @@ impl Parser {
             || self.at_kw("contract")
             || self.at_kw("deploy")
             || self.at_kw("reopen")
+            || self.at_kw("proof")
             || self.at_contextual("library")
             || self.at_contextual("import")
     }
@@ -224,7 +260,7 @@ impl Parser {
     }
 
     fn sync_top(&mut self) {
-        while !(self.at_top_start() || self.at_world_start() || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof)) {
+        while !(self.at_top_start() || self.at_world_start() || self.at_link() || matches!(self.tok(), Tok::Placeholder(_) | Tok::Eof)) {
             self.advance();
         }
     }
@@ -245,6 +281,11 @@ impl Parser {
                     items.push(Item::Component(self.component(ComponentKind::Contract)))
                 }
                 Tok::Ident(s) if s == "deploy" => items.push(Item::Deploy(self.deploy())),
+                Tok::Ident(s) if s == "proof" => items.push(Item::Proof(self.proof())),
+                _ if self.at_link() => match self.link() {
+                    Ok(l) => items.push(Item::Member(Member::Link(l))),
+                    Err(Failed) => self.sync_top(),
+                },
                 Tok::Ident(s) if s == "reopen" => {
                     if let Some(r) = self.reopen() {
                         items.push(Item::Reopen(r));
@@ -260,14 +301,14 @@ impl Parser {
                         items.push(Item::Import(i));
                     }
                 }
-                _ if self.at_world_start() => match if self.at_kw("def") { self.definition().map(Member::Definition) } else { self.member() } {
+                _ if self.at_world_start() => match if self.at_kw("def") { self.def_member() } else { self.member() } {
                     Ok(m) => items.push(Item::Member(m)),
                     Err(Failed) => self.sync_top(),
                 },
                 _ => {
                     let found = self.found();
                     self.fail(format!(
-                        "expected `component`, `contract`, `deploy`, `reopen`, `library`, `import`, a declaration of the world (`type`, `dimension`, `entity`, `given`, `def`) or a placeholder at the top level, found {found}"
+                        "expected `component`, `contract`, `deploy`, `reopen`, `proof`, `library`, `import`, a declaration of the world (`type`, `dimension`, `entity`, `given`, `def`), a promise linked to its proof (`promise by proof`) or a placeholder at the top level, found {found}"
                     ));
                     self.advance();
                     self.sync_top();
@@ -429,6 +470,69 @@ impl Parser {
         Component { kind, name, params, satisfies, extends, members, span: self.span_from(start) }
     }
 
+    /// `proof NAME satisfies C(args)`, its blocks, `end` (2026-12-12; `proof` provisional).
+    fn proof(&mut self) -> Proof {
+        let start = self.advance().span;
+        let name = self.container_name("proof");
+        let what = format!("proof `{}`", name.text);
+        self.decl = Some(what.clone());
+        let satisfies = if self.eat_kw("satisfies") {
+            match self.type_expr(&format!("a contract after `satisfies` in {what}")) {
+                Ok(t) => t,
+                Err(Failed) => {
+                    self.sync_member();
+                    TypeExpr::named(Name { text: "?".into(), span: start })
+                }
+            }
+        } else {
+            self.expected(&format!("`satisfies` and the contract {what} satisfies (`proof {} satisfies Invariant(C, promise)`)", name.text));
+            self.sync_member();
+            TypeExpr::named(Name { text: "?".into(), span: start })
+        };
+        let mut blocks = Vec::new();
+        while !self.at_container_boundary() {
+            if !self.at_supply() {
+                self.decl = Some(what.clone());
+                self.expected(&format!("a block supplying what the contract leaves open (`holds(s) do ... end`), or `end` closing {what}"));
+                self.advance();
+                self.sync_member();
+                continue;
+            }
+            match self.supply() {
+                Ok(b) => blocks.push(b),
+                Err(Failed) => self.sync_member(),
+            }
+        }
+        self.close_container(&what);
+        Proof { name, satisfies, blocks, span: self.span_from(start) }
+    }
+
+    /// `name(params) do body end`.
+    fn supply(&mut self) -> PResult<Supply> {
+        let start = self.span();
+        let name = self.name("the name a block supplies")?;
+        self.decl = Some(format!("the block `{}`", name.text));
+        let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+        if !self.eat_kw("do") {
+            return Err(self.expected(&format!("`do` after `{}(...)`", name.text)));
+        }
+        let body = self.expr(&format!("the body of {} after `do` (an expression, `auto`, or `match`)", self.decl_name()))?;
+        if !self.eat_kw("end") {
+            return Err(self.expected(&format!("`end` closing {}", self.decl_name())));
+        }
+        Ok(Supply { name, params, body, span: self.span_from(start) })
+    }
+
+    /// `promise by proof`.
+    fn link(&mut self) -> PResult<Link> {
+        let start = self.span();
+        let promise = self.name("a promise")?;
+        self.decl = Some(format!("`{} by`", promise.text));
+        self.advance(); // `by`
+        let proof = self.name(&format!("the name of a proof after `{} by`", promise.text))?;
+        Ok(Link { promise, proof, span: self.span_from(start) })
+    }
+
     /// Members up to the end of the container.
     fn members(&mut self, what: &str) -> Vec<Member> {
         let what = what.to_string();
@@ -455,7 +559,15 @@ impl Parser {
                 last = None;
                 continue;
             }
-            let parsed = if self.at_kw("def") { self.definition().map(Member::Definition) } else { self.member() };
+            let parsed = if self.at_kw("def") {
+                self.def_member()
+            } else if self.at_supply() {
+                self.supply().map(Member::Supply)
+            } else if self.at_link() {
+                self.link().map(Member::Link)
+            } else {
+                self.member()
+            };
             match parsed {
                 Ok(m) => {
                     members.push(m);
@@ -659,6 +771,41 @@ impl Parser {
         Ok(m)
     }
 
+    /// A `def`: a definition, or, with a result type and no `=`, a definition a contract leaves
+    /// open (`def holds(s : sys.State) : Prop`; 2026-12-12, provisional).
+    fn def_member(&mut self) -> PResult<Member> {
+        let start = self.span();
+        let at = self.pos;
+        // Look past the signature for `=`: without one, the definition is open.
+        let d = self.definition_head()?;
+        if self.at_sym("=") || !matches!(d.2, ResultType::Type(_)) {
+            self.pos = at;
+            return self.definition().map(Member::Definition);
+        }
+        Ok(Member::Open(Open { name: d.0, params: d.1, result: d.2, span: self.span_from(start) }))
+    }
+
+    /// `def name(params) : T`, up to (not including) any `=`.
+    fn definition_head(&mut self) -> PResult<(Name, Vec<Param>, ResultType)> {
+        self.advance(); // `def`
+        self.decl = Some("`def`".into());
+        let name = self.name("the name of a definition")?;
+        self.decl = Some(format!("definition `{}`", name.text));
+        let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+        let result = if self.eat_sym(":") {
+            match self.tok().clone() {
+                Tok::Placeholder(text) => {
+                    self.advance();
+                    ResultType::Placeholder(text)
+                }
+                _ => ResultType::Type(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?),
+            }
+        } else {
+            ResultType::Omitted
+        };
+        Ok((name, params, result))
+    }
+
     /// `def ledger-balance(a : Account, s) : T = body` (2026-12-11; spelling provisional). The
     /// result type may be a placeholder.
     fn definition(&mut self) -> PResult<Definition> {
@@ -775,7 +922,13 @@ impl Parser {
             }
         }
         let maybe = self.eat_sym("?");
-        Ok(TypeExpr { name, args, maybe, span: self.span_from(start) })
+        // `A -> B`: a function type (2026-12-12; a library contract's header).
+        let to = if self.eat_sym("->") {
+            Some(Box::new(self.type_expr(&format!("a result type after `->`{}", self.in_decl()))?))
+        } else {
+            None
+        };
+        Ok(TypeExpr { name, args, maybe, to, span: self.span_from(start) })
     }
 
     fn setting(&mut self, name: Name, start: Span) -> PResult<Setting> {
@@ -1033,6 +1186,7 @@ impl Parser {
                 "-" => BinaryOp::Sub,
                 "*" => BinaryOp::Mul,
                 "/" => BinaryOp::Div,
+                "++" => BinaryOp::Concat,
                 _ => return None,
             },
             _ => return None,

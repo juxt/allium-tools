@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use allium_explore::instance::Scope;
-use allium_explore::ledger::{run_with, LibrarySource, Options, ProofSource, Request};
+use allium_explore::ledger::{run_with, LibrarySource, Options, ProofSource, RecordOptions, Request};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -53,6 +53,13 @@ Room for the search (the ledger says when either cut a search short):
 Inputs:
   --library PATH     a library file, or a directory of them (`*.allium`); any number
   --proofs FILE      a proof file; any number. Checked by the proof kernel on every run
+  --proof-record FILE
+                     the proof record: what automation used for each obligation of a `proof`
+                     that satisfies `Invariant` (default: SPEC.proofs, beside the spec). Each
+                     run replays it first and reports any difference; it is written only to add
+                     what is missing, or with --accept-proofs (provisional, 2026-12-12)
+  --accept-proofs    where a recorded proof no longer replays, take the one automation finds
+  --no-proof-record  keep no proof record
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
                      nearest directory, from the spec's own upwards, holding allium.project)
   --cache DIR        the package cache (default: $ALLIUM_CACHE, or ~/.allium/cache)
@@ -93,7 +100,7 @@ Random runs (reported separately, never as a verdict within the scope):
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -108,6 +115,9 @@ fn main() -> ExitCode {
     let mut random_depth = None;
     let mut req = Request::default();
     let mut sized = false;
+    let mut record_path: Option<String> = None;
+    let mut keep_record = true;
+    let mut accept = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -121,6 +131,12 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--json" => json = true,
+            "--proof-record" => {
+                let Some(p) = value() else { return usage() };
+                record_path = Some(p);
+            }
+            "--accept-proofs" => accept = true,
+            "--no-proof-record" => keep_record = false,
             "--scope" => {
                 let Some(n) = value() else { return usage() };
                 req.asked.push(format!("--scope {n}"));
@@ -271,9 +287,26 @@ fn main() -> ExitCode {
     if let Err(code) = read_imports(&spec, &src, project, cache, &mut opts) {
         return code;
     }
+    let record_path = record_path.unwrap_or_else(|| format!("{spec}.proofs"));
+    if keep_record {
+        // The record's header names the spec it belongs to: its own file name without `.proofs`.
+        let spec_name = std::path::Path::new(&record_path)
+            .file_name()
+            .map(|f| f.to_string_lossy().trim_end_matches(".proofs").to_string())
+            .unwrap_or_else(|| spec.clone());
+        let text = std::fs::read_to_string(&record_path).unwrap_or_default();
+        opts.record = Some(RecordOptions { spec_name, text, accept });
+    }
     match run_with(&src, &opts, &req) {
         Ok(ledger) => {
             print!("{}", if json { ledger.json() } else { ledger.human() });
+            if let Some(text) = &ledger.record_text {
+                if let Err(e) = std::fs::write(&record_path, text) {
+                    eprintln!("cannot write the proof record {record_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+                eprintln!("proof record written: {record_path}");
+            }
             ExitCode::SUCCESS
         }
         Err(errs) => {

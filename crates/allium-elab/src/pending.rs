@@ -91,7 +91,10 @@ impl<'s> Elab<'s> {
         let names: Vec<String> = self.states.iter().map(|s| s.name.clone()).collect();
         let mut extra = Vec::new();
         let mut routes = Vec::new();
-        for c in claims.iter().filter(|c| c.role == ClaimRole::Guarantee && c.after.is_none() && c.by.is_empty()) {
+        // A proof's `holds` is checked as written (it states its own strengthening); it is neither
+        // strengthened nor used as a proof step.
+        let proof_claim = |n: &str| matches!(info.claims.get(n), Some(ClaimOwner::Proof { .. }));
+        for c in claims.iter().filter(|c| c.role == ClaimRole::Guarantee && c.after.is_none() && c.by.is_empty() && !proof_claim(&c.name)) {
             for log in &info.logs {
                 if !names.contains(&log.contents) || !mentions_const(&c.body, &self.k(&log.contents)) {
                     continue;
@@ -221,6 +224,11 @@ impl Elaborated {
     /// The route whose stronger claim is `invariant`.
     pub fn route_of(&self, invariant: &str) -> Option<&PendingRoute> {
         self.routes.iter().find(|r| r.invariant == invariant)
+    }
+
+    /// The facts about the world the search may use (for proofs that satisfy `Invariant`).
+    pub(crate) fn world_facts_pub(&mut self) -> Vec<(Ex, Ex)> {
+        self.world_facts()
     }
 
     /// The facts about the world the search may use: the givens' conditions (`key.where`).

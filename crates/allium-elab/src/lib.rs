@@ -46,10 +46,12 @@ pub mod error;
 pub mod expr;
 mod filters;
 pub mod implicits;
+pub mod invariant;
 mod sequences;
 pub mod pending;
 pub mod preterm;
 pub mod proofs;
+pub mod record;
 pub mod report;
 pub mod system;
 
@@ -68,13 +70,27 @@ pub const VERIFICATION: &str = include_str!("../../allium-kernel/library/verific
 /// The elaborator's prelude (decisions, order on numbers, rules with implicit arguments).
 pub const PRELUDE: &str = include_str!("../library/prelude.kf");
 
+thread_local! {
+    static PRELUDE_OVERRIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with the prelude replaced by `src` on this thread: what a run sees when a library fact
+/// changes (the proof record's tests, 2026-12-12).
+pub fn with_prelude<R>(src: &str, f: impl FnOnce() -> R) -> R {
+    PRELUDE_OVERRIDE.with(|p| *p.borrow_mut() = Some(src.to_string()));
+    let r = f();
+    PRELUDE_OVERRIDE.with(|p| *p.borrow_mut() = None);
+    r
+}
+
 /// An environment with the libraries loaded and the implicit-argument table installed.
 pub fn base_core() -> core::Core {
     let mut env = allium_kernel::Environment::new();
+    let prelude = PRELUDE_OVERRIDE.with(|p| p.borrow().clone()).unwrap_or_else(|| PRELUDE.to_string());
     for (what, src) in [
         ("logic library", LOGIC),
         ("verification library", VERIFICATION),
-        ("prelude", PRELUDE),
+        ("prelude", prelude.as_str()),
     ] {
         env.add_source(src)
             .unwrap_or_else(|e| panic!("the {what} does not check: {e}"));
@@ -124,6 +140,11 @@ pub struct Elaborated {
     pub cfg_local: u32,
     /// The proof checker's own messages when it rejects a proof, for developers only.
     pub internal: Vec<String>,
+    /// The proof record for this cell (2026-12-12, src/record.rs): what automation used for
+    /// each obligation of a proof that satisfies `Invariant`, and what this run found against it.
+    pub record: record::Book,
+    /// How each obligation of a proof's `holds` was discharged, by obligation index.
+    pub proof_hows: std::collections::HashMap<usize, invariant::How>,
 }
 
 /// Elaborate one point of a composed design.
@@ -131,6 +152,11 @@ pub fn elaborate_composition(c: &compose::Composition) -> Result<Elaborated, Vec
     let mut e = elaborate_with(&c.flat, Some(c))?;
     e.pinned = c.pinned.clone();
     e.composition = Some(c.clone());
+    // `promise by proof` is type-checked (2026-12-12).
+    let errs = e.link_errors();
+    if !errs.is_empty() {
+        return Err(errs);
+    }
     Ok(e)
 }
 
@@ -247,5 +273,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         composition: None,
         cfg_local,
         internal: Vec::new(),
+        record: record::Book::default(),
+        proof_hows: HashMap::new(),
     })
 }

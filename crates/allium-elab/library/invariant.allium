@@ -1,0 +1,33 @@
+-- new syntax; read by allium-elab (allium-tools, branch v4-open)
+--
+-- LIBRARY: an inductive invariant, as a contract a proof satisfies (allium-rnd DECISIONS.md, 2026-12-12:
+-- "proofs satisfy the `Invariant` contract; open pieces supplied as blocks"; provisional, as are `proof`,
+-- `do ... end` and `auto`).
+--
+-- A proof is a block that satisfies this contract: it supplies `holds`, the creative part, and leaves `init`,
+-- `step` and `complete` to automation unless it supplies them too. Satisfying it requires all three proved by
+-- the proof kernel; exploration within a scope is not enough.
+--
+-- How the tool reads the header (provisional, recorded for the authority): `sys` is the system of one design
+-- cell, the component with the providers the deployment binds in that cell, flattened (the elaborated system,
+-- the verification library's `System`); `sys.State` is that system's state, the component's own state and the
+-- providers' (a log's contents, the messages a process has not yet sent); `promise` is a guarantee of the
+-- component, read as a claim over that state. A proof is checked once per cell. The meaning of the three
+-- guarantees is the verification library's `Invariant` (allium-kernel library/verification.kf):
+-- `holds_initially`, `preserved_by_every_step` and `implies`.
+
+library invariant
+
+contract Invariant(sys : System, promise : sys.State -> Prop)
+  -- The claim the proof supplies: it holds in a state `s` of the system.
+  def holds(s : sys.State) : Prop
+
+  -- It holds before any event.
+  guarantee init : holds(sys.init)
+
+  -- Every event the system can take keeps it.
+  guarantee step : every s, e. holds(s) implies holds(sys.next(s, e))
+
+  -- It gives the promise.
+  guarantee complete : every s. holds(s) implies promise(s)
+end

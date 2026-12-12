@@ -57,7 +57,7 @@ fn ledger() -> &'static Ledger {
         let mut scope = Scope { numbers: 1, steps: 6, default_size: 1, state_cap: 2_000_000, ..Scope::default() };
         scope.sizes.insert("Account".into(), 2);
         scope.sizes.insert("Value".into(), 2);
-        let opts = Options { scope, proofs: vec![], libraries: libraries(), imports: None };
+        let opts = Options { scope, proofs: vec![], libraries: libraries(), imports: None, record: None };
         run(&spec(), &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")))
     })
 }

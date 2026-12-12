@@ -60,8 +60,55 @@ pub enum Item {
     /// `reopen VolatileStore version 1 ... end` (provisional): a team's own additions to a provider.
     Reopen(Reopen),
     /// A declaration of the world outside any component (`type`, `dimension`, `entity`, `given`;
-    /// 2026-12-11), so that a component's header can refer to it.
+    /// 2026-12-11), so that a component's header can refer to it. Also a promise linked to its
+    /// proof (`same-key-same-answer by replies-match-store`, [`Member::Link`]).
     Member(Member),
+    /// `proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer) ... end`
+    /// (provisional, 2026-12-12): a proof is a block that satisfies a library contract, supplying
+    /// the pieces the contract leaves open.
+    Proof(Proof),
+}
+
+/// `proof NAME satisfies C(args) ... end` (2026-12-12; `proof` provisional). Its blocks supply
+/// what the contract leaves open; what they do not supply goes to automation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    pub name: Name,
+    pub satisfies: TypeExpr,
+    pub blocks: Vec<Supply>,
+    pub span: Span,
+}
+
+/// `name(params) do ... end` inside a `satisfies` block (a proof or a component; 2026-12-12,
+/// `do ... end` provisional): supplies a name the contract leaves open. The body is an
+/// expression for a definition (`holds(s) do ... end`), or a proof for a guarantee: `auto`, or
+/// `match` by cases with a proof in each arm (`step(s, e) do match e ... end`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supply {
+    pub name: Name,
+    pub params: Vec<Param>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// `same-key-same-answer by replies-match-store` (2026-12-12): a promise linked to the proof that
+/// keeps it, at the top level or in the component. Type-checked: the proof must satisfy
+/// `Invariant(that component, that promise)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub promise: Name,
+    pub proof: Name,
+    pub span: Span,
+}
+
+/// `def holds(s : sys.State) : Prop` with no body, in a contract (2026-12-12; provisional): a
+/// definition the contract leaves open, for whatever satisfies it to supply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub name: Name,
+    pub params: Vec<Param>,
+    pub result: ResultType,
+    pub span: Span,
 }
 
 /// `library store`, or the earlier `library store version 1`.
@@ -175,6 +222,12 @@ pub enum Member {
     /// provisional).
     Definition(Definition),
     Placeholder(Placeholder),
+    /// `name(params) do ... end`: supplies a name a contract the component satisfies leaves open.
+    Supply(Supply),
+    /// `promise by proof`.
+    Link(Link),
+    /// `def name(params) : T` with no body: left open by a contract.
+    Open(Open),
 }
 
 /// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`, `source.Record`,
@@ -186,6 +239,9 @@ pub struct TypeExpr {
     pub args: Vec<Expr>,
     /// `T?`: a maybe, `some(x)` or `none` (provisional, 2026-12-11).
     pub maybe: bool,
+    /// `A -> B`: a function type, this the result `B` (2026-12-12; read in a library contract's
+    /// header, `promise : sys.State -> Prop`).
+    pub to: Option<Box<TypeExpr>>,
     pub span: Span,
 }
 
@@ -193,7 +249,7 @@ impl TypeExpr {
     /// The type `name` with no arguments.
     pub fn named(name: Name) -> TypeExpr {
         let span = name.span;
-        TypeExpr { name, args: Vec::new(), maybe: false, span }
+        TypeExpr { name, args: Vec::new(), maybe: false, to: None, span }
     }
 }
 
@@ -608,6 +664,8 @@ pub enum BinaryOp {
     Sub,
     Mul,
     Div,
+    /// `a ++ b`: `a` followed by every message of `b` (2026-12-12, provisional).
+    Concat,
 }
 
 /// How a binary operator groups with its neighbours.
@@ -646,6 +704,7 @@ impl BinaryOp {
             BinaryOp::Sub => "-",
             BinaryOp::Mul => "*",
             BinaryOp::Div => "/",
+            BinaryOp::Concat => "++",
         }
     }
 
@@ -666,7 +725,7 @@ impl BinaryOp {
             // Looser than arithmetic, tighter than comparison: `x |> f = y` compares `x |> f`.
             BinaryOp::Pipe => 7,
             BinaryOp::Range => 8,
-            BinaryOp::Add | BinaryOp::Sub => 9,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Concat => 9,
             BinaryOp::Mul | BinaryOp::Div => 10,
         }
     }
@@ -675,7 +734,7 @@ impl BinaryOp {
         match self {
             BinaryOp::Implies => Assoc::Right,
             BinaryOp::Or | BinaryOp::And => Assoc::Left,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pipe => Assoc::Left,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pipe | BinaryOp::Concat => Assoc::Left,
             _ => Assoc::None,
         }
     }

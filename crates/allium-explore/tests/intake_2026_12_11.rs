@@ -42,7 +42,7 @@ fn scope(steps: u32) -> Scope {
 fn gate() -> &'static Ledger {
     static L: OnceLock<Ledger> = OnceLock::new();
     L.get_or_init(|| {
-        let opts = Options { scope: scope(8), proofs: vec![], libraries: libraries(), imports: None };
+        let opts = Options { scope: scope(8), proofs: vec![], libraries: libraries(), imports: None, record: None };
         let l = run(&without_imports(), &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
         println!("{}", l.human());
         l
@@ -242,7 +242,7 @@ fn the_spec_reads_its_libraries_through_the_lock() {
     }
     allium_pkg::lock(&ctx).unwrap();
     let loaded = allium_pkg::load(&ctx).unwrap();
-    let opts = Options { scope: scope(3), proofs: vec![], libraries: vec![], imports: Some(loaded) };
+    let opts = Options { scope: scope(3), proofs: vec![], libraries: vec![], imports: Some(loaded), record: None };
     let l = run(SPEC, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let providers = l.providers.iter().flat_map(|(_, ps)| ps.iter()).cloned().collect::<Vec<_>>().join("\n");
     assert!(providers.contains("ledger-db = DurableStore (library store, version 1)"), "{providers}");
@@ -253,7 +253,7 @@ fn the_spec_reads_its_libraries_through_the_lock() {
     let as_in_rnd = SPEC
         .replace("import log refer DurableLog, AppendLog ", "import log refer DurableLog ")
         .replace(", RecordStore, Outbox   ", "   ");
-    let opts = Options { scope: scope(3), proofs: vec![], libraries: vec![], imports: Some(allium_pkg::load(&ctx).unwrap()) };
+    let opts = Options { scope: scope(3), proofs: vec![], libraries: vec![], imports: Some(allium_pkg::load(&ctx).unwrap()), record: None };
     let e = run(&as_in_rnd, &opts).expect_err("an error");
     let all = e.join("\n");
     for n in ["AppendLog", "RecordStore", "Outbox"] {

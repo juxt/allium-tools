@@ -1,0 +1,235 @@
+//! Proofs as blocks that satisfy the library contract `Invariant` (allium-rnd DECISIONS.md
+//! 2026-12-12, "proofs satisfy the `Invariant` contract; open pieces supplied as blocks"), on the
+//! payment intake fixture, whose `replies-match-store` is the worked example's `holds`.
+//!
+//! Every verdict here is the kernel's: a promise linked to a proof is proved only where the
+//! kernel checked `init`, `step` and `complete` and the proof's value.
+
+use allium_elab::compose::{compose, LibraryFile};
+use allium_elab::invariant::invariant_shape;
+use allium_elab::proofs::{read_proof_file, Discharge, Verdict};
+use allium_elab::record::{Book, Kind};
+use allium_elab::{ElabError, Elaborated};
+
+const SPEC: &str = include_str!("../../allium-surface/tests/fixtures/2026-12-11/PaymentIntakeOnLibrary.allium");
+const LIBRARIES: [(&str, &str); 3] = [
+    ("log.allium", include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/log/log.allium")),
+    ("kafka-3-7-1.allium", include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/kafka-3-7-1/kafka-3-7-1.allium")),
+    ("store.allium", include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/store/store.allium")),
+];
+
+const DUAL: &str = "ledger-db = TransactionalStore, out = payments-out";
+const CACHE: &str = "ledger-db = VolatileStore, out = payments-out";
+
+fn spec() -> String {
+    SPEC.lines().filter(|l| !l.starts_with("import ")).collect::<Vec<_>>().join("\n")
+}
+
+fn design(src: &str, choice: &str) -> Result<Elaborated, Vec<ElabError>> {
+    let spec = allium_surface::parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let libs: Vec<LibraryFile> = LIBRARIES.iter().map(|(p, t)| LibraryFile { path: p.to_string(), spec: allium_surface::parse(t).unwrap() }).collect();
+    let ds = compose(&spec, &libs)?;
+    let d = ds.iter().find(|d| d.choice_text() == choice).unwrap_or_else(|| panic!("no design {choice}"));
+    allium_elab::elaborate_composition(d)
+}
+
+fn messages(r: Result<Elaborated, Vec<ElabError>>) -> Vec<String> {
+    match r {
+        Ok(_) => panic!("expected an error"),
+        Err(es) => es.into_iter().map(|e| e.message).collect(),
+    }
+}
+
+fn prove(e: &mut Elaborated, gs: &[&str]) -> Vec<Verdict> {
+    let file = read_proof_file("(proofs (settings (source.acks all)))").unwrap();
+    e.check_proofs(&file, gs).unwrap_or_else(|m| panic!("{m}"))
+}
+
+#[test]
+fn the_library_contract_leaves_holds_open_and_guarantees_three() {
+    let s = invariant_shape();
+    assert_eq!(s.contract, "Invariant");
+    assert_eq!(s.opens, vec![("holds".to_string(), 1)]);
+    let gs: Vec<&str> = s.guarantees.iter().map(|(g, _)| g.as_str()).collect();
+    assert_eq!(gs, ["init", "step", "complete"]);
+}
+
+#[test]
+fn supplying_a_name_the_contract_does_not_have_lists_what_it_asks_for() {
+    let src = spec().replace("  holds(s) do\n", "  strengthen(s) do\n    auto\n  end\n  holds(s) do\n");
+    let ms = messages(design(&src, DUAL));
+    assert_eq!(
+        ms,
+        ["`strengthen` is not something `Invariant` leaves open or guarantees; it asks for `holds(_)` (left open: a definition to supply); proofs of `init`, `step` and `complete` (each `auto` unless supplied)"]
+    );
+    // In the component, against the contracts it satisfies.
+    let src = spec().replace("  -- ── PRIVATE: HOW THE PROMISES ARE KEPT", "  same-answer do\n    auto\n  end\n\n  -- ── PRIVATE: HOW THE PROMISES ARE KEPT");
+    let ms = messages(design(&src, DUAL));
+    assert_eq!(
+        ms,
+        ["`same-answer` is not something a contract `PaymentIntake` satisfies leaves open or guarantees: `PaymentService` asks for proofs of `same-key-same-answer`, `same-entry-for-each-transfer`, `paid-means-debited` and `decisions-match-ledger` (each `auto` unless supplied)"]
+    );
+    // A proof must supply `holds`.
+    let src = spec().replace(
+        "  holds(s) do\n    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(t, a)) implies s.answer(key(t)) = some(a)\n  end\n",
+        "  complete do\n    auto\n  end\n",
+    );
+    let ms = messages(design(&src, DUAL));
+    assert_eq!(ms, ["proof `replies-match-store` must supply `holds`: what the invariant is, the creative part, is not left to automation (`holds(s) do ... end`)"]);
+}
+
+#[test]
+fn by_naming_a_proof_of_another_promise_is_a_type_error() {
+    let src = spec().replace("\nsame-key-same-answer by replies-match-store\n", "\npaid-means-debited by replies-match-store\n");
+    let ms = messages(design(&src, DUAL));
+    assert_eq!(
+        ms,
+        ["type error: `replies-match-store` satisfies `Invariant(PaymentIntake, same-key-same-answer)`, so it is a proof of `same-key-same-answer`; `paid-means-debited` needs a proof that satisfies `Invariant(PaymentIntake, paid-means-debited)`"]
+    );
+    // A proof that does not exist.
+    let src = spec().replace("\nsame-key-same-answer by replies-match-store\n", "\nsame-key-same-answer by no-such-proof\n");
+    assert_eq!(messages(design(&src, DUAL)), ["there is no proof `no-such-proof`"]);
+}
+
+#[test]
+fn with_a_transactional_store_and_the_dual_write_the_promise_is_proved_through_the_proof() {
+    let mut e = design(&spec(), DUAL).unwrap();
+    let v = &prove(&mut e, &["same-key-same-answer"])[0];
+    assert!(v.checked.is_some(), "{:?}", v.obligations);
+    let i = v.invariant.as_ref().unwrap();
+    assert_eq!(i.proof, "replies-match-store");
+    assert!(i.value.is_some());
+    assert!(i.open_steps.is_empty());
+    assert!(v.obligations.iter().all(|(_, d)| *d == Discharge::Search), "{:?}", v.obligations);
+    // `complete` used the prelude's fact turning "every contained answer matches the store" into
+    // `all-equal`, and the log's own step the rule for taking a pending message.
+    let used = |h: &str| i.used.iter().find(|(x, _)| x.contains(h)).and_then(|(_, u)| u.clone()).unwrap_or_default();
+    assert!(used("(`complete`)").iter().any(|u| u.contains("List.agree-all-equal")), "{:?}", i.used);
+    assert!(used("payments-out.append(m)").iter().any(|u| u.contains("List.concat-take")), "{:?}", i.used);
+    // It rests on the world's conditions, never on a prelude axiom.
+    assert!(v.rests_on.iter().any(|a| a == "key.where"), "{:?}", v.rests_on);
+    assert!(v.rests_on.iter().all(|a| !a.starts_with("List.") && !a.starts_with("Invariant")), "{:?}", v.rests_on);
+    assert!(e.internal.is_empty(), "{:?}", e.internal);
+}
+
+#[test]
+fn where_a_step_breaks_holds_the_proof_does_not_satisfy_invariant_and_names_the_step() {
+    // A cache that forgets on its own restart, and a store that keeps only landed writes.
+    for (choice, step) in [(CACHE, "ledger-db.restarts"), ("ledger-db = DurableStore, out = payments-out", "intake.restarts")] {
+        let mut e = design(&spec(), choice).unwrap();
+        let v = &prove(&mut e, &["same-key-same-answer"])[0];
+        assert!(v.checked.is_none(), "{choice}");
+        let i = v.invariant.as_ref().unwrap();
+        assert_eq!(i.open_steps, [step], "{choice}");
+        assert!(i.value.is_none());
+        // `init` and `complete` still closed: only the step fails.
+        assert!(v.obligations.iter().any(|(h, d)| h.contains("(`complete`)") && *d == Discharge::Search));
+        assert!(e.internal.is_empty(), "{:?}", e.internal);
+    }
+}
+
+/// The prelude with `List.any-weaken-concat`'s premises the other way round: a library fact that
+/// changed after a proof was recorded.
+fn changed_prelude() -> String {
+    let p = allium_elab::PRELUDE;
+    let stmt = "    (-> (List.any B R1 (List.filter-map A B f c))\n        (pi ((x B)) (-> (R1 x) (R2 x)))\n";
+    let swapped = "    (-> (pi ((x B)) (-> (R1 x) (R2 x)))\n        (List.any B R1 (List.filter-map A B f c))\n";
+    let binders = "        (h (List.any B R1 (List.filter-map A B f c))) (pr (pi ((x B)) (-> (R1 x) (R2 x)))))";
+    let swapped_binders = "        (pr (pi ((x B)) (-> (R1 x) (R2 x)))) (h (List.any B R1 (List.filter-map A B f c))))";
+    assert!(p.contains(stmt) && p.contains(binders), "the prelude's `List.any-weaken-concat` changed: update this test");
+    p.replace(stmt, swapped).replace(binders, swapped_binders)
+}
+
+fn recorded(entries: Vec<allium_elab::record::Entry>) -> Book {
+    Book { enabled: true, accept: false, entries, cell: DUAL.into(), notes: Vec::new(), changed: false }
+}
+
+#[test]
+fn the_proof_record_is_written_replayed_regenerated_and_reports_a_changed_fact() {
+    // First run: every obligation recorded, as new.
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(Vec::new());
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    assert!(e.record.changed);
+    assert!(!e.record.notes.is_empty() && e.record.notes.iter().all(|n| n.kind == Kind::New));
+    let entries = e.record.entries.clone();
+    let complete = entries.iter().find(|x| x.obligation.contains("(`complete`)")).unwrap().clone();
+    assert!(complete.facts.iter().any(|(f, _)| f == "List.agree-all-equal"), "{complete:?}");
+    // The file: text and back.
+    let text = Book { entries: entries.clone(), ..Default::default() }.text("PaymentIntakeOnLibrary.allium");
+    let mut back = Book::parse(&text).unwrap();
+    let mut want = entries.clone();
+    back.sort_by(|a, b| a.obligation.cmp(&b.obligation));
+    want.sort_by(|a, b| a.obligation.cmp(&b.obligation));
+    assert_eq!(back, want);
+
+    // Second run: every recorded proof replays, automation finds the same, nothing to write.
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries.clone());
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    assert!(!e.record.changed);
+    assert!(e.record.notes.iter().all(|n| n.kind == Kind::Same), "{:?}", e.record.notes);
+
+    // A missing entry is regenerated and reported as new; the rest replay.
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries.iter().filter(|x| x.obligation != complete.obligation).cloned().collect());
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    assert!(e.record.changed);
+    let new: Vec<&str> = e.record.notes.iter().filter(|n| n.kind == Kind::New).map(|n| n.obligation.as_str()).collect();
+    assert_eq!(new, [complete.obligation.as_str()]);
+
+    // A record that says a proof used something it does not: the replay differs, and says so.
+    let mut edited = entries.clone();
+    let settle = edited.iter_mut().find(|x| x.obligation.starts_with("action `settle [some(a)](t)`")).unwrap();
+    settle.used.push("cases on a `Reply`".into());
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(edited);
+    prove(&mut e, &["same-key-same-answer"]);
+    let differs: Vec<String> = e.record.notes.iter().filter(|n| matches!(n.kind, Kind::Differs { .. })).map(|n| n.line()).collect();
+    assert_eq!(differs.len(), 1, "{:?}", e.record.notes);
+    assert!(differs[0].starts_with("DIFFERENCE: `replies-match-store`, action `settle [some(a)](t)` preserves `replies-match-store`"), "{}", differs[0]);
+
+    // A library fact changed since the proof was recorded: the replay fails, the difference is
+    // reported, and nothing is silently accepted in its place.
+    let prelude = changed_prelude();
+    allium_elab::with_prelude(&prelude, || {
+        let mut e = design(&spec(), DUAL).unwrap();
+        e.record = recorded(entries.clone());
+        let v = &prove(&mut e, &["same-key-same-answer"])[0];
+        assert!(v.checked.is_none(), "a proof resting on a changed fact was accepted");
+        let lines: Vec<String> = e.record.notes.iter().filter(|n| n.obligation == complete.obligation).map(|n| n.line()).collect();
+        assert!(lines.iter().any(|l| l.contains("the fact `List.any-weaken-concat` the recorded proof applied has changed since it was recorded")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("no longer checks")), "{lines:?}");
+        let open = v.obligations.iter().find(|(h, _)| h == &complete.obligation).unwrap();
+        assert!(matches!(&open.1, Discharge::Open(w) if w.contains("no longer checks")), "{open:?}");
+        assert!(!e.record.changed, "the record was rewritten without --accept-proofs");
+    });
+}
+
+#[test]
+fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
+    let with = |block: &str| spec().replace("implies s.answer(key(t)) = some(a)\n  end\n", &format!("implies s.answer(key(t)) = some(a)\n  end\n{block}"));
+    // `auto` in each arm, `_` for the rest: the same as leaving `step` to automation.
+    let src = with("  step(s, e) do\n    match e\n      settle(t) -> auto\n      intake.restarts -> auto\n      _ -> auto\n  end\n");
+    let mut e = design(&src, DUAL).unwrap();
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    // An event no arm covers stays open, with why.
+    let src = with("  step(s, e) do\n    match e\n      settle(t) -> auto\n  end\n");
+    let mut e = design(&src, DUAL).unwrap();
+    let v = &prove(&mut e, &["same-key-same-answer"])[0];
+    assert!(v.checked.is_none());
+    let why = v.obligations.iter().find_map(|(h, d)| match d {
+        Discharge::Open(w) if h.starts_with("action `commit(p)`") => Some(w.clone()),
+        _ => None,
+    });
+    assert_eq!(why.as_deref(), Some("no arm of the `step` block's `match e` covers `commit(p)` (add one, or `_ -> auto`)"));
+    // A proof by cases inside an arm is read, and said to be not yet checked.
+    let src = with("  step(s, e) do\n    match e\n      settle(t) -> match answer(key(t))\n        some(a) -> auto\n        none -> auto\n      _ -> auto\n  end\n");
+    let mut e = design(&src, DUAL).unwrap();
+    let v = &prove(&mut e, &["same-key-same-answer"])[0];
+    assert!(v.checked.is_none());
+    assert!(v.obligations.iter().any(|(h, d)| h.starts_with("action `settle [some(a)](t)`") && matches!(d, Discharge::Open(w) if w.contains("not yet supported"))), "{:?}", v.obligations);
+    // A block whose body is not a proof.
+    let src = with("  init do\n    true\n  end\n");
+    assert_eq!(messages(design(&src, DUAL)), ["`true` is not a proof: a proof is `auto`, or `match` by cases with a proof in each arm (the block `init` in proof `replies-match-store`)"]);
+}

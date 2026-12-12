@@ -84,12 +84,19 @@ fn an_outbox_that_relays_again_defeats_the_stronger_claim_by_its_shape() {
 #[test]
 fn a_private_claim_stated_by_the_designer_is_proved_and_offered_as_a_step() {
     // Evidence for the authority: `replies-match` (lockstep's counterpart for replies) is proved
-    // automatically; same-key-same-answer still needs a lemma relating `contains` to `all-equal`.
+    // automatically. Without a link to a proof, same-key-same-answer is tried through it as a
+    // proof step and not proved (the routes have no step from `contains` to `all-equal`).
     let extra = "  guarantee replies-match :\n    every t, a. replies |> contains(answered(t, a)) implies answer(key(t)) = some(a)\n";
     let src = spec().replacen("  guarantee lockstep :", &format!("{extra}  guarantee lockstep :"), 1);
+    let src = src.replace("\nsame-key-same-answer by replies-match-store\n", "\n");
     let mut e = design(&src, DUAL);
     let vs = prove(&mut e, &["replies-match", "same-key-same-answer"]);
     assert!(vs[0].checked.is_some(), "{:?}", vs[0].obligations);
     assert!(vs[1].checked.is_none());
     assert!(vs[1].tried.iter().any(|t| t.route.steps.contains(&"replies-match".to_string())));
+    // Linked to the proof that satisfies `Invariant` (2026-12-12), it is proved.
+    let mut e = design(&spec(), DUAL);
+    let v = &prove(&mut e, &["same-key-same-answer"])[0];
+    assert!(v.checked.is_some(), "{:?}", v.obligations);
+    assert_eq!(v.invariant.as_ref().map(|i| i.proof.as_str()), Some("replies-match-store"));
 }

@@ -6,6 +6,9 @@
 --     `ledger-step`, given all but its last two arguments (the running value and the message);
 --   * the extension's assertion is written over the store's published reads and writes (`read(s)`,
 --     `last-written(s)`), as in the previous fixture.
+--   * (2026-12-12) the proof `replies-match-store`, which satisfies the library contract `Invariant`, and the link
+--     `same-key-same-answer by replies-match-store` (DECISIONS.md 2026-12-12, provisional); see the section
+--     "HOW SAME-KEY-SAME-ANSWER IS KEPT".
 -- `prompt-answer`, `answer-latency`, the unguarded `commit` and `<placeholder: nothing more>` are kept as written.
 --
 -- new syntax; read by allium-explore (allium-tools, branch v4-open). Its libraries come through the package
@@ -235,6 +238,22 @@ component PaymentIntake(
       (every r. <placeholder: r has been answered, or set aside as undecodable>
          before source.committed passes source.offset(r))
 end
+
+-- ── HOW SAME-KEY-SAME-ANSWER IS KEPT (FIXTURE, 2026-12-12) ──────────────────────────────────────────────
+
+-- A proof is a block that satisfies the library contract `Invariant` (DECISIONS.md 2026-12-12; `proof`, `do ... end`
+-- and `auto` provisional). It supplies `holds`, the creative part; `init`, `step` and `complete` go to automation,
+-- and all three must be proved by the kernel. `holds` is the worked example's (frontier/increments/
+-- proof-and-refinement-worked-example.md, Way 1), adapted to the tool's names: `s.replies.unsent` is what the
+-- intake has appended to `replies` and the log has not yet taken (the process's unsent messages, or an outbox's
+-- waiting ones, by the design cell).
+proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer)
+  holds(s) do
+    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(t, a)) implies s.answer(key(t)) = some(a)
+  end
+end
+
+same-key-same-answer by replies-match-store
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
 

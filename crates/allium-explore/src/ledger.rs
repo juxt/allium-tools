@@ -158,6 +158,19 @@ pub struct Options {
     pub libraries: Vec<LibrarySource>,
     /// The libraries a project's lock file provides, for the spec's `import` lines.
     pub imports: Option<allium_pkg::Loaded>,
+    /// The proof record (2026-12-12; allium-elab src/record.rs): `None` keeps none.
+    pub record: Option<RecordOptions>,
+}
+
+/// The proof record a run reads and updates.
+#[derive(Clone, Debug, Default)]
+pub struct RecordOptions {
+    /// The spec's file name, for the record's header (`PaymentIntakeOnLibrary.allium`).
+    pub spec_name: String,
+    /// The record as read; empty where there is none yet.
+    pub text: String,
+    /// `--accept-proofs`: where a recorded proof no longer replays, take the one automation finds.
+    pub accept: bool,
 }
 
 /// One cell of the design space: the provider chosen at each binding with alternatives, and an
@@ -294,6 +307,11 @@ pub struct Ledger {
     pub filtered: Vec<String>,
     /// The options the run was asked for with, where a scope or cell was named.
     pub asked: Option<String>,
+    /// What this run found against the proof record (2026-12-12): new entries, replays,
+    /// differences.
+    pub record_notes: Vec<String>,
+    /// The proof record to write, where this run added to it or replaced an entry.
+    pub record_text: Option<String>,
 }
 
 struct ProofRun {
@@ -538,11 +556,28 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let choice = choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
     let (mut proving, mut searching) = (Duration::ZERO, Duration::ZERO);
     let mut designs = Vec::new();
+    // The proof record, carried from cell to cell.
+    let mut record_entries = match &opts.record {
+        Some(r) => allium_elab::record::Book::parse(&r.text).unwrap_or_else(|m| {
+            tool.push(format!("the proof record {}.proofs could not be read ({m}); it is regenerated", r.spec_name));
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let (mut record_notes, mut record_changed) = (Vec::new(), false);
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
+        if let Some(r) = &opts.record {
+            e.record = allium_elab::record::Book { enabled: true, accept: r.accept, entries: record_entries.clone(), cell: tag.clone(), notes: Vec::new(), changed: false };
+        }
         let t = Instant::now();
         let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag);
         proving += t.elapsed();
+        if opts.record.is_some() {
+            record_entries = e.record.entries.clone();
+            record_changed |= e.record.changed;
+            record_notes.extend(record_lines(&e.record.notes));
+        }
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
@@ -559,6 +594,13 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     ledger.filtered = filtered;
     if !req.asked.is_empty() {
         ledger.asked = Some(req.asked.join(" "));
+    }
+    if let Some(r) = &opts.record {
+        ledger.record_notes = record_notes;
+        if record_changed {
+            let book = allium_elab::record::Book { entries: record_entries, ..Default::default() };
+            ledger.record_text = Some(book.text(&r.spec_name));
+        }
     }
     Ok(ledger)
 }
@@ -867,6 +909,66 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
 }
 
 /// The environment's steps a run takes, in words: what it fails under.
+/// What one cell's run found against the proof record: entries new or replayed as they stand,
+/// counted per proof; every difference in full.
+fn record_lines(notes: &[allium_elab::record::Note]) -> Vec<String> {
+    use allium_elab::record::Kind;
+    let mut out = Vec::new();
+    let mut proofs: Vec<(&str, &str)> = Vec::new();
+    for n in notes {
+        if !proofs.contains(&(n.proof.as_str(), n.cell.as_str())) {
+            proofs.push((n.proof.as_str(), n.cell.as_str()));
+        }
+    }
+    for (p, c) in proofs {
+        let of = |k: fn(&Kind) -> bool| notes.iter().filter(|n| n.proof == p && n.cell == c && k(&n.kind)).count();
+        let (new, same) = (of(|k| matches!(k, Kind::New)), of(|k| matches!(k, Kind::Same)));
+        if new > 0 {
+            out.push(format!("`{p}` ({c}): {new} obligation(s) recorded for the first time"));
+        }
+        if same > 0 {
+            out.push(format!("`{p}` ({c}): {same} recorded proof(s) replayed, and automation finds the same"));
+        }
+    }
+    out.extend(notes.iter().filter(|n| !matches!(n.kind, Kind::New | Kind::Same)).map(|n| n.line()));
+    out
+}
+
+/// For a proof that does not satisfy `Invariant` in a cell: the counterexample to induction the
+/// search found for its `holds` (the last step of the shortest run that falsifies it: every state
+/// before is one where `holds` is true), or that none was found. The search reaches only reachable
+/// states, so a counterexample from an unreachable state cannot be found this way; the text says so.
+fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::InvariantUsed) -> String {
+    let holds = i.proof.as_str();
+    let Some(hi) = d.model.claims.iter().position(|c| c.name == holds) else {
+        return format!("\n        counterexample to induction: not searched (`{holds}` is not a claim the explorer reads here)");
+    };
+    let full: Vec<String> = asg.iter().map(|(_, a)| a.clone()).collect();
+    let Some(co) = d.exploration.cells.iter().find(|x| x.alts == full) else { return String::new() };
+    let o = &co.claims[hi];
+    match &o.violation {
+        Some(t) => {
+            let last = t.step_ids.last().map(|k| d.model.steps[*k].name.clone()).unwrap_or_default();
+            let at_open = i.open_steps.iter().any(|s| s == &last);
+            let mut out = format!(
+                "\n        counterexample to induction (searched among reachable states only): `{holds}` is true in every state of the run below up to the last step, and the last step, `{last}`, makes it false{}:",
+                if at_open { ", the step whose obligation is open" } else { " (NOTE: not a step whose obligation is open: a gap between the prover and the search)" }
+            );
+            out.push_str(&format!("\n          settings: {}\n          instance: {}", t.settings, t.instance));
+            for (k, s) in t.steps.iter().enumerate() {
+                out.push_str(&format!("\n            {}. {s}", k + 1));
+            }
+            out.push_str(&format!("\n          in short: {}", t.summary));
+            out
+        }
+        None if co.complete() => format!(
+            "\n        counterexample to induction: none among the reachable states within the scope ({} explorations); only reachable states could be searched, so a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
+            co.explorations
+        ),
+        None => "\n        counterexample to induction: none found, but the search was cut short".into(),
+    }
+}
+
 fn fails_under(m: &Model, t: &Trace) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in &t.step_ids {
@@ -974,6 +1076,11 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                     owner_text = format!("contract `{k}`, which `{}` satisfies (public)", d.e.component);
                     contract = Some(k);
                 }
+                Some(ClaimOwner::Proof { proof }) => {
+                    kind = "the holds of a proof".into();
+                    owner_text = format!("the proof `{proof}`: what it supplies as `holds` (private), checked as a claim so the search can look for a counterexample to induction");
+                    private = true;
+                }
                 Some(ClaimOwner::Component) if d.composition().is_some_and(|c| !c.contracts.is_empty()) => {
                     owner_text = format!("`{}` alone (private: in no contract it satisfies)", d.e.component);
                     private = true;
@@ -1016,6 +1123,16 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 _ if not_claimed => "not needed: the claim is not made here".to_string(),
                 (_, _, ClaimRole::Asserted) => "none: an asserted addition is checked, never proved".to_string(),
                 (None, None, _) if cm.after.is_some() => "none: a claim about the state just after one step is checked by the search only".to_string(),
+                (Some((_, v)), _, _) if v.invariant.is_some() => {
+                    let i = v.invariant.as_ref().unwrap();
+                    format!(
+                        "proved for every size by the proof `{}`, which satisfies `{}` (covers {}): `init`, `step` and `complete` each proved, and the proof's value checked by the proof kernel; proof attempt {}",
+                        i.proof,
+                        i.contract,
+                        v.covers,
+                        millis(v.time)
+                    )
+                }
                 (Some((r, v)), _, _) => {
                     let through = match &v.route {
                         None => String::new(),
@@ -1027,6 +1144,19 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                         ),
                     };
                     format!("proved for every size ({}; covers {}{through}); checked by the proof kernel; proof attempt {}", r.source, v.covers, millis(v.time))
+                }
+                (None, Some((_, open, _)), _) if fewest_verdict.is_some_and(|v| v.invariant.is_some()) => {
+                    let i = fewest_verdict.unwrap().invariant.as_ref().unwrap();
+                    let shown: Vec<String> = open.iter().map(|(h, why)| format!("{h} ({why})")).collect();
+                    let mut text = format!(
+                        "not proved: the proof `{}` does not satisfy `{}` here: {} obligation(s) open: {}",
+                        i.proof,
+                        i.contract,
+                        open.len(),
+                        shown.join("; ")
+                    );
+                    text.push_str(&cti_text(d, asg, i));
+                    text
                 }
                 (None, Some((_, open, src)), _) => {
                     let shown: Vec<String> = open.iter().take(4).map(|(h, why)| format!("{h} ({why})")).collect();
@@ -1104,6 +1234,17 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                         if !u.steps.is_empty() {
                             depends_on.push(format!("proof steps: {} (the component's own claims, proved alongside)", u.steps.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")));
                         }
+                    }
+                    if let Some(i) = &v.invariant {
+                        let mut all: Vec<String> = i.used.iter().flat_map(|(_, u)| u.clone().unwrap_or_default()).collect();
+                        all.sort();
+                        all.dedup();
+                        depends_on.push(format!(
+                            "the proof `{}` (`holds`: {}); what automation used for its obligations: {}",
+                            i.proof,
+                            i.holds,
+                            if all.is_empty() { "the search's own moves alone".to_string() } else { all.join("; ") }
+                        ));
                     }
                     depends_on.extend(axioms_text(&v.rests_on));
                     depends_on.push(format!("the proofs in {}", r.source));
@@ -1330,6 +1471,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         scope_lines: Vec::new(),
         filtered: Vec::new(),
         asked: None,
+        record_notes: Vec::new(),
+        record_text: None,
     }
 }
 
@@ -1667,6 +1810,15 @@ impl Ledger {
         let _ = writeln!(o, "\n== assumed where the spec is silent ==\n");
         for a in &self.assumed {
             let _ = writeln!(o, "  {a}");
+        }
+        if !self.record_notes.is_empty() {
+            let _ = writeln!(o, "\n== the proof record (what automation used, replayed first; 2026-12-12) ==\n");
+            for n in &self.record_notes {
+                let _ = writeln!(o, "  {n}");
+            }
+            if self.record_text.is_some() {
+                let _ = writeln!(o, "  (the record gains or replaces entries: it is written beside the spec)");
+            }
         }
         let _ = writeln!(o, "\n== the tool's own limits and failures ==\n");
         for t in &self.tool {

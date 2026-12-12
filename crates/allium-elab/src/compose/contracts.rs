@@ -40,7 +40,8 @@ fn declared(m: &Member) -> Option<(&Name, &'static str)> {
         Member::Definition(d) => (&d.name, "definition"),
         Member::Requires(r) => (&r.name, "requirement"),
         Member::Setting(s) => (&s.name, "setting"),
-        Member::Placeholder(_) => return None,
+        Member::Open(o) => (&o.name, "definition"),
+        Member::Placeholder(_) | Member::Supply(_) | Member::Link(_) => return None,
     })
 }
 

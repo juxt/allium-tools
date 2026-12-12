@@ -239,3 +239,26 @@
   (fun ((S (Type 0)) (A (Type 0)) (i (-> S Prop)) (f (-> A S S Prop)) (g (-> S Prop))
         (e Nothing) (s S) (t S) (gs (g s)) (no False) (r True))
     ((const False.rec 0) (fun ((_ False)) (g t)) no)))
+
+; ---- Inductive invariants as values (2026-12-12, provisional) -------------------------------
+
+; An inductive invariant for a promise, as a value (allium-rnd DECISIONS.md 2026-12-12, "proofs
+; satisfy the `Invariant` contract"): a claim `holds` over the system's states, with proofs that it
+; holds initially (`init`), that every step keeps it (`step`), and that it gives the promise
+; (`complete`). The surface's library contract `Invariant(sys, promise)` (allium-elab
+; library/invariant.allium) means this type; a proof that satisfies it is a value of it.
+(inductive Invariant ((sys System) (promise (-> (state_of sys) Prop))) (Type 0)
+  (Invariant.mk
+    (pi ((holds (-> (state_of sys) Prop)))
+      (-> (holds_initially sys holds) (preserved_by_every_step sys holds) (implies sys holds promise)
+          (Invariant sys promise)))))
+
+; What an invariant is for: its promise holds in every reachable state.
+(def Invariant.gives
+  (pi ((sys System) (promise (-> (state_of sys) Prop))) (-> (Invariant sys promise) (always sys promise)))
+  (fun ((sys System) (promise (-> (state_of sys) Prop)) (i (Invariant sys promise)))
+    ((const Invariant.rec 0) sys promise (fun ((_ (Invariant sys promise))) (always sys promise))
+      (fun ((holds (-> (state_of sys) Prop)) (init (holds_initially sys holds))
+            (step (preserved_by_every_step sys holds)) (complete (implies sys holds promise)))
+        (supporting_invariant_rule sys holds promise init step complete))
+      i)))

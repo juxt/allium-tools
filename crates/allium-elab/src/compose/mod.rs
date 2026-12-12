@@ -105,6 +105,9 @@ pub enum ClaimOwner {
     Asserted { provider: String, version: u32, binding: String, loaded: Option<u32> },
     /// A guarantee of a contract the component satisfies: part of its public API (2026-12-11).
     Contract { contract: String },
+    /// The `holds` a proof supplies (2026-12-12): checked as a private claim, so the search can
+    /// look for a counterexample to induction.
+    Proof { proof: String },
 }
 
 /// A provider bound in this design.
@@ -154,6 +157,10 @@ pub struct Composition {
     /// The contracts the component satisfies (its public API, 2026-12-11); every claim of its own
     /// not in one of them is private.
     pub contracts: Vec<String>,
+    /// The proofs that satisfy `Invariant` for this component (2026-12-12), and the promises
+    /// linked to them (`promise by proof`).
+    pub proofs: Vec<crate::invariant::ProofSpec>,
+    pub links: Vec<crate::invariant::LinkSpec>,
 }
 
 impl Composition {
@@ -269,7 +276,7 @@ fn map_names(e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>
 
 /// Rewrite the names inside a type's arguments, and the type's own name through `ty`.
 fn map_type(t: &TypeExpr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), maybe: t.maybe, span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
 }
 
 fn map_effect(e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Effect {
@@ -739,6 +746,8 @@ impl<'a> Flattener<'a> {
             logs: Vec::new(),
             claim_texts: HashMap::new(),
             contracts: Vec::new(),
+            proofs: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -822,6 +831,9 @@ impl<'a> Flattener<'a> {
                 Member::Dimension(d) => self.errors.push(err(d.span, &format!("component `{pname}`"), "a provider declaring a dimension is not yet supported")),
                 Member::Definition(d) => self.errors.push(err(d.span, &format!("component `{pname}`"), "a provider declaring a definition is not yet supported")),
                 Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("in `{pname}`: <placeholder: {}>", p.text)),
+                Member::Supply(b) => self.errors.push(err(b.span, &format!("component `{pname}`"), "a provider supplying a contract's open names is not yet supported")),
+                Member::Link(l) => self.errors.push(err(l.span, &format!("component `{pname}`"), "a provider linking a promise to a proof is not yet supported")),
+                Member::Open(o) => self.errors.push(err(o.span, &format!("component `{pname}`"), "a definition with no body is left open by a contract; a provider gives every definition a body")),
             }
         }
         // Settings: fixed by the binding's arguments, or explored.
@@ -859,7 +871,7 @@ impl<'a> Flattener<'a> {
                     }
                     self.members.push(Member::Setting(Setting {
                         name: nm(&q(&s.name.text), s.name.span),
-                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], maybe: false, span: s.ty.span },
+                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], maybe: false, to: None, span: s.ty.span },
                         alternatives: s.alternatives.clone(),
                         span: s.span,
                     }));
@@ -1029,6 +1041,11 @@ impl<'a> Flattener<'a> {
                     self.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
                 }
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) | Member::Placeholder(_) | Member::Definition(_) => self.members.push(m.clone()),
+                Member::Supply(_) | Member::Link(_) | Member::Open(_) => self.errors.push(err(
+                    comp.span,
+                    &format!("component `{}`", comp.name.text),
+                    "proofs (`satisfies` blocks, `promise by proof`) are read in the form of 2026-12-11, a component with a header",
+                )),
             }
         }
     }
@@ -1730,7 +1747,7 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn qualify_type(t: &TypeExpr, b: &HashSet<String>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), maybe: t.maybe, span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
 }
 
 fn qualify_param(p: &Param, b: &HashSet<String>) -> Param {

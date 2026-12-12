@@ -519,6 +519,9 @@ struct Design<'a> {
     claim_texts: HashMap<String, String>,
     /// The contracts the component satisfies, their parameters bound to its own.
     satisfied: &'a [contracts::Satisfied<'a>],
+    /// The proofs that satisfy `Invariant` for the component, and the promises linked to them.
+    proofs: Vec<crate::invariant::ProofSpec>,
+    links: Vec<crate::invariant::LinkSpec>,
 }
 
 impl<'a> Design<'a> {
@@ -580,6 +583,8 @@ impl<'a> Design<'a> {
             restart_parts: Vec::new(),
             claim_texts: HashMap::new(),
             satisfied,
+            proofs: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -597,6 +602,8 @@ impl<'a> Design<'a> {
         c.strict_types = true;
         c.claim_texts = self.claim_texts;
         c.contracts = self.satisfied.iter().map(|s| s.contract.name.text.clone()).collect();
+        c.proofs = self.proofs.clone();
+        c.links = self.links.clone();
         c.logs = self
             .logs
             .iter()
@@ -635,6 +642,7 @@ impl<'a> Design<'a> {
         self.world();
         self.consumers();
         self.component_members();
+        self.proof_members();
         if !self.f.errors.is_empty() {
             return;
         }
@@ -1022,6 +1030,8 @@ impl<'a> Design<'a> {
                             Err(e) => self.f.errors.push(e),
                         }
                     }
+                    // Read with the proofs (`Design::proof_members`).
+                    Member::Link(_) => {}
                     other => self.error(Span::default(), "the world", format!("`{}` belongs inside a component", printer_member_kind(other))),
                 }
             }
@@ -1113,6 +1123,9 @@ impl<'a> Design<'a> {
                     }
                 }
                 Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text)),
+                // Read with the proofs (`crate::invariant`).
+                Member::Supply(_) | Member::Link(_) => {}
+                Member::Open(o) => self.error(o.span, &cdecl, format!("`def {}` has no body: a definition is left open only by a contract, for whatever satisfies it to supply", o.name.text)),
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) => {
                     self.error(Span::default(), &cdecl, "the world's types are declared outside the component (2026-12-11), so its header can refer to them")
                 }
@@ -1127,6 +1140,123 @@ impl<'a> Design<'a> {
             for c in s.claims() {
                 self.component_claim(&c, ClaimOwner::Contract { contract: s.contract.name.text.clone() });
             }
+        }
+    }
+
+    // ---- Proofs (2026-12-12) -----------------------------------------------------------------
+
+    /// The proofs that satisfy `Invariant` for the component, each `holds` a private claim owned
+    /// by its proof; the promises linked to proofs; and the blocks the component itself supplies
+    /// to the contracts it satisfies.
+    fn proof_members(&mut self) {
+        let comp = self.comp;
+        let cname = comp.name.text.clone();
+        let shape = crate::invariant::invariant_shape();
+        // The component's own blocks: names a contract it satisfies guarantees or leaves open.
+        for m in &comp.members {
+            let Member::Supply(b) = m else { continue };
+            let decl = format!("component `{cname}`");
+            let shapes: Vec<crate::invariant::Shape> = self.satisfied.iter().map(|s| crate::invariant::shape_of(s.contract)).collect();
+            let known = shapes.iter().any(|sh| sh.opens.iter().chain(&sh.guarantees).any(|(n, _)| n == &b.name.text));
+            if !known {
+                let asks: Vec<String> = shapes.iter().map(|sh| format!("`{}` asks for {}", sh.contract, sh.asks_for())).collect();
+                let asks = if asks.is_empty() { format!("`{cname}` satisfies no contract, so there is nothing to supply") } else { asks.join("; ") };
+                self.error(b.span, &decl, format!("`{}` is not something a contract `{cname}` satisfies leaves open or guarantees: {asks}", b.name.text));
+                continue;
+            }
+            if !matches!(&b.body.kind, ExprKind::Name(n) if n == "auto") {
+                self.error(b.body.span, &decl, format!("a component's block for `{}` is `auto` for now (its obligations go to automation as they would unsupplied); a proof by cases is written in a `proof` that satisfies `Invariant`", b.name.text));
+            }
+        }
+        // The proofs.
+        for i in &self.spec.items {
+            let Item::Proof(p) = i else { continue };
+            let decl = format!("proof `{}`", p.name.text);
+            if p.satisfies.name.text != shape.contract {
+                self.error(p.satisfies.span, &decl, format!("a proof satisfies the library contract `{}` (the only proof contract so far); `{}` is not one", shape.contract, p.satisfies.name.text));
+                continue;
+            }
+            let [sys, promise] = p.satisfies.args.as_slice() else {
+                self.error(p.satisfies.span, &decl, format!("`{}` takes the component and the promise: `{}({cname}, promise)`", shape.contract, shape.contract));
+                continue;
+            };
+            let (ExprKind::Name(sys_n), ExprKind::Name(promise_n)) = (&sys.kind, &promise.kind) else {
+                self.error(p.satisfies.span, &decl, format!("`{}` takes the component and the promise by name: `{}({cname}, promise)`", shape.contract, shape.contract));
+                continue;
+            };
+            if sys_n != &cname {
+                self.error(sys.span, &decl, format!("`{sys_n}` is not the component being designed (`{cname}`): a proof is checked against the system of each design cell"));
+                continue;
+            }
+            if !self.f.claims.contains_key(promise_n) || matches!(self.f.claims.get(promise_n), Some(ClaimOwner::Proof { .. })) {
+                self.error(promise.span, &decl, format!("`{promise_n}` is not a guarantee of `{cname}`"));
+                continue;
+            }
+            if self.f.claims.contains_key(&p.name.text) || self.proofs.iter().any(|q| q.name == p.name.text) {
+                self.error(p.name.span, &decl, format!("`{}` is already the name of a claim or a proof of `{cname}`", p.name.text));
+                continue;
+            }
+            let errs = crate::invariant::block_errors(shape, &p.blocks, &decl);
+            if !errs.is_empty() {
+                for (span, m) in errs {
+                    let span = if span.line == 0 { p.span } else { span };
+                    self.error(span, &decl, m);
+                }
+                continue;
+            }
+            let holds = p.blocks.iter().find(|b| shape.opens.iter().any(|(o, _)| o == &b.name.text)).unwrap();
+            let s = holds.params.first().map(|x| x.name.text.clone()).unwrap_or_default();
+            let body = crate::invariant::strip_state(&holds.body, &s);
+            let before = self.f.errors.len();
+            self.component_claim(
+                &Claim { kind: ClaimKind::Guarantee, name: p.name.clone(), body: Some(body), by: Vec::new(), span: holds.span },
+                ClaimOwner::Proof { proof: p.name.text.clone() },
+            );
+            if self.f.errors.len() > before {
+                continue;
+            }
+            self.claim_texts.insert(p.name.text.clone(), printer::expr(&holds.body));
+            self.proofs.push(crate::invariant::ProofSpec {
+                name: p.name.text.clone(),
+                component: cname.clone(),
+                promise: promise_n.clone(),
+                contract_text: printer::type_expr(&p.satisfies),
+                holds: p.name.text.clone(),
+                holds_text: printer::expr(&holds.body),
+                supplied: p
+                    .blocks
+                    .iter()
+                    .filter(|b| shape.guarantees.iter().any(|(g, _)| g == &b.name.text))
+                    .map(|b| (b.name.text.clone(), b.params.iter().map(|x| x.name.text.clone()).collect(), b.body.clone()))
+                    .collect(),
+                span: p.span,
+            });
+        }
+        // The links, at the top level and in the component.
+        let top = self.spec.items.iter().filter_map(|i| match i {
+            Item::Member(Member::Link(l)) => Some(l),
+            _ => None,
+        });
+        let inner = comp.members.iter().filter_map(|m| match m {
+            Member::Link(l) => Some(l),
+            _ => None,
+        });
+        for l in top.chain(inner).cloned().collect::<Vec<_>>() {
+            let decl = format!("`{} by {}`", l.promise.text, l.proof.text);
+            if !self.f.claims.contains_key(&l.promise.text) || matches!(self.f.claims.get(&l.promise.text), Some(ClaimOwner::Proof { .. })) {
+                self.error(l.promise.span, &decl, format!("`{}` is not a guarantee of `{cname}`", l.promise.text));
+                continue;
+            }
+            let proof_declared = self.spec.items.iter().any(|i| matches!(i, Item::Proof(p) if p.name.text == l.proof.text));
+            if !proof_declared {
+                self.error(l.proof.span, &decl, format!("there is no proof `{}`", l.proof.text));
+                continue;
+            }
+            if self.links.iter().any(|x| x.promise == l.promise.text) {
+                self.error(l.span, &decl, format!("`{}` is already linked to a proof", l.promise.text));
+                continue;
+            }
+            self.links.push(crate::invariant::LinkSpec { promise: l.promise.text.clone(), proof: l.proof.text.clone(), span: l.span });
         }
     }
 
@@ -1311,7 +1441,7 @@ impl<'a> Design<'a> {
                 t
             };
             self.logs.insert(name.clone(), log.clone());
-            let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&log.entry, span)], maybe: false, span };
+            let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&log.entry, span)], maybe: false, to: None, span };
             let nil = name_e("$nil", span);
             let contents = Log::contents(&name);
             self.state(&contents, seq.clone(), nil.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
@@ -1366,7 +1496,7 @@ impl<'a> Design<'a> {
     fn outbox(&mut self, o: &str, ob: &Outbox) {
         let span = self.comp.span;
         let entry = self.logs[&ob.log].entry.clone();
-        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, span };
+        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, to: None, span };
         let waiting = format!("{o}.waiting");
         let relayed = format!("{o}.relayed");
         let si = self.store_of(&ob.store).unwrap();
@@ -1718,6 +1848,39 @@ impl<'a> Design<'a> {
                 });
             }
         }
+        // `replies.unsent` (2026-12-12): what the component has appended to `replies` that the log
+        // has not yet taken: the process's unsent messages, or an outbox's waiting ones.
+        if let ExprKind::Field { target, field } = &e.kind {
+            if let ExprKind::Name(n) = &target.kind {
+                if let Some(v) = self.views.get(n) {
+                    if crate::invariant::is_queue_field(field) {
+                        let queue = name_e(&v.queue, span);
+                        return Ok(match self.logs[&v.log].injection(&v.log, &v.message) {
+                            Some(c) => apply_e("$view", vec![queue, name_e(&c, span)], span),
+                            None => queue,
+                        });
+                    }
+                }
+            }
+        }
+        // `a ++ b` of two views of one log: the view of the one sequence (so a claim reads the log
+        // and what is pending for it as one, `contents ++ queue`).
+        if let ExprKind::Binary { op: BinaryOp::Concat, left, right } = &e.kind {
+            let (l, r) = (self.sequences_in(left, decl)?, self.sequences_in(right, decl)?);
+            let view = |x: &Expr| -> Option<(Expr, Expr)> {
+                match &x.kind {
+                    ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(f) if f == "$view") && args.len() == 2 => Some((args[0].value.clone(), args[1].value.clone())),
+                    _ => None,
+                }
+            };
+            if let (Some((a, k1)), Some((b, k2))) = (view(&l), view(&r)) {
+                if k1 == k2 {
+                    let joined = ex(ExprKind::Binary { op: BinaryOp::Concat, left: Box::new(a), right: Box::new(b) }, span);
+                    return Ok(apply_e("$view", vec![joined, k1], span));
+                }
+            }
+            return Ok(ex(ExprKind::Binary { op: BinaryOp::Concat, left: Box::new(l), right: Box::new(r) }, span));
+        }
         let mut failed = None;
         let out = e.map_children(&mut |c| match self.sequences_in(c, decl) {
             Ok(x) => x,
@@ -1939,7 +2102,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
     }
     let drop_index = |t: &TypeExpr| -> TypeExpr {
         if dropped.contains(&t.name.text) {
-            TypeExpr { name: t.name.clone(), args: vec![], maybe: t.maybe, span: t.span }
+            TypeExpr { name: t.name.clone(), args: vec![], maybe: t.maybe, to: t.to.clone(), span: t.span }
         } else {
             t.clone()
         }
@@ -2080,6 +2243,8 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
         logs: Vec::new(),
         claim_texts: c.members.iter().filter_map(|m| match m { Member::Claim(k) => Some((k.name.text.clone(), k.body.as_ref().map(printer::expr).unwrap_or_default())), _ => None }).collect(),
         contracts: Vec::new(),
+        proofs: Vec::new(),
+        links: Vec::new(),
     };
     Ok(Bench { component: c.name.text.clone(), extends: vec![(p.text.clone(), version)], composition, guarantees })
 }

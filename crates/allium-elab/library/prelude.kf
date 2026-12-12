@@ -523,6 +523,206 @@
          (Eq.refl Bool (q x))))
       l0)))
 
+;; ---- What a proof that satisfies `Invariant` uses (2026-12-12) ------------------------------------
+; A proof supplies `holds`, a claim over the state; automation proves `init`, `step` and `complete`
+; (allium-elab src/invariant.rs). These facts are what it uses beyond the search's own moves, each
+; checked here, none an axiom. The first three are what makes a claim over a log extended by what
+; is pending for it (`replies ++ replies.unsent`) keep across the log's own steps and a restart;
+; the last three give `complete` for a claim that pins every published answer to a stored one:
+; "every contained answer matches the store" gives `all-equal` over a filtered, mapped log.
+
+; The log takes the first pending message: the log followed by what is pending is unchanged.
+(def List.concat-take
+  (pi ((A (Type 0)) (c (List A)) (u (List A)) (m A))
+    (-> (Eq (Maybe A) (List.first A u) (Maybe.some A m))
+        (Eq (List A) (List.concat A c u) (List.concat A (List.snoc A c m) (List.tail A u)))))
+  (fun ((A (Type 0)) (c (List A)) (u (List A)) (m A) (h (Eq (Maybe A) (List.first A u) (Maybe.some A m))))
+    (Eq.trans (List A)
+      (List.concat A c u)
+      (List.concat A c (List.cons A m (List.tail A u)))
+      (List.concat A (List.snoc A c m) (List.tail A u))
+      (Eq.congr (List A) (List A) (List.concat A c) u (List.cons A m (List.tail A u)) (List.uncons A u m h))
+      (Eq.symm (List A) (List.concat A (List.snoc A c m) (List.tail A u)) (List.concat A c (List.cons A m (List.tail A u)))
+        (List.concat-cons A c m (List.tail A u))))))
+
+; A message of `f` of `c` passing `Q` is still there with more messages after `c`.
+(def List.any-concat-left
+  (pi ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (Q (-> B Prop)) (c (List A)) (u (List A)))
+    (-> (List.any B Q (List.filter-map A B f c)) (List.any B Q (List.filter-map A B f (List.concat A c u)))))
+  (fun ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (Q (-> B Prop)) (c (List A)) (u0 (List A)))
+    ((const List.rec 0) A
+      (fun ((u (List A)))
+        (-> (List.any B Q (List.filter-map A B f c)) (List.any B Q (List.filter-map A B f (List.concat A c u)))))
+      (fun ((h (List.any B Q (List.filter-map A B f c)))) h)
+      (fun ((t (List A)) (x A)
+            (ih (-> (List.any B Q (List.filter-map A B f c)) (List.any B Q (List.filter-map A B f (List.concat A c t)))))
+            (h (List.any B Q (List.filter-map A B f c))))
+        ((const Maybe.rec 0) B
+          (fun ((o (Maybe B)))
+            (List.any B Q
+              ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B))
+                (List.filter-map A B f (List.concat A c t))
+                (fun ((y B)) (List.snoc B (List.filter-map A B f (List.concat A c t)) y))
+                o)))
+          (ih h)
+          (fun ((y B)) (Or.inl (List.any B Q (List.filter-map A B f (List.concat A c t))) (Q y) (ih h)))
+          (f x)))
+      u0)))
+
+; Whatever passes `P` passes `R`: a message passing `P` is a message passing `R`.
+(def List.any-mono
+  (pi ((A (Type 0)) (P (-> A Prop)) (R (-> A Prop)) (l (List A)))
+    (-> (pi ((x A)) (-> (P x) (R x))) (List.any A P l) (List.any A R l)))
+  (fun ((A (Type 0)) (P (-> A Prop)) (R (-> A Prop)) (l0 (List A)) (pr (pi ((x A)) (-> (P x) (R x)))))
+    ((const List.rec 0) A
+      (fun ((l (List A))) (-> (List.any A P l) (List.any A R l)))
+      (fun ((h False)) h)
+      (fun ((t (List A)) (x A) (ih (-> (List.any A P t) (List.any A R t))) (h (Or (List.any A P t) (P x))))
+        (Or.elim (List.any A P t) (P x) (Or (List.any A R t) (R x)) h
+          (fun ((a (List.any A P t))) (Or.inl (List.any A R t) (R x) (ih a)))
+          (fun ((b (P x))) (Or.inr (List.any A R t) (R x) (pr x b)))))
+      l0)))
+
+; A message of `f` of `c` passing `R1`, where whatever passes `R1` passes `R2`, is a message passing
+; `R2` with more messages after `c`. (Its first premise comes first: the search finds `R1` there.)
+(def List.any-weaken-concat
+  (pi ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (R1 (-> B Prop)) (R2 (-> B Prop)) (c (List A)) (u (List A)))
+    (-> (List.any B R1 (List.filter-map A B f c))
+        (pi ((x B)) (-> (R1 x) (R2 x)))
+        (List.any B R2 (List.filter-map A B f (List.concat A c u)))))
+  (fun ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (R1 (-> B Prop)) (R2 (-> B Prop)) (c (List A)) (u (List A))
+        (h (List.any B R1 (List.filter-map A B f c))) (pr (pi ((x B)) (-> (R1 x) (R2 x)))))
+    (List.any-concat-left A B f R2 c u (List.any-mono B R1 R2 (List.filter-map A B f c) pr h))))
+
+; `P` of every message, where whatever passes `P` passes `R`, gives `R` of every message.
+(def List.all-mono
+  (pi ((A (Type 0)) (P (-> A Prop)) (R (-> A Prop)) (l (List A)))
+    (-> (pi ((x A)) (-> (P x) (R x))) (List.all A P l) (List.all A R l)))
+  (fun ((A (Type 0)) (P (-> A Prop)) (R (-> A Prop)) (l0 (List A)) (pr (pi ((x A)) (-> (P x) (R x)))))
+    ((const List.rec 0) A
+      (fun ((l (List A))) (-> (List.all A P l) (List.all A R l)))
+      (fun ((h True)) True.intro)
+      (fun ((t (List A)) (x A) (ih (-> (List.all A P t) (List.all A R t))) (h (And (List.all A P t) (P x))))
+        (And.intro (List.all A R t) (R x)
+          (ih (And.left (List.all A P t) (P x) h))
+          (pr x (And.right (List.all A P t) (P x) h))))
+      l0)))
+
+; Every message is the one value `k` pins (`k = some(y)` for each `y`): they are all equal.
+(def List.all-equal-of-pinned
+  (pi ((B (Type 0)) (k (Maybe B)) (l (List B)))
+    (-> (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) l) (List.all-equal B l)))
+  (fun ((B (Type 0)) (k (Maybe B)) (l0 (List B)))
+    ((const List.rec 0) B
+      (fun ((l (List B))) (-> (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) l) (List.all-equal B l)))
+      (fun ((h True)) True.intro)
+      (fun ((t (List B)) (z B)
+            (ih (-> (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) t) (List.all-equal B t)))
+            (h (And (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) t) (Eq (Maybe B) k (Maybe.some B z)))))
+        (And.intro (List.all-equal B t) (List.all B (fun ((y B)) (Eq B y z)) t)
+          (ih (And.left (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) t) (Eq (Maybe B) k (Maybe.some B z)) h))
+          (List.all-mono B
+            (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y)))
+            (fun ((y B)) (Eq B y z))
+            t
+            (fun ((y B) (ky (Eq (Maybe B) k (Maybe.some B y))))
+              (Maybe.some-inj B y z
+                (Eq.trans (Maybe B) (Maybe.some B y) k (Maybe.some B z)
+                  (Eq.symm (Maybe B) k (Maybe.some B y) ky)
+                  (And.right (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) t) (Eq (Maybe B) k (Maybe.some B z)) h))))
+            (And.left (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) t) (Eq (Maybe B) k (Maybe.some B z)) h))))
+      l0)))
+
+; Every message of `filter(P)` then `map(g)` of `l` is a value `k` pins, where every value a message
+; of `l` passing `P` maps to is pinned by `k`.
+(def List.agree-pinned
+  (pi ((B (Type 0)) (k (Maybe B)) (A (Type 0)) (P (-> A Bool)) (g (-> A (Maybe B))) (l (List A)))
+    (-> (pi ((b B))
+          (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) l)
+              (Eq (Maybe B) k (Maybe.some B b))))
+        (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) (List.filter-map A B g (List.filter A P l)))))
+  (fun ((B (Type 0)) (k (Maybe B)) (A (Type 0)) (P (-> A Bool)) (g (-> A (Maybe B))) (l0 (List A)))
+    ((const List.rec 0) A
+      (fun ((l (List A)))
+        (-> (pi ((b B))
+              (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) l)
+                  (Eq (Maybe B) k (Maybe.some B b))))
+            (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) (List.filter-map A B g (List.filter A P l)))))
+      (fun ((pin (pi ((b B)) (-> False (Eq (Maybe B) k (Maybe.some B b)))))) True.intro)
+      (fun ((t (List A)) (x A)
+            (ih (-> (pi ((b B))
+                      (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)
+                          (Eq (Maybe B) k (Maybe.some B b))))
+                    (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y))) (List.filter-map A B g (List.filter A P t)))))
+            (pin (pi ((b B))
+                   (-> (Or (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)
+                           (And (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B b))))
+                       (Eq (Maybe B) k (Maybe.some B b))))))
+        (((const Bool.rec 0)
+           (fun ((p Bool))
+             (-> (Eq Bool (P x) p)
+                 (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y)))
+                   (List.filter-map A B g
+                     ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.filter A P t) (List.snoc A (List.filter A P t) x) p)))))
+           ; `P x` is false: `x` is left out.
+           (fun ((e (Eq Bool (P x) Bool.false)))
+             (ih (fun ((b B) (a (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)))
+                   (pin b (Or.inl
+                            (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)
+                            (And (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B b)))
+                            a)))))
+           ; `P x` is true: `x` is kept, and what `g` makes of it is pinned.
+           (fun ((e (Eq Bool (P x) Bool.true)))
+             (((const Maybe.rec 0) B
+                (fun ((o (Maybe B)))
+                  (-> (Eq (Maybe B) (g x) o)
+                      (List.all B (fun ((y B)) (Eq (Maybe B) k (Maybe.some B y)))
+                        ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B))
+                          (List.filter-map A B g (List.filter A P t))
+                          (fun ((y B)) (List.snoc B (List.filter-map A B g (List.filter A P t)) y))
+                          o))))
+                (fun ((e2 (Eq (Maybe B) (g x) (Maybe.none B))))
+                  (ih (fun ((b B) (a (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)))
+                        (pin b (Or.inl
+                                 (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)
+                                 (And (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B b)))
+                                 a)))))
+                (fun ((y B) (e2 (Eq (Maybe B) (g x) (Maybe.some B y))))
+                  (And.intro
+                    (List.all B (fun ((z B)) (Eq (Maybe B) k (Maybe.some B z))) (List.filter-map A B g (List.filter A P t)))
+                    (Eq (Maybe B) k (Maybe.some B y))
+                    (ih (fun ((b B) (a (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)))
+                          (pin b (Or.inl
+                                   (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) t)
+                                   (And (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B b)))
+                                   a))))
+                    (pin y (Or.inr
+                             (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B y)))) t)
+                             (And (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B y)))
+                             (And.intro (Eq Bool (P x) Bool.true) (Eq (Maybe B) (g x) (Maybe.some B y)) e e2)))))
+                (g x))
+              (Eq.refl (Maybe B) (g x))))
+          (P x))
+         (Eq.refl Bool (P x))))
+      l0)))
+
+; "Every contained answer matches the store" gives `all-equal` over a filtered, mapped log: where
+; every value a message passing `P` maps to is the one `k` pins, `filter(P)` then `map(g)` of `l`
+; is all one value. `B` and `k` come first: the search chooses `k` from what it knows (the stored
+; answer a claim pins), then matches the rest against the goal.
+(def List.agree-all-equal
+  (pi ((B (Type 0)) (k (Maybe B)) (A (Type 0)) (P (-> A Bool)) (g (-> A (Maybe B))) (l (List A)))
+    (-> (pi ((b B))
+          (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) l)
+              (Eq (Maybe B) k (Maybe.some B b))))
+        (List.all-equal B (List.filter-map A B g (List.filter A P l)))))
+  (fun ((B (Type 0)) (k (Maybe B)) (A (Type 0)) (P (-> A Bool)) (g (-> A (Maybe B))) (l (List A))
+        (pin (pi ((b B))
+               (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) l)
+                   (Eq (Maybe B) k (Maybe.some B b))))))
+    (List.all-equal-of-pinned B k (List.filter-map A B g (List.filter A P l))
+      (List.agree-pinned B k A P g l pin))))
+
 ;; ---- Numbers that compute, and integers (2026-12-11) ---------------------------------------------
 
 ; `m <= n`, computed: `m - n` (the kernel's native truncated subtraction) is zero.

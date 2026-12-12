@@ -33,6 +33,15 @@ pub fn print(spec: &Spec) -> String {
                 out.push_str(&member_at(m, 0));
                 out.push('\n');
             }
+            Item::Proof(p) => {
+                out.push_str(&format!("proof {} satisfies {}\n", p.name.text, type_expr(&p.satisfies)));
+                for b in &p.blocks {
+                    out.push_str("  ");
+                    out.push_str(&supply(b, 2));
+                    out.push('\n');
+                }
+                out.push_str("end\n");
+            }
         }
     }
     out
@@ -62,8 +71,9 @@ fn group(m: &Member) -> u8 {
         Member::State(_) => 2,
         Member::Setting(_) => 3,
         Member::Action(_) => 4,
-        Member::Claim(_) | Member::Definition(_) => 5,
+        Member::Claim(_) | Member::Definition(_) | Member::Open(_) => 5,
         Member::Placeholder(_) => 6,
+        Member::Supply(_) | Member::Link(_) => 7,
     }
 }
 
@@ -185,7 +195,26 @@ fn member_at(m: &Member, col: usize) -> String {
         Member::Claim(c) => claim(c),
         Member::Definition(d) => definition(d),
         Member::Placeholder(p) => placeholder(p),
+        Member::Supply(b) => supply(b, col),
+        Member::Link(l) => format!("{} by {}", l.promise.text, l.proof.text),
+        Member::Open(o) => {
+            let result = match &o.result {
+                ResultType::Type(t) => format!(" : {}", type_expr(t)),
+                ResultType::Placeholder(text) => format!(" : <placeholder: {text}>"),
+                ResultType::Omitted => String::new(),
+            };
+            let ps = if o.params.is_empty() { String::new() } else { params(&o.params) };
+            format!("def {}{ps}{result}", o.name.text)
+        }
     }
+}
+
+/// `name(params) do`, the body on its own lines two columns in, `end` (2026-12-12).
+fn supply(b: &Supply, col: usize) -> String {
+    let ps = if b.params.is_empty() { String::new() } else { params(&b.params) };
+    let inner = " ".repeat(col + 2);
+    let body = expr(&b.body).replace('\n', &format!("\n{inner}"));
+    format!("{}{ps} do\n{inner}{body}\n{}end", b.name.text, " ".repeat(col))
 }
 
 fn alternatives(alts: &[Alternative]) -> String {
@@ -296,10 +325,14 @@ fn params(ps: &[Param]) -> String {
 
 pub fn type_expr(t: &TypeExpr) -> String {
     let q = if t.maybe { "?" } else { "" };
-    if t.args.is_empty() {
+    let head = if t.args.is_empty() {
         format!("{}{q}", t.name.text)
     } else {
         format!("{}({}){q}", t.name.text, t.args.iter().map(expr).collect::<Vec<_>>().join(", "))
+    };
+    match &t.to {
+        Some(r) => format!("{head} -> {}", type_expr(r)),
+        None => head,
     }
 }
 

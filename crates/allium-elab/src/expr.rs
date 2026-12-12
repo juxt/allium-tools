@@ -817,6 +817,7 @@ impl<'s> Elab<'s> {
                 e.span,
                 format!("`{}` is deferred", op.symbol()),
             )),
+            BinaryOp::Concat => self.concat(cx, e, l, r),
             _ => Err(self.e(
                 cx,
                 e.span,

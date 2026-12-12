@@ -125,6 +125,13 @@ pub struct Core {
     pub(crate) search_costly: u64,
     /// The statements of the prelude facts the proof search applies, once read.
     pub(crate) lemmas: Option<Vec<(String, Ex)>>,
+    /// The moves for proofs that satisfy `Invariant` (allium-elab src/invariant.rs): when set,
+    /// the search applies these facts instead of [`crate::auto::LEMMAS`], and also takes the
+    /// moves `crate::auto` documents as "for proofs" (equal alternatives have equal fields, a
+    /// fact's premise matched against a hypothesis, the value a claim pins).
+    pub(crate) proof_moves: Option<Vec<String>>,
+    /// What the current search's proof used, as it stands (moves on abandoned paths removed).
+    pub(crate) trail: Vec<String>,
 }
 
 const LOCAL_PREFIX: &str = "$l";
@@ -142,6 +149,8 @@ impl Core {
             search_splits: 0,
             search_costly: 0,
             lemmas: None,
+            proof_moves: None,
+            trail: Vec::new(),
         }
     }
 

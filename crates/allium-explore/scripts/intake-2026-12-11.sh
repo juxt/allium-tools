@@ -13,6 +13,9 @@
 # still work as before (`--size 1 --size Account=2 --size Value=2 --numbers 1 --steps 12`).
 # Add --state-cap and --time-cap as the ledger's limits section asks.
 #
+# The proof record (2026-12-12) is kept beside the fixture, not beside the temporary copy the
+# explorer reads: tests/fixtures/2026-12-11/PaymentIntakeOnLibrary.allium.proofs.
+#
 # Build first: cargo build --release -p allium-explore
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,4 +28,5 @@ grep -v '^import ' crates/allium-surface/tests/fixtures/2026-12-11/PaymentIntake
 lib=crates/allium-pkg/tests/fixtures/library-2026-12-11
 target/release/allium-explore "$spec" \
   --library "$lib/log" --library "$lib/kafka-3-7-1" --library "$lib/store" \
+  --proof-record crates/allium-surface/tests/fixtures/2026-12-11/PaymentIntakeOnLibrary.allium.proofs \
   "$@"

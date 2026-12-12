@@ -215,6 +215,12 @@ impl<'s> Elab<'s> {
         Some(map)
     }
 
+    /// How many binders a step obligation of a claim with no assumptions and no `by` takes:
+    /// the step's locals, then the claim before it.
+    pub(crate) fn transition_arity(t: &Transition) -> usize {
+        Self::transition_locals(t).len() + 1
+    }
+
     fn transition_locals(t: &Transition) -> Vec<u32> {
         let mut v = t.params.clone();
         v.extend(&t.hidden);
@@ -886,6 +892,20 @@ impl<'s> Elab<'s> {
         let strong_body = proj(&props_at(self, &core::local(gs)), gi, core::local(gh));
         let strong = self.core.lams(&[gs, gh], strong_body);
         let g_pred = core::app(core::cnst(&self.k(&g.name)), cfg_e.clone());
+        // For a proof's `holds` (2026-12-12): its `init` and `step`, as the verification library's
+        // `Invariant` takes them, from the same obligations.
+        let is_proof = self.info.is_some_and(|c| c.proofs.iter().any(|p| p.holds == g.name));
+        if is_proof {
+            let a = core::apps(core::cnst("holds_initially"), [sys.clone(), inv.clone()]);
+            let b = core::apps(core::cnst("preserved_by_every_step"), [sys.clone(), inv.clone()]);
+            let both = core::apps(core::cnst("And"), [a.clone(), b.clone()]);
+            let pair = core::apps(core::cnst("And.intro"), [a, b, init.clone(), keep.clone()]);
+            let ty = self.core.pis(&binders, both);
+            let value = self.core.lams(&binders, pair);
+            if !self.add_def(g.span, &format!("guarantee `{}`", g.name), &format!("{name}.parts"), &ty, &value) {
+                return false;
+            }
+        }
         let proof = core::apps(
             core::cnst("supporting_invariant_rule"),
             [sys.clone(), inv.clone(), g_pred.clone(), init, keep, strong],

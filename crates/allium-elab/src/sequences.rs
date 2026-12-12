@@ -91,6 +91,24 @@ impl<'s> Elab<'s> {
         }
     }
 
+    /// `a ++ b` (2026-12-12, provisional): `a` followed by every message of `b`, two sequences of
+    /// one kind of message.
+    pub(crate) fn concat(&mut self, cx: &mut Cx, e: &Expr, l: &Expr, r: &Expr) -> R<(Ex, Ex)> {
+        let (lt, a) = self.seq(cx, l)?;
+        let (rt, b) = self.seq(cx, r)?;
+        if !self.core.unify(&a, &b) {
+            let (sa, sb) = (self.render(&a), self.render(&b));
+            return Err(self.le(cx, e.span, format!(
+                "`{}` joins a sequence of {} to one of {}: both sides of `++` carry one kind of message",
+                printer::expr(e),
+                crate::expr::shown_type(&sa),
+                crate::expr::shown_type(&sb)
+            )));
+        }
+        let a = self.core.zonk(&a);
+        Ok((core::apps(core::cnst("List.concat"), [a.clone(), lt, rt]), core::app(core::cnst("List"), a)))
+    }
+
     /// The internal operations on sequences: `$nil`, `$snoc(l, x)`, `$tail(l)`, `$first(l)`,
     /// `$view(l, K)`, `$merge(l, K1, ...)`.
     pub(crate) fn sequence_op(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {

@@ -35,6 +35,8 @@ pub const KEYWORDS: &[&str] = &[
     "before", "passes", "every", "some", "no", "not", "and", "or", "implies",
     // 2026-12-11 (provisional): matching, extension, asserted knowledge
     "match", "extends", "asserts", "def",
+    // 2026-12-12 (provisional): proofs as blocks that satisfy a contract
+    "proof", "do",
     // rejected (2026-12-11): `x in log`, `every m in log.`; reserved so the error says what replaces it
     "in",
     // withdrawn (claim semantics, 2026-12-08)
@@ -74,7 +76,7 @@ pub fn is_keyword(s: &str) -> bool {
 const PLACEHOLDER_OPEN: &str = "<placeholder:";
 
 const SYMBOLS: &[&str] = &[
-    "<>", "<=", ">=", "..", "->", ":=", "|>", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
+    "<>", "<=", ">=", "..", "->", ":=", "|>", "++", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
     ".", "@", "|", "?", "{", "}",
 ];
 
