@@ -1,0 +1,6 @@
+-- the manifest of library `kafka-3-7-1` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): model rewritten under PRIN-10 and METHOD-6; appends by identity; loss of acknowledged
+-- records modelled and stated; declared simplifications.
+library kafka-3-7-1
+version 2
+uses log 2

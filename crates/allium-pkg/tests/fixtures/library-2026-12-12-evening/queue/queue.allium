@@ -1,0 +1,94 @@
+-- FIXTURE (allium-tools), 2026-12-12 evening: the library `queue` the tool reads for PRIN-12. allium-rnd has no
+-- queue library yet; this one is written for the tool, in the evening forms, and its names are provisional
+-- (frontier/increments/provisional-names.md).
+--
+-- LIBRARY: a queue between two components (PRIN-12: a system is state machines connected by queues).
+--
+-- A composition binds one queue per connection, with its capacity and its full policy, and hands its two ends to
+-- the components it connects:
+--
+--   requests = Queue(Request, capacity: 8, full: block)
+--   desk     = PaymentDesk(requests: requests, ...)        -- `requests : BlockingQueueIn(Request)`
+--   server   = PaymentServer(requests: requests, ...)      -- `requests : QueueOut(Request)`
+--
+-- The end a component's parameter is typed with is what it accepts: every event of that contract it does not emit
+-- itself is an input it must handle (decided 2026-12-12). A queue that rejects needs a producer that handles
+-- `rejected`; one that blocks needs a producer that handles `room`. Binding a queue to an end that cannot hear what
+-- the queue will say is an error.
+--
+-- Capacity: `0` is a rendezvous (CSP's synchronous channel: the consumer takes part in the send itself); `n` holds up
+-- to n messages, in order, then the full policy applies; `unbounded` holds any number and is a declared
+-- simplification (METHOD-6): every verdict resting on such a queue lists it.
+--
+-- Full policies (a refusal or a drop is the queue's own event, PRIN-10):
+--   block        the queue grants room as its own event (`room`), one message's worth at a time; a producer sends
+--                only while it holds room. A send without room held is the producer breaking the queue's protocol,
+--                and the tool reports it as a failure of the queue's guarantee `sends-only-with-room`.
+--   reject       a send to a full queue is not taken; the queue later tells the producer, `rejected(m)`.
+--   drop-newest  a send to a full queue is not taken, and nobody is told.
+--   drop-oldest  a send to a full queue is taken, and the oldest message held is lost, and nobody is told.
+--
+-- The model is the tool's own (as the store library's outbox is): a sequence held by a provider has no surface yet,
+-- so the bodies below are placeholders, read as stated there.
+
+library queue
+
+type Full = block | reject | drop-newest | drop-oldest
+type Capacity                                   -- a whole number, or `unbounded`
+
+-- ── THE ENDS ─────────────────────────────────────────────────────────────────────────────────────────────
+
+-- The producer's end of a queue that never refuses: unbounded, or one that drops when full.
+contract QueueIn(T : Type)
+  action send(m : T)                            -- the producer's event; the queue takes part
+end
+
+-- The producer's end of a queue that blocks when full.
+contract BlockingQueueIn(T : Type)
+  action send(m : T)
+  action room                                   -- the queue's event: room for one more message
+end
+
+-- The producer's end of a queue that rejects when full.
+contract RejectingQueueIn(T : Type)
+  action send(m : T)
+  action rejected(m : T)                        -- the queue's event: m was not taken
+end
+
+-- The consumer's end.
+contract QueueOut(T : Type)
+  action deliver(m : T)                         -- the queue's event; the consumer takes part
+end
+
+-- ── THE QUEUE ────────────────────────────────────────────────────────────────────────────────────────────
+
+component Queue(T : Type, capacity : Capacity, full : Full)
+  satisfies QueueIn(T), BlockingQueueIn(T), RejectingQueueIn(T), QueueOut(T)
+
+  -- sealed: the model, read by the tool as stated here.
+  <placeholder: state held : the messages taken and not yet delivered, in order; empty at the start>
+  <placeholder: state granted : room granted to the producer and not yet used (full: block); zero at the start>
+
+  on send(m)
+    then <placeholder: capacity 0: delivered in the same event. Otherwise, with room for it, m is added at the end
+          of `held`; full: block takes one room granted, and a send with none breaks `sends-only-with-room`;
+          reject keeps m to reject; drop-newest loses m; drop-oldest loses the first held and adds m>
+
+  action deliver(m)
+    then <placeholder: the first held message, m, leaves the queue>
+
+  action room
+    then <placeholder: full: block, while the messages held and the room granted are fewer than the capacity:
+          one more room granted>
+
+  action rejected(m)
+    then <placeholder: full: reject: the first message kept to reject, m, is rejected>
+
+  guarantee sends-only-with-room :
+    <placeholder: full: block: every send uses room granted and not yet used>
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  asserts in-order-exactly-once :
+    <placeholder: every message taken is delivered once, in the order taken: no loss, no duplicate, no
+     reordering inside the queue (a broker's redelivery is not modelled here)>
+end

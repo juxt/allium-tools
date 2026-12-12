@@ -230,6 +230,7 @@ fn member_exprs(m: &Member) -> (Vec<String>, Vec<&Expr>) {
                     }
                 }
                 Effect::Bare(x) => out.push(x),
+                Effect::Nothing(_) => {}
                 Effect::Every { effect, .. } => effects(std::slice::from_ref(&**effect), out),
             }
         }

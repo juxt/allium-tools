@@ -23,6 +23,9 @@ pub struct Parsed {
 
 /// Parse a whole file, recovering from errors.
 pub fn parse_with_recovery(src: &str) -> Parsed {
+    if declares_older_surface(src) && !reading_withdrawn_with_now() {
+        return reading_withdrawn_with(|| parse_with_recovery(src));
+    }
     let (toks, mut errors) = lex(src);
     let mut p = Parser { toks, pos: 0, errors: Vec::new(), decl: None };
     let spec = p.spec();
@@ -52,6 +55,45 @@ const MEMBER_KEYWORDS: &[&str] = &[
     // withdrawn: still recognised, so the error can say where the content now belongs
     "hazard", "rely",
 ];
+
+thread_local! {
+    static READ_WITHDRAWN_WITH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the withdrawn `with` clause read as it was before 2026-12-12 (`action receive(r)
+/// with source.hand(r) then ...`), for the fixtures written in that surface (the payment intake
+/// of 2026-12-08 and 2026-12-11 and the gates built on it). Everywhere else `with` is an error
+/// pointing to `on`.
+pub fn reading_withdrawn_with<R>(f: impl FnOnce() -> R) -> R {
+    let before = READ_WITHDRAWN_WITH.with(|c| c.replace(true));
+    let out = f();
+    READ_WITHDRAWN_WITH.with(|c| c.set(before));
+    out
+}
+
+/// A file written in the surface of 2026-12-11 says so in a comment (`(surface: 2026-12-11)`),
+/// and is read with the withdrawn `with` clause: the dated fixtures of the payment intake and the
+/// gates built on them. A tool instruction, not language.
+fn declares_older_surface(src: &str) -> bool {
+    src.lines().map(str::trim).any(|l| l.starts_with("--") && l.contains("(surface: 2026-12-11)"))
+}
+
+fn reading_withdrawn_with_now() -> bool {
+    READ_WITHDRAWN_WITH.with(|c| c.get())
+}
+
+/// The names a pattern binds, read without knowing the constructors: every name in it but `_`
+/// and the built-in constructors, outside a constructor's head. The elaborator drops any that
+/// turn out to be constructors of a declared sum.
+fn pattern_binders(p: &Expr) -> Vec<Name> {
+    match &p.kind {
+        ExprKind::Name(n) if n == "_" || matches!(n.as_str(), "none" | "true" | "false") => Vec::new(),
+        ExprKind::Name(n) => vec![Name { text: n.clone(), span: p.span }],
+        ExprKind::Apply { args, .. } => args.iter().flat_map(|a| pattern_binders(&a.value)).collect(),
+        ExprKind::Choice(alts) => alts.first().map(pattern_binders).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
 
 /// Marker that an error has been recorded and the caller should recover.
 struct Failed;
@@ -129,7 +171,7 @@ impl Parser {
 
     fn at_member_start(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_supply() || self.at_link() || self.at_instance(),
+            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_input() || self.at_supply() || self.at_link() || self.at_instance(),
             Tok::Placeholder(_) => true,
             _ => false,
         }
@@ -163,6 +205,11 @@ impl Parser {
             }
             _ => false,
         }
+    }
+
+    /// `on event(...)`: an input handler (2026-12-12; `on` is a contextual word, provisional).
+    fn at_input(&self) -> bool {
+        self.at_contextual("on")
     }
 
     /// `name = Component(...)`: an instance inside a composition (2026-12-12).
@@ -575,6 +622,8 @@ impl Parser {
             }
             let parsed = if self.at_kw("def") {
                 self.def_member()
+            } else if self.at_input() {
+                self.input().map(Member::Action)
             } else if self.at_supply() {
                 self.supply().map(Member::Supply)
             } else if self.at_link() {
@@ -731,7 +780,17 @@ impl Parser {
                 let definition = if self.eat_sym("=") { Some(self.type_def()?) } else { None };
                 Member::Type(TypeDecl { name, params, definition, span: self.span_from(start) })
             }
-            "entity" => Member::Entity(Entity { name, span: self.span_from(start) }),
+            "entity" => {
+                // `entity Transfer(key : IdempotencyKey)`: its business identity (2026-12-12).
+                let identity = if self.at_sym("(") { self.params()? } else { Vec::new() };
+                if let Some(p) = identity.iter().find(|p| p.ty.is_none()) {
+                    return Err(self.fail(format!(
+                        "the business identity of {} names its type: `entity {}({} : K)`",
+                        self.decl_name(), name.text, p.name.text
+                    )));
+                }
+                Member::Entity(Entity { name, identity, span: self.span_from(start) })
+            }
             "dimension" => {
                 let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
                 // `of Natural` (decided 2026-12-11), or the earlier `= decimal(2) where ...`.
@@ -987,12 +1046,30 @@ impl Parser {
                 if params.is_empty() { String::new() } else { format!("({})", params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>().join(", ")) }
             )));
         }
-        // `with` and `when` in either order (the race gallery writes both; 2026-12-12).
+        // `with` and `when` in either order (the race gallery wrote both; 2026-12-12). `with` is
+        // withdrawn (2026-12-12): an input is handled with `on`.
         let mut with = None;
         let mut guard = Vec::new();
         loop {
-            if with.is_none() && self.eat_kw("with") {
-                with = Some(self.expr(&format!("a provider's action after `with` in {d}"))?);
+            if with.is_none() && self.at_kw("with") {
+                let at = self.pos;
+                self.advance();
+                let w = self.expr(&format!("a provider's action after `with` in {d}"))?;
+                if !reading_withdrawn_with_now() {
+                    let after = self.pos;
+                    self.pos = at;
+                    let f = self.fail(format!(
+                        "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write \
+                         `on {} then ...` in place of `action {} ... with {}`. A component's own step stays \
+                         `action name when ... then ...`, and its outputs are effects in `then`",
+                        crate::printer::expr(&w),
+                        name.text,
+                        crate::printer::expr(&w)
+                    ));
+                    self.pos = after;
+                    return Err(f);
+                }
+                with = Some(w);
                 continue;
             }
             if guard.is_empty() && self.eat_kw("when") {
@@ -1009,29 +1086,119 @@ impl Parser {
             break;
         }
         let effects = if self.eat_kw("then") {
-            if matches!(self.tok(), Tok::Ident(s) if s == "nothing")
-                && matches!(self.tok_at(1), Tok::Ident(s) if s == "changes")
-            {
-                self.advance();
-                self.advance();
-                Some(Vec::new())
-            } else {
-                let mut effects = vec![self.effect(&format!("an effect after `then` in {d}"))?];
-                while self.eat_sym(",") {
-                    effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-                }
-                Some(effects)
-            }
+            Some(self.then_effects(&d)?)
         } else if with.is_some() || self.at_member_start() || self.at_container_boundary() {
             // No clauses: an action a contract publishes by name and parameters only.
             None
         } else {
-            return Err(self.expected(&format!("`with`, `when` or `then` after the name of {d}")));
+            return Err(self.expected(&format!("`when` or `then` after the name of {d}")));
         };
-        Ok(Action { name, params, with, guard, effects, span: self.span_from(start) })
+        Ok(Action { name, params, on: None, with, guard, effects, span: self.span_from(start) })
+    }
+
+    /// `on event(args) then effects` (decided 2026-12-12, PRIN-10): an input. The event is a name
+    /// (`pay`, a request sent to the component) or an action of something the component is given
+    /// (`source.hand`, `timer.fires`); its arguments are patterns over the event's content. No
+    /// guard: an input cannot be refused, so the handler decides inside with `match`.
+    fn input(&mut self) -> PResult<Action> {
+        let start = self.advance().span; // `on`
+        self.decl = Some("`on`".into());
+        let head = self.qualified_name("the event after `on` (`on source.hand(r)`, `on pay(p)`)")?;
+        self.decl = Some(format!("input `on {}`", head.text));
+        let d = self.decl_name();
+        let head_expr = Expr { kind: ExprKind::Name(head.text.clone()), span: head.span };
+        // `source.hand` is field access on `source`, as everywhere else.
+        let head_expr = match head.text.split_once('.') {
+            Some((x, y)) => Expr {
+                kind: ExprKind::Field { target: Box::new(Expr { kind: ExprKind::Name(x.to_string()), span: head.span }), field: y.to_string() },
+                span: head.span,
+            },
+            None => head_expr,
+        };
+        let mut args = Vec::new();
+        if self.eat_sym("(") && !self.eat_sym(")") {
+            loop {
+                let pat = self.expr(&format!("a pattern over the event's content in {d}"))?;
+                // `on append(m : T)`: a parameter with its type, as in an action.
+                if self.eat_sym(":") {
+                    let ty = self.type_expr(&format!("a type after `:` in {d}"))?;
+                    let ExprKind::Name(n) = &pat.kind else {
+                        return Err(self.fail(format!("only a name takes a type in the event of {d}")));
+                    };
+                    args.push((pat.clone(), Some(Param { name: Name { text: n.clone(), span: pat.span }, ty: Some(ty) })));
+                } else {
+                    args.push((pat, None));
+                }
+                if self.eat_sym(",") {
+                    continue;
+                }
+                self.expect_sym(")", &format!("`)` to close the event of {d}"))?;
+                break;
+            }
+        }
+        if self.at_kw("when") {
+            return Err(self.fail(format!(
+                "an input takes no `when` (decided 2026-12-12): an input cannot be refused, so a guard on it \
+                 would read as refusal. Decide inside with `match` (`on {}(...) then match ...`), and write `()` \
+                 for an arm that ignores it",
+                head.text
+            )));
+        }
+        if self.at_kw("with") {
+            return Err(self.fail("`with` is withdrawn (decided 2026-12-12): `on` names the event itself".to_string()));
+        }
+        // `on send(m : T)` with no `then`: an input a contract declares (its satisfier handles it).
+        let effects = if self.eat_kw("then") {
+            Some(self.then_effects(&d)?)
+        } else if self.at_member_start() || self.at_container_boundary() {
+            None
+        } else {
+            return Err(self.expected(&format!("`then` after the event of {d} (an input takes no `when`)")));
+        };
+        // The names the patterns bind are the handler's parameters, in order.
+        let mut params: Vec<Param> = Vec::new();
+        for (pat, typed) in &args {
+            match typed {
+                Some(p) => params.push(p.clone()),
+                None => {
+                    for n in pattern_binders(pat) {
+                        if !params.iter().any(|p| p.name.text == n.text) {
+                            params.push(Param { name: n, ty: None });
+                        }
+                    }
+                }
+            }
+        }
+        let call = Expr {
+            kind: ExprKind::Apply { function: Box::new(head_expr), args: args.into_iter().map(|(p, _)| Arg { label: None, value: p }).collect() },
+            span: self.span_from(start),
+        };
+        Ok(Action { name: head, params, on: Some(call), with: None, guard: Vec::new(), effects, span: self.span_from(start) })
+    }
+
+    /// The effects after `then`: a list, `nothing changes`, or `()`.
+    fn then_effects(&mut self, d: &str) -> PResult<Vec<Effect>> {
+        if matches!(self.tok(), Tok::Ident(s) if s == "nothing")
+            && matches!(self.tok_at(1), Tok::Ident(s) if s == "changes")
+        {
+            self.advance();
+            self.advance();
+            return Ok(Vec::new());
+        }
+        let mut effects = vec![self.effect(&format!("an effect after `then` in {d}"))?];
+        while self.eat_sym(",") {
+            effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+        }
+        Ok(effects)
     }
 
     fn effect(&mut self, what: &str) -> PResult<Effect> {
+        // `()`: the effect that changes nothing (2026-12-12).
+        if self.at_sym("(") && matches!(self.tok_at(1), Tok::Sym(")")) {
+            let start = self.advance().span;
+            self.advance();
+            return Ok(Effect::Nothing(self.span_from(start)));
+        }
         if self.at_kw("match") {
             return Ok(Effect::Match(self.match_effect()?));
         }

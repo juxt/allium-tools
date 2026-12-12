@@ -193,6 +193,13 @@ pub struct Basis {
     /// Per step: the instances taking part in it (its owner, receivers, and providers its
     /// outputs reach). Empty where the composition does not record it.
     pub participants: HashMap<String, Vec<String>>,
+    /// Per provider binding: the simplifications declared about it (METHOD-6), in words: its own
+    /// `asserts` items, those of an extension bound in its place (`extends ... asserts`), and an
+    /// unbounded queue. Every verdict whose run or search depends on the provider lists them.
+    pub provider_asserts: HashMap<String, Vec<String>>,
+    /// Durability promises a verdict's claim was carried over by (a claim over what readers get
+    /// computed from what was emitted), per claim, in words.
+    pub durability: HashMap<String, Vec<String>>,
 }
 
 impl Composition {
@@ -321,6 +328,7 @@ fn map_effect(e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Ex
             span: m.span,
         }),
         Effect::Bare(x) => Effect::Bare(map_names(x, bound, f)),
+        Effect::Nothing(s) => Effect::Nothing(*s),
         Effect::Every { binders, effect } => {
             let mark = bound.len();
             bound.extend(binders.iter().map(|b| b.name.text.clone()));
@@ -379,6 +387,7 @@ fn qualify_effect(e: &Effect, boundaries: &HashSet<String>) -> Effect {
             span: m.span,
         }),
         Effect::Bare(x) => Effect::Bare(qualify_fields(x, boundaries)),
+        Effect::Nothing(s) => Effect::Nothing(*s),
         Effect::Every { binders, effect } => Effect::Every { binders: binders.clone(), effect: Box::new(qualify_effect(effect, boundaries)) },
     }
 }
@@ -387,13 +396,18 @@ fn qualify_effect(e: &Effect, boundaries: &HashSet<String>) -> Effect {
 fn effect_target(e: &Effect) -> Option<String> {
     match e {
         Effect::Becomes { target, .. } | Effect::Assign { target, .. } => head_name(target).map(str::to_string),
-        Effect::Match(_) => None,
+        Effect::Match(_) | Effect::Nothing(_) => None,
         Effect::Bare(x) => match &x.kind {
             ExprKind::Not(inner) => head_name(inner).map(str::to_string),
             _ => head_name(x).map(str::to_string),
         },
         Effect::Every { effect, .. } => effect_target(effect),
     }
+}
+
+/// The names an expression mentions (for the elaborator's checks on what a claim reads).
+pub fn names_of(e: &Expr) -> HashSet<String> {
+    names_in(e)
 }
 
 fn names_in(e: &Expr) -> HashSet<String> {
@@ -939,7 +953,7 @@ impl<'a> Flattener<'a> {
         // Declarations, renamed into the binding's namespace.
         for m in &all {
             match m {
-                Member::Entity(e) => self.members.push(Member::Entity(Entity { name: nm(&q(&e.name.text), e.name.span), span: e.span })),
+                Member::Entity(e) => self.members.push(Member::Entity(Entity { name: nm(&q(&e.name.text), e.name.span), identity: rename_params(&e.identity), span: e.span })),
                 Member::Type(t) => self.members.push(Member::Type(TypeDecl {
                     name: nm(&q(&t.name.text), t.name.span),
                     params: rename_params(&t.params),
@@ -1221,7 +1235,7 @@ impl<'a> Flattener<'a> {
         self.members.push(Member::Action(Action {
             name: a.name.clone(),
             params: a.params.iter().map(|p| qualify_param(p, &boundaries)).collect(),
-            with: None,
+            on: None, with: None,
             guard,
             effects: Some(effects),
             span: a.span,
@@ -1280,7 +1294,7 @@ impl<'a> Flattener<'a> {
                 self.members.push(Member::Action(Action {
                     name: nm(&flat, pact.name.span),
                     params: pact.params.clone(),
-                    with: None,
+                    on: None, with: None,
                     guard,
                     effects: Some(effects),
                     span: pact.span,
@@ -1483,7 +1497,7 @@ impl<'a> Flattener<'a> {
                 self.members.push(Member::Action(Action {
                     name: nm(&name, st.span),
                     params: ps.iter().map(|p| Param { name: p.name.clone(), ty: None }).collect(),
-                    with: None,
+                    on: None, with: None,
                     guard: vec![bin(BinaryOp::NotEq, live.clone(), kept.clone())],
                     effects: Some(vec![Effect::Becomes { target: kept, value: live }]),
                     span: st.span,
@@ -1617,7 +1631,7 @@ impl<'a> Flattener<'a> {
             let name = format!("{pname}.restarts");
             self.note(NoteKind::Assumed, b.span, format!("process `{pname}` restarts as one step `{name}`: {}", parts.join("; ")));
             self.steps.insert(name.clone(), StepRole::Restart { process: pname.clone(), parts });
-            self.members.push(Member::Action(Action { name: nm(&name, b.span), params: vec![], with: None, guard: vec![], effects: Some(effects), span: b.span }));
+            self.members.push(Member::Action(Action { name: nm(&name, b.span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: b.span }));
         }
         // A store in no process restarts alone.
         for si in 0..self.stores.len() {
@@ -1630,7 +1644,7 @@ impl<'a> Flattener<'a> {
             let provider = self.stores[si].provider.clone();
             self.note(NoteKind::Assumed, Span::default(), format!("`{sb}` ({provider}) is in no process, so it restarts by itself (`{name}`)"));
             self.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: sb.clone(), provider, action: "process-restarts".into() }));
-            self.members.push(Member::Action(Action { name: nm(&name, Span::default()), params: vec![], with: None, guard: vec![], effects: Some(effects), span: Span::default() }));
+            self.members.push(Member::Action(Action { name: nm(&name, Span::default()), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: Span::default() }));
         }
     }
 

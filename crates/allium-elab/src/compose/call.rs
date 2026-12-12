@@ -126,7 +126,7 @@ fn field_e(target: &str, field: &str, span: Span) -> Expr {
     ex(ExprKind::Field { target: Box::new(name_e(target, span)), field: field.to_string() }, span)
 }
 
-fn assign(target: Expr, value: Expr) -> Effect {
+pub(super) fn assign(target: Expr, value: Expr) -> Effect {
     Effect::Assign { target, value }
 }
 
@@ -923,6 +923,7 @@ impl<'a> Design<'a> {
                     self.note(NoteKind::NotYetExpressible, *span, format!("in `{provider}` `{}`: `<placeholder: {t}>` is read as no effect; every verdict whose run takes it rests on it", restart.name.text));
                     placeholders.push(t.clone());
                 }
+                Effect::Nothing(_) => {}
                 other => effects.push(other.clone()),
             }
         }
@@ -1313,6 +1314,8 @@ impl<'a> Design<'a> {
                         p.placeholders.push(format!("in {decl}: <placeholder: {t}>"));
                     }
                 }
+                // `()`: changes nothing.
+                Effect::Nothing(_) => {}
                 other => {
                     for p in paths.iter_mut() {
                         p.effects.push(other.clone());
@@ -1471,7 +1474,7 @@ impl<'a> Design<'a> {
                 self.f.members.push(Member::Action(Action {
                     name: nm(&step, span),
                     params: vec![m],
-                    with: None,
+                    on: None, with: None,
                     guard: vec![guard],
                     effects: Some(vec![
                         assign(name_e(&contents, span), apply_e("$snoc", vec![name_e(&contents, span), name_e("m", span)], span)),
@@ -1486,6 +1489,78 @@ impl<'a> Design<'a> {
         for (o, ob) in self.outboxes.clone() {
             self.outbox(&o, &ob);
         }
+    }
+
+    /// Message identity through an outbox (PRIN-10, decided 2026-12-12): the relay appends each
+    /// message with the identity it was appended to the outbox with, so a message relayed again
+    /// (a restart between relaying it and marking it) is the same event delivered twice. Where a
+    /// claim says `distinct-by(id)`, the tool keeps `{log}.distinct`, the log's contents with
+    /// every such redelivery left out, exactly: `{o}.first-sent` says whether the first waiting
+    /// message has been relayed at least once. It is placed in the outbox's store beside
+    /// `waiting`, so a restart that loses `waiting` loses it too, and the relay step splits in
+    /// two, the first relay of a message and a relay again.
+    fn distinct_relay(&mut self, o: &str, ob: &Outbox) {
+        let span = self.comp.span;
+        let entry = self.logs[&ob.log].entry.clone();
+        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, to: None, span };
+        let distinct = format!("{}.distinct", ob.log);
+        let first_sent = format!("{o}.first-sent");
+        let contents = Log::contents(&ob.log);
+        if !self.f.states.contains_key(&distinct) {
+            self.state(&distinct, seq, name_e("$nil", span), StateRole { owner: Some(ob.log.clone()), ghost: true, ..Default::default() });
+        }
+        let si = self.store_of(&ob.store).unwrap();
+        self.stores[si].placed.push(first_sent.clone());
+        self.state(&first_sent, named("Boolean", span), name_e("false", span), StateRole { owner: Some(o.to_string()), placed: Some(ob.store.clone()), ghost: true, ..Default::default() });
+        let relay = format!("{o}.relay");
+        let mark = format!("{o}.mark-relayed");
+        let snoc_contents = |e: &Effect| matches!(e, Effect::Assign { target, .. } if head_name(target) == Some(contents.as_str()));
+        let mut extra = Vec::new();
+        for m in self.f.members.iter_mut() {
+            let Member::Action(a) = m else { continue };
+            let again_base = (a.name.text == relay).then(|| a.clone());
+            let name = a.name.text.clone();
+            if name == relay {
+                a.guard.push(bin(BinaryOp::Eq, name_e(&first_sent, span), name_e("false", span)));
+            }
+            let effects = a.effects.get_or_insert_with(Vec::new);
+            if let Some(mut again) = again_base {
+                // The first relay of this message: a new entry of the distinct contents.
+                effects.push(assign(name_e(&distinct, span), apply_e("$snoc", vec![name_e(&distinct, span), name_e("m", span)], span)));
+                effects.push(assign(name_e(&first_sent, span), name_e("true", span)));
+                // Relayed again: the same identity, so the distinct contents are unchanged.
+                again.name = nm(&format!("{relay} [again]"), span);
+                again.guard.push(bin(BinaryOp::Eq, name_e(&first_sent, span), name_e("true", span)));
+                extra.push(again);
+            } else if name == mark {
+                effects.push(assign(name_e(&first_sent, span), name_e("false", span)));
+            } else if name.starts_with(&format!("{o}.")) {
+                // The outbox's own other steps (a message no longer waiting): unchanged.
+            } else if effects.iter().any(snoc_contents) {
+                // Any other append to the log is a new event.
+                let m = effects.iter().find_map(|e| match e {
+                    Effect::Assign { target, value } if head_name(target) == Some(contents.as_str()) => match &value.kind {
+                        ExprKind::Apply { args, .. } if args.len() == 2 => Some(args[1].value.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                if let Some(m) = m {
+                    effects.push(assign(name_e(&distinct, span), apply_e("$snoc", vec![name_e(&distinct, span), m], span)));
+                }
+            }
+        }
+        for a in extra {
+            let role = self.f.steps.get(&relay).cloned();
+            if let Some(r) = role {
+                self.f.steps.insert(a.name.text.clone(), r);
+            }
+            self.f.members.push(Member::Action(a));
+        }
+        self.note(NoteKind::Assumed, span, format!(
+            "`distinct-by(id)` over `{}`: the tool keeps `{distinct}`, its contents with every message `{o}` relays again left out (the same identity delivered twice, PRIN-10), exactly",
+            ob.log
+        ));
     }
 
     fn state(&mut self, name: &str, ty: TypeExpr, start: Expr, role: StateRole) {
@@ -1514,7 +1589,7 @@ impl<'a> Design<'a> {
         let param = || vec![Param { name: nm("m", span), ty: None }];
         let action = |this: &mut Self, name: String, role: &str, guard: Vec<Expr>, effects: Vec<Effect>| {
             this.f.steps.insert(name.clone(), StepRole::Provider(pa(role)));
-            this.f.members.push(Member::Action(Action { name: nm(&name, span), params: param(), with: None, guard, effects: Some(effects), span }));
+            this.f.members.push(Member::Action(Action { name: nm(&name, span), params: param(), on: None, with: None, guard, effects: Some(effects), span }));
         };
         action(
             self,
@@ -1544,6 +1619,9 @@ impl<'a> Design<'a> {
         );
         self.restart_effects.push(assign(name_e(&relayed, span), name_e("none", span)));
         self.restart_parts.push(format!("`{o}` ({}) forgets the message it was relaying", ob.provider));
+        if uses_distinct_by_id(self.spec) {
+            self.distinct_relay(o, ob);
+        }
         self.f.providers.push(ProviderUse {
             local: false,
             binding: o.to_string(),
@@ -1592,7 +1670,7 @@ impl<'a> Design<'a> {
                         self.f.members.push(Member::Action(Action {
                             name: nm(&name, st.span),
                             params: ps.clone(),
-                            with: None,
+                            on: None, with: None,
                             guard: vec![bin(BinaryOp::NotEq, target.clone(), kept.clone())],
                             effects: Some(vec![assign(kept, target)]),
                             span: st.span,
@@ -1621,7 +1699,7 @@ impl<'a> Design<'a> {
                     self.f.step_placeholders.entry(name.clone()).or_default().extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
                     self.note(NoteKind::Assumed, Span::default(), format!("`{}` ({}) stands alone: it restarts by itself (`{name}`), and {}'s restart leaves it untouched", s.instance, s.provider, self.process));
                     self.f.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: s.restart.clone() }));
-                    self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
+                    self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
                 }
             } else if !effects.is_empty() {
                 self.restart_placeholders.extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
@@ -1666,7 +1744,7 @@ impl<'a> Design<'a> {
         }
         self.note(NoteKind::Assumed, span, format!("process `{}` restarts as one step `{name}`: {}", self.process, parts.join("; ")));
         self.f.steps.insert(name.clone(), StepRole::Restart { process: self.process.clone(), parts });
-        self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
+        self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
     }
 
     /// The published guarantees of the logs and outboxes, recorded.
@@ -1816,11 +1894,45 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// `s |> distinct-by(id)` whose root is a view of a log an outbox relays to, with only
+    /// per-event combinators between (`filter`, `map`, `take-while`): marked so that the root
+    /// reads the distinct contents (see `distinct_relay`). Each of those combinators keeps one
+    /// entry per event, so removing redeliveries first changes nothing else.
+    fn distinct_by_id(&self, e: &Expr) -> Option<Expr> {
+        let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind else { return None };
+        let ExprKind::Apply { function, args } = &right.kind else { return None };
+        if head_name(function) != Some("distinct-by") || !matches!(args.as_slice(), [a] if matches!(&a.value.kind, ExprKind::Name(n) if n == "id")) {
+            return None;
+        }
+        fn root(e: &Expr) -> Option<&str> {
+            match &e.kind {
+                ExprKind::Name(n) => Some(n),
+                ExprKind::Binary { op: BinaryOp::Pipe, left, right } => {
+                    let ok = matches!(&right.kind, ExprKind::Apply { function, .. } if matches!(head_name(function), Some("filter" | "map" | "take-while" | "distinct-by")));
+                    if ok { root(left) } else { None }
+                }
+                _ => None,
+            }
+        }
+        let n = root(left)?;
+        let v = self.views.get(n)?;
+        if !self.outboxes.values().any(|o| o.log == v.log) || !uses_distinct_by_id(self.spec) {
+            return None;
+        }
+        // Read the root through the marker `$distinct`; the rest is read as usual.
+        let marked = mark_root(left, n);
+        Some(ex(ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(marked), right: right.clone() }, e.span))
+    }
+
     /// The log parameters in a claim become the sequences of what they carry, kept by the
     /// composition: a log's contents (one kind of message), the messages of one kind in it, or
     /// for `merge` of two logs in one order, the messages of either kind as they stand in it.
     fn sequences_in(&self, e: &Expr, decl: &str) -> Result<Expr, ElabError> {
         let span = e.span;
+        // `l |> ... |> distinct-by(id)` over a log an outbox relays to: the distinct contents.
+        if let Some(rewritten) = self.distinct_by_id(e) {
+            return self.sequences_in(&rewritten, decl).map(|x| redirect_distinct(&x, &self.outboxes.values().map(|o| o.log.clone()).collect::<Vec<_>>()));
+        }
         if let ExprKind::Apply { function, args } = &e.kind {
             if matches!(&function.kind, ExprKind::Name(n) if n == "merge") {
                 let mut views = Vec::new();
@@ -1856,6 +1968,13 @@ impl<'a> Design<'a> {
             }
         }
         if let ExprKind::Name(n) = &e.kind {
+            if let Some(v) = n.strip_prefix("$distinct:").and_then(|x| self.views.get(x)) {
+                let contents = name_e(&format!("{}.contents#distinct", v.log), span);
+                return Ok(match self.logs[&v.log].injection(&v.log, &v.message) {
+                    Some(c) => apply_e("$view", vec![contents, name_e(&c, span)], span),
+                    None => contents,
+                });
+            }
             if let Some(v) = self.views.get(n) {
                 let contents = name_e(&Log::contents(&v.log), span);
                 return Ok(match self.logs[&v.log].injection(&v.log, &v.message) {
@@ -2159,6 +2278,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
                         Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
                             notes.push((NoteKind::NotYetExpressible, *span, format!("in `{}` `{}`: `<placeholder: {t}>` is read as no effect; what `{}` is checked against rests on it", p.text, a.name.text, c.name.text)));
                         }
+                        Effect::Nothing(_) => {}
                         other => effects.push(other.clone()),
                     }
                 }
@@ -2309,4 +2429,39 @@ fn reads(e: &Expr, model: &[String]) -> Result<Expr, String> {
         return Err("`read(s)` is read only on one side of `=` (`read(s) = last-written(s)`)".into());
     }
     Ok(ex(kind, span))
+}
+
+/// Does any claim in the spec say `distinct-by(id)`?
+fn uses_distinct_by_id(spec: &Spec) -> bool {
+    fn has(e: &Expr) -> bool {
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if head_name(function) == Some("distinct-by") && matches!(args.as_slice(), [a] if matches!(&a.value.kind, ExprKind::Name(n) if n == "id")) {
+                return true;
+            }
+        }
+        e.children().into_iter().any(has)
+    }
+    spec.items.iter().any(|i| match i {
+        Item::Component(c) => c.members.iter().any(|m| matches!(m, Member::Claim(k) if k.body.as_ref().is_some_and(has))),
+        _ => false,
+    })
+}
+
+/// The root view `n` of a pipeline renamed to `$distinct:n`, read below as the log's distinct
+/// contents.
+fn mark_root(e: &Expr, n: &str) -> Expr {
+    match &e.kind {
+        ExprKind::Name(x) if x == n => name_e(&format!("$distinct:{n}"), e.span),
+        ExprKind::Binary { op: BinaryOp::Pipe, left, right } => ex(ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(mark_root(left, n)), right: right.clone() }, e.span),
+        _ => e.clone(),
+    }
+}
+
+/// After the views are read: `X.contents` reached through a `$distinct:` marker becomes
+/// `X.distinct`.
+fn redirect_distinct(e: &Expr, _logs: &[String]) -> Expr {
+    match &e.kind {
+        ExprKind::Name(n) if n.ends_with(".contents#distinct") => name_e(&n.replace(".contents#distinct", ".distinct"), e.span),
+        _ => e.map_children(&mut |c| redirect_distinct(c, _logs)),
+    }
 }

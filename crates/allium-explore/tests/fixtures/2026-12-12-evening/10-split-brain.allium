@@ -1,0 +1,472 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery, specimen 10; written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
+-- between components, log views, liveness as a component's own promise; friction/revision-07-12.md,
+-- friction/evening-08-13.md)
+--
+-- SPLIT BRAIN AFTER A NETWORK PARTITION (catalogue class 5)
+--
+-- The failure. A partition separates the nodes of a replicated ledger. Each side believes the other has failed;
+-- one side promotes a new leader while the old one keeps accepting writes. Both sides acknowledge debits the other
+-- has not seen. When the network heals, either the account has paid out more than it held, or one side's
+-- acknowledged debits are thrown away.
+--
+-- The evidence. GitHub, "October 21 post-incident analysis", 30 October 2018: 43 seconds of lost connectivity, the
+-- MySQL topology manager promoted primaries on the US West Coast, both data centres held writes the other lacked,
+-- 24 hours 11 minutes of degraded service to reconcile. Kingsbury, "Jepsen: Elasticsearch 1.5.0", April 2015: two
+-- primaries after a partition; acknowledged documents lost on heal.
+--
+-- The minimal run (catalogue, 2 nodes, 6 events).
+--   1. Node A leads; the balance is 100 on both.
+--   2. A partition separates A from B.
+--   3. B times out on A and promotes itself.
+--   4. A client on A's side debits 80 (A: 20).
+--   5. A client on B's side debits 80 (B: 20).
+--   6. The partition heals; 160 has been paid from 100, or one acknowledged 80 debit is discarded on merge.
+--
+-- Written with three nodes, so that a majority can still make progress on one side of a partition (with two, a
+-- majority is both, and the fix is simply "stop", which is Achronic's choice: docs/FAQ.md, "A partition blocks
+-- federation").
+--
+-- The evening revision. Each client reaches its node through a queue; replicas reach each other through the mesh,
+-- the one connection here that is not a library queue (it can cut, and it delivers in any order). A replica handles
+-- every delivery in one `on` with a `match` on the message, in place of four receiving actions. A follower answers a
+-- debit at once by redirecting the client, so every request has an answer the client can see. The conditional
+-- assignment to `role` is a pure function (10-6). Claims are over what each node emitted. New: each replica promises
+-- that every debit asked of it is eventually answered, and the fixed design breaks that promise in a run ending in a
+-- loop (SCOPE-2 as amended), the cost the afternoon version could only describe in a comment (R-9, SRE-17).
+
+import network refer Site
+import kafka-3-7-1 refer Kafka-3-7-1
+import store refer RecordStore, Memory, DurableStore, TransactionalStore
+import log refer AppendLog
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
+-- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Node = node-a | node-b | node-c                -- three named nodes; a sum, so each can be written down
+
+type Currency
+dimension Money(ccy : Currency) of Natural
+dimension Balance(ccy : Currency) of Integer       -- a follower applies what it is sent, so its view may go negative
+
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+-- A debit has identity but no business key here: the claims count acknowledgement events, and a key would let a
+-- double application hide behind `distinct-by(key)`.
+entity Debit
+given account(t : Debit) : Account
+given amount(t : Debit) : Money(ccy(account(t)))
+given entry-node(t : Debit) : Node                 -- each debit is asked of one node only (a client sticks to its node)
+
+-- Fixed neighbours, so that "send to every other node" can be written as two sends.
+def left(n : Node) : Node =
+  match n
+    node-a -> node-b
+    node-b -> node-c
+    node-c -> node-a
+def right(n : Node) : Node =
+  match n
+    node-a -> node-c
+    node-b -> node-a
+    node-c -> node-b
+
+def bigger(x : Natural, y : Natural) : Natural =
+  match x >= y
+    true  -> x
+    false -> y
+
+type Role = leader | follower
+type Rule = last-one-standing                       -- the broken design: promote on suspicion, commit alone
+          | majority                                -- the fix: a majority elects, a majority commits
+type Ack  = acked(t : Debit) | declined(t : Debit) | redirected(t : Debit)
+
+-- A follower that hears of a higher epoch steps down; otherwise its role is unchanged.
+def role-after(e : Natural, epoch : Natural, role : Role) : Role =
+  match e > epoch
+    true  -> follower
+    false -> role
+
+-- What replicas say to one another. `e` is the sender's epoch; `i` the log slot.
+type Msg = ask-vote(e : Natural)
+         | vote(e : Natural)
+         | append(e : Natural, i : Natural, t : Debit)
+         | appended(e : Natural, i : Natural, t : Debit)
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+-- What a client and an auditor can see: each node's acknowledgements, and each node's published ledger. Three
+-- nodes, three logs, three orders. Over what each node emitted: a payout acknowledged and later lost from Kafka was
+-- still paid.
+def acked-total(acks, a : Account) =
+  acks |> filter(acked(_))
+       |> filter(acked(t) -> account(t) = a)
+       |> map(acked(t) -> amount(t))
+       |> reduce(0, (n, m) -> n + m)
+
+contract ReplicatedLedger(
+  order-a : Order, acks-a : AppendLog(Ack, order-a), ledger-a : AppendLog(Debit, order-a),
+  order-b : Order, acks-b : AppendLog(Ack, order-b), ledger-b : AppendLog(Debit, order-b),
+  order-c : Order, acks-c : AppendLog(Ack, order-c), ledger-c : AppendLog(Debit, order-c))
+
+  -- No account pays out more than it held, counting every debit any node acknowledged. Three sums added, not a
+  -- merge: the logs are in three orders, and the promise needs no order. Each acknowledgement event counts.
+  guarantee no-overdraft :
+    every a. acked-total(emitted(acks-a), a) + acked-total(emitted(acks-b), a) + acked-total(emitted(acks-c), a)
+               <= opening-balance(a)
+
+  -- Agreement: no two published ledgers diverge.
+  guarantee ledgers-agree :
+    <placeholder: of emitted(ledger-a), emitted(ledger-b) and emitted(ledger-c), taken pairwise, one is a prefix of
+     the other. Compares the contents of logs in different orders, which is not a merge; no combinator for it>
+
+  -- No acknowledged debit is lost: it eventually appears in every node's published ledger. Writable at last; the
+  -- afternoon version had "once that ledger has caught up" as a placeholder.
+  guarantee acked-is-kept :
+    every t. emitted(acks-a) |> contains(acked(t)) implies
+      eventually(emitted(ledger-a) |> contains(t) and emitted(ledger-b) |> contains(t)
+                 and emitted(ledger-c) |> contains(t))
+  -- Only for node A's acknowledgements: three copies of this, one per node, or a quantifier over nodes whose logs
+  -- are separate parameters. I wrote one.
+end
+
+-- Each replica's own liveness promise: every debit asked of it is answered. It promises only its own outputs (the
+-- acknowledgements); the premise is the clients' log of what they asked, bought for the purpose.
+contract Answers(order : Order, asked : AppendLog(Debit, order), acks : AppendLog(Ack, order))
+  guarantee every-debit-answered :
+    every t. emitted(asked) |> contains(t) implies
+      eventually(emitted(acks) |> contains(acked(t) | declined(t) | redirected(t)))
+end
+
+-- ── THE NETWORK: a mesh a partition can cut ─────────────────────────────────────────────────────────────
+
+-- Written here. Under PRIN-12 it should be a library queue; no queue in SYNTAX-NOW cuts or reorders, so this is a
+-- local provider for every pair of nodes. A cut is per direction, so partial and one-way partitions are reachable,
+-- and it may happen whenever its guard holds.
+contract Mesh(Message : Type)
+  on send(from : Node, to : Node, m : Message)
+  action deliver(from : Node, to : Node, m : Message)
+  action cuts(from : Node, to : Node)
+  action heals(from : Node, to : Node)
+
+  guarantee nothing-invented :
+    <placeholder: deliver(f, t, m) only after a send(f, t, m) not yet delivered or lost>
+  guarantee nothing-crosses-a-cut :
+    <placeholder: between cuts(f, t) and the next heals(f, t), no deliver(f, t, _)>
+  guarantee delivers-while-open :
+    <placeholder: a message in flight on a direction that stays open is eventually delivered. The mesh's own
+     liveness promise; `eventually(…)` takes a view of a log, and the mesh keeps none>
+end
+
+component PartitionableMesh(Message : Type) satisfies Mesh(Message)
+  -- sealed: the model. Messages in flight are a count per (from, to, message): delivery in any order.
+  state in-flight(from : Node, to : Node, m : Message) : Natural = 0
+  state cut(from : Node, to : Node) : Boolean = false
+
+  on send(from, to, m) then
+    in-flight(from, to, m) := in-flight(from, to, m) + 1
+
+  action deliver(from, to, m)
+    when in-flight(from, to, m) >= 1, cut(from, to) = false
+    then in-flight(from, to, m) := in-flight(from, to, m) - 1
+
+  action lose(from, to, m)
+    when in-flight(from, to, m) >= 1, cut(from, to) = true
+    then in-flight(from, to, m) := in-flight(from, to, m) - 1
+
+  action cuts(from, to)
+    when from <> to
+    then cut(from, to) := true
+
+  action heals(from, to)
+    when cut(from, to) = true
+    then cut(from, to) := false
+
+  asserts never-full :
+    <placeholder: the mesh holds any number of messages in flight and never refuses or drops one for want of room;
+     real links have buffers, and a full one drops>
+end
+
+<placeholder: marking `cuts` and `heals` as visible to the explorer and to no production observer (the network
+ library has the same placeholder)>
+
+-- ── SUSPICION ──────────────────────────────────────────────────────────────────────────────────────────
+
+-- Written here. The library's FailureDetector watches one fixed site; a replica suspects "whoever I believe leads",
+-- which changes at run time. A timeout under an asynchronous network can fire at any moment, rightly or wrongly,
+-- so suspicion is an action with no guard.
+contract Suspicion
+  action suspects
+end
+
+component AnyTimeSuspicion satisfies Suspicion
+  action suspects
+    then ()
+end
+
+-- ── CLIENTS ────────────────────────────────────────────────────────────────────────────────────────────
+
+-- A client asks each debit of its node once, records that it asked, and sends it on its node's queue. It does not
+-- retry: retries are another specimen (04, 13).
+component Client(
+  n        : Node,
+  requests : Queue(Debit, capacity: _, full: _),
+  order    : Order,
+  asked    : AppendLog(Debit, order),
+  scratch  : RecordStore)
+
+  state scratch.sent(t : Debit) : Boolean = false
+
+  action asks(t)
+    when entry-node(t) = n, sent(t) = false
+    then sent(t) := true,
+         asked.append(t),
+         requests.send(t)
+end
+
+-- ── A REPLICA ──────────────────────────────────────────────────────────────────────────────────────────
+
+-- Node A starts as leader of epoch 1. A leader appends a debit it can cover to its own log and sends it to both
+-- peers. Under last-one-standing it acknowledges at once; under a majority it waits for one peer (two of three).
+-- A follower redirects the client. A follower accepts an entry only into its next free slot. A follower that suspects
+-- its leader promotes itself (last-one-standing) or asks for votes (majority); a node votes once per epoch. Appends
+-- are sent once and never again: the retry policy for replication is none.
+component Replica(
+  me             : Node,
+  rule           : Rule,
+  epochs-checked : Boolean,
+  mesh           : Mesh(Msg),
+  detector       : Suspicion,
+  requests       : Queue(Debit, capacity: _, full: _),
+  order          : Order,
+  asked          : AppendLog(Debit, order),         -- the clients' log, here only for the contract
+  acks           : AppendLog(Ack, order),
+  ledger         : AppendLog(Debit, order),
+  scratch        : RecordStore)
+  satisfies Answers(order, asked, acks)
+
+  state scratch.role : Role =
+    match me
+      node-a -> leader
+      node-b -> follower
+      node-c -> follower
+  state scratch.epoch     : Natural = 1
+  state scratch.voted-in  : Natural = 1               -- the latest epoch this node has voted in
+  state scratch.candidate : Natural = 0               -- the epoch this node is standing in, if any
+  state scratch.length    : Natural = 0
+  state scratch.slot(i : Natural) : Debit? = none
+  state scratch.balance(a : Account) : Balance(ccy(a)) = opening-balance(a)
+  state scratch.pending(t : Debit) : Boolean = false  -- appended as leader, not yet acknowledged
+  state scratch.copied(t : Debit, n : Node) : Boolean = false
+
+  on <placeholder: delivery from requests>(t) then
+    match role
+      follower ->
+        acks.append(redirected(t))
+      leader ->
+        match balance(account(t)) >= amount(t)
+          false ->
+            acks.append(declined(t))
+          true ->
+            slot(length) := some(t),
+            length := length + 1,
+            balance(account(t)) := balance(account(t)) - amount(t),
+            mesh.send(me, left(me), append(epoch, length, t)),
+            mesh.send(me, right(me), append(epoch, length, t)),
+            match rule
+              last-one-standing ->
+                ledger.append(t),
+                acks.append(acked(t))
+              majority ->
+                pending(t) := true
+
+  -- Every delivery on the mesh reaches every replica; each acts only on what is addressed to it. One I will not take
+  -- (a stale epoch, a slot not next, a vote in an epoch I already voted in, a late vote) is dropped by my own choice.
+  on mesh.deliver(from, to, m) then
+    match to = me
+      false ->
+        ()
+      true ->
+        match m
+          append(e, i, t) ->
+            match (epochs-checked = false or e >= epoch) and i = length
+              true ->
+                slot(i) := some(t),
+                length := length + 1,
+                balance(account(t)) := balance(account(t)) - amount(t),
+                epoch := bigger(epoch, e),
+                role := role-after(e, epoch, role),
+                mesh.send(me, from, appended(e, i, t))
+              false ->
+                ()
+          appended(e, i, t) ->
+            copied(t, from) := true
+          ask-vote(e) ->
+            match e > voted-in
+              true ->
+                voted-in := e,
+                epoch := e,
+                role := follower,
+                mesh.send(me, from, vote(e))
+              false ->
+                ()
+          vote(e) ->
+            match candidate = e and epoch = e and role = follower
+              true  -> role := leader
+              false -> ()
+
+  action commits(t)
+    when rule = majority, role = leader, pending(t) = true,
+         copied(t, left(me)) = true or copied(t, right(me)) = true     -- two of three, counting myself
+    then pending(t) := false,
+         ledger.append(t),
+         acks.append(acked(t))
+
+  on detector.suspects then
+    match role
+      follower ->
+        match rule
+          last-one-standing ->
+            role := leader,
+            epoch := epoch + 1,
+            voted-in := epoch + 1
+          majority ->
+            epoch := epoch + 1,
+            voted-in := epoch + 1,
+            candidate := epoch + 1,
+            mesh.send(me, left(me), ask-vote(epoch + 1)),
+            mesh.send(me, right(me), ask-vote(epoch + 1))
+      leader ->
+        ()                                          -- a leader suspects no one
+end
+
+-- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────
+
+component ThreeNodeLedger(
+  rule           : Rule,
+  epochs-checked : Boolean,
+  mesh           : Mesh(Msg),
+  replica-store  : RecordStore,                       -- where each replica keeps its role, epoch, vote and log
+  client-store   : RecordStore,
+  order-a : Order, asked-a : AppendLog(Debit, order-a), acks-a : AppendLog(Ack, order-a),
+                   ledger-a : AppendLog(Debit, order-a),
+  order-b : Order, asked-b : AppendLog(Debit, order-b), acks-b : AppendLog(Ack, order-b),
+                   ledger-b : AppendLog(Debit, order-b),
+  order-c : Order, asked-c : AppendLog(Debit, order-c), acks-c : AppendLog(Ack, order-c),
+                   ledger-c : AppendLog(Debit, order-c))
+  satisfies ReplicatedLedger(order-a, acks-a, ledger-a, order-b, acks-b, ledger-b, order-c, acks-c, ledger-c)
+
+  -- A client's connection to its node: unbounded, a declared simplification.
+  requests-a = Queue(Debit, capacity: unbounded, full: block)
+  requests-b = Queue(Debit, capacity: unbounded, full: block)
+  requests-c = Queue(Debit, capacity: unbounded, full: block)
+  detector-a = AnyTimeSuspicion
+  detector-b = AnyTimeSuspicion
+  detector-c = AnyTimeSuspicion
+
+  client-a = Client(n: node-a, requests: requests-a, asked: asked-a, scratch: client-store)
+  client-b = Client(n: node-b, requests: requests-b, asked: asked-b, scratch: client-store)
+  client-c = Client(n: node-c, requests: requests-c, asked: asked-c, scratch: client-store)
+
+  a = Replica(me: node-a, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-a,
+              requests: requests-a, asked: asked-a, acks: acks-a, ledger: ledger-a, scratch: replica-store)
+  b = Replica(me: node-b, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-b,
+              requests: requests-b, asked: asked-b, acks: acks-b, ledger: ledger-b, scratch: replica-store)
+  c = Replica(me: node-c, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-c,
+              requests: requests-c, asked: asked-c, acks: acks-c, ledger: ledger-c, scratch: replica-store)
+  -- `replica-store` is one parameter bound into three replicas. I mean three stores of one kind; as written one
+  -- restart could wipe all three. `detector-a = AnyTimeSuspicion` is one instance per name; nothing says whether a
+  -- store passed in is.
+end
+
+component SteadyMemory extends Memory
+  asserts never-restarts : <placeholder: process-restarts never happens>
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+-- Replica restarts are not simplified away. Which store keeps the replica's state is the axis that decides the
+-- majority design: process memory, a local file written one record at a time, or a database. Clients never forget
+-- what they asked (declared): a client that forgets and asks again is a retry, which is not this specimen.
+deploy
+  out-a = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                      auto-commit: false)
+  out-b = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                      auto-commit: false)
+  out-c = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                      auto-commit: false)
+  system = ThreeNodeLedger(
+    rule:           last-one-standing | majority,
+    epochs-checked: true | false,
+    mesh:           PartitionableMesh(Msg),
+    replica-store:  Memory | DurableStore | TransactionalStore,
+    client-store:   SteadyMemory,
+    asked-a: out-a, acks-a: out-a, ledger-a: out-a,
+    asked-b: out-b, acks-b: out-b, ledger-b: out-b,
+    asked-c: out-c, acks-c: out-c, ledger-c: out-c)
+  <placeholder: where each node runs: three sites, and the mesh's cuts are between them. The replicas take no site,
+   and the mesh's cuts name nodes, so "what fails together" is not stated anywhere>
+end
+
+def two-debits = scope(sizes: { Debit: 2, Account: 1 }, depth: 12)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
+--
+-- Axes: `rule` (2) by `epochs-checked` (2) by `replica-store` (3). One account, opening balance 100; two debits of
+-- 80. Every line also rests on: the local PartitionableMesh (its assertion never-full; its placeholder promise
+-- delivers-while-open) and AnyTimeSuspicion, written here with no library behind them; the request queues'
+-- `capacity: unbounded` (declared), read as first in, first out, losing nothing and delivering eventually (my reading;
+-- the Queue library is not written); SteadyMemory.never-restarts for the clients; `entry-node`, a world fact that no
+-- client asks at another node. Views: `emitted(…)` only, for every claim; Kafka-3-7-1 makes no durability promise and
+-- none is used, so the verdicts say nothing about what readers of the logs get. `ledgers-agree` is a placeholder and
+-- gets no verdict.
+--
+-- Counting: each action or handler is one event, with its sends; each delivery (queue or mesh) is one event.
+--
+-- rule = last-one-standing (any epochs-checked, any replica-store)
+--   no-overdraft    predicted: fails (run, 5 events: detector-b.suspects, b leads epoch 2; client-a.asks(t1);
+--                   requests-a delivers, a acks t1; client-b.asks(t2); requests-b delivers, b acks t2; 160 > 100);
+--                   rests on: the list above. No partition is in the run: a detector that may suspect at any time
+--                   does the partition's work (R10-2).
+--   every-debit-answered (each replica)
+--                   predicted: no violation within scope two-debits; rests on: the list above, in particular the
+--                   request queues delivering eventually. Every debit is answered in the handler that receives it.
+--
+-- rule = majority, replica-store = Memory (any epochs-checked)
+--   no-overdraft    predicted: fails (run, 11 events: client-a.asks(t1); requests-a delivers, a takes t1 into slot 0
+--                   and sends to b and c; the mesh delivers append(1, 0, t1) to b, b accepts and replies; the mesh
+--                   delivers appended to a; a.commits(t1), acks t1; a's memory process-restarts, so a is again leader
+--                   of epoch 1 with an empty log and a balance of 100; client-a.asks(t2); requests-a delivers, a takes
+--                   t2 into slot 0; the mesh delivers append(1, 0, t2) to c, which never had t1, c accepts; the mesh
+--                   delivers appended to a; a.commits(t2), acks t2; 160 > 100); rests on: the list above. If the
+--                   three replicas share one memory (R-6), the restart wipes b and c too; the run still works.
+--
+-- rule = majority, replica-store = DurableStore (any epochs-checked)
+--   no-overdraft    predicted: fails (run: the same 11 events, a's writes for t1 not yet landed when its process
+--                   restarts); rests on: the list above. Raft's rule (persist before replying) still cannot be written
+--                   (R-7).
+--
+-- rule = majority, replica-store = TransactionalStore (any epochs-checked)
+--   no-overdraft    predicted: no violation within scope two-debits; rests on: the list above, and
+--                   TransactionalStore (a restart loses nothing; the store never fails over). A follower never
+--                   overwrites a slot, so with no lost state two leaders never commit into one slot.
+--   epochs-checked  changes no verdict in any cell. The tool should say the axis is inert.
+--
+-- rule = majority (any replica-store, any epochs-checked)
+--   every-debit-answered (replica a)
+--                   predicted: fails (model run ending in a loop, 6 events: mesh.cuts(a, b); mesh.cuts(a, c);
+--                   client-a.asks(t1); requests-a delivers, a takes t1 and sends two appends; the mesh loses both;
+--                   then a loop in which nothing answers t1, with heals or without); rests on: the list above. The loop
+--                   keeps every stated promise: after a heal the mesh has nothing in flight to deliver, so its
+--                   placeholder promise is kept. The broken promise is the replica's own: an append lost in a cut is
+--                   never sent again, and a leader that cannot reach a majority neither commits nor gives up. This is
+--                   the fixed design's cost (SRE-17's "debits hang on node A"), now a verdict.
+--
+-- acked-is-kept, every cell
+--                   predicted: fails (model run ending in a loop: client-a.asks(t1); requests-a delivers; under
+--                   last-one-standing a acks and publishes t1 at once, under majority after b's copy and a commit;
+--                   then a loop in which b and c publish nothing); rests on: the list above. Followers never append
+--                   to their published ledger: they accept entries but never learn which are committed. A modelling
+--                   gap, found the moment the promise could be written.

@@ -1,0 +1,195 @@
+-- FIXTURE (allium-tools): the 2026-12-12 library copy rewritten by hand in the evening forms (SYNTAX-NOW addendum
+-- "evening"): inputs `on`, internal steps `action`, `()` for no change, declared simplifications as `asserts`
+-- items in the provider's own body (METHOD-6, read by the tool and listed in verdicts). allium-rnd's own rewrite
+-- of the libraries supersedes this copy when it lands; the version number is left as it was.
+-- new syntax, illustrative. Revised 2026-12-12 under PRIN-10, PRIN-11 and METHOD-6 (library version 2). The tool
+-- reads the version-1 copy in allium-tools (allium-pkg tests/fixtures/library-2026-12-11), not this file.
+--
+-- LIBRARY: Kafka 3.7.1 as a provider of an ordered log (`OrderedLog`, library `log`) and of a log that takes appends
+-- (`AppendLog`). Broker side and consumer side; the producer client's retries and idempotence are in the
+-- race-gallery libraries `kafka-producer-*`.
+--
+-- The provider says what Kafka actually does, including what an application must cope with: a consumer that
+-- resumes is handed records again, and a partition can lose records, acknowledged ones included. Every fault below
+-- is an ordinary action of this component and happens whenever its guard holds; nothing in a design has to wire it
+-- in. A design that needs one left out declares that as knowledge narrowing this provider (`extends … asserts`), and
+-- every verdict resting on it lists it (PRIN-11, METHOD-6).
+--
+-- WHEN KAFKA 3.7.1 LOSES AN ACKNOWLEDGED RECORD (version 1's comment said "never, with acks: all and two in-sync
+-- replicas"; its model disagreed, and so does Kafka):
+--   acks: leader-only or none     the leader acknowledges before any follower holds the record. If it fails, a
+--                                 follower still in sync, but behind, takes over without it. (`leader-changes`)
+--   unclean-leader-election: true when the leader is the only in-sync replica and fails, a replica that is not in
+--                                 sync takes over and the log is cut back to what it held, below the high-water
+--                                 mark too. (`unclean-leader-election`)
+--   any acks, any min-in-sync-replicas, unclean election off
+--                                 Kafka does not flush each write to disk (`flush.messages` is unset by default); it
+--                                 relies on copies in several machines' memory. If every in-sync replica loses its
+--                                 unflushed tail at once, acknowledged records go. With one in-sync replica that is
+--                                 one machine losing power, which `min-in-sync-replicas: 2` does not prevent: the
+--                                 in-sync set can shrink to the leader after the record was acknowledged (the case
+--                                 KIP-966 was written for; not fixed by default in 3.7.1, as far as I know). With
+--                                 two or more it needs a correlated failure: one rack, one power feed.
+--                                 (`in-sync-replicas-lose-tail`)
+-- So no setting makes the model keep every acknowledged record. `acks: all`, `min-in-sync-replicas >= 2` and unclean
+-- election off narrow the ways to one, the last, which a design rules out by asserting it about its deployment.
+-- Uncertain: whether `flush.messages = 1` closes the power case in 3.7.1 (I believe it does, not a disk loss), and
+-- whether KIP-966's eligible leader replicas are usable in 3.7.1 (I believe they are not enabled by default).
+
+library kafka-3-7-1
+import log refer OrderedLog, DurableLog, AppendLog
+
+type Acks = all | leader-only | none
+
+component Kafka-3-7-1(
+  acks                    : Acks,       -- the producer's `acks`
+  min-in-sync-replicas    : Natural,    -- `min.insync.replicas`
+  replicas                : Natural,    -- the topic's replication factor
+  unclean-leader-election : Boolean,    -- `unclean.leader.election.enable`; false by default since 0.11
+  auto-commit             : Boolean)    -- the consumer's `enable.auto.commit`; true by default
+  satisfies OrderedLog, AppendLog
+  <placeholder: also satisfies DurableLog when acks = all, min-in-sync-replicas >= 2 and unclean-leader-election =
+   false, and only for a design that asserts `in-sync-replicas-lose-tail` never happens (see the friction log: a
+   contract satisfied under a condition on settings and on a narrowing the provider cannot make itself)>
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  -- Where this model is gentler than Kafka 3.7.1; every verdict resting on this model lists them.
+  asserts retention-keeps-unread :
+    <placeholder: retention and compaction never delete a record before every consumer has been handed it>
+  asserts one-consumer-per-group :
+    <placeholder: each consumer is its own group, so a partition never moves to another consumer>
+  asserts starts-at-beginning :
+    <placeholder: a consumer with no commit starts at offset 0 (`auto.offset.reset: earliest`)>
+  asserts no-transactions :
+    <placeholder: no transactional producer and no `isolation.level: read_committed`>
+  asserts one-leader-at-a-time :
+    <placeholder: the leader's log is the partition's log; a deposed leader takes no appends>
+  -- Rougher than Kafka, not declared as smoothness but worth knowing: after a truncation, a consumer past the new end
+  -- may skip records written in the gap before it resumes (KIP-320's reset to the point of divergence is modelled
+  -- only while it is still past the end); and the high-water mark may advance as fast as the model likes.
+
+  -- sealed: the model. One leader's log per partition; how many replicas are in sync, not which.
+  state at(p : Partition, o : Offset) : Record? = none   -- the record at offset o in the leader's log
+  state end(p : Partition) : Offset = 0                  -- the next offset the leader assigns
+  state high-water(p : Partition) : Offset = 0           -- every in-sync replica holds the records below it
+  state in-sync(p : Partition) : Natural = replicas      -- the leader counts as one
+  state owed(p : Partition, o : Offset) : Boolean = false   -- an append stored at o, not yet answered
+  state turned-away(r : Record) : Boolean = false        -- an append not stored, not yet answered
+  state position(c : Consumer, p : Partition) : Offset = 0
+  state committed(c : Consumer, p : Partition) : Offset = 0
+
+  -- WRITERS ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  -- The writer's append arrives. Kafka never refuses to receive it, and never looks at its content: an equal
+  -- message, or the same record sent again, is stored again at the next offset. Too few replicas in sync for
+  -- `acks: all` and it is not stored (NotEnoughReplicas); the answer follows as `refused`.
+  on append(r)
+    then match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
+      true ->
+        turned-away(r) := true
+      false ->
+        at(partition-of(r), end(partition-of(r))) := some(r),
+        end(partition-of(r)) := end(partition-of(r)) + 1,
+        owed(partition-of(r), end(partition-of(r))) := true
+
+  action acknowledged(r, o)
+    when owed(partition-of(r), o),
+         at(partition-of(r), o) = some(r),
+         match acks
+           all         -> o < high-water(partition-of(r)) and in-sync(partition-of(r)) >= min-in-sync-replicas
+           leader-only -> true
+           none        -> true      -- with acks: none the client reports success once the request is written out
+    then owed(partition-of(r), o) := false
+
+  action refused(r)
+    when turned-away(r)
+    then turned-away(r) := false
+
+  -- Stored, then the in-sync set shrank below the minimum before the record was acknowledged
+  -- (NotEnoughReplicasAfterAppend). Kafka answers with an error although the record is in the log; consumers may
+  -- yet be handed it, and a writer that retries stores it twice. The contract's `refused(r)`; `o` is the model's.
+  action refused-after-append(r, o)
+    when owed(partition-of(r), o),
+         at(partition-of(r), o) = some(r),
+         acks = all,
+         in-sync(partition-of(r)) < min-in-sync-replicas
+    then owed(partition-of(r), o) := false
+
+  -- REPLICATION ────────────────────────────────────────────────────────────────────────────────────────────
+
+  action high-water-advances(p)
+    when high-water(p) < end(p)
+    then high-water(p) := high-water(p) + 1
+
+  -- A follower falls behind (`replica.lag.time.max.ms`) and leaves the in-sync set; later it catches up.
+  action follower-leaves(p)
+    when in-sync(p) > 1
+    then in-sync(p) := in-sync(p) - 1
+
+  action follower-rejoins(p)
+    when in-sync(p) < replicas
+    then in-sync(p) := in-sync(p) + 1
+
+  -- WHAT AN APPLICATION MUST COPE WITH ─────────────────────────────────────────────────────────────────────
+
+  -- The leader fails and another in-sync replica takes over. It holds everything below the high-water mark and
+  -- perhaps some of what is above; the rest is cut from the log, acknowledged or not.
+  action leader-changes(p, keep)
+    when in-sync(p) >= 2, high-water(p) <= keep, keep <= end(p)
+    then end(p) := keep,
+         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>      -- an effect on every key
+
+  -- The only in-sync replica fails and a replica that was not in sync takes over: cut back to what it held.
+  action unclean-leader-election(p, keep)
+    when unclean-leader-election = true, in-sync(p) = 1, keep <= end(p)
+    then end(p) := keep,
+         high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
+         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+
+  -- Every in-sync replica loses what it had not flushed to disk, at once.
+  action in-sync-replicas-lose-tail(p, keep)
+    when keep <= end(p)
+    then end(p) := keep,
+         high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
+         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+
+  -- CONSUMERS ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  -- A consumer is handed the record at its position, once every in-sync replica holds it, then moves on.
+  action hand(c, r, o)
+    when o = position(c, partition-of(r)),
+         at(partition-of(r), o) = some(r),
+         o < high-water(partition-of(r))
+    then position(c, partition-of(r)) := o + 1
+
+  -- The consumer's own commit (manual). With auto-commit on, the client also commits on its own (below).
+  on commit(c, p, o)
+    then committed(c, p) := o
+
+  -- Auto-commit commits the position, which may be past records the application has not finished with.
+  action auto-commits(c, p)
+    when auto-commit = true
+    then committed(c, p) := position(c, p)
+
+  on replay(c, p)
+    then position(c, p) := 0
+
+  -- The consumer resumes from its last commit: after its process restarts, after a rebalance, or after it misses
+  -- the poll deadline (`max.poll.interval.ms`) and rejoins. Anything handed after that commit is handed again.
+  -- After a truncation, a consumer past the new end resumes at or below it.
+  action resumes(c, p, o)
+    when o = committed(c, p) or (o <= end(p) and end(p) < position(c, p))
+    then position(c, p) := o
+end
+
+-- ── KNOWLEDGE A TEAM ADDS ABOUT THIS VERSION ─────────────────────────────────────────────────────────────
+-- A team that knows more than the library says extends the provider and asserts it (library `examples`,
+-- knowledge-demo). The narrowing most designs on Kafka will want, in published terms:
+--
+--   component SteadyKafka extends Kafka-3-7-1
+--     asserts tail-never-lost-everywhere :
+--       <placeholder: in-sync-replicas-lose-tail never happens: the in-sync replicas are placed in separate
+--        failure domains and never lose power together>
+--   end
+--
+-- It is a claim about the deployment (PRIN-4: what fails together), which this library cannot see.

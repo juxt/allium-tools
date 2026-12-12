@@ -80,6 +80,9 @@ pub(crate) enum Refinement {
     Where,
     /// `|> filter(p)`: the result type narrowed (2026-12-11).
     Filter,
+    /// `entity Transfer(key : IdempotencyKey)`: business identity, unique by construction
+    /// (2026-12-12): two values are the same exactly when their keys are equal.
+    Identity,
 }
 
 impl Refinement {
@@ -87,6 +90,7 @@ impl Refinement {
         match self {
             Refinement::Where => "where",
             Refinement::Filter => "filter",
+            Refinement::Identity => "identity",
         }
     }
 }
@@ -372,6 +376,7 @@ impl<'s> Elab<'s> {
             }
         }
         self.settings_record();
+        self.identities();
         self.givens_in_order();
     }
 
@@ -803,6 +808,41 @@ impl<'s> Elab<'s> {
         }
     }
 
+    /// `entity Transfer(key : IdempotencyKey)` (2026-12-12): `key` is a function of each
+    /// transfer, and two transfers are the same exactly when their keys are equal. Uniqueness is
+    /// part of the declaration (not an assumption a verdict rests on), so it is kept as the
+    /// identity of the entity: `key.identity`.
+    fn identities(&mut self) {
+        let ents: Vec<Entity> = self.members().iter().filter_map(|m| match m { Member::Entity(e) if !e.identity.is_empty() => Some(e.clone()), _ => None }).collect();
+        for en in ents {
+            for id in &en.identity {
+                let span = id.name.span;
+                let ty = TypeExpr::named(en.name.clone());
+                let x = allium_surface::ast::Name { text: "$t".into(), span };
+                let y = allium_surface::ast::Name { text: "$u".into(), span };
+                let g = Given {
+                    name: id.name.clone(),
+                    params: Some(vec![Param { name: x.clone(), ty: Some(ty.clone()) }]),
+                    result: id.ty.clone().unwrap(),
+                    narrowed: Vec::new(),
+                    where_clause: None,
+                    span: en.span,
+                };
+                let ex = |k: ExprKind| Expr { kind: k, span };
+                let call = |v: &str| ex(ExprKind::Apply { function: Box::new(ex(ExprKind::Name(id.name.text.clone()))), args: vec![Arg { label: None, value: ex(ExprKind::Name(v.into())) }] });
+                let same_key = ex(ExprKind::Binary { op: BinaryOp::Eq, left: Box::new(call("$u")), right: Box::new(call("$t")) });
+                let same = ex(ExprKind::Binary { op: BinaryOp::Eq, left: Box::new(ex(ExprKind::Name("$u".into()))), right: Box::new(ex(ExprKind::Name("$t".into()))) });
+                let w = ex(ExprKind::Quantified {
+                    quantifier: Quantifier::Every,
+                    binders: vec![Param { name: y, ty: Some(ty) }],
+                    body: Box::new(ex(ExprKind::Binary { op: BinaryOp::Implies, left: Box::new(same_key), right: Box::new(same) })),
+                });
+                self.given_signature(&g);
+                self.given_where(&g, &w, Refinement::Identity);
+            }
+        }
+    }
+
     fn given_signature(&mut self, g: &Given) {
         let decl = format!("given `{}`", g.name.text);
         if !self.claim_name(&g.name, &decl) {
@@ -869,6 +909,12 @@ impl<'s> Elab<'s> {
                 .insert(format!("{}.{}", g.name.text, kind.suffix()), k.clone());
             self.world.push(match kind {
                 Refinement::Where => format!("given {} where {}", g.name.text, allium_surface::printer::expr(w)),
+                Refinement::Identity => format!(
+                    "{}'s business identity is `{}` : two are the same exactly when their `{}` are equal (by construction)",
+                    g.params.as_ref().and_then(|ps| ps.first()).and_then(|p| p.ty.as_ref()).map(allium_surface::printer::type_expr).unwrap_or_default(),
+                    g.name.text,
+                    g.name.text
+                ),
                 Refinement::Filter => format!(
                     "given {}{} : {} {} (built by filtering): {}",
                     g.name.text,

@@ -127,6 +127,10 @@ impl<'s> Elab<'s> {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.tail"), [a.clone(), lt]), core::app(core::cnst("List"), a)))
             }
+            ("$length", [l]) => {
+                let (lt, a) = self.seq(cx, l)?;
+                Ok((core::apps(core::cnst("List.length"), [a, lt]), core::cnst("Nat")))
+            }
             ("$first", [l]) => {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.first"), [a.clone(), lt]), core::app(core::cnst("Maybe"), a)))
@@ -205,13 +209,17 @@ impl<'s> Elab<'s> {
             // combinator keeps one entry per event, so where no relay re-appends an identity it
             // already holds, no two entries share one: the sequence is kept as it is.
             "distinct-by" if matches!(&args[0].kind, ExprKind::Name(n) if n == "id" && self.is_unbound(cx, n)) => {
+                // Over a relayed log's contents, a relay may append one identity twice; over
+                // its distinct contents (kept by the composition) redeliveries are already left
+                // out, exactly.
+                let read = crate::compose::names_of(args[1]);
                 let relayed: Vec<String> = self
                     .info
-                    .map(|c| c.logs.iter().filter(|g| g.views.iter().any(|(_, _, o)| o.is_some())).map(|g| g.name.clone()).collect())
+                    .map(|c| c.logs.iter().filter(|g| g.views.iter().any(|(_, _, o)| o.is_some()) && read.contains(&g.contents)).map(|g| g.name.clone()).collect())
                     .unwrap_or_default();
                 if !relayed.is_empty() {
                     return Err(self.le(cx, args[0].span, format!(
-                        "`distinct-by(id)` over a log a relay appends to ({}) is not yet supported: the relay may append one identity twice, and the tool does not yet keep identities in a log's contents",
+                        "`distinct-by(id)` over a log a relay appends to ({}) is supported only directly over a view of the log, through `filter`, `map` or `take-while`: the relay may append one identity twice, and the tool keeps the log's distinct contents for that case",
                         relayed.join(", ")
                     )));
                 }

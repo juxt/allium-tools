@@ -12,8 +12,10 @@ const LOG: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-
 const STORE: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/store/store.allium");
 const KAFKA: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-11/kafka-3-7-1/kafka-3-7-1.allium");
 
+/// The fixtures here are in the surface of 2026-12-11 (`with`); a copy stripped of its comments
+/// loses the marker that says so, so they are read in that surface throughout.
 fn parse_ok(src: &str) -> Spec {
-    match parse(src) {
+    match allium_surface::parser::reading_withdrawn_with(|| parse(src)) {
         Ok(spec) => spec,
         Err(errors) => {
             let lines: Vec<String> = errors.iter().map(|e| e.to_string()).collect();

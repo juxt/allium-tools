@@ -202,3 +202,42 @@ pub fn changed_fields(m: &Model, before: &[Data], after: &[Data]) -> Vec<(String
     }
     out
 }
+
+/// Each element of an entity that declares its business identity (`entity Payment(key :
+/// IdempotencyKey)`), with that identity in this instance: `p1` → `key k1`.
+pub fn business_keys(m: &Model, inst: &Instance) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for r in &m.refinements {
+        let Some(g) = r.name.strip_suffix(".identity") else { continue };
+        let Some((a, v)) = m.interpreted.iter().zip(&inst.values).find(|(a, _)| a.name == g) else { continue };
+        if let Data::Fun(pairs) = v {
+            for (k, x) in pairs {
+                out.push((data(m, k), format!("{} {}", a.shown, data(m, x))));
+            }
+        }
+    }
+    out
+}
+
+/// `text` with each element named by its business identity as well: `desk.send(p1 (key k1))`.
+pub fn with_keys(text: &str, keys: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match keys.iter().find(|(e, _)| e == word) {
+            Some((e, k)) => out.push_str(&format!("{e} ({k})")),
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '-' || ch == '_' || ch == '\'' {
+            word.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}

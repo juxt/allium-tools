@@ -143,6 +143,14 @@
       l)))
 
 ; `x` added at the front of `l`.
+; How many messages (2026-12-12, evening): what a queue holds, against its capacity.
+(def List.length (pi ((A (Type 0))) (-> (List A) Nat))
+  (fun ((A (Type 0)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Nat)
+      Nat.zero
+      (fun ((t (List A)) (x A) (ih Nat)) (Nat.succ ih))
+      l)))
+
 (def List.cons (pi ((A (Type 0))) (-> A (List A) (List A)))
   (fun ((A (Type 0)) (m A) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))

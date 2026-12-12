@@ -6,6 +6,11 @@ use crate::ast::*;
 
 pub fn print(spec: &Spec) -> String {
     let mut out = String::new();
+    // A spec using the withdrawn `with` prints with the marker that lets it be read back.
+    let with = spec.items.iter().any(|i| matches!(i, Item::Component(c) if c.members.iter().any(|m| matches!(m, Member::Action(a) if a.with.is_some()))));
+    if with {
+        out.push_str("-- (surface: 2026-12-11)\n");
+    }
     for (i, item) in spec.items.iter().enumerate() {
         // A file's `library` line and its imports sit together, without blank lines between.
         let header = |it: &Item| matches!(it, Item::Library(_) | Item::Import(_));
@@ -158,7 +163,8 @@ fn member_at(m: &Member, col: usize) -> String {
             s.push_str(&where_clause(&d.where_clause));
             s
         }
-        Member::Entity(e) => format!("entity {}", e.name.text),
+        Member::Entity(e) if e.identity.is_empty() => format!("entity {}", e.name.text),
+        Member::Entity(e) => format!("entity {}{}", e.name.text, params(&e.identity)),
         Member::Given(g) => {
             let mut s = format!("given {}", g.name.text);
             if let Some(ps) = &g.params {
@@ -227,8 +233,25 @@ fn alternatives(alts: &[Alternative]) -> String {
 }
 
 fn action(a: &Action, col: usize) -> String {
-    let mut s = format!("action {}", a.name.text);
-    if !a.params.is_empty() {
+    let mut s = match &a.on {
+        // A name given a type in the event prints with it (`on append(m : T)`).
+        Some(Expr { kind: ExprKind::Apply { function, args }, .. }) => {
+            let shown: Vec<String> = args
+                .iter()
+                .map(|x| match &x.value.kind {
+                    ExprKind::Name(n) => match a.params.iter().find(|p| &p.name.text == n).and_then(|p| p.ty.as_ref()) {
+                        Some(t) => format!("{n} : {}", type_expr(t)),
+                        None => n.clone(),
+                    },
+                    _ => expr(&x.value),
+                })
+                .collect();
+            if shown.is_empty() { format!("on {}", expr(function)) } else { format!("on {}({})", expr(function), shown.join(", ")) }
+        }
+        Some(event) => format!("on {}", expr(event)),
+        None => format!("action {}", a.name.text),
+    };
+    if a.on.is_none() && !a.params.is_empty() {
         s.push_str(&params(&a.params));
     }
     // Clauses sit at `col + 2`; the items of a clause line up after its keyword.
@@ -265,6 +288,7 @@ fn effect_at(e: &Effect, col: usize) -> String {
         Effect::Becomes { target, value } => format!("{} becomes {}", expr(target), expr(value)),
         Effect::Assign { target, value } => format!("{} := {}", expr(target), expr(value)),
         Effect::Bare(e) => expr(e),
+        Effect::Nothing(_) => "()".to_string(),
         Effect::Every { binders, effect: inner } => {
             let bs: Vec<&str> = binders.iter().map(|b| b.name.text.as_str()).collect();
             let head = format!("every {}. ", bs.join(" "));

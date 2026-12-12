@@ -1,4 +1,15 @@
--- new syntax; DRAFT specimen (2026-12-12), written cold by spec-author from SYNTAX-NOW.md. Not read by the tool.
+-- new syntax; DRAFT specimen (2026-12-12), written cold by spec-author from SYNTAX-NOW.md.
+-- FIXTURE (allium-tools): REWRITTEN 2026-12-12 (evening) in the evening forms (SYNTAX-NOW addendum "evening") by
+-- allium-tools, to check that the verdicts and run lengths of the revised specimen are unchanged:
+--   * inputs are `on event(args) then ...` with no guard, decided inside by `match`; `()` for an ignored input;
+--     `with` is gone. The desk's `hear` and `time-out` and the server's `handle` are inputs; `send` and `forget`
+--     stay internal actions. The channel's `append` and the timer's `start` and `cancel` are their inputs.
+--   * each component's channel parameter is typed by the end it uses (`ChannelIn`, `ChannelOut`, written locally
+--     here): the events of that end it does not emit are the inputs it accepts and must handle.
+--   * `entity Payment(key : IdempotencyKey)` replaces `given key(p) ... where every q. ...` (business identity).
+--   * the claims name their view of each log: `emitted(postings)`, `emitted(replies)`, what the server appended,
+--     which is what the tool computed before (a claim over plain `postings`, what readers get, would need Kafka's
+--     durability promise, which version 2 does not make).
 -- Constructs the surface cannot yet express are marked <placeholder: ...>. Friction:
 -- frontier/race-gallery/friction/spec-author-1-4.md.
 -- REVISED 2026-12-12 under PRIN-10, PRIN-11 and METHOD-6 (SYNTAX-NOW addendum). What the principles resolved and
@@ -34,9 +45,7 @@ given opening-balance(a : Account) : Money(ccy(a))
 
 type IdempotencyKey
 
-entity Payment
-given key(p : Payment) : IdempotencyKey
-  where every q. key(q) = key(p) implies q = p
+entity Payment(key : IdempotencyKey)       -- business identity: the same payment exactly when the keys are equal
 given from(p : Payment)   : Account
 given amount(p : Payment) : Money(ccy(from(p)))
 
@@ -66,15 +75,26 @@ contract Channel(T : Type)
     <placeholder: every m delivered carries the identity of some append>
 end
 
+-- The two ends of a channel, as a sender and a receiver are given them (FIXTURE: written for the evening forms; the
+-- events of the end a component holds that it does not emit are the inputs it must handle).
+contract ChannelIn(T : Type)
+  action append(m : T)
+end
+
+contract ChannelOut(T : Type)
+  action deliver(m : T)
+end
+
 -- It still claims `AppendLog(T)`, whose in-order promise it breaks (R04-5, unchanged): the contract below reads the
 -- sends as a log, and there is no other way to hand a channel's send history to a contract.
-component LossyChannel(T : Type, duplicates : Boolean) satisfies AppendLog(T), Channel(T)
+component LossyChannel(T : Type, duplicates : Boolean)
+  satisfies AppendLog(T), Channel(T), ChannelIn(T), ChannelOut(T)
   <placeholder: stands alone (the network)>
 
   -- sealed: the model
   state in-flight(m : T) : Natural = 0
 
-  action append(m)
+  on append(m)                                     -- the sender's event; the channel takes part
     then in-flight(m) := in-flight(m) + 1
 
   action deliver(m)                                -- any message in flight, at any time: delay and reordering
@@ -106,10 +126,10 @@ component Countdown(K : Type) satisfies Timer(K)
   -- sealed: the model
   state armed(k : K) : Boolean = false
 
-  action start(k)
+  on start(k)
     then armed(k) := true
 
-  action cancel(k)
+  on cancel(k)
     then armed(k) := false
 
   action fires(k)
@@ -128,11 +148,11 @@ contract PaymentService(
   -- so each counts; no deduplication belongs here. An append Kafka loses is not counted, so a lost first debit can
   -- hide a second one (V04-3).
   guarantee debited-at-most-once :
-    every p. postings |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
 
   -- Every answer to one payment is the same answer.
   guarantee same-key-same-answer :
-    every p. replies |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
+    every p. emitted(replies) |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
 end
 
 -- The assumption the dedup record rests on, which I still cannot state (F4-04): no copy of pay(p) reaches the
@@ -147,8 +167,8 @@ end
 type Step = idle | waiting | answered-with(a : Answer) | gave-up
 
 component PaymentDesk(
-  requests  : Channel(Request),
-  replies   : Channel(Reply),
+  requests  : ChannelIn(Request),
+  replies   : ChannelOut(Reply),
   timer     : Timer(Payment),
   scratch   : RecordStore,
   max-tries : Natural)
@@ -166,29 +186,30 @@ component PaymentDesk(
          step(p) := waiting,
          tries(p) := 1
 
-  action hear(p, a)
-    with replies.deliver(answered(p, a))
+  -- A reply (formerly `hear`). A late or repeated reply after the desk has moved on is ignored (F4-05).
+  on replies.deliver(answered(p, a))
     then match step(p)
       waiting -> step(p) := answered-with(a),
                  timer.cancel(p)
-      _       -> <placeholder: nothing; a late or repeated reply after the desk has moved on>     -- F4-05
+      _       -> ()
 
-  -- The timeout stops the waiting, not the request.
-  action time-out(p)
-    with timer.fires(p)
-    when step(p) = waiting
-    then match tries(p) < max-tries
-      true  -> requests.append(pay(p)),
-               timer.start(p),
-               tries(p) := tries(p) + 1
-      false -> step(p) := gave-up
+  -- The timeout stops the waiting, not the request (formerly `time-out`, whose guard is now the match).
+  on timer.fires(p)
+    then match step(p)
+      waiting ->
+        match tries(p) < max-tries
+          true  -> requests.append(pay(p)),
+                   timer.start(p),
+                   tries(p) := tries(p) + 1
+          false -> step(p) := gave-up
+      _ -> ()
 end
 
 -- ── THE PAYMENT SERVER ─────────────────────────────────────────────────────────────────────────────────
 
 component PaymentServer(
-  requests : Channel(Request),
-  replies  : Channel(Reply),
+  requests : ChannelOut(Request),
+  replies  : ChannelIn(Reply),
   ledger   : RecordStore,                   -- balances
   answers  : RecordStore,                   -- the dedup record: the same store as ledger, or a cache beside it
   postings : AppendLog(Posting),
@@ -204,8 +225,7 @@ component PaymentServer(
   -- belong to (PRIN-10), so the replay arm binds `a` and the record is not written when dedup is off; the price is
   -- the processing branch written twice (F4-06, clumsy rather than blocking). The record's age counts from after
   -- this request: every assignment reads the state before the action.
-  action handle(p)
-    with requests.deliver(pay(p))
+  on requests.deliver(pay(p))                            -- formerly `handle`
     then taken := taken + 1,
          match dedup
            off ->
@@ -246,7 +266,7 @@ end
 -- bank's (R04-4, unchanged: whether one is derived from the other is not said).
 contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))
   guarantee paid-once :
-    every p. postings |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
 end
 
 component PaymentSystem(

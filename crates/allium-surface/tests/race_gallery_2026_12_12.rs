@@ -1,15 +1,16 @@
 //! What race-gallery specimen 04 (allium-rnd frontier/race-gallery/04-timeout-late-reply.allium,
 //! revised 2026-12-12) and the version-2 libraries need from the parser: functions of two
 //! arguments, `true`, `false` and `_` as arms, placeholders whose text holds `>`, instances in a
-//! composition, `when` before `with`, and `end(` as a name.
+//! composition, `when` before `with` (the withdrawn form, read only for older fixtures), and
+//! `end(` as a name. The specimen fixture is in the evening forms (`on`, `()`) since 2026-12-12.
 
 use allium_surface::ast::*;
 use allium_surface::{parse, parse_with_recovery, printer};
 
 const SPECIMEN: &str = include_str!("fixtures/2026-12-12/04-timeout-late-reply.allium");
-const LOG: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12/log/log.allium");
-const STORE: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12/store/store.allium");
-const KAFKA: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12/kafka-3-7-1/kafka-3-7-1.allium");
+const LOG: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12-evening/log/log.allium");
+const STORE: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12-evening/store/store.allium");
+const KAFKA: &str = include_str!("../../allium-pkg/tests/fixtures/library-2026-12-12-evening/kafka-3-7-1/kafka-3-7-1.allium");
 
 fn errors(src: &str) -> Vec<String> {
     parse_with_recovery(src).errors.iter().map(|e| e.to_string()).collect()
@@ -48,16 +49,16 @@ fn a_function_of_two_arguments_is_a_tuple_before_an_arrow() {
 fn true_false_and_underscore_are_arms_and_a_unit_stays_on_its_line() {
     let s = parse(SPECIMEN).unwrap();
     let desk = component(&s, "PaymentDesk");
-    let arms = |action: &str| -> Vec<String> {
+    let arms = |input: &str| -> Vec<String> {
         let a = desk.members.iter().find_map(|m| match m {
-            Member::Action(a) if a.name.text == action => Some(a),
+            Member::Action(a) if a.name.text == input => Some(a),
             _ => None,
         });
         let Effect::Match(m) = a.unwrap().effect_list().last().unwrap() else { panic!() };
         m.arms.iter().map(|a| printer::expr(&a.pattern)).collect()
     };
-    assert_eq!(arms("time-out"), ["true", "false"]);
-    assert_eq!(arms("hear"), ["waiting", "_"]);
+    assert_eq!(arms("timer.fires"), ["waiting", "_"]);
+    assert_eq!(arms("replies.deliver"), ["waiting", "_"]);
     // `tries(p) + 1` ends its line: the `false` below starts an arm, not a quantity `1 false`.
     let src = "component C\n  action a(p)\n    then match x\n      true  -> n := n + 1\n      false -> n := 0\nend\n";
     assert_eq!(errors(src), Vec::<String>::new());
@@ -90,9 +91,9 @@ fn a_composition_holds_instances() {
 }
 
 #[test]
-fn when_may_come_before_with() {
+fn when_may_come_before_with_in_the_withdrawn_form() {
     let src = "component C\n  action take(r)\n    when ready\n    with source.hand(r)\n    then n := 1\nend\n";
-    let s = parse(src).unwrap();
+    let s = allium_surface::parser::reading_withdrawn_with(|| parse(src)).unwrap();
     let Member::Action(a) = &component(&s, "C").members[0] else { panic!() };
     assert!(a.with.is_some());
     assert_eq!(a.guard.len(), 1);

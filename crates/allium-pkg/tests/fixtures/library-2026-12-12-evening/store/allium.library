@@ -1,0 +1,5 @@
+-- the manifest of library `store` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): declared simplifications per store; the outbox relays by identity.
+library store
+version 2
+uses log 2

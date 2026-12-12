@@ -814,7 +814,9 @@ impl<'s> Elab<'s> {
         let motive = self.core.lams(&[ma, ms, mt, mf], mbody);
         // A relation with no cases (no actions) eliminates into any sort, so its recursor takes
         // the motive's level.
-        let fires_rec = if actions.is_empty() { core::cnst_l(&format!("{}.rec", self.k("fires")), 0) } else { core::cnst(&format!("{}.rec", self.k("fires"))) };
+        let rec_name = format!("{}.rec", self.k("fires"));
+        let polymorphic = self.core.env.get(&Name::new(&rec_name)).is_some_and(|i| !i.level_params.is_empty());
+        let fires_rec = if polymorphic { core::cnst_l(&rec_name, 0) } else { core::cnst(&rec_name) };
         let mut rec = core::apps(fires_rec, [cfg_e.clone(), motive]);
         for (i, tr) in actions.iter().enumerate() {
             let m = minor(self, tr, 1 + i, false);
@@ -862,7 +864,11 @@ impl<'s> Elab<'s> {
             mbody = self.core.arrow(ic, mbody);
         }
         let motive = self.core.lams(&[me, ms, mt, mo], mbody);
-        let happens_rec = if env.is_empty() { core::cnst_l(&format!("{}.rec", self.k("happens")), 0) } else { core::cnst(&format!("{}.rec", self.k("happens"))) };
+        // A recursor that may eliminate into any sort (no environment step, or one: a queue's
+        // `room` alone, 2026-12-12) takes the motive's level; ask the kernel which this one is.
+        let rec_name = format!("{}.rec", self.k("happens"));
+        let polymorphic = self.core.env.get(&Name::new(&rec_name)).is_some_and(|i| !i.level_params.is_empty());
+        let happens_rec = if polymorphic { core::cnst_l(&rec_name, 0) } else { core::cnst(&rec_name) };
         let mut rec = core::apps(happens_rec, [cfg_e.clone(), motive]);
         for (i, tr) in env.iter().enumerate() {
             let m = minor(self, tr, 1 + actions.len() + i, true);

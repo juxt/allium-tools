@@ -8,8 +8,10 @@ const FIXTURE: &str = include_str!("fixtures/PaymentIntakeOnLibrary.allium");
 const LOG: &str = include_str!("fixtures/library/log.allium");
 const STORE: &str = include_str!("fixtures/library/store.allium");
 const ALL: [&str; 3] = [FIXTURE, LOG, STORE];
+/// The fixtures here are in the surface of 2026-12-11 (`with`); a copy stripped of its comments
+/// loses the marker that says so, so they are read in that surface throughout.
 fn parse_ok(src: &str) -> Spec {
-    match parse(src) {
+    match allium_surface::parser::reading_withdrawn_with(|| parse(src)) {
         Ok(spec) => spec,
         Err(errors) => {
             let lines: Vec<String> = errors.iter().map(|e| e.to_string()).collect();

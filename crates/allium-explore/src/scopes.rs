@@ -374,6 +374,8 @@ pub fn refinement_words(fact: &str) -> String {
         format!("the filter on the type of `{g}`")
     } else if let Some(g) = fact.strip_suffix(".where") {
         format!("the `where` of `{g}`")
+    } else if let Some(g) = fact.strip_suffix(".identity") {
+        format!("`{g}` as a business identity (by construction)")
     } else {
         format!("`{fact}`")
     }

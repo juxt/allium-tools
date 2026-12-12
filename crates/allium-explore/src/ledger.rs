@@ -357,6 +357,8 @@ fn world_word(n: &str) -> String {
         format!("the opening value of {x}")
     } else if let Some(x) = n.strip_suffix(".where") {
         format!("the `where` of {x}")
+    } else if let Some(x) = n.strip_suffix(".identity") {
+        format!("{x} as a business identity (by construction)")
     } else if let Some(x) = n.strip_suffix(".filter") {
         format!("the filter on the type of {x}")
     } else {
@@ -1629,6 +1631,7 @@ fn influence(c: &allium_elab::compose::Composition) -> HashMap<String, BTreeSet<
                 }
             }
             Effect::Bare(x) => names(x, reads),
+            Effect::Nothing(_) => {}
         }
     }
     let states: BTreeSet<String> = c.states.keys().cloned().collect();
@@ -1741,10 +1744,17 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
         let not_run = p.role.contains("not run");
         if !not_run && (!failing || insts.contains(&p.binding)) {
             push(&mut out, format!("model: {} as `{}`", p.describe(), p.binding));
+            // What is declared gentler than the real thing about it (METHOD-6).
+            for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten() {
+                push(&mut out, format!("declared simplification: {x}"));
+            }
         }
     }
     for x in &c.basis.simplifications {
         push(&mut out, format!("declared simplification: {x}"));
+    }
+    for x in c.basis.durability.get(claim).into_iter().flatten() {
+        push(&mut out, format!("durability promise: {x}"));
     }
     // Conditions on givens narrow every instance.
     for item in &c.flat.items {
@@ -1845,7 +1855,7 @@ fn axioms_text(rests_on: &[String]) -> Vec<String> {
     let mut world = Vec::new();
     let mut other = Vec::new();
     for n in rests_on {
-        if n.ends_with(".where") || n.ends_with(".filter") {
+        if n.ends_with(".where") || n.ends_with(".filter") || n.ends_with(".identity") {
             conditions.push(world_word(n));
         } else if let Some(t) = n.strip_suffix(".decide") {
             decide.push(t.to_string());

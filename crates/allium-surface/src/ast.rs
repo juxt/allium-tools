@@ -314,10 +314,14 @@ pub struct Dimension {
     pub span: Span,
 }
 
-/// `entity Account`.
+/// `entity Account`, or `entity Transfer(key : IdempotencyKey)` (decided 2026-12-12; form
+/// provisional): a thing with identity. Its parameters, where given, are its business identity:
+/// two values are the same exactly when these are equal, so uniqueness holds by construction
+/// (replacing `given key(t) : K where every u. key(u) = key(t) implies u = t`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entity {
     pub name: Name,
+    pub identity: Vec<Param>,
     pub span: Span,
 }
 
@@ -374,14 +378,23 @@ pub struct Alternative {
     pub payload: Vec<Param>,
 }
 
-/// `action name(args) with source.hand(...) when g1, g2 then e1, e2`. No `=` follows the
-/// name (decided 2026-12-08): an action is a list of keyword-led clauses.
+/// `action name(args) when g1, g2 then e1, e2`: a component's own step (internal: its own choice,
+/// whenever its guard holds); or `on event(args) then e1, e2`: an input (decided 2026-12-12,
+/// PRIN-10). No `=` follows the name (decided 2026-12-08): an action is a list of keyword-led
+/// clauses.
+///
+/// An input is read into the same record: `on source.hand(r)` has the name `source.hand`, the
+/// names its patterns bind as `params` (`r`), and the event as written in `on`. An input has no
+/// guard (it cannot be refused): the handler decides inside with `match`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     pub name: Name,
     pub params: Vec<Param>,
-    /// `with source.hand(me, carried-by(t))` (provisional): a provider's action this one happens
-    /// together with.
+    /// `on source.hand(r)`, `on pay(p)`, `on requests.deliver(pay(p))`: the event this handler
+    /// takes, its arguments patterns over the event's content. `None` for an internal action.
+    pub on: Option<Expr>,
+    /// `with source.hand(me, carried-by(t))`: withdrawn 2026-12-12 in favour of `on`; read only
+    /// where the parser is asked to read the older surface ([`crate::parser::reading_withdrawn_with`]).
     pub with: Option<Expr>,
     /// The guard: comma-separated conditions, all of which must hold. Empty when `when` is omitted.
     pub guard: Vec<Expr>,
@@ -391,6 +404,11 @@ pub struct Action {
 }
 
 impl Action {
+    /// Is this an input handler (`on event(args) then ...`)?
+    pub fn is_input(&self) -> bool {
+        self.on.is_some()
+    }
+
     /// The effects, or none.
     pub fn effect_list(&self) -> &[Effect] {
         self.effects.as_deref().unwrap_or(&[])
@@ -411,6 +429,9 @@ pub enum Effect {
     Bare(Expr),
     /// `every k. not held(k)`: the inner effect for every value of the binders.
     Every { binders: Vec<Param>, effect: Box<Effect> },
+    /// `()` (unit, as in OCaml and Haskell; decided 2026-12-12): the effect that changes nothing.
+    /// An input whose handler takes a `()` branch is reported as ignored.
+    Nothing(Span),
 }
 
 /// `match scrutinee` and its arms. Layout decides which arms belong to which match: the arms

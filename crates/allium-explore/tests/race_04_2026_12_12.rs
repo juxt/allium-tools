@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 const SPEC: &str = include_str!("../../allium-surface/tests/fixtures/2026-12-12/04-timeout-late-reply.allium");
-const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12");
+const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
 
 fn options() -> Options {
     let libraries = ["log", "store", "kafka-3-7-1"]
@@ -88,12 +88,24 @@ fn every_verdict_states_what_it_rests_on() {
     assert!(v.rests_on.iter().any(|r| r.starts_with("model: LossyChannel (written in this spec)")), "{:?}", v.rests_on);
     assert!(v.rests_on.iter().all(|r| !r.starts_with("placeholder:")), "{:?}", v.rests_on);
     assert!(v.rests_on.iter().all(|r| !r.contains("Kafka")), "{:?}", v.rests_on);
-    // No violation within the scope rests on the scope, every model run, the placeholders the
-    // search took, and the model left out.
+    // No violation within the scope rests on the scope, every model run with the simplifications
+    // it declares about itself (METHOD-6, now `asserts` items), and the model left out. The
+    // rewrite to the evening forms (2026-12-12) removed the placeholders it rested on before:
+    // `hear`'s empty arm and TransactionalStore's empty restart are now `()`, and the key's
+    // uniqueness is the entity's business identity (by construction, not an assumption).
     let v = verdict(l, "paid-once", "false", "ledger-db", "keep-for(8)");
-    for want in ["scope `one-payment`", "placeholder: in action `hear` of `desk`", "placeholder: in TransactionalStore `process-restarts`", "model: TransactionalStore (library store, version 2)", "left out: `postings`", "given `key` where"] {
+    for want in [
+        "scope `one-payment`",
+        "model: TransactionalStore (library store, version 2)",
+        "declared simplification: `TransactionalStore.every-action-commits`",
+        "declared simplification: `TransactionalStore.serialisable-actions`",
+        "left out: `postings`",
+    ] {
         assert!(v.rests_on.iter().any(|r| r.contains(want)), "{want} not in {:?}", v.rests_on);
     }
+    assert!(v.rests_on.iter().all(|r| !r.starts_with("placeholder:") && !r.contains("given `key`")), "{:?}", v.rests_on);
+    // Kafka is not run, so its own simplifications are not what this verdict rests on.
+    assert!(v.rests_on.iter().all(|r| !r.contains("Kafka-3-7-1.")), "{:?}", v.rests_on);
     // No verdict word carries the old `placeholder:` prefix.
     assert!(l.human().lines().all(|x| !x.contains("placeholder:holds") && !x.contains("placeholder:fails") && !x.contains("placeholder:no-violation")));
 }
@@ -127,4 +139,49 @@ fn deep_enough_for_forget_no_lifetime_survives() {
     let v = verdict(&l, "paid-once", "true", "ledger-db", "keep-for(8)");
     assert_eq!(shape(&v), (Word::Fails, Some(21)));
     assert!(v.trace.unwrap().summary.contains("server.forget(k1)"));
+}
+
+#[test]
+fn a_run_names_each_payment_by_its_business_key() {
+    let v = verdict(one_payment(), "paid-once", "false", "ledger-db", "off");
+    let t = v.trace.unwrap();
+    assert!(t.summary.contains("p1 (key k1)"), "{}", t.summary);
+}
+
+/// METHOD-6: a simplification declared by extending a provider is listed in every verdict
+/// resting on it, and a placeholder is said not to narrow the model.
+#[test]
+fn an_extension_s_assertions_are_listed_where_the_verdict_rests_on_the_provider() {
+    let src = SPEC.replace("    desk-scratch: Memory,", "    desk-scratch: SteadyMemory,")
+        + "\ncomponent SteadyMemory extends Memory\n  asserts never-restarts : <placeholder: process-restarts never happens>\nend\n";
+    let req = Request {
+        scope: Some("one-payment".into()),
+        cell: [("requests.duplicates", "false"), ("dedup-db", "ledger-db"), ("dedup", "keep-for(8)")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        ..Request::default()
+    };
+    let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(8)");
+    assert_eq!(v.word, Word::NoViolationWithin);
+    let line = v.rests_on.iter().find(|r| r.contains("SteadyMemory.never-restarts")).unwrap_or_else(|| panic!("{:?}", v.rests_on));
+    assert!(line.contains("asserted about `Memory` by `SteadyMemory` extending it; not proved; a placeholder, so the model is not narrowed by it"), "{line}");
+}
+
+/// Under the evening decisions a claim names its view of a log: over plain `postings` (what
+/// readers get) the tool needs Kafka's durability promise, which version 2 does not make, so
+/// the claim is not checked and the ledger says why.
+#[test]
+fn a_claim_over_what_readers_of_kafka_get_is_not_checked() {
+    let src = SPEC.replace(
+        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    every p. emitted(postings)",
+        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    every p. postings",
+    );
+    assert_ne!(src, SPEC);
+    let req = Request {
+        scope: Some("one-payment".into()),
+        cell: [("requests.duplicates", "false"), ("dedup-db", "ledger-db"), ("dedup", "off")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        ..Request::default()
+    };
+    let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let text = l.human();
+    assert!(text.contains("guarantee `paid-once` of `Bank` is not checked: `postings` names what readers of `postings` (Kafka-3-7-1 (library kafka-3-7-1, version 2)) get, and `Kafka-3-7-1` states no durability promise"), "{text}");
 }

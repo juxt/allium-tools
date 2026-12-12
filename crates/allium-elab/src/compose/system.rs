@@ -52,7 +52,7 @@
 //!   keep-for(8)`) is that value in each design; a `match` on it, or a guard comparing it with a
 //!   pattern (`dedup = keep-for(n)`, which binds `n`), is decided when the design is flattened.
 
-use super::call::{LogInstance, is_scope_value};
+use super::call::{assign, LogInstance, is_scope_value};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -85,6 +85,17 @@ enum Kind {
     Store,
     /// A provider nothing takes part in: not run (cone of influence).
     NotRun,
+    /// A queue between components (library `queue`, PRIN-12), run as the tool's own model.
+    Queue,
+}
+
+/// A queue's capacity and full policy, as bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueueShape {
+    message: String,
+    /// `None` for `unbounded`.
+    capacity: Option<u64>,
+    full: String,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +108,9 @@ struct Inst<'a> {
     local: bool,
     args: BTreeMap<String, Bound>,
     kind: Kind,
+    /// The component it was bound as, where that extends the provider whose model runs
+    /// (`SteadyMemory extends Memory`): its `asserts` narrow what is known about the provider.
+    ext: Option<&'a Component>,
 }
 
 impl Inst<'_> {
@@ -148,6 +162,8 @@ struct Piece {
     appended: Vec<(String, Expr)>,
     /// The instances taking part.
     parts: BTreeSet<String>,
+    /// A `()` arm was taken: where this is an input's handler, the input is ignored.
+    nothing: bool,
 }
 
 impl Piece {
@@ -178,6 +194,7 @@ impl Piece {
         p.writes.extend(next.writes.iter().cloned());
         p.appended.extend(next.appended.iter().cloned());
         p.parts.extend(next.parts.iter().cloned());
+        p.nothing |= next.nothing;
         p
     }
 }
@@ -328,12 +345,38 @@ struct Design<'a> {
     basis: Basis,
     /// Kept logs: instance → its message type.
     logs: BTreeMap<String, String>,
+    /// Logs whose acknowledged view a claim reads: instance → its message type.
+    acked: BTreeMap<String, String>,
     /// For each store instance: the flat states placed in it.
     placed: BTreeMap<String, Vec<String>>,
     /// Declared state, by flat name, for restarts.
     declared: HashMap<String, State>,
     contracts: Vec<String>,
+    /// Every input handler of the components, resolved to what it comes through.
+    handlers: Vec<Handler>,
 }
+
+/// An input handler of a component (`on x.y(patterns) then ...`), resolved: the component, the
+/// parameter it comes through, the instance bound there, and the event.
+#[derive(Clone, Debug)]
+struct Handler {
+    comp: String,
+    via: String,
+    inst: String,
+    event: String,
+    /// The handler, its `on` written `x.y(patterns)` (a bare `on pay(p)` resolved).
+    action: Action,
+}
+
+/// An event of a contract, with the types of its arguments.
+type Event = (String, Vec<Option<TypeExpr>>);
+
+/// A connection a component holds: its parameter, the instance bound there, the contract it is
+/// typed with, and the events of that contract it accepts.
+type Connection = (String, String, String, Vec<Event>);
+
+/// A participant's label in a step's name (as against an arm's): `requests.deliver / server`.
+const PART: char = '/';
 
 impl<'a> Design<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -401,9 +444,11 @@ impl<'a> Design<'a> {
             errors: Vec::new(),
             basis: Basis::default(),
             logs: BTreeMap::new(),
+            acked: BTreeMap::new(),
             placed: BTreeMap::new(),
             declared: HashMap::new(),
             contracts: Vec::new(),
+            handlers: Vec::new(),
         }
     }
 
@@ -494,9 +539,18 @@ impl<'a> Design<'a> {
             return;
         }
         self.world();
+        self.resolve_inputs();
+        if !self.errors.is_empty() {
+            return;
+        }
         self.claims_of_contracts();
         self.decide_kinds();
+        self.declared_simplifications();
         self.state();
+        if !self.errors.is_empty() {
+            return;
+        }
+        self.queues();
         if !self.errors.is_empty() {
             return;
         }
@@ -559,7 +613,7 @@ impl<'a> Design<'a> {
                         }
                     }
                     self.contracts.extend(uc.satisfies.iter().map(|s| s.name.text.clone()));
-                    self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User });
+                    self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, ext: None });
                 }
                 Member::State(s) => self.error(s.span, &decl, "a composition holds instances and promises; its state belongs to the components it holds"),
                 Member::Action(a) => self.error(a.span, &decl, "a composition holds instances and promises; its actions belong to the components it holds"),
@@ -569,7 +623,7 @@ impl<'a> Design<'a> {
         // The composition's own parameters, for its contracts.
         self.instances.insert(
             self.system.clone(),
-            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User },
+            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User, ext: None },
         );
     }
 
@@ -647,6 +701,18 @@ impl<'a> Design<'a> {
                         if self.instances.contains_key(inst_name) {
                             return Some(Bound::Inst(inst_name.to_string()));
                         }
+                        // `SteadyMemory extends Memory`: Memory's model runs; what the extension
+                        // asserts is listed in every verdict resting on it.
+                        let (pc, library, ext) = match pc.extends.first() {
+                            Some(base) if pc.params.is_none() => match self.component(&base.text) {
+                                Some((b, lib)) => (b, lib, Some(pc)),
+                                None => {
+                                    self.error(base.span, decl, format!("`{}` extends `{}`, which no loaded library declares", pc.name.text, base.text));
+                                    return None;
+                                }
+                            },
+                            _ => (pc, library, None),
+                        };
                         let args = if pc.params.is_some() { self.bind_args(pc, e, path, decl)? } else {
                             if !call_args(e).is_empty() {
                                 self.error(e.span, decl, format!("`{}` takes no arguments", pc.name.text));
@@ -655,8 +721,14 @@ impl<'a> Design<'a> {
                             BTreeMap::new()
                         };
                         let local = self.local.contains_key(&pc.name.text);
-                        let kind = if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") { Kind::Store } else { Kind::Model };
-                        self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind });
+                        let kind = if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") {
+                            Kind::Store
+                        } else if pc.name.text == "Queue" && library.as_ref().is_some_and(|(l, _)| l == "queue") {
+                            Kind::Queue
+                        } else {
+                            Kind::Model
+                        };
+                        self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind, ext });
                         Some(Bound::Inst(inst_name.to_string()))
                     }
                     _ => Some(Bound::Value(e.clone())),
@@ -669,17 +741,9 @@ impl<'a> Design<'a> {
     /// its own steps cannot change anything a claim or a component reads (its inputs cannot be
     /// refused, PRIN-10), and it is left out (cone of influence).
     fn decide_kinds(&mut self) {
-        let mut received: HashSet<String> = HashSet::new();
-        for u in self.instances.values().filter(|i| i.kind == Kind::User) {
-            for m in &u.comp.members {
-                let Member::Action(a) = m else { continue };
-                if let Some((x, _, _)) = a.with.as_ref().and_then(split_call) {
-                    if let Some(Bound::Inst(j)) = u.args.get(&x) {
-                        received.insert(j.clone());
-                    }
-                }
-            }
-        }
+        let mut received: HashSet<String> = self.handlers.iter().map(|h| h.inst.clone()).collect();
+        // A log whose acknowledged view a claim reads runs, so its acknowledgements happen.
+        received.extend(self.acked.keys().cloned());
         let names: Vec<String> = self.instances.keys().cloned().collect();
         for n in names {
             let i = &self.instances[&n];
@@ -697,6 +761,333 @@ impl<'a> Design<'a> {
             self.basis.not_run.push(why.clone());
             self.note(NoteKind::Assumed, i.comp.span, why);
             self.instances.get_mut(&n).unwrap().kind = Kind::NotRun;
+        }
+    }
+
+    // ---- Inputs ---------------------------------------------------------------------------------
+
+    /// Each component's input handlers, resolved to what they come through, and the check that
+    /// every input a component accepts has a handler (decided 2026-12-12, the compatibility
+    /// check): the events of a connection's contract that the component does not itself emit
+    /// are its inputs, and the handlers of each must cover every message it can carry, as a
+    /// `match` must cover every case.
+    fn resolve_inputs(&mut self) {
+        let users: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::User && i.name != self.system).map(|i| i.name.clone()).collect();
+        for u in users {
+            let inst = self.instances[&u].clone();
+            let cname = inst.comp.name.text.clone();
+            let mut emitted: Vec<(String, String)> = Vec::new();
+            for m in &inst.comp.members {
+                if let Member::Action(a) = m {
+                    outputs_in(a.effect_list(), &mut emitted);
+                }
+            }
+            let emitted: HashSet<(String, String)> = emitted.into_iter().collect();
+            // Each connection: the parameter, the instance, its contract's events (with the
+            // types of their arguments) that the component does not emit.
+            let mut accepts: Vec<Connection> = Vec::new();
+            for p in inst.comp.header() {
+                let Some(Bound::Inst(j)) = inst.args.get(&p.name.text) else { continue };
+                if self.instances[j].kind == Kind::Store {
+                    continue;
+                }
+                let Some(ty) = &p.ty else { continue };
+                let Some(events) = self.contract_events(ty) else { continue };
+                let ins = events.into_iter().filter(|(y, _)| !emitted.contains(&(p.name.text.clone(), y.clone()))).collect();
+                accepts.push((p.name.text.clone(), j.clone(), ty.name.text.clone(), ins));
+            }
+            // A queue tells its producer what its full policy makes it say (`room`, `rejected`):
+            // the end the producer is given must carry it.
+            for p in inst.comp.header() {
+                let Some(Bound::Inst(j)) = inst.args.get(&p.name.text) else { continue };
+                if self.instances[j].kind != Kind::Queue || !emitted.contains(&(p.name.text.clone(), "send".into())) {
+                    continue;
+                }
+                let Ok(shape) = self.queue_shape(j) else { continue };
+                let says = match shape.full.as_str() {
+                    "block" => Some("room"),
+                    "reject" if shape.capacity != Some(0) => Some("rejected"),
+                    _ => None,
+                };
+                let Some(says) = says else { continue };
+                let has = p.ty.as_ref().and_then(|t| self.contract_events(t)).is_some_and(|es| es.iter().any(|(e, _)| e == says));
+                if !has {
+                    let ty = p.ty.as_ref().map(printer::type_expr).unwrap_or_else(|| "no contract".into());
+                    let end = if says == "room" { "BlockingQueueIn" } else { "RejectingQueueIn" };
+                    self.error(inst.comp.span, &format!("component `{cname}`"), format!(
+                        "`{cname}` sends into `{j}` (a queue with full: {}), which answers a producer with `{says}`; `{cname}` takes `{}` as {ty}, which has no `{says}`, so the answer would reach no handler. Give `{}` the end `{end}({})` and handle `on {}.{says}`",
+                        shape.full, p.name.text, p.name.text, shape.message, p.name.text
+                    ));
+                }
+            }
+            let mut mine: Vec<Handler> = Vec::new();
+            let mut fresh = 0usize;
+            for m in &inst.comp.members {
+                let Member::Action(a) = m else { continue };
+                let decl = format!("action `{}` of `{cname}`", a.name.text);
+                if a.with.is_some() {
+                    self.error(a.span, &decl, "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`, `on source.hand(r) then ...`; a component's own step is `action name when ... then ...`");
+                    continue;
+                }
+                let Some(on) = &a.on else { continue };
+                let decl = format!("`on {}` of `{cname}`", a.name.text);
+                let (x, y, pats) = match split_call(on) {
+                    Some(t) => t,
+                    None => {
+                        // `on pay(p)`: a request sent to the component, through whichever of its
+                        // connections delivers a message of that kind.
+                        let Some(c) = head_name(on).map(str::to_string) else {
+                            self.error(a.span, &decl, "expected an event: `on source.hand(r)` or `on pay(p)`");
+                            continue;
+                        };
+                        let found: Vec<(String, String)> = accepts
+                            .iter()
+                            .flat_map(|(x, _, _, ins)| ins.iter().filter(|(_, tys)| tys.len() == 1 && tys[0].as_ref().is_some_and(|t| self.sum_of(t).is_some_and(|alts| alts.iter().any(|al| al.name.text == c)))).map(move |(y, _)| (x.clone(), y.clone())))
+                            .collect();
+                        match found.as_slice() {
+                            [(x, y)] => (x.clone(), y.clone(), vec![on.clone()]),
+                            [] => {
+                                self.error(a.span, &decl, format!("`on {c}(...)`: nothing `{cname}` is given delivers a `{c}`; name the event it comes as (`on requests.deliver({c}(...))`), or connect `{cname}` to a queue that carries it"));
+                                continue;
+                            }
+                            many => {
+                                self.error(a.span, &decl, format!("`on {c}(...)`: {} each deliver a `{c}`; name the one meant (`on {}.{}({c}(...))`)", crate::system::and_list(&many.iter().map(|(x, y)| format!("`{x}.{y}`")).collect::<Vec<_>>()), many[0].0, many[0].1));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let Some(Bound::Inst(j)) = inst.args.get(&x).cloned() else {
+                    self.error(a.span, &decl, format!("`{x}` is not something `{cname}` is given (a parameter bound to a provider or a queue)"));
+                    continue;
+                };
+                if let Some((_, _, k, ins)) = accepts.iter().find(|(px, _, _, _)| px == &x) {
+                    if !ins.iter().any(|(e, _)| e == &y) {
+                        self.error(a.span, &decl, format!("`{y}` is not an event `{cname}` receives through `{x}` ({k} publishes {}; those `{cname}` emits are its outputs, not inputs)", crate::system::and_list(&self.contract_events(&TypeExpr::named(nm(k, a.span))).unwrap_or_default().iter().map(|(e, _)| format!("`{e}`")).collect::<Vec<_>>())));
+                        continue;
+                    }
+                }
+                // The names the patterns bind (constructors aside), and a name of its own for
+                // each `_`, which the step ranges over.
+                let mut params: Vec<Param> = a.params.iter().filter(|p| !self.is_constructor(&p.name.text)).cloned().collect();
+                let pats: Vec<Expr> = pats.iter().map(|p| self.name_wildcards(p, &mut params, &mut fresh)).collect();
+                let call = Expr {
+                    kind: ExprKind::Apply {
+                        function: Box::new(ex(ExprKind::Field { target: Box::new(name_e(&x, on.span)), field: y.clone() }, on.span)),
+                        args: pats.into_iter().map(|v| Arg { label: None, value: v }).collect(),
+                    },
+                    span: on.span,
+                };
+                let action = Action { name: nm(&format!("{x}.{y}"), a.name.span), params, on: Some(call), ..a.clone() };
+                mine.push(Handler { comp: u.clone(), via: x, inst: j, event: y, action });
+            }
+            // Every input accepted is handled, every message of it covered, none twice.
+            for (x, _, k, ins) in &accepts {
+                for (y, tys) in ins {
+                    let hs: Vec<&Handler> = mine.iter().filter(|h| &h.via == x && &h.event == y).collect();
+                    let decl = format!("component `{cname}`");
+                    if hs.is_empty() {
+                        let blanks = vec!["m"; tys.len()].join(", ");
+                        let args = if tys.is_empty() { String::new() } else { format!("({blanks})") };
+                        self.error(inst.comp.span, &decl, format!(
+                            "`{cname}` has no handler for its input `{x}.{y}` (`{x}` : {k}, whose events `{cname}` does not emit are inputs it accepts): every input a component accepts must be handled (decided 2026-12-12). Write `on {x}.{y}{args} then ...`, with `()` where it is ignored"
+                        ));
+                        continue;
+                    }
+                    let rows: Vec<Vec<Expr>> = hs.iter().map(|h| call_args(h.action.on.as_ref().unwrap()).iter().map(|a| a.value.clone()).collect()).collect();
+                    if let Some(w) = self.uncovered(&rows, tys) {
+                        self.error(hs[0].action.span, &decl, format!(
+                            "`{cname}` handles `{x}.{y}` but not `{x}.{y}({})`: the handlers of one input must cover every message it can carry, as a `match` must cover every case",
+                            w.join(", ")
+                        ));
+                    }
+                    for (i, r) in rows.iter().enumerate() {
+                        for q in rows.iter().skip(i + 1) {
+                            if r.len() == q.len() && r.iter().zip(q).all(|(a, b)| self.overlap(a, b)) {
+                                self.error(hs[i].action.span, &decl, format!(
+                                    "two handlers of `{cname}` take `{x}.{y}({})`: one message, one handler",
+                                    r.iter().map(printer::expr).collect::<Vec<_>>().join(", ")
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            self.handlers.extend(mine);
+        }
+    }
+
+    /// The events a contract publishes, its own and those of the contracts it extends, each with
+    /// the types of its arguments in the terms of the use (`ChannelOut(Reply)`: `deliver(m : Reply)`).
+    fn contract_events(&self, ty: &TypeExpr) -> Option<Vec<Event>> {
+        let (k, _) = self.lib.contracts.get(&ty.name.text).copied()?;
+        let mut sub: HashMap<String, String> = HashMap::new();
+        for (p, a) in k.header().iter().zip(&ty.args) {
+            if let ExprKind::Name(n) = &a.kind {
+                sub.insert(p.name.text.clone(), n.clone());
+            }
+        }
+        let mut out: Vec<Event> = Vec::new();
+        for m in &k.members {
+            if let Member::Action(a) = m {
+                let tys = a.params.iter().map(|p| p.ty.as_ref().map(|t| match sub.get(&t.name.text) {
+                    Some(n) => TypeExpr { name: nm(n, t.name.span), ..t.clone() },
+                    None => t.clone(),
+                })).collect();
+                out.push((a.name.text.clone(), tys));
+            }
+        }
+        for x in &k.extends {
+            for e in self.contract_events(&TypeExpr::named(x.clone())).unwrap_or_default() {
+                if !out.iter().any(|(n, _)| n == &e.0) {
+                    out.push(e);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn is_constructor(&self, n: &str) -> bool {
+        self.ctor_sum.contains_key(n) || matches!(n, "true" | "false" | "none")
+    }
+
+    /// The sum a type names, if it names one.
+    fn sum_of(&self, t: &TypeExpr) -> Option<&Vec<Alternative>> {
+        if t.maybe {
+            return None;
+        }
+        self.sums.get(&t.name.text)
+    }
+
+    /// `_` in an input's pattern becomes a name of its own (`_1`, ...), added to the handler's
+    /// parameters: the step ranges over it.
+    fn name_wildcards(&self, p: &Expr, params: &mut Vec<Param>, fresh: &mut usize) -> Expr {
+        match &p.kind {
+            ExprKind::Name(n) if n == "_" => {
+                *fresh += 1;
+                let x = format!("_{fresh}");
+                params.push(Param { name: nm(&x, p.span), ty: None });
+                name_e(&x, p.span)
+            }
+            ExprKind::Apply { function, args } => ex(
+                ExprKind::Apply {
+                    function: function.clone(),
+                    args: args.iter().map(|a| Arg { label: a.label.clone(), value: self.name_wildcards(&a.value, params, fresh) }).collect(),
+                },
+                p.span,
+            ),
+            _ => p.clone(),
+        }
+    }
+
+    /// The constructors of a type, each with the types of its fields, where the type is a sum,
+    /// a maybe or `Boolean`.
+    fn ctors_of(&self, t: &TypeExpr) -> Option<Vec<(String, Vec<Option<TypeExpr>>)>> {
+        if t.maybe {
+            return Some(vec![("some".into(), vec![Some(TypeExpr { maybe: false, ..t.clone() })]), ("none".into(), vec![])]);
+        }
+        if t.name.text == "Boolean" {
+            return Some(vec![("true".into(), vec![]), ("false".into(), vec![])]);
+        }
+        let alts = self.sums.get(&t.name.text)?;
+        Some(alts.iter().map(|a| (a.name.text.clone(), a.payload.iter().map(|p| p.ty.clone()).collect())).collect())
+    }
+
+    /// A pattern's head: a constructor with its arguments, or `None` for one that takes
+    /// anything (`_` or a name it binds). A constant is a constructor of its own.
+    fn pat_head<'e>(&self, p: &'e Expr) -> Option<(String, Vec<&'e Expr>)> {
+        match &p.kind {
+            ExprKind::Name(n) if self.is_constructor(n) => Some((n.clone(), Vec::new())),
+            ExprKind::Name(_) => None,
+            ExprKind::Apply { function, args } => match head_name(function) {
+                Some(c) if self.is_constructor(c) || c == "some" => Some((c.to_string(), args.iter().map(|a| &a.value).collect())),
+                _ => Some((printer::expr(p), Vec::new())),
+            },
+            _ => Some((printer::expr(p), Vec::new())),
+        }
+    }
+
+    /// A message no row of patterns takes, shown as patterns, or none if they cover every one
+    /// (Maranget's usefulness check, the cases enumerated from the types).
+    fn uncovered(&self, rows: &[Vec<Expr>], tys: &[Option<TypeExpr>]) -> Option<Vec<String>> {
+        if tys.is_empty() {
+            return if rows.is_empty() { Some(Vec::new()) } else { None };
+        }
+        let wild = || name_e("_", Span::default());
+        if let Some(cs) = tys[0].as_ref().and_then(|t| self.ctors_of(t)) {
+            for (c, fields) in &cs {
+                let mut sub: Vec<Vec<Expr>> = Vec::new();
+                for r in rows {
+                    match self.pat_head(&r[0]) {
+                        None => {
+                            let mut v: Vec<Expr> = (0..fields.len()).map(|_| wild()).collect();
+                            v.extend(r[1..].iter().cloned());
+                            sub.push(v);
+                        }
+                        Some((n, args)) if &n == c && args.len() == fields.len() => {
+                            let mut v: Vec<Expr> = args.into_iter().cloned().collect();
+                            v.extend(r[1..].iter().cloned());
+                            sub.push(v);
+                        }
+                        _ => {}
+                    }
+                }
+                let mut tys2 = fields.clone();
+                tys2.extend(tys[1..].iter().cloned());
+                if let Some(w) = self.uncovered(&sub, &tys2) {
+                    let (args, rest) = w.split_at(fields.len());
+                    let shown = if fields.is_empty() { c.clone() } else { format!("{c}({})", args.join(", ")) };
+                    let mut out = vec![shown];
+                    out.extend(rest.iter().cloned());
+                    return Some(out);
+                }
+            }
+            return None;
+        }
+        let rest: Vec<Vec<Expr>> = rows.iter().filter(|r| self.pat_head(&r[0]).is_none()).map(|r| r[1..].to_vec()).collect();
+        self.uncovered(&rest, &tys[1..]).map(|w| {
+            let mut out = vec!["_".to_string()];
+            out.extend(w);
+            out
+        })
+    }
+
+    /// Can one message match both patterns?
+    fn overlap(&self, a: &Expr, b: &Expr) -> bool {
+        match (self.pat_head(a), self.pat_head(b)) {
+            (None, _) | (_, None) => true,
+            (Some((c, xs)), Some((d, ys))) => c == d && xs.len() == ys.len() && xs.iter().zip(&ys).all(|(x, y)| self.overlap(x, y)),
+        }
+    }
+
+    /// The simplifications declared about each provider the design binds (METHOD-6): its own
+    /// `asserts` items, and those of an extension bound in its place. Listed in every verdict
+    /// resting on the provider (PRIN-11); never proved, and read only as statements: a placeholder
+    /// does not narrow the model.
+    fn declared_simplifications(&mut self) {
+        let insts: Vec<Inst<'a>> = self.instances.values().filter(|i| i.kind != Kind::User).cloned().collect();
+        for i in insts {
+            let mut out = Vec::new();
+            for m in &i.comp.members {
+                if let Member::Claim(c) = m {
+                    if c.kind == ClaimKind::Asserts {
+                        out.push(format!("`{}.{}` (declared by the provider about itself; not proved)", i.comp.name.text, c.name.text));
+                    }
+                }
+            }
+            if let Some(e) = i.ext {
+                for m in &e.members {
+                    if let Member::Claim(c) = m {
+                        if c.kind == ClaimKind::Asserts {
+                            let narrows = if c.body.as_ref().is_some_and(has_placeholder) { "; a placeholder, so the model is not narrowed by it" } else { "" };
+                            out.push(format!("`{}.{}` (asserted about `{}` by `{}` extending it; not proved{narrows})", e.name.text, c.name.text, i.comp.name.text, e.name.text));
+                        }
+                    }
+                }
+            }
+            if !out.is_empty() {
+                self.basis.provider_asserts.entry(i.name.clone()).or_default().extend(out);
+            }
         }
     }
 
@@ -824,6 +1215,8 @@ impl<'a> Design<'a> {
                 // Each contract parameter: the sequence it names, a value, or a placeholder.
                 let mut sub: HashMap<String, Expr> = HashMap::new();
                 let mut placeholders: HashMap<String, String> = HashMap::new();
+                // Log parameters: the instance and the message type, for the views a claim names.
+                let mut log_params: HashMap<String, (String, String)> = HashMap::new();
                 for (p, a) in header.iter().zip(&s.args) {
                     let target = match &a.kind {
                         ExprKind::Name(n) => inst.args.get(n).cloned(),
@@ -847,16 +1240,13 @@ impl<'a> Design<'a> {
                                     self.error(a.span, &decl, format!("`{}` is bound to `{j}` ({}), which does not satisfy `AppendLog`", p.name.text, pc.name.text));
                                     continue;
                                 }
-                                match self.logs.get(&j) {
-                                    Some(m0) if m0 != &msg => {
+                                if let Some(m0) = self.logs.get(&j).or(self.acked.get(&j)) {
+                                    if m0 != &msg {
                                         self.error(a.span, &decl, format!("`{j}` is read as a log of `{m0}` and of `{msg}`; one log, one kind of message, for now"));
                                         continue;
                                     }
-                                    _ => {
-                                        self.logs.insert(j.clone(), msg);
-                                    }
                                 }
-                                sub.insert(p.name.text.clone(), name_e(&format!("{j}.contents"), a.span));
+                                log_params.insert(p.name.text.clone(), (j.clone(), msg));
                             } else {
                                 sub.insert(p.name.text.clone(), name_e(&j, a.span));
                             }
@@ -874,8 +1264,24 @@ impl<'a> Design<'a> {
                     let Member::Claim(c) = m else { continue };
                     let name = if self.claims.contains_key(&c.name.text) { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
+                    // The view of each log the claim names (decided 2026-12-12).
+                    let mut promises = Vec::new();
+                    let viewed = match self.views(body, &log_params, &mut promises) {
+                        Ok(b) => b,
+                        Err(why) => {
+                            self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` of `{}` is not checked: {why}", k.name.text));
+                            continue;
+                        }
+                    };
+                    if let Err(why) = event_compared_with_value(&viewed, &log_params) {
+                        self.error(c.span, &format!("guarantee `{name}` of `{}`", k.name.text), why);
+                        continue;
+                    }
+                    if !promises.is_empty() {
+                        self.basis.durability.insert(name.clone(), promises);
+                    }
                     let f = |n: &str| sub.get(n).cloned();
-                    let flat = map_names(body, &mut Vec::new(), &f);
+                    let flat = map_names(&viewed, &mut Vec::new(), &f);
                     let mentions = names_in(body);
                     let resting: Vec<String> = placeholders.iter().filter(|(p, _)| mentions.contains(*p)).map(|(p, t)| format!("`{}` of `{}` is bound to <placeholder: {t}>", p, k.name.text)).collect();
                     if !resting.is_empty() {
@@ -899,9 +1305,124 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// A claim's logs read through the view it names (decided 2026-12-12): `emitted(log)` is what
+    /// the writer appended (the append events, PRIN-10); `acknowledged(log)` what the log
+    /// acknowledged; plain `log` what readers get, which the tool computes from another view only
+    /// through the log's stated durability promise (listed in the verdict). No view is a silent
+    /// default: with no promise, a claim over plain `log` is not checked, and the note says why.
+    fn views(&mut self, e: &Expr, logs: &HashMap<String, (String, String)>, promises: &mut Vec<String>) -> Result<Expr, String> {
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if let (Some(v @ ("emitted" | "acknowledged")), [arg]) = (head_name(function), args.as_slice()) {
+                if let ExprKind::Name(p) = &arg.value.kind {
+                    if let Some((j, msg)) = logs.get(p) {
+                        return self.view_of(j, msg, v, e.span);
+                    }
+                }
+                return Err(format!("`{}`: `{v}` takes a log the contract is given", printer::expr(e)));
+            }
+        }
+        if let ExprKind::Name(p) = &e.kind {
+            if let Some((j, msg)) = logs.get(p) {
+                // What readers get: carried from another view by a durability promise.
+                let classes = self.durability_promises(j);
+                for (want, what) in [("emitted", "emitted"), ("acknowledged", "acknowledged")] {
+                    if let Some(names) = classes.iter().find(|(a, b, _)| (a == "readers" && b == want) || (b == "readers" && a == want)).map(|(_, _, n)| n) {
+                        promises.push(format!("{} (what readers of `{j}` get is what was {what}; stated by `{}`, not proved)", names, self.instances[j].describe()));
+                        return self.view_of(j, msg, want, e.span);
+                    }
+                }
+                return Err(format!(
+                    "`{p}` names what readers of `{j}` ({}) get, and `{}` states no durability promise linking that to what was emitted or acknowledged; state the claim over `emitted({p})` or `acknowledged({p})`, or bind a log that promises durability",
+                    self.instances[j].describe(),
+                    self.instances[j].comp.name.text
+                ));
+            }
+        }
+        let mut failure: Option<String> = None;
+        let out = e.map_children(&mut |c| match self.views(c, logs, promises) {
+            Ok(x) => x,
+            Err(m) => {
+                failure.get_or_insert(m);
+                c.clone()
+            }
+        });
+        match failure {
+            Some(m) => Err(m),
+            None => Ok(out),
+        }
+    }
+
+    /// The state holding one view of log `j`, kept from now on.
+    fn view_of(&mut self, j: &str, msg: &str, view: &str, span: Span) -> Result<Expr, String> {
+        if view == "emitted" {
+            self.logs.insert(j.to_string(), msg.to_string());
+            return Ok(name_e(&format!("{j}.contents"), span));
+        }
+        let i = &self.instances[j];
+        let has = i.action("acknowledged").is_some_and(|a| !a.params.is_empty());
+        if !has {
+            return Err(format!("`acknowledged` of `{j}`: `{}` has no `acknowledged(m, ...)` event the tool can read the view from", i.comp.name.text));
+        }
+        self.acked.insert(j.to_string(), msg.to_string());
+        Ok(name_e(&format!("{j}.acknowledged"), span))
+    }
+
+    /// The durability promises log `j` states about itself: each `guarantee` or `asserts` in
+    /// its body equating two of its views, the log named by its own component name
+    /// (`asserts keeps-every-append : ReliableLog = emitted(ReliableLog)`; spelling provisional).
+    /// Each pair of views linked, and the promises that link them, in words.
+    fn durability_promises(&self, j: &str) -> Vec<(String, String, String)> {
+        let i = &self.instances[j];
+        let me = i.comp.name.text.clone();
+        let view = |e: &Expr| -> Option<String> {
+            match &e.kind {
+                ExprKind::Name(n) if *n == me => Some("readers".into()),
+                ExprKind::Apply { function, args } => match (head_name(function), args.as_slice()) {
+                    (Some(v @ ("emitted" | "acknowledged")), [a]) if matches!(&a.value.kind, ExprKind::Name(n) if *n == me) => Some(v.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let mut edges: Vec<(String, String, String)> = Vec::new();
+        let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.ext).collect();
+        for c in owners {
+            for m in &c.members {
+                let Member::Claim(k) = m else { continue };
+                let Some(ExprKind::Binary { op: BinaryOp::Eq, left, right }) = k.body.as_ref().map(|b| &b.kind) else { continue };
+                if let (Some(a), Some(b)) = (view(left), view(right)) {
+                    edges.push((a, b, format!("`{}.{}`", c.name.text, k.name.text)));
+                }
+            }
+        }
+        // Linked through a chain of promises: readers = acknowledged = emitted.
+        let mut out = edges.clone();
+        for (a, b, n) in &edges {
+            for (c, d, m) in &edges {
+                let shared = [(a, b, c, d), (a, b, d, c), (b, a, c, d), (b, a, d, c)];
+                for (x, y, z, w) in shared {
+                    if y == z && x != w {
+                        out.push((x.clone(), w.clone(), format!("{n} and {m}")));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Each kept log: its contents, and the append events added to them.
     fn kept_logs(&mut self) {
         let span = self.comp.span;
+        for (name, msg) in self.acked.clone() {
+            let state = format!("{name}.acknowledged");
+            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], maybe: false, to: None, span };
+            self.states.insert(state.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
+            self.members.push(Member::State(State { ghost: false, store: None, name: nm(&state, span), params: None, result: Some(ty), start: Some(name_e("$nil", span)), span }));
+            self.note(NoteKind::Assumed, span, format!(
+                "`acknowledged({name})` is the sequence of `{name}`'s own `acknowledged` events, by the message each acknowledges, in order ({})",
+                self.instances[&name].describe()
+            ));
+        }
         for (name, msg) in self.logs.clone() {
             let contents = format!("{name}.contents");
             let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], maybe: false, to: None, span };
@@ -940,7 +1461,8 @@ impl<'a> Design<'a> {
                 Kind::User => {
                     for m in &inst.comp.members {
                         let Member::Action(a) = m else { continue };
-                        if a.with.is_some() {
+                        // Inputs happen as part of the event that causes them.
+                        if a.is_input() {
                             continue;
                         }
                         self.own_event(n, a);
@@ -949,10 +1471,17 @@ impl<'a> Design<'a> {
                 Kind::Model => {
                     for m in &inst.comp.members {
                         let Member::Action(a) = m else { continue };
-                        if inputs.contains(&(n.clone(), a.name.text.clone())) {
+                        // An input (`on append(m)`, or an action a component outputs into)
+                        // happens only when something sends it.
+                        if a.is_input() || inputs.contains(&(n.clone(), a.name.text.clone())) {
                             continue;
                         }
                         self.provider_event(n, a);
+                    }
+                }
+                Kind::Queue => {
+                    for a in self.queue_events(n) {
+                        self.provider_event(n, &a);
                     }
                 }
                 Kind::Store | Kind::NotRun => {}
@@ -961,7 +1490,7 @@ impl<'a> Design<'a> {
     }
 
     /// A component's own action, with what its outputs cause.
-    fn own_event(&mut self, u: &str, a: &'a Action) {
+    fn own_event(&mut self, u: &str, a: &Action) {
         let decl = format!("action `{}` of `{u}`", a.name.text);
         let params: Vec<String> = a.params.iter().map(|p| p.name.text.clone()).collect();
         let pieces = match self.body(u, a, &params, &decl) {
@@ -984,26 +1513,22 @@ impl<'a> Design<'a> {
 
     /// A provider's own action, firing whenever its guard holds, with the components that take
     /// part in it.
-    fn provider_event(&mut self, j: &str, a: &'a Action) {
+    fn provider_event(&mut self, j: &str, a: &Action) {
         let decl = format!("`{j}.{}`", a.name.text);
         let inst = self.instances[j].clone();
         let role = StepRole::Provider(ProviderAction { binding: j.to_string(), provider: inst.comp.name.text.clone(), action: a.name.text.clone() });
-        // The receivers: component actions written `with x.y(...)`, x bound to `j`, y this action.
-        let mut receivers: Vec<(String, &'a Action, Vec<Expr>)> = Vec::new();
-        for u in self.instances.values().filter(|i| i.kind == Kind::User) {
-            for m in &u.comp.members {
-                let Member::Action(b) = m else { continue };
-                let Some((x, y, args)) = b.with.as_ref().and_then(split_call) else { continue };
-                if y == a.name.text && matches!(u.args.get(&x), Some(Bound::Inst(k)) if k == j) {
-                    receivers.push((u.name.clone(), b, args));
-                }
-            }
-        }
-        if receivers.len() > 1 {
-            self.error(a.span, &decl, "more than one component taking part in one provider action is not yet supported");
+        // The handlers: inputs `on x.y(...)` of components, x bound to `j`, y this action.
+        let handlers: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == j && h.event == a.name.text).cloned().collect();
+        let comps: BTreeSet<&str> = handlers.iter().map(|h| h.comp.as_str()).collect();
+        if comps.len() > 1 {
+            self.error(a.span, &decl, format!(
+                "{} all handle `{j}.{}`: more than one component taking part in one provider event is not yet supported",
+                crate::system::and_list(&comps.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()),
+                a.name.text
+            ));
             return;
         }
-        let Some((u, b, pats)) = receivers.pop() else {
+        if handlers.is_empty() {
             // Alone.
             let params: Vec<String> = a.params.iter().map(|p| p.name.text.clone()).collect();
             let pieces = match self.provider_body(j, a, &HashMap::new(), &params, &decl) {
@@ -1021,13 +1546,26 @@ impl<'a> Design<'a> {
                 self.add_step(name, p, role.clone(), a.span);
             }
             return;
-        };
-        let bdecl = format!("action `{}` of `{u}`", b.name.text);
+        }
+        let many = handlers.len() > 1;
+        for h in handlers {
+            self.handled_event(j, a, &h, many, &role, &decl);
+        }
+    }
+
+    /// A provider's event `a` with one handler `h` of a component taking part: one step per path
+    /// through the provider's body and the handler's. A path of the handler through a `()` arm
+    /// is the input ignored (PRIN-10: the provider's event happens either way).
+    fn handled_event(&mut self, j: &str, a: &Action, h: &Handler, many: bool, role: &StepRole, decl: &str) {
+        let u = h.comp.clone();
+        let b = &h.action;
+        let bdecl = format!("`on {}.{}` of `{u}`", h.via, h.event);
+        let pats: Vec<Expr> = b.on.as_ref().map(|e| call_args(e).iter().map(|x| x.value.clone()).collect()).unwrap_or_default();
         if pats.len() != a.params.len() {
             self.error(b.span, &bdecl, format!("`{j}.{}` takes {} argument(s), found {}", a.name.text, a.params.len(), pats.len()));
             return;
         }
-        // The receiver's parameters, renamed apart from the provider's.
+        // The handler's parameters (the names its patterns bind), renamed apart from the provider's.
         let pnames: HashSet<String> = a.params.iter().map(|p| p.name.text.clone()).collect();
         let mut ren: HashMap<String, String> = HashMap::new();
         for p in &b.params {
@@ -1038,18 +1576,17 @@ impl<'a> Design<'a> {
             ren.insert(p.name.text.clone(), n);
         }
         let rf = |n: &str| ren.get(n).map(|x| name_e(x, Span::default()));
-        // Each provider parameter is given by the receiver's pattern, which must take every
-        // message (a refutable pattern would leave some deliveries to nobody).
+        // Each provider parameter is given by the handler's pattern: the step ranges over the
+        // messages of that shape (other shapes are other handlers', checked to cover them all).
         let mut sub: HashMap<String, Expr> = HashMap::new();
         for (p, pat) in a.params.iter().zip(&pats) {
-            if !self.irrefutable(pat, &b.params) {
-                self.error(pat.span, &bdecl, format!("`with {j}.{}(...)`: the pattern `{}` does not take every message; taking part in only some of a provider's events is not yet supported", a.name.text, printer::expr(pat)));
+            if !self.pattern_shape(pat) {
+                self.error(pat.span, &bdecl, format!("`{}`: a pattern of an input is `_`, a name it binds, or a constructor applied to patterns", printer::expr(pat)));
                 return;
             }
             sub.insert(p.name.text.clone(), map_names(pat, &mut Vec::new(), &rf));
         }
-        let provider_params: Vec<String> = Vec::new();
-        let owner = match self.provider_body(j, a, &sub, &provider_params, &decl) {
+        let owner = match self.provider_body(j, a, &sub, &[], decl) {
             Ok(p) => p,
             Err(e) => {
                 self.errors.push(e);
@@ -1057,11 +1594,11 @@ impl<'a> Design<'a> {
             }
         };
         let bparams: Vec<String> = b.params.iter().map(|p| ren[&p.name.text].clone()).collect();
-        // The receiver's body, its parameters renamed.
         let renamed = Action {
             params: b.params.iter().map(|p| Param { name: nm(&ren[&p.name.text], p.name.span), ty: p.ty.clone() }).collect(),
-            guard: b.guard.iter().map(|g| map_names(g, &mut Vec::new(), &rf)).collect(),
+            guard: Vec::new(),
             effects: b.effects.as_ref().map(|es| es.iter().map(|e| map_effect(e, &mut Vec::new(), &rf)).collect()),
+            on: None,
             with: None,
             ..b.clone()
         };
@@ -1072,26 +1609,21 @@ impl<'a> Design<'a> {
                 return;
             }
         };
+        let shown = format!("{j}.{}", a.name.text);
+        let shape = if many { Some(pats.iter().map(printer::expr).collect::<Vec<_>>().join(", ")) } else { None };
         for t in takes.iter_mut() {
-            t.labels.insert(0, format!("{u}.{}", b.name.text));
-        }
-        // Where the receiver's `when` does not hold, it ignores the input (PRIN-10).
-        if !renamed.guard.is_empty() {
-            let guards: Vec<Expr> = renamed.guard.iter().map(|g| self.rename(&u, g, &bparams)).collect();
-            let negated = ex(ExprKind::Not(Box::new(conj(guards.clone()).unwrap())), b.span);
-            let mut reads = BTreeSet::new();
-            for g in &guards {
-                self.state_names(g, &mut reads);
+            if t.nothing {
+                // Ignored where a `()` arm is taken (decided 2026-12-12): the arms say which.
+                t.labels.insert(0, format!("{PART}{u} ignores it"));
+                t.ignored.push(format!("`{u}` ignores `{shown}` where its handler takes a `()` arm"));
+            } else {
+                t.labels.insert(0, format!("{PART}{u}"));
             }
-            takes.push(Piece {
-                guards: vec![negated],
-                labels: vec![format!("{u} ignores it")],
-                ignored: vec![format!("`{u}` ignores `{j}.{}` where `{}` does not hold (`{}`)", a.name.text, b.guard.iter().map(printer::expr).collect::<Vec<_>>().join(", "), b.name.text)],
-                reads,
-                ..Default::default()
-            });
+            if let Some(sh) = &shape {
+                t.labels.insert(1, sh.clone());
+            }
         }
-        let combos = match product(vec![owner, takes], &decl, a.span) {
+        let combos = match product(vec![owner, takes], decl, a.span) {
             Ok(c) => c,
             Err(e) => {
                 self.errors.push(e);
@@ -1103,21 +1635,19 @@ impl<'a> Design<'a> {
             p.params = b.params.iter().map(|x| Param { name: nm(&ren[&x.name.text], x.name.span), ty: None }).collect();
             p.parts.insert(j.to_string());
             p.parts.insert(u.clone());
-            let name = step_name(&format!("{j}.{}", a.name.text), &p, several);
+            let name = step_name(&shown, &p, several);
             self.add_step(name, p, role.clone(), a.span);
         }
     }
 
-    /// Does `pat` take every value of its type? A name bound by the receiver, `_`, or a
-    /// constructor of a sum with one alternative applied to such patterns.
-    fn irrefutable(&self, pat: &Expr, params: &[Param]) -> bool {
+    /// Is `pat` a pattern an input may take: `_`, a name it binds, a constructor (alone or
+    /// applied to such patterns), or a constant?
+    fn pattern_shape(&self, pat: &Expr) -> bool {
         match &pat.kind {
-            ExprKind::Name(n) if n == "_" => true,
-            ExprKind::Name(n) => params.iter().any(|p| &p.name.text == n),
+            ExprKind::Name(_) | ExprKind::Number(_) => true,
             ExprKind::Apply { function, args } => {
                 let Some(c) = head_name(function) else { return false };
-                let Some(sum) = self.ctor_sum.get(c) else { return false };
-                self.sums[sum].len() == 1 && args.iter().all(|a| self.irrefutable(&a.value, params))
+                (self.ctor_sum.contains_key(c) || c == "some") && args.iter().all(|a| self.pattern_shape(&a.value))
             }
             _ => false,
         }
@@ -1136,7 +1666,16 @@ impl<'a> Design<'a> {
             ..a.clone()
         };
         let mut pieces = self.body(j, &substituted, params, decl)?;
-        if a.effects.is_some() && a.effect_list().is_empty() {
+        // A log whose acknowledged view a claim reads keeps its acknowledgements, in order.
+        if a.name.text == "acknowledged" && self.acked.contains_key(j) {
+            if let Some(p0) = a.params.first() {
+                let m = sub.get(&p0.name.text).cloned().unwrap_or_else(|| name_e(&p0.name.text, a.span));
+                for p in pieces.iter_mut() {
+                    p.appended.push((format!("{j}.acknowledged"), m.clone()));
+                }
+            }
+        }
+        if a.effects.is_some() && a.effect_list().iter().all(|e| matches!(e, Effect::Nothing(_))) {
             for p in pieces.iter_mut() {
                 p.labels.push("nothing changes".into());
             }
@@ -1327,6 +1866,12 @@ impl<'a> Design<'a> {
                         p.placeholders.push(format!("in {decl}: <placeholder: {t}>"));
                     }
                 }
+                // `()`: nothing changes; an input whose handler takes it is ignored.
+                Effect::Nothing(_) => {
+                    for p in paths.iter_mut() {
+                        p.nothing = true;
+                    }
+                }
                 Effect::Bare(x) if output_of(x).is_some() => {
                     let (target, action, args) = output_of(x).unwrap();
                     let inputs = self.input(inst, &target, &action, &args, params, decl, x.span)?;
@@ -1393,11 +1938,24 @@ impl<'a> Design<'a> {
             let [m] = args.as_slice() else {
                 return Err(err(span, decl, format!("`{target}.append` takes one message")));
             };
-            appended.push((j.clone(), m.clone()));
+            appended.push((format!("{j}.contents"), m.clone()));
         }
         let base = Piece { appended, parts: [j.clone()].into_iter().collect(), ..Default::default() };
+        if ji.kind == Kind::Queue {
+            if action != "send" {
+                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`; `{action}` is the queue's own event")));
+            }
+            let [m] = args.as_slice() else {
+                return Err(err(span, decl, format!("`{target}.send` takes one message")));
+            };
+            let mut out = Vec::new();
+            for piece in self.queue_send(&j, m, decl, span)? {
+                out.push(base.then(&piece, decl, span)?);
+            }
+            return Ok(out);
+        }
         match ji.kind {
-            Kind::NotRun => return Ok(vec![base]),
+            Kind::NotRun | Kind::Queue => return Ok(vec![base]),
             Kind::Store => return Err(err(span, decl, format!("`{target}.{action}`: a store is written by changing the state placed in it, not by calling it"))),
             Kind::User => return Err(err(span, decl, format!("`{target}.{action}`: an output to another component of the composition is not yet supported (only to providers)"))),
             Kind::Model => {}
@@ -1424,7 +1982,7 @@ impl<'a> Design<'a> {
             }
             let ignore = Piece {
                 guards: vec![ex(ExprKind::Not(Box::new(conj(guards).unwrap())), span)],
-                labels: vec![format!("{j} ignores {action}")],
+                labels: vec![format!("{PART}{j} ignores {action}")],
                 ignored: vec![format!("`{j}` ignores `{action}` where `{}` does not hold", pa.guard.iter().map(printer::expr).collect::<Vec<_>>().join(", "))],
                 reads,
                 ..Default::default()
@@ -1495,13 +2053,12 @@ impl<'a> Design<'a> {
     fn add_step(&mut self, name: String, p: Piece, role: StepRole, span: Span) {
         let mut effects = p.effects;
         let mut by_log: BTreeMap<String, Expr> = BTreeMap::new();
-        for (log, m) in &p.appended {
-            let contents = format!("{log}.contents");
-            let acc = by_log.remove(log).unwrap_or_else(|| name_e(&contents, span));
-            by_log.insert(log.clone(), apply_e("$snoc", vec![acc, m.clone()], span));
+        for (state, m) in &p.appended {
+            let acc = by_log.remove(state).unwrap_or_else(|| name_e(state, span));
+            by_log.insert(state.clone(), apply_e("$snoc", vec![acc, m.clone()], span));
         }
-        for (log, v) in by_log {
-            effects.push(Effect::Assign { target: name_e(&format!("{log}.contents"), span), value: v });
+        for (state, v) in by_log {
+            effects.push(Effect::Assign { target: name_e(&state, span), value: v });
         }
         if self.steps.contains_key(&name) {
             self.error(span, &name, format!("two steps are named `{name}`"));
@@ -1522,7 +2079,255 @@ impl<'a> Design<'a> {
         }
         self.basis.participants.insert(name.clone(), parts.into_iter().collect());
         self.steps.insert(name.clone(), role);
-        self.members.push(Member::Action(Action { name: nm(&name, span), params: p.params, with: None, guard: p.guards, effects: Some(effects), span }));
+        self.members.push(Member::Action(Action { name: nm(&name, span), params: p.params, on: None, with: None, guard: p.guards, effects: Some(effects), span }));
+    }
+
+    // ---- Queues (PRIN-12) ------------------------------------------------------------------------
+
+    /// A queue's message type, capacity and full policy, as the composition binds them.
+    fn queue_shape(&self, q: &str) -> Result<QueueShape, String> {
+        let i = &self.instances[q];
+        let message = match i.args.get("T") {
+            Some(Bound::Type(t)) => t.clone(),
+            _ => return Err(format!("`{q}`: a queue names the type of message it carries (`Queue(Request, capacity: 8, full: block)`)")),
+        };
+        let capacity = match i.args.get("capacity") {
+            Some(Bound::Value(Expr { kind: ExprKind::Number(n), .. })) => Some(n.parse::<u64>().map_err(|_| format!("`{q}`: capacity `{n}` is not a whole number"))?),
+            Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if n == "unbounded" => None,
+            Some(other) => return Err(format!("`{q}`: capacity is a whole number or `unbounded`, found {other:?}")),
+            None => return Err(format!("`{q}`: a queue states its capacity (PRIN-12)")),
+        };
+        let full = match i.args.get("full") {
+            Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if matches!(n.as_str(), "block" | "reject" | "drop-newest" | "drop-oldest") => n.clone(),
+            _ => return Err(format!("`{q}`: a queue states its full policy: `block`, `reject`, `drop-newest` or `drop-oldest` (PRIN-12)")),
+        };
+        Ok(QueueShape { message, capacity, full })
+    }
+
+    /// Each queue's state, its guarantee, and what it rests on.
+    fn queues(&mut self) {
+        let qs: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::Queue).map(|i| i.name.clone()).collect();
+        let span = self.comp.span;
+        for q in qs {
+            let shape = match self.queue_shape(&q) {
+                Ok(x) => x,
+                Err(m) => {
+                    self.error(span, "the deployment", m);
+                    continue;
+                }
+            };
+            let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], maybe: false, to: None, span };
+            let add = |this: &mut Self, name: &str, ty: TypeExpr, start: Expr, ghost: bool| {
+                let flat = format!("{q}.{name}");
+                this.states.insert(flat.clone(), StateRole { owner: Some(q.clone()), ghost, ..Default::default() });
+                this.members.push(Member::State(State { ghost, store: None, name: nm(&flat, span), params: None, result: Some(ty), start: Some(start), span }));
+            };
+            if shape.capacity != Some(0) {
+                add(self, "held", seq(&shape.message), name_e("$nil", span), false);
+            }
+            if shape.full == "block" {
+                add(self, "granted", TypeExpr::named(nm("Natural", span)), ex(ExprKind::Number("0".into()), span), false);
+                add(self, "sent-without-room", TypeExpr::named(nm("Boolean", span)), name_e("false", span), true);
+                let name = format!("{q}.sends-only-with-room");
+                self.claims.insert(name.clone(), ClaimOwner::Provider { binding: q.clone(), provider: "Queue".into() });
+                self.claim_texts.insert(name.clone(), "every send uses room the queue granted and that is not yet used".into());
+                self.members.push(Member::Claim(Claim {
+                    kind: ClaimKind::Guarantee,
+                    name: nm(&name, span),
+                    body: Some(bin(BinaryOp::Eq, name_e(&format!("{q}.sent-without-room"), span), name_e("false", span))),
+                    by: Vec::new(),
+                    span,
+                }));
+            }
+            if shape.full == "reject" && shape.capacity != Some(0) {
+                add(self, "refusing", seq(&shape.message), name_e("$nil", span), false);
+            }
+            let cap = match shape.capacity {
+                Some(0) => "capacity 0 (a rendezvous: the consumer takes part in the send itself)".to_string(),
+                Some(n) => format!("capacity {n}, full: {}", shape.full),
+                None => "unbounded".to_string(),
+            };
+            if shape.capacity.is_none() {
+                self.basis.provider_asserts.entry(q.clone()).or_default().push(format!("`{q}` is an unbounded queue (PRIN-12: unbounded is a declared simplification)"));
+            }
+            self.note(NoteKind::Assumed, span, format!(
+                "`{q}` ({}): a queue of `{}`, {cap}; run as the tool's own model of library `queue` (its bodies are placeholders, read as stated there)",
+                self.instances[&q].describe(), shape.message
+            ));
+        }
+    }
+
+    /// What a send into queue `q` does, as the queue's part of the producer's step.
+    fn queue_send(&mut self, q: &str, m: &Expr, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
+        let shape = self.queue_shape(q).map_err(|x| err(span, decl, x))?;
+        let held = || name_e(&format!("{q}.held"), span);
+        let granted = || name_e(&format!("{q}.granted"), span);
+        let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
+        let snoc = |l: Expr, x: &Expr| apply_e("$snoc", vec![l, x.clone()], span);
+        let length = |l: Expr| apply_e("$length", vec![l], span);
+        let piece = |guards: Vec<Expr>, effects: Vec<Effect>, label: &str| {
+            let mut reads = BTreeSet::new();
+            let mut writes = BTreeSet::new();
+            for g in &guards {
+                for n in names_in(g) {
+                    if n.starts_with(&format!("{q}.")) {
+                        reads.insert(n);
+                    }
+                }
+            }
+            for e in &effects {
+                if let Effect::Assign { target, value } = e {
+                    if let Some(h) = head_name(target) {
+                        writes.insert(h.to_string());
+                    }
+                    for n in names_in(value) {
+                        if n.starts_with(&format!("{q}.")) {
+                            reads.insert(n);
+                        }
+                    }
+                }
+            }
+            Piece { guards, effects, labels: vec![format!("{PART}{q} {label}")], reads, writes, parts: [q.to_string()].into_iter().collect(), ..Default::default() }
+        };
+        let mut out = Vec::new();
+        // Block: the producer must hold room; a send without breaks the queue's protocol.
+        let room = shape.full == "block";
+        let (with_room, without_room) = if room {
+            (
+                vec![bin(BinaryOp::Gt, granted(), num(0))],
+                vec![bin(BinaryOp::Eq, granted(), num(0))],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let take_room = || if room { vec![assign(granted(), bin(BinaryOp::Sub, granted(), num(1)))] } else { Vec::new() };
+        let broken = || vec![assign(name_e(&format!("{q}.sent-without-room"), span), name_e("true", span))];
+        match shape.capacity {
+            Some(0) => {
+                // A rendezvous: the consumer takes it in the same event.
+                let takes = self.delivered_now(q, m, decl, span)?;
+                for t in takes {
+                    let mut p = piece(with_room.clone(), take_room(), "hands it over");
+                    p = p.join(&t);
+                    out.push(p);
+                    if room {
+                        let mut p = piece(without_room.clone(), broken(), "hands it over, with no room held");
+                        p = p.join(&t);
+                        out.push(p);
+                    }
+                }
+                return Ok(out);
+            }
+            None => {
+                out.push(piece(Vec::new(), vec![assign(held(), snoc(held(), m))], "takes it"));
+                return Ok(out);
+            }
+            Some(n) => {
+                let fits = bin(BinaryOp::Lt, length(held()), num(n));
+                let full = bin(BinaryOp::Ge, length(held()), num(n));
+                match shape.full.as_str() {
+                    "block" => {
+                        // Room granted guarantees space; a send without it is still taken (so the
+                        // run goes on) and breaks `sends-only-with-room`.
+                        let mut e = take_room();
+                        e.push(assign(held(), snoc(held(), m)));
+                        out.push(piece(with_room.clone(), e, "takes it"));
+                        let mut e = broken();
+                        e.push(assign(held(), snoc(held(), m)));
+                        out.push(piece(without_room.clone(), e, "takes it, with no room held"));
+                    }
+                    "reject" => {
+                        out.push(piece(vec![fits], vec![assign(held(), snoc(held(), m))], "takes it"));
+                        let refusing = name_e(&format!("{q}.refusing"), span);
+                        out.push(piece(vec![full], vec![assign(refusing.clone(), snoc(refusing, m))], "is full: it will reject it"));
+                    }
+                    "drop-newest" => {
+                        out.push(piece(vec![fits], vec![assign(held(), snoc(held(), m))], "takes it"));
+                        out.push(piece(vec![full], Vec::new(), "is full: it drops it"));
+                    }
+                    _ => {
+                        out.push(piece(vec![fits], vec![assign(held(), snoc(held(), m))], "takes it"));
+                        out.push(piece(vec![full], vec![assign(held(), snoc(apply_e("$tail", vec![held()], span), m))], "is full: it drops the oldest"));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A rendezvous: the consumer's handler of `q.deliver` for message `m`, as part of the
+    /// producer's step. The message's shape must decide which handler takes it.
+    fn delivered_now(&mut self, q: &str, m: &Expr, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
+        let hs: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == q && h.event == "deliver").cloned().collect();
+        for h in &hs {
+            let pats: Vec<Expr> = call_args(h.action.on.as_ref().unwrap()).iter().map(|a| a.value.clone()).collect();
+            let [pat] = pats.as_slice() else { continue };
+            let Some(binds) = self.match_static(m, pat) else { continue };
+            let f = |n: &str| binds.get(n).cloned();
+            let effects: Vec<Effect> = h.action.effect_list().iter().map(|e| map_effect(e, &mut Vec::new(), &f)).collect();
+            let a = Action { params: Vec::new(), effects: Some(effects), on: None, with: None, guard: Vec::new(), ..h.action.clone() };
+            let bdecl = format!("`on {}.deliver` of `{}`", h.via, h.comp);
+            let mut takes = self.body(&h.comp, &a, &[], &bdecl)?;
+            for t in takes.iter_mut() {
+                t.parts.insert(h.comp.clone());
+                if t.nothing {
+                    t.labels.insert(0, format!("{PART}{} ignores it", h.comp));
+                    t.ignored.push(format!("`{}` ignores `{q}.deliver` where its handler takes a `()` arm", h.comp));
+                } else {
+                    t.labels.insert(0, format!("{PART}{}", h.comp));
+                }
+            }
+            return Ok(takes);
+        }
+        if hs.is_empty() {
+            return Ok(vec![Piece::default()]);
+        }
+        Err(err(span, decl, format!("a rendezvous on `{q}`: which handler takes `{}` is not decided by its shape; this is not yet supported", printer::expr(m))))
+    }
+
+    /// A queue's own events: delivering its first message, granting room (block), rejecting
+    /// (reject). Written in flat terms.
+    fn queue_events(&self, q: &str) -> Vec<Action> {
+        let Ok(shape) = self.queue_shape(q) else { return Vec::new() };
+        let span = self.comp.span;
+        let m = || name_e("m", span);
+        let param = || vec![Param { name: nm("m", span), ty: None }];
+        let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
+        let mk = |name: &str, params: Vec<Param>, guard: Vec<Expr>, effects: Vec<Effect>| Action { name: nm(name, span), params, on: None, with: None, guard, effects: Some(effects), span };
+        let mut out = Vec::new();
+        let held = name_e(&format!("{q}.held"), span);
+        if shape.capacity != Some(0) {
+            out.push(mk(
+                "deliver",
+                param(),
+                vec![bin(BinaryOp::Eq, apply_e("$first", vec![held.clone()], span), apply_e("some", vec![m()], span))],
+                vec![assign(held.clone(), apply_e("$tail", vec![held.clone()], span))],
+            ));
+        }
+        if shape.full == "block" {
+            let granted = name_e(&format!("{q}.granted"), span);
+            let used = match shape.capacity {
+                Some(0) => granted.clone(),
+                _ => bin(BinaryOp::Add, apply_e("$length", vec![held.clone()], span), granted.clone()),
+            };
+            let room = match shape.capacity {
+                Some(0) => vec![bin(BinaryOp::Lt, used, num(1))],
+                Some(n) => vec![bin(BinaryOp::Lt, used, num(n))],
+                // Unbounded and blocking: room whenever none is held.
+                None => vec![bin(BinaryOp::Lt, granted.clone(), num(1))],
+            };
+            out.push(mk("room", Vec::new(), room, vec![assign(granted.clone(), bin(BinaryOp::Add, granted, num(1)))]));
+        }
+        if shape.full == "reject" && shape.capacity != Some(0) {
+            let refusing = name_e(&format!("{q}.refusing"), span);
+            out.push(mk(
+                "rejected",
+                param(),
+                vec![bin(BinaryOp::Eq, apply_e("$first", vec![refusing.clone()], span), apply_e("some", vec![m()], span))],
+                vec![assign(refusing.clone(), apply_e("$tail", vec![refusing], span))],
+            ));
+        }
+        out
     }
 
     // ---- Stores ---------------------------------------------------------------------------------
@@ -1536,7 +2341,9 @@ impl<'a> Design<'a> {
             let decl = format!("`{}` ({})", s.name, s.comp.name.text);
             for m in &s.comp.members {
                 let Member::Action(a) = m else { continue };
-                if a.name.text == "write" {
+                // Writes are what the components placing state there do; an input to a store
+                // is not one of its own steps.
+                if a.name.text == "write" || a.is_input() {
                     continue;
                 }
                 if !a.guard.is_empty() || a.with.is_some() {
@@ -1548,6 +2355,7 @@ impl<'a> Design<'a> {
                 let mut what = Vec::new();
                 for e in a.effect_list() {
                     match e {
+                        Effect::Nothing(_) => {}
                         Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
                             self.note(NoteKind::NotYetExpressible, *span, format!("in {} `{}`: `<placeholder: {t}>` is read as no effect, never as code; every verdict whose run takes it rests on it", s.comp.name.text, a.name.text));
                             placeholders.push(format!("in {} `{}`: <placeholder: {t}>", s.comp.name.text, a.name.text));
@@ -1599,6 +2407,10 @@ impl<'a> Design<'a> {
                     self.note(NoteKind::NotYetExpressible, c.span, format!("guarantee `{}` of `{}` ({}, bound to `{}`): {text}", c.name.text, k.name.text, i.comp.name.text, i.name));
                 }
             }
+            // A queue's model is the tool's own; its placeholders say what it reads.
+            if i.kind == Kind::Queue {
+                continue;
+            }
             for m in &i.comp.members {
                 if let Member::Placeholder(p) = m {
                     self.note(NoteKind::NotYetExpressible, p.span, format!("in `{}`: <placeholder: {}>", i.comp.name.text, p.text));
@@ -1606,6 +2418,42 @@ impl<'a> Design<'a> {
             }
         }
     }
+}
+
+/// `=` on events is identity (decided 2026-12-12): an entry of a log bound whole by a function's
+/// parameter (`filter(e -> ...)`) is an event, and comparing it with a plain value (a message's
+/// content) is a type error. Patterns match content.
+fn event_compared_with_value(e: &Expr, logs: &HashMap<String, (String, String)>) -> Result<(), String> {
+    fn walk(e: &Expr, events: &mut Vec<String>) -> Result<(), String> {
+        if let ExprKind::ArmFn { pattern, body } = &e.kind {
+            if let ExprKind::Name(x) = &pattern.kind {
+                if x != "_" {
+                    events.push(x.clone());
+                    let r = walk(body, events);
+                    events.pop();
+                    return r;
+                }
+            }
+        }
+        if let ExprKind::Binary { op: BinaryOp::Eq | BinaryOp::NotEq, left, right } = &e.kind {
+            let is_event = |x: &Expr| matches!(&x.kind, ExprKind::Name(n) if events.contains(n));
+            let is_value = |x: &Expr| matches!(&x.kind, ExprKind::Apply { .. } | ExprKind::Number(_)) && head_name(x) != Some("id");
+            for (a, b) in [(left, right), (right, left)] {
+                if is_event(a) && is_value(b) {
+                    return Err(format!(
+                        "`{}` compares the event `{}` with the value `{}`: `=` on events is identity (decided 2026-12-12), so this is a type error. Match its content with a pattern (`filter({})`), or compare identities (`id(e) = id(f)`)",
+                        printer::expr(e), printer::expr(a), printer::expr(b), printer::expr(b)
+                    ));
+                }
+            }
+        }
+        for c in e.children() {
+            walk(c, events)?;
+        }
+        Ok(())
+    }
+    let _ = logs;
+    walk(e, &mut Vec::new())
 }
 
 /// The name of a step: the owner's action, then the arms it takes, then each part that took
@@ -1621,9 +2469,9 @@ fn step_name(owner: &str, p: &Piece, several: bool) -> String {
         }
     };
     for l in &p.labels {
-        if l.contains('.') || l.contains(" ignores ") {
+        if let Some(part) = l.strip_prefix(PART) {
             flush(&mut out, &mut arms);
-            out.push_str(&format!(" / {l}"));
+            out.push_str(&format!(" / {part}"));
         } else if several || l == "nothing changes" {
             arms.push(l.clone());
         }

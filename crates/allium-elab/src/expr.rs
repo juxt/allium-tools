@@ -187,7 +187,7 @@ impl<'s> Elab<'s> {
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
         // The composition's internal operations on sequences (never written in a spec).
-        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$view" | "$merge") {
+        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge") {
             return self.sequence_op(cx, e, x, args);
         }
         // A combinator over sequences, and a pure definition.

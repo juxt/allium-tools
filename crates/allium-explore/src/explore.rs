@@ -799,9 +799,16 @@ fn bfs(
     let m = cx.m;
     let rank = crate::instance::coincidences(inst);
     let sizes = inst.sizes.clone();
+    let keys = render::business_keys(m, inst);
     let trace_to = |codec: &Codec, sym: &Symmetry, states: &[Row], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
         let (mut t, pi) = trace_to(m, codec, sym, &sizes, states, nodes, at, extra, settings, instance);
         t.coincidences = rank;
+        // An entity that declares its business identity is named by it too (`p1 (key k1)`),
+        // as production telemetry would name it (decided 2026-12-12).
+        if !keys.is_empty() {
+            t.summary = render::with_keys(&t.summary, &keys);
+            t.steps = t.steps.iter().map(|x| render::with_keys(x, &keys)).collect();
+        }
         (t, pi)
     };
     let start_v = mach.named(&format!("{}.start", m.component));

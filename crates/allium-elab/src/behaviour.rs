@@ -447,6 +447,8 @@ impl<'s> Elab<'s> {
                 return r;
             }
             Effect::Becomes { target, value } | Effect::Assign { target, value } => (target, Some(value), true),
+            // `()`: changes nothing.
+            Effect::Nothing(_) => return true,
             Effect::Match(m) => {
                 self.err(m.span, &cx.decl, "a `match` among an action's effects is read only through a composition (allium-explore with the providers' libraries)");
                 return false;
@@ -909,6 +911,8 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 pub(crate) fn refinement_words(fact: &str) -> String {
     if let Some(g) = fact.strip_suffix(".filter") {
         format!("the filter on the type of `{g}`")
+    } else if let Some(g) = fact.strip_suffix(".identity") {
+        format!("`{g}` as a business identity (by construction)")
     } else {
         format!("the `where` of `{}`", fact.strip_suffix(".where").unwrap_or(fact))
     }

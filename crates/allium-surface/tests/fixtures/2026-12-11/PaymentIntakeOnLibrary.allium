@@ -1,4 +1,4 @@
--- FIXTURE (allium-tools): a copy of allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium as of
+-- FIXTURE (allium-tools): a copy of allium-rnd frontier/showcase/allium/PaymentIntakeOnLibrary.allium as of (surface: 2026-12-11)
 -- 2026-12-11 (commit c4489fa), changed only where marked FIXTURE below:
 --   * the imports also name `AppendLog`, `RecordStore` and `Outbox`, which the spec uses (PRIN-1);
 --   * `ledger-balance`'s two placeholders are filled in the simplest provisional way: the signed amount is

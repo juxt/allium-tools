@@ -1,0 +1,255 @@
+-- FIXTURE (allium-tools): the 2026-12-12 library copy rewritten by hand in the evening forms (SYNTAX-NOW addendum
+-- "evening"): inputs `on`, internal steps `action`, `()` for no change, declared simplifications as `asserts`
+-- items in the provider's own body (METHOD-6, read by the tool and listed in verdicts). allium-rnd's own rewrite
+-- of the libraries supersedes this copy when it lands; the version number is left as it was.
+-- new syntax. Reworked 2026-12-11 (walkthrough stop 10); published promises moved into contracts the same day
+-- (contracts are the public API). Revised 2026-12-12 (library version 2): each store declares where its model is
+-- gentler than the thing it stands for (METHOD-6), and the outbox relays by identity (PRIN-10). The tool reads the
+-- version-1 copy in allium-tools (allium-pkg tests/fixtures/library-2026-12-11), not this file.
+--
+-- Faults fire on their own. Each store's restart is an ordinary action of the store, happening whenever its guard
+-- holds; a design does not wire it in. A design that needs a restart left out asserts that in an extension
+-- (`component SteadyMemory extends Memory asserts never-restarts : …`), and every verdict resting on it lists it.
+-- Each store's `process-restarts` is its own event. A real process restart is one event that every store in the
+-- process, and the process itself, take part in; the models do not share it (see the friction log), so a model may
+-- restart one store while its user carries on, which is rougher than reality, not gentler.
+--
+-- LIBRARY: a record store, in the forms a design usually chooses between.
+--
+-- What differs between them is one question: what survives a restart? A volatile store forgets everything.
+-- A durable store keeps every write that has landed, but an action's writes land one at a time, so a restart
+-- can fall between them. A transactional store lands all of an action's writes together.
+--
+-- How a store is described (2026-12-11). Each component has two parts:
+--   published   the contracts it satisfies: action names and parameters and guarantees, stated only in terms of
+--               what a user sees: writes, reads and restarts (PRIN-9). This is all a design, or a component that
+--               extends the store, can refer to.
+--   sealed      everything else: its state and the bodies of its actions, a runnable model the explorer steps
+--               through. Never visible outside (SEAL-1). The tool checks that the model keeps the published
+--               guarantees.
+-- No marker is needed: contracts are the public API (decided 2026-12-11; this replaces the earlier rule that
+-- action names and guarantees are always published). So each store states its own promises in a contract it
+-- satisfies beside `RecordStore`, and each action is written once, with its body, in the store.
+-- The contract names `Volatile`, `ProcessMemory`, `Durable`, `Transactional` and `AtLeastOnceRelay` are
+-- provisional (frontier/increments/provisional-names.md).
+
+library store          -- its one integer version lives in allium.library (F2; package process, 2026-12-11)
+import log refer AppendLog
+
+-- ── WHAT ANY RECORD STORE OFFERS ─────────────────────────────────────────────────────────────────────────
+
+-- A store holds the state a component declares through it (`state ledger.balance(a : Account) : …`). Each
+-- declared piece of state at each key is a slot: `balance(a1)` is one slot, `answer(k1)` another. Writing
+-- `balance(a) := v` in a component is a write to the store; reading `balance(a)` is a read from it.
+contract RecordStore
+  type Slot
+  type Value(s : Slot)                         -- what a slot holds: money for balance(a), an answer for answer(k)
+  given start(s : Slot) : Value(s)             -- the start value the component declared
+
+  action write(s : Slot, v : Value(s))
+
+  guarantee reads-see-writes :
+    <placeholder: while the process runs, a read of s returns the last value written to s, or start(s) if
+     none has been>
+end
+
+-- ── A VOLATILE STORE: a cache server without persistence ─────────────────────────────────────────────────
+
+-- What a store that forgets on its own restarts promises.
+contract Volatile
+  action restarts                                          -- the store's own restart
+
+  guarantee forgets-on-restart :
+    <placeholder: after restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- Stands alone (decided 2026-12-11; it was identical to Memory): it forgets on its own restarts, and its
+-- user's restart leaves it untouched.
+component VolatileStore satisfies RecordStore, Volatile
+  <placeholder: stands alone (a cache server): its user's restart leaves it untouched>
+
+  -- sealed: the model
+  state held(s : Slot) : Value(s)? = none      -- a read of s returns v if held(s) = some(v), else start(s)
+
+  on write(s, v)
+    then held(s) := some(v)
+
+  action restarts                                          -- the cache server's own restart
+    then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  -- Where this model is gentler than a cache server; every verdict resting on this model lists them.
+  asserts never-evicts :
+    <placeholder: it never drops a slot it holds except by restarting. A real cache under memory pressure evicts
+     (Redis `maxmemory` with any policy but `noeviction`); a read then returns start(s) while the server runs>
+  asserts always-answers :
+    <placeholder: every write and read is answered: no time-outs, no connection loss, no unknown outcome>
+  asserts one-copy :
+    <placeholder: a single server: no replica serving reads that lag its writes>
+end
+
+-- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
+
+-- What a store inside its user's process promises.
+contract ProcessMemory
+  action process-restarts                                  -- its user's process restarts
+
+  guarantee forgets-on-restart :
+    <placeholder: after process-restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- Lives inside its user's process and forgets when that process restarts.
+component Memory satisfies RecordStore, ProcessMemory
+  <placeholder: lives inside its user's process: restarts with it>
+
+  -- sealed: the model
+  state held(s : Slot) : Value(s)? = none
+
+  on write(s, v)
+    then held(s) := some(v)
+
+  action process-restarts
+    then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  --   none gentler than process memory. Rougher: `process-restarts` here is this store's alone, so the model can
+  --   empty the memory while its user carries on, which a real process does not do.
+end
+
+-- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
+
+contract Durable
+  action process-restarts                                  -- its user's process restarts
+
+  guarantee keeps-landed-writes :
+    <placeholder: after process-restarts, a read of s returns the last value written to s that had landed>
+
+  guarantee lands-one-at-a-time :
+    <placeholder: the writes of one action land separately, so a restart can fall between them>
+end
+
+component DurableStore satisfies RecordStore, Durable
+  <placeholder: lives inside its user's process (a local file): a restart drops writes that have not landed>
+
+  -- sealed: the model
+  state landed(s : Slot)  : Value(s)? = none   -- what a read after a restart sees
+  state pending(s : Slot) : Value(s)? = none   -- written, not yet landed
+
+  on write(s, v)
+    then pending(s) := some(v)
+
+  action write-lands(s, v)
+    when pending(s) = some(v)
+    then landed(s)  := some(v),
+         pending(s) := none
+
+  action process-restarts
+    then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  asserts whole-writes :
+    <placeholder: a write lands whole or not at all. A real file can be left with a torn record after a power
+     loss, unless the format checksums its records and drops the torn one>
+  asserts landed-is-kept :
+    <placeholder: once a write has landed it survives every restart: the disk and `fsync` do not lie, and the disk
+     is never lost>
+  asserts always-answers :
+    <placeholder: a write is never refused (disk full, permission, I/O error)>
+end
+
+-- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
+
+contract Transactional
+  action process-restarts                                  -- its user's process restarts
+
+  guarantee keeps-every-write :
+    <placeholder: a restart of its user changes nothing a read returns>
+
+  guarantee commits-whole :
+    <placeholder: all of one action's writes to this store land together or not at all; writes the same
+     action makes to any other provider (another store, a log) are not included>
+end
+
+component TransactionalStore satisfies RecordStore, Transactional
+  <placeholder: stands alone (a database server): its user's restart leaves it untouched>
+
+  -- sealed: the model. All of an action's writes are one step, which is how actions already work, so the
+  -- model is the simplest of the four: the store is never split.
+  state held(s : Slot) : Value(s)? = none
+
+  on write(s, v)
+    then held(s) := some(v)
+
+  action process-restarts
+    then ()                                                -- changes nothing (2026-12-12)
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  -- Where this model is gentler than a database server. The name promises more than the model shows (hostile H-20);
+  -- these say how much more.
+  asserts every-action-commits :
+    <placeholder: every action's writes commit: the server never refuses, aborts or times out a transaction>
+  asserts outcome-always-known :
+    <placeholder: the user always learns the outcome; a real client whose connection drops during COMMIT cannot
+     tell whether it committed>
+  asserts serialisable-actions :
+    <placeholder: each action sees every earlier action's writes and none of a concurrent one's>
+  asserts commits-survive-failover :
+    <placeholder: a committed write is never lost: no failover to an asynchronous replica that had not received it>
+end
+
+-- What this means for a design: an idempotency record kept in a VolatileStore is gone after a restart; in a
+-- DurableStore it survives, but a restart can still fall between writing the balances and writing the record;
+-- only in a TransactionalStore, together with the balances, can the two never come apart. And a write to a
+-- store is never atomic with an append to a log: that is the dual-write problem, and an outbox is its usual
+-- answer.
+
+-- ── AN OUTBOX: messages that commit with a store, relayed to a log ───────────────────────────────────────
+
+-- The usual answer to the dual write (2026-12-11; `Outbox` provisional). An outbox is itself a log that takes
+-- appends. Appending to it is a write to its store, so the message lands with the same action's other writes to
+-- that store, and is lost with them. A relay then appends each message to the log, in the order they were
+-- appended, at least once: a restart between relaying a message and marking it relayed relays it again, so the
+-- log may carry a message twice. Readers read the log.
+--
+-- Identity (PRIN-10). The relay appends each message with the identity it was appended to the outbox with (library
+-- `log`, `AppendLog`). A message relayed twice is two entries with one identity, so a reader can tell a relay
+-- duplicate (`distinct-by(id)` removes it) from its writer appending equal content twice (two identities). Version
+-- 1 could not: the log held values.
+contract AtLeastOnceRelay(store : RecordStore, log : AppendLog)
+  guarantee commits-with-the-store :
+    <placeholder: an appended message lands exactly when the same action's writes to `store` land, and is lost
+     exactly when they are>
+
+  guarantee relays-at-least-once :
+    <placeholder: every message that has landed is appended to `log` at least once, in the order appended>
+end
+
+component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLeastOnceRelay(store, log)
+  <placeholder: lives inside its user's process; what it holds lives in `store`>
+
+  -- sealed: the model. A sequence held in a store has no surface yet, and the header does not name the type of
+  -- message the outbox carries, so the bodies that use them are placeholders.
+  <placeholder: state store.waiting : the messages appended and not yet marked relayed, in order; none at the start>
+  <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
+   start>
+
+  on append(m)
+    then <placeholder: m is added at the end of `waiting`>
+
+  action relay
+    then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now
+          the one relayed; it stays waiting>
+
+  action mark-relayed
+    then <placeholder: the message relayed stops waiting, where it is still the first waiting (the store may have
+          lost it); no message is relayed now>
+
+  action process-restarts                                -- its user's process restarts
+    then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
+
+  -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
+  asserts one-relay :
+    <placeholder: one relay, relaying one message at a time, first waiting first>
+  asserts relay-append-lands :
+    <placeholder: the relay's `log.append` is never lost and never refused>
+end
