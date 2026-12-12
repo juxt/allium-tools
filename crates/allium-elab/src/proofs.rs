@@ -17,6 +17,8 @@
 
 use crate::core::{self, Ex};
 use crate::preterm::{read_sexps, to_pre, Pre, Scope, Sexp};
+use crate::pending::PendingRoute;
+use crate::system::GuaranteeInfo;
 use crate::Elaborated;
 use allium_kernel::{Decl, Name};
 use std::collections::HashMap;
@@ -96,8 +98,32 @@ pub struct Verdict {
     pub obligations: Vec<(String, Discharge)>,
     /// The kernel-checked verdict, if every obligation was discharged.
     pub checked: Option<String>,
-    /// The world declarations the verdict rests on, in the spec's words.
+    /// The axioms the kernel-checked verdict rests on (`axioms_of`): world declarations, in
+    /// the spec's words where it has them.
     pub rests_on: Vec<String>,
+    /// The stronger claim it was proved (or attempted) through, if not the claim as it stands.
+    pub route: Option<RouteUsed>,
+    /// The time the attempt took.
+    pub time: std::time::Duration,
+    /// Every stronger claim tried that did not close, with its obligations left open and why.
+    pub tried: Vec<Tried>,
+}
+
+/// A stronger claim tried for a claim, and what it left open.
+#[derive(Clone, Debug)]
+pub struct Tried {
+    pub route: RouteUsed,
+    pub open: Vec<(String, String)>,
+}
+
+/// A stronger claim a verdict went through ([`crate::pending`]).
+#[derive(Clone, Debug)]
+pub struct RouteUsed {
+    pub log: String,
+    /// The queue of pending messages the stronger claim covers.
+    pub queue: String,
+    /// The component's own claims used as proof steps.
+    pub steps: Vec<String>,
 }
 
 impl Elaborated {
@@ -194,7 +220,10 @@ impl Elaborated {
     }
 
     /// Discharge every obligation of the named guarantees for the settings the file covers,
-    /// and check the verdicts.
+    /// and check the verdicts. A guarantee whose own obligations do not all close is tried
+    /// through each stronger claim the elaborator stated for it ([`crate::pending`]): a verdict
+    /// through one is the stronger claim's generated proof, then the stronger claim implies it,
+    /// all checked by the kernel.
     pub fn check_proofs(&mut self, file: &ProofFile, guarantees: &[&str]) -> Result<Vec<Verdict>, String> {
         let (cfg, opens, covers) = self.cell(file)?;
         let tag = self.core.env.names().len();
@@ -225,93 +254,212 @@ impl Elaborated {
             let Some(info) = self.guarantees.iter().find(|x| &x.name == g).cloned() else {
                 return Err(format!("there is no elaborated guarantee `{g}`"));
             };
-            let mut proofs = Vec::new();
-            let mut report = Vec::new();
-            let mut all = true;
-            for o in &info.obligations {
-                let ob = self.obligations[*o].clone();
-                if !done.contains_key(o) {
-                    let name = format!("{}.proof.{tag}.{o}", self.component);
-                    let stmt = core::app(core::cnst(&ob.kname), cfg.clone());
-                    let target = self.core.pis(&opens, stmt);
-                    let how = match file.proofs.iter().find(|(h, _, _)| *h == ob.headline) {
-                        Some((_, pre, line)) => match self.prove_with(&name, &target, pre) {
-                            Ok(()) => Discharge::Given,
-                            Err(e) => Discharge::Open(format!("line {line}: {e}")),
-                        },
-                        None => match self.core.auto(&target, 12) {
-                            Some(p) => match self.add_def(&name, &target, &p) {
-                                Ok(()) => Discharge::Search,
-                                Err(e) => Discharge::Open(e),
-                            },
-                            None => Discharge::Open("no proof given, and the search found none".into()),
-                        },
-                    };
-                    done.insert(*o, (name, how));
-                }
-                let (name, how) = done[o].clone();
-                if matches!(how, Discharge::Open(_)) {
-                    all = false;
-                }
-                proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
-                report.push((ob.headline.clone(), how));
-            }
-            // The claims' assumptions, for these settings.
-            let mut asm_proofs = Vec::new();
-            for (c, i) in &info.assumptions {
-                let claim = self.claims.iter().find(|x| &x.name == c).unwrap().clone();
-                let a = self.core.subst(&claim.assuming[*i], self.cfg_local, &cfg);
-                let target = self.core.pis(&opens, a);
-                let name = format!("{}.proof.{tag}.assuming.{c}.{i}", self.component);
-                let how = match self.core.auto(&target, 6) {
-                    Some(p) => match self.add_def(&name, &target, &p) {
-                        Ok(()) => Discharge::Search,
-                        Err(e) => Discharge::Open(e),
-                    },
-                    None => Discharge::Open(format!(
-                        "these settings do not meet its condition `{}`",
-                        claim.assuming_text[*i]
-                    )),
-                };
-                if matches!(how, Discharge::Open(_)) {
-                    all = false;
-                }
-                report.push((format!("`{c}` is claimed only where {}", claim.assuming_text[*i]), how));
-                asm_proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
-            }
+            let started = std::time::Instant::now();
+            let plain = self.discharge(&info, file, &cfg, &opens, tag, &mut done);
+            let mut tried: Vec<Tried> = Vec::new();
             let mut checked = None;
-            let mut rests_on = Vec::new();
-            if all {
-                let name = format!("{}.{g}.verdict.{tag}", self.component);
-                // The system the guarantee is claimed for (without the hazards it does not tolerate).
-                let sys = core::app(core::cnst(&info.system), cfg.clone());
-                let pred = core::app(core::cnst(&format!("{}.{g}", self.component)), cfg.clone());
-                let concl = core::apps(core::cnst("always"), [sys, pred]);
-                let ty = self.core.pis(&opens, concl);
-                let mut args = vec![cfg.clone()];
-                args.extend(asm_proofs);
-                args.extend(proofs);
-                let value = self.core.lams(&opens, core::apps(core::cnst(&info.holds_if), args));
-                self.add_def(&name, &ty, &value)?;
-                let prefix = format!("{}.", self.component);
-                rests_on = self
-                    .core
-                    .env
-                    .axioms_of(&Name::new(&name))
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|n| n.as_str().strip_prefix(&prefix).unwrap_or(n.as_str()).to_string())
-                    .collect();
-                checked = Some(name);
+            if plain.complete {
+                checked = Some((self.verdict_plain(g, &info, &cfg, &opens, tag, &plain)?, None::<PendingRoute>));
             }
+            let mut best: Option<(Attempt, Option<PendingRoute>)> = Some((plain, None));
+            if checked.is_none() {
+                let routes: Vec<PendingRoute> = self.routes.iter().filter(|r| &r.claim == g).cloned().collect();
+                let mut shape_defeated: Vec<String> = Vec::new();
+                for r in routes {
+                    // Proof steps add hypotheses; they cannot help where the step's shape defeated
+                    // the stronger claim over the same queue.
+                    if !r.steps.is_empty() && shape_defeated.contains(&r.queue) {
+                        continue;
+                    }
+                    let Some(rinfo) = self.guarantees.iter().find(|x| x.name == r.invariant).cloned() else { continue };
+                    let a = self.discharge(&rinfo, file, &cfg, &opens, tag, &mut done);
+                    if a.complete {
+                        let name = self.verdict_via(g, &info, &rinfo, &r, &cfg, &opens, tag, &a)?;
+                        checked = Some((name, Some(r.clone())));
+                        best = Some((a, Some(r)));
+                        break;
+                    }
+                    if a.report.iter().any(|(_, d)| matches!(d, Discharge::Open(w) if w.starts_with(crate::pending::SHAPE))) {
+                        shape_defeated.push(r.queue.clone());
+                    }
+                    tried.push(Tried {
+                        route: RouteUsed { log: r.log.clone(), queue: r.queue.clone(), steps: r.steps.clone() },
+                        open: a.report.iter().filter_map(|(h, d)| match d {
+                            Discharge::Open(w) => Some((h.clone(), w.clone())),
+                            _ => None,
+                        }).collect(),
+                    });
+                    // A stronger claim's attempt says more than the claim's own: on a log with a
+                    // queue the claim alone always stops at the log's own step.
+                    let fewer = match &best {
+                        Some((_, None)) => true,
+                        Some((b, Some(_))) => a.open() < b.open(),
+                        None => true,
+                    };
+                    if fewer {
+                        best = Some((a, Some(r)));
+                    }
+                }
+            }
+            let (attempt, route) = best.unwrap();
+            let mut rests_on = Vec::new();
+            let checked_name = match checked {
+                Some((name, _)) => {
+                    let prefix = format!("{}.", self.component);
+                    rests_on = self
+                        .core
+                        .env
+                        .axioms_of(&Name::new(&name))
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .map(|n| n.as_str().strip_prefix(&prefix).unwrap_or(n.as_str()).to_string())
+                        .collect();
+                    Some(name)
+                }
+                None => None,
+            };
             verdicts.push(Verdict {
                 guarantee: g.to_string(),
                 covers: covers.clone(),
-                obligations: report,
-                checked,
+                obligations: attempt.report,
+                checked: checked_name,
                 rests_on,
+                route: route.map(|r| RouteUsed { log: r.log, queue: r.queue, steps: r.steps }),
+                time: started.elapsed(),
+                tried,
             });
         }
         Ok(verdicts)
+    }
+
+    /// Discharge the obligations of a guarantee and of everything it rests on.
+    fn discharge(&mut self, info: &GuaranteeInfo, file: &ProofFile, cfg: &Ex, opens: &[u32], tag: usize, done: &mut HashMap<usize, (String, Discharge)>) -> Attempt {
+        let mut proofs = Vec::new();
+        let mut report = Vec::new();
+        let mut complete = true;
+        for o in &info.obligations {
+            let ob = self.obligations[*o].clone();
+            if !done.contains_key(o) {
+                let name = format!("{}.proof.{tag}.{o}", self.component);
+                let stmt = core::app(core::cnst(&ob.kname), cfg.clone());
+                let target = self.core.pis(opens, stmt);
+                let how = match file.proofs.iter().find(|(h, _, _)| *h == ob.headline) {
+                    Some((_, pre, line)) => match self.prove_with(&name, &target, pre) {
+                        Ok(()) => Discharge::Given,
+                        Err(e) => Discharge::Open(format!("line {line}: {e}")),
+                    },
+                    None if crate::pending::strengthens(&ob.claim).is_some() => match self.prove_pending(&ob, cfg, opens) {
+                        Ok(p) => match self.add_def(&name, &target, &p) {
+                            Ok(()) => Discharge::Search,
+                            Err(e) => Discharge::Open(e),
+                        },
+                        Err(why) => Discharge::Open(why),
+                    },
+                    None => match self.core.auto(&target, 12) {
+                        Some(p) => match self.add_def(&name, &target, &p) {
+                            Ok(()) => Discharge::Search,
+                            Err(e) => Discharge::Open(e),
+                        },
+                        None => Discharge::Open("no proof given, and the search found none".into()),
+                    },
+                };
+                done.insert(*o, (name, how));
+            }
+            let (name, how) = done[o].clone();
+            if matches!(how, Discharge::Open(_)) {
+                complete = false;
+            }
+            proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
+            report.push((ob.headline.clone(), how));
+        }
+        // The claims' assumptions, for these settings.
+        let mut asm_proofs = Vec::new();
+        for (c, i) in &info.assumptions {
+            let Some(claim) = self.claims.iter().find(|x| &x.name == c || crate::pending::strengthens(c) == Some(x.name.as_str())).cloned() else {
+                complete = false;
+                continue;
+            };
+            let a = self.core.subst(&claim.assuming[*i], self.cfg_local, cfg);
+            let target = self.core.pis(opens, a);
+            let name = format!("{}.proof.{tag}.assuming.{c}.{i}", self.component);
+            let how = match self.core.auto(&target, 6) {
+                Some(p) => match self.add_def(&name, &target, &p) {
+                    Ok(()) => Discharge::Search,
+                    Err(e) => Discharge::Open(e),
+                },
+                None => Discharge::Open(format!("these settings do not meet its condition `{}`", claim.assuming_text[*i])),
+            };
+            if matches!(how, Discharge::Open(_)) {
+                complete = false;
+            }
+            report.push((format!("{} is claimed only where {}", crate::pending::claim_words(c), claim.assuming_text[*i]), how));
+            asm_proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
+        }
+        Attempt { report, complete, proofs, asm_proofs }
+    }
+
+    /// `always (system cfg) g`, from the guarantee's own generated proof.
+    fn verdict_plain(&mut self, g: &str, info: &GuaranteeInfo, cfg: &Ex, opens: &[u32], tag: usize, a: &Attempt) -> Result<String, String> {
+        let name = format!("{}.{g}.verdict.{tag}", self.component);
+        let sys = core::app(core::cnst(&info.system), cfg.clone());
+        let pred = core::app(core::cnst(&format!("{}.{g}", self.component)), cfg.clone());
+        let concl = core::apps(core::cnst("always"), [sys, pred]);
+        let ty = self.core.pis(opens, concl);
+        let mut args = vec![cfg.clone()];
+        args.extend(a.asm_proofs.iter().cloned());
+        args.extend(a.proofs.iter().cloned());
+        let value = self.core.lams(opens, core::apps(core::cnst(&info.holds_if), args));
+        self.add_def(&name, &ty, &value)?;
+        Ok(name)
+    }
+
+    /// `always (system cfg) g` through a stronger claim: the stronger claim's generated proof,
+    /// then `List.queue-now` (it implies the claim), joined by `always_implies`.
+    #[allow(clippy::too_many_arguments)]
+    fn verdict_via(&mut self, g: &str, info: &GuaranteeInfo, rinfo: &GuaranteeInfo, r: &PendingRoute, cfg: &Ex, opens: &[u32], tag: usize, a: &Attempt) -> Result<String, String> {
+        let comp = self.component.clone();
+        let k = |n: &str| format!("{comp}.{n}");
+        let name = format!("{}.{g}.verdict.{tag}.through.{}", self.component, r.queue);
+        let sys = core::app(core::cnst(&info.system), cfg.clone());
+        let pred = core::app(core::cnst(&k(g)), cfg.clone());
+        let inv = core::app(core::cnst(&k(&r.invariant)), cfg.clone());
+        let mut args = vec![cfg.clone()];
+        args.extend(a.asm_proofs.iter().cloned());
+        args.extend(a.proofs.iter().cloned());
+        let holds = core::apps(core::cnst(&rinfo.holds_if), args);
+        // implies: every s. inv s implies g s, by taking nothing of what is pending.
+        let state = core::cnst(&k("State"));
+        let s = self.core.fresh_local("s", state);
+        let hs = self.core.fresh_local("h", core::app(inv.clone(), core::local(s)));
+        let proj = |n: &str| core::app(core::cnst(&k(n)), core::local(s));
+        let c = proj(&r.contents);
+        let lty = self.core.infer(&c)?;
+        let lty = self.core.whnf(&lty);
+        let (_, largs) = core::spine(&lty);
+        let m = largs.first().cloned().ok_or("internal error: a log's contents are not a sequence")?;
+        let l = self.core.fresh_local("l", core::app(core::cnst("List"), m.clone()));
+        let fields: Vec<Ex> = self.state.clone().iter().map(|n| if n == &r.contents { core::local(l) } else { proj(n) }).collect();
+        let at = self.core.lam(l, core::app(pred.clone(), core::apps(core::cnst(&k("State.mk")), fields)));
+        let now = core::apps(core::cnst("List.queue-now"), [m, at, c, proj(&r.queue), core::local(hs)]);
+        let imp = self.core.lams(&[s, hs], now);
+        let proof = core::apps(core::cnst("always_implies"), [sys.clone(), inv, pred.clone(), holds, imp]);
+        let ty = self.core.pis(opens, core::apps(core::cnst("always"), [sys, pred]));
+        let value = self.core.lams(opens, proof);
+        self.add_def(&name, &ty, &value)?;
+        Ok(name)
+    }
+}
+
+/// The obligations of one attempt at a guarantee, and their proofs.
+struct Attempt {
+    report: Vec<(String, Discharge)>,
+    complete: bool,
+    proofs: Vec<Ex>,
+    asm_proofs: Vec<Ex>,
+}
+
+impl Attempt {
+    fn open(&self) -> usize {
+        self.report.iter().filter(|(_, d)| matches!(d, Discharge::Open(_))).count()
     }
 }

@@ -18,8 +18,11 @@
 //!
 //! **Feedback model** (decision of 2026-12-11: no tiers, no streaming). The run searches the
 //! scope it was given, by default a small one, and states it by what it covers, with the options
-//! that ask for it. Stored proofs are checked by the kernel on every run; a cell a proof covers is
-//! not searched for a violation (see [`crate::explore`]). Every cell left with neither a proof
+//! that ask for it. Every claim is first tried for a proof for every size (the elaborator's search,
+//! through the stronger claims of [`allium_elab::pending`] where the claim reads a log, and any
+//! stored proofs), every proof checked by the kernel on every run; the search then runs in full in
+//! every cell, proved or not, and a proved claim it refutes is reported as a soundness bug (proof
+//! first, allium-rnd DECISIONS.md 2026-12-11). Every cell left with neither a proof
 //! nor a counterexample carries [`ToRaise`]: the proof attempt's open obligations, a wider scope
 //! to ask for (one more of each type the claim quantifies over, two more steps where runs reached
 //! the step bound), and what the search shows the claim needs. The JSON form carries the same.
@@ -356,8 +359,9 @@ fn assignments(model: &Model) -> Vec<Vec<(String, String)>> {
 }
 
 fn run_proofs(e: &mut Elaborated, model: &Model, opts: &Options, tool: &mut Vec<String>, tag: &str) -> Vec<ProofRun> {
-    let gs: Vec<String> = e.guarantees.iter().map(|g| g.name.clone()).collect();
-    let gr: Vec<&str> = gs.iter().map(String::as_str).collect();
+    // The claims the spec makes (the stronger claims the elaborator states for them are tried
+    // inside each attempt, never reported as claims of their own).
+    let gs: Vec<String> = e.guarantees.iter().map(|g| g.name.clone()).filter(|g| allium_elab::pending::strengthens(g).is_none()).collect();
     let mut runs = Vec::new();
     let mut attempts: Vec<(String, ProofFile)> = Vec::new();
     for p in &opts.proofs {
@@ -372,14 +376,33 @@ fn run_proofs(e: &mut Elaborated, model: &Model, opts: &Options, tool: &mut Vec<
             n == a && matches!(&model.prog.entries[*k as usize], crate::exec::Entry::Ctor { nfields: 0, .. })
         })
     };
+    let open_attempts = attempts.len();
+    // An attempt for one choice of settings, for the claims made only where a condition on
+    // settings holds (`ack-point = on-applied implies ...`): over every choice, the search reasons
+    // by cases on a setting itself, so only such a condition needs the settings fixed.
+    let conditional: Vec<String> = e.claims.iter().filter(|c| !c.assuming.is_empty()).map(|c| c.name.clone()).collect();
     for asg in assignments(model) {
         if asg.iter().all(|(_, a)| payload_free(a)) {
             attempts.push(("the elaborator's search alone".into(), ProofFile { settings: asg, lemmas: vec![], proofs: vec![] }));
         }
     }
-    for (source, file) in attempts {
+    for (i, (source, file)) in attempts.into_iter().enumerate() {
         let fixed = file.settings.clone();
-        match e.check_proofs(&file, &gr) {
+        // An attempt for one choice of settings is needed only for a claim no attempt over
+        // every choice proved.
+        let todo: Vec<&str> = gs
+            .iter()
+            .filter(|g| {
+                i < open_attempts
+                    || (conditional.contains(g)
+                        && !runs.iter().any(|r: &ProofRun| r.fixed.is_empty() && r.verdicts.iter().any(|v| &v.guarantee == *g && v.checked.is_some())))
+            })
+            .map(String::as_str)
+            .collect();
+        if todo.is_empty() {
+            continue;
+        }
+        match e.check_proofs(&file, &todo) {
             Ok(v) => runs.push(ProofRun { source, fixed, verdicts: v }),
             Err(m) => tool.push(format!("{source} ({tag}): the proofs could not be checked: {m}")),
         }
@@ -519,15 +542,16 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         let t = Instant::now();
         let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag);
-        let proved = proved_cells(&model, &runs);
         proving += t.elapsed();
+        // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
+        // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
-        let exploration = explore(&model, &opts.scope, &proved);
+        let exploration = explore(&model, &opts.scope, &search_everything(&model));
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, exploration, e });
     }
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
-    let timing = vec![("composing and elaborating", elaborating), ("checking the stored proofs", proving), ("searching", searching)];
+    let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
     let filtered = filtered_types(&designs);
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
     ledger.extensions = extensions;
@@ -728,7 +752,7 @@ fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compo
                 continue;
             }
         };
-        let proved = proved_cells(&model, &[]);
+        let proved = search_everything(&model);
         // A provider's own model: its types the scope does not name take 2 each, so that two of
         // its values can differ (a scope named or derived; options given are used as given).
         let mut bench_scope = opts.scope.clone();
@@ -785,25 +809,11 @@ fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compo
     out
 }
 
-/// Per cell, the claims a kernel-checked proof covers for every size: the search need not look
-/// for their violations there.
-fn proved_cells(model: &Model, runs: &[ProofRun]) -> Proved {
-    assignments(model)
-        .iter()
-        .map(|asg| {
-            let alts = asg.iter().map(|(_, a)| a.clone()).collect();
-            let proved = model
-                .claims
-                .iter()
-                .map(|c| {
-                    runs.iter().any(|r| {
-                        matches_assignment(&r.fixed, asg) && r.verdicts.iter().any(|v| v.guarantee == c.name && v.checked.is_some())
-                    })
-                })
-                .collect();
-            (alts, proved)
-        })
-        .collect()
+/// What the search is told is proved: nothing, so it searches every cell in full (proof first,
+/// 2026-12-11: exploration runs alongside every proof, and the ledger shows both). The explorer
+/// can still skip proved claims (see [`crate::explore`]); the ledger does not ask it to.
+fn search_everything(model: &Model) -> Proved {
+    assignments(model).iter().map(|asg| (asg.iter().map(|(_, a)| a.clone()).collect(), vec![false; model.claims.len()])).collect()
 }
 
 /// What would raise confidence in a cell with neither a proof nor a counterexample.
@@ -975,6 +985,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             // The proof side.
             let mut proved: Option<(&ProofRun, &ProofVerdict)> = None;
             let mut fewest_open: Option<(usize, Vec<Obligation>, &str)> = None;
+            let mut fewest_verdict: Option<&ProofVerdict> = None;
             for r in &d.runs {
                 if !matches_assignment(&r.fixed, asg) {
                     continue;
@@ -995,6 +1006,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                             .collect();
                         if fewest_open.as_ref().is_none_or(|(n, _, _)| open.len() < *n) {
                             fewest_open = Some((open.len(), open, r.source.as_str()));
+                            fewest_verdict = Some(v);
                         }
                     }
                 }
@@ -1004,11 +1016,41 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 _ if not_claimed => "not needed: the claim is not made here".to_string(),
                 (_, _, ClaimRole::Asserted) => "none: an asserted addition is checked, never proved".to_string(),
                 (None, None, _) if cm.after.is_some() => "none: a claim about the state just after one step is checked by the search only".to_string(),
-                (Some((r, v)), _, _) => format!("proved for every size ({}; covers {}); checked by the proof kernel", r.source, v.covers),
+                (Some((r, v)), _, _) => {
+                    let through = match &v.route {
+                        None => String::new(),
+                        Some(u) => format!(
+                            ", through a stronger claim the tool states: the claim holds with any part of `{}` (messages the design has committed to `{}` and the log has not yet taken) appended{}",
+                            u.queue,
+                            u.log,
+                            if u.steps.is_empty() { String::new() } else { format!(", using {} as proof steps", u.steps.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")) }
+                        ),
+                    };
+                    format!("proved for every size ({}; covers {}{through}); checked by the proof kernel; proof attempt {}", r.source, v.covers, millis(v.time))
+                }
                 (None, Some((_, open, src)), _) => {
                     let shown: Vec<String> = open.iter().take(4).map(|(h, why)| format!("{h} ({why})")).collect();
                     let more = if open.len() > 4 { format!("; and {} more", open.len() - 4) } else { String::new() };
-                    format!("not proved: {} obligation(s) open with {src}: {}{more}", open.len(), shown.join("; "))
+                    let through = match fewest_verdict.and_then(|v| v.route.as_ref()) {
+                        Some(u) => format!(
+                            " (the stronger claim over `{}`{})",
+                            u.queue,
+                            if u.steps.is_empty() { String::new() } else { format!(", with {} as proof steps", u.steps.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")) }
+                        ),
+                        None => String::new(),
+                    };
+                    let mut text = format!("not proved: {} obligation(s) open with {src}{through}: {}{more}", open.len(), shown.join("; "));
+                    // Every other stronger claim tried, and where it stopped.
+                    for t in fewest_verdict.map(|v| v.tried.as_slice()).unwrap_or_default() {
+                        if fewest_verdict.and_then(|v| v.route.as_ref()).is_some_and(|u| u.queue == t.route.queue && u.steps == t.route.steps) {
+                            continue;
+                        }
+                        let steps = if t.route.steps.is_empty() { String::new() } else { format!(", with {} as proof steps", t.route.steps.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")) };
+                        let first: Vec<String> = t.open.iter().take(2).map(|(h, w)| format!("{h} ({w})")).collect();
+                        let more = if t.open.len() > 2 { format!("; and {} more", t.open.len() - 2) } else { String::new() };
+                        text.push_str(&format!("\n        also tried, the stronger claim over `{}`{steps}: {} open: {}{more}", t.route.queue, t.open.len(), first.join("; ")));
+                    }
+                    text
                 }
                 (None, None, _) => "not proved: no proof attempt covers this cell".into(),
             };
@@ -1035,7 +1077,6 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                         ),
                         None => format!("a violation in {} steps{within}", t.len),
                     },
-                    (None, _) if proved.is_some() => "not searched for a violation, since a proof covers every size; searched only for a run that exercises it".into(),
                     (None, true) => format!("no violation in {} explorations ({})", co.explorations, scope_text),
                     (None, false) => "no violation found, but the search was cut short".into(),
                 };
@@ -1059,18 +1100,20 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                     if !provider_specs.is_empty() {
                         depends_on.push(format!("the providers' actions as their specs give them: {}", provider_specs.join("; ")));
                     }
-                    let (facts, world): (Vec<&String>, Vec<&String>) = v.rests_on.iter().partition(|n| n.contains('.') || n.contains('-'));
-                    depends_on.extend(facts.iter().map(|n| world_word(n)));
-                    if !world.is_empty() {
-                        depends_on.push(format!("the world as declared ({})", world.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")));
+                    if let Some(u) = &v.route {
+                        if !u.steps.is_empty() {
+                            depends_on.push(format!("proof steps: {} (the component's own claims, proved alongside)", u.steps.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")));
+                        }
                     }
+                    depends_on.extend(axioms_text(&v.rests_on));
                     depends_on.push(format!("the proofs in {}", r.source));
                     if let Some(t) = &o.violation {
                         tool.push(format!(
-                            "DISAGREEMENT on `{name}` ({}): the proof kernel accepted a proof, yet the search found a violation in {} steps. One of them is wrong.",
+                            "SOUNDNESS BUG: DISAGREEMENT on `{name}` ({}): the proof kernel accepted a proof for every size, yet the search found a violation in {} steps. One of them is wrong; no verdict on this claim can be trusted until it is found.",
                             cell_label(&bindings, &settings, cell),
                             t.len
                         ));
+                        warnings.push(format!("SOUNDNESS BUG: the search found a violation in {} steps of a claim the kernel accepted a proof of", t.len));
                     }
                     (Word::Holds, "every size, every run length".to_string(), None)
                 } else if let Some(t) = &o.violation {
@@ -1338,6 +1381,45 @@ fn reductions_text(opts: &Options, designs: &[Design]) -> Vec<String> {
             "random runs: {runs} runs of up to {} steps ({steps} steps in all); a violation one finds is reported as found by a random run, never as a verdict within the scope",
             opts.scope.random_depth
         ));
+    }
+    out
+}
+
+/// A duration in milliseconds, for a proof attempt.
+fn millis(d: Duration) -> String {
+    format!("{} ms", d.as_millis())
+}
+
+/// The axioms a proof rests on (the kernel's `axioms_of`), grouped: the conditions on the world
+/// the spec states, the equality decisions updates need, and the rest of the world as declared.
+fn axioms_text(rests_on: &[String]) -> Vec<String> {
+    let mut conditions = Vec::new();
+    let mut decide = Vec::new();
+    let mut world = Vec::new();
+    let mut other = Vec::new();
+    for n in rests_on {
+        if n.ends_with(".where") || n.ends_with(".filter") {
+            conditions.push(world_word(n));
+        } else if let Some(t) = n.strip_suffix(".decide") {
+            decide.push(t.to_string());
+        } else if n.ends_with(".opening") || !n.contains("List.") && !n.contains("finite-sum") {
+            world.push(n.clone());
+        } else {
+            other.push(n.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if !conditions.is_empty() {
+        out.push(format!("axioms: the spec's conditions on the world ({})", conditions.join("; ")));
+    }
+    if !decide.is_empty() {
+        out.push(format!("axioms: any two values can be told apart, of {}", decide.join(", ")));
+    }
+    if !world.is_empty() {
+        out.push(format!("axioms: the world as declared, every value open ({})", world.join(", ")));
+    }
+    if !other.is_empty() {
+        out.push(format!("axioms of the prelude: {}", other.join(", ")));
     }
     out
 }
@@ -1616,7 +1698,7 @@ impl Ledger {
     fn confidence(&self, o: &mut String) {
         let (proved, fails, neither, not_claimed) = self.counts();
         let _ = writeln!(o, "\n== confidence ==\n");
-        let _ = writeln!(o, "  {proved} cells proved for every size (stored proofs, checked by the proof kernel in this run)");
+        let _ = writeln!(o, "  {proved} cells proved for every size (each proof checked by the proof kernel in this run; the search ran there too)");
         let _ = writeln!(o, "  {fails} cells fail, each with a shortest counterexample");
         let _ = writeln!(o, "  {not_claimed} cells where the claim is not made");
         let _ = writeln!(o, "  {neither} cells with neither a proof nor a counterexample: no violation within the scope, or none found before the search was cut short");

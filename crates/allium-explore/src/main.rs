@@ -18,9 +18,11 @@ Prints the verdict ledger of SPEC: for every claim, in every cell of the design 
 for every size, a shortest counterexample, or no violation within a stated scope together with
 what would raise confidence (a proof, with the obligations still open, or a wider scope).
 
-The default run searches a small scope and checks the stored proofs given with --proofs. Most
-design mistakes show up in small instances; a proof covers every size. A cell a proof covers is
-not searched for a violation, only for a run that exercises the claim.
+Proof first (2026-12-11): for each claim, in each cell, the tool tries to prove it for every size
+(its own proof search, then any stored proofs given with --proofs, every proof checked by the
+proof kernel) and searches the scope for a counterexample. The search runs in full where a proof
+holds too; a proved claim the search refutes is reported as a soundness bug. Most design mistakes
+show up in small instances; a proof covers every size.
 
 Scopes are values in the spec (2026-12-11): `def quick = scope(sizes: {{ Transfer: 1, Account: 2 }},
 depth: 12)`, composed with `|> deeper(n)` and `|> with-size(T, n)`. The types a scope leaves out

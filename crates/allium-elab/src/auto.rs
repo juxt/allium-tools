@@ -1,26 +1,56 @@
-//! A small proof search for bookkeeping obligations.
+//! The proof search for obligations.
 //!
 //! Most obligations a spec generates carry no argument: an action that does not touch the
 //! state a guarantee reads preserves it by computation, an action whose guard contradicts the
 //! settings cannot fire, and an initial state with nothing recorded satisfies the guarantees
-//! trivially. This search finds those proofs. It is outside the trusted base: every term it
-//! produces is checked by the kernel.
+//! trivially. Proving a claim for every size (proof first, allium-rnd DECISIONS.md 2026-12-11)
+//! also needs short arguments: a transfer is the one the action settled or another one, a key
+//! is the one it updated or another one, keys are unique. This search finds both. It is outside
+//! the trusted base: every term it produces is checked by the kernel.
 //!
-//! Moves, bounded in depth and in the number of goals tried ([`SEARCH_STEPS`]): assumption (up to computation), introduction of every-value
-//! statements and implications, splitting conjunctions in goals and hypotheses, either side of
-//! a disjunction, reflexivity, cases on a disjunctive hypothesis, applying an implication
-//! whose conclusion matches, and contradiction (a false hypothesis, or a hypothesis equating
-//! two different alternatives of a choice).
+//! Moves, bounded in depth and in the number of goals tried:
+//! * closing: assumption (up to computation), `True`, reflexivity, either side of a
+//!   disjunction, contradiction (a false hypothesis, a hypothesis equating two different
+//!   alternatives of a choice, two hypotheses giving one value two different alternatives);
+//! * moves that lose nothing, taken without backtracking: introducing every-value statements
+//!   and implications, splitting conjunctions, substituting a name equal to a value, deriving
+//!   what a hypothesis `every x. A(x) implies B(x)` gives for an `A(t)` at hand (forward
+//!   chaining, which is how a world fact such as "keys are unique" is used), reasoning by cases
+//!   on a disjunction, and reasoning by cases on a choice the goal or a hypothesis is stuck on
+//!   (two values are equal or not, a truth value is true or false);
+//! * applying a hypothesis, or one of the prelude's facts about the combinators ([`LEMMAS`]),
+//!   whose conclusion matches the goal once its every-value parameters are worked out.
 
 use crate::core::{self, Core, Ex, E};
 use allium_kernel::env::ConstantKind;
 use allium_kernel::Name;
 use std::rc::Rc;
 
-/// How many goals one proof search tries before it leaves the obligation open. The payment
-/// intake's bookkeeping obligations need a few hundred at most; obligations over a log's
-/// contents unfold into long chains of cases that no small search closes.
+/// How many goals one proof search of a bookkeeping obligation tries before it leaves the
+/// obligation open (the plain obligations of a claim).
 pub const SEARCH_STEPS: u64 = 1_000;
+
+/// How many goals the search tries on one case of a step of a stronger claim (allium-elab
+/// src/pending.rs). These cases carry the argument; past this, the case is left open, never
+/// guessed.
+pub const ARGUMENT_STEPS: u64 = 1_000;
+
+/// The prelude's facts about the combinators the search may apply (each checked by the kernel
+/// when the prelude loads; none is an axiom).
+pub const LEMMAS: &[&str] = &["List.all-filter-none"];
+
+/// The most facts forward chaining adds at one goal.
+const FORWARD_FACTS: usize = 12;
+
+/// The most cases on a stuck choice along one path of the search: each multiplies the work, and
+/// the arguments the intake needs take up to four.
+const SPLITS: u32 = 4;
+
+/// The moves that work out normal forms (case splits, applying a fact, forward chaining) are
+/// costly on claims over logs, so each search has a separate allowance for them: small for a
+/// plain obligation, larger for a case of a stronger claim's step, where the argument is.
+pub const PLAIN_ALLOWANCE: u64 = 40;
+pub const ARGUMENT_ALLOWANCE: u64 = 4000;
 
 #[derive(Clone)]
 struct Hyp {
@@ -28,24 +58,80 @@ struct Hyp {
     ty: Ex,
     /// Already split by cases (so it is not split again).
     used: bool,
+    /// When it joined: forward chaining at a goal tries only pairs with one member newer than
+    /// the last chaining above it.
+    born: u64,
+    /// Its statement in normal form, once worked out.
+    norm: Option<Ex>,
+    /// Its statement in weak head normal form.
+    w: Ex,
 }
 
 impl Core {
     /// Try to prove `goal`. The result, if any, still goes to the kernel. The search gives up
     /// after [`SEARCH_STEPS`] goals: past that, an obligation is left open, never guessed.
     pub fn auto(&mut self, goal: &Ex, depth: u32) -> Option<Ex> {
+        self.auto_with(&[], goal, depth, SEARCH_STEPS, PLAIN_ALLOWANCE)
+    }
+
+    /// Take one costly move from the allowance, if any is left.
+    fn costly(&mut self) -> bool {
+        if self.search_costly == 0 {
+            return false;
+        }
+        self.search_costly -= 1;
+        true
+    }
+
+    /// Try to prove `goal` from the hypotheses given (each a proof and its statement), trying
+    /// at most `steps` goals and making at most `allowance` costly moves.
+    pub fn auto_with(&mut self, given: &[(Ex, Ex)], goal: &Ex, depth: u32, steps: u64, allowance: u64) -> Option<Ex> {
         let mut hyps = Vec::new();
-        self.search_steps = SEARCH_STEPS;
-        self.search(&mut hyps, goal, depth)
+        for (p, t) in given {
+            self.push_hyp(&mut hyps, p.clone(), t.clone());
+        }
+        self.search_steps = steps;
+        self.search_splits = 0;
+        self.search_costly = allowance;
+        self.search(&mut hyps, goal, depth, 0)
+    }
+
+    /// A hypothesis's statement in normal form (worked out once).
+    fn norm_of(&mut self, hyps: &mut [Hyp], i: usize) -> Ex {
+        if let Some(n) = &hyps[i].norm {
+            return n.clone();
+        }
+        let n = self.normalise(&hyps[i].ty);
+        hyps[i].norm = Some(n.clone());
+        n
+    }
+
+    /// The statements of [`LEMMAS`], read once.
+    fn lemma_statements(&mut self) -> Vec<(String, Ex)> {
+        if self.lemmas.is_none() {
+            let mut out = Vec::new();
+            for l in LEMMAS {
+                if let Some(info) = self.env.get(&Name::new(l)) {
+                    let ty = info.ty.clone();
+                    let ty = self.from_kernel(&ty);
+                    let w = self.whnf(&ty);
+                    out.push((l.to_string(), w));
+                }
+            }
+            self.lemmas = Some(out);
+        }
+        self.lemmas.clone().unwrap_or_default()
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.search_clock += 1;
+        self.search_clock
     }
 
     fn push_hyp(&mut self, hyps: &mut Vec<Hyp>, proof: Ex, ty: Ex) {
         let w = self.whnf(&ty);
-        hyps.push(Hyp {
-            proof: proof.clone(),
-            ty,
-            used: false,
-        });
+        let born = self.tick();
+        hyps.push(Hyp { proof: proof.clone(), ty, used: false, born, norm: None, w: w.clone() });
         let (head, args) = core::spine(&w);
         if core::const_name(&head) == Some("And") && args.len() == 2 {
             let (a, b) = (args[0].clone(), args[1].clone());
@@ -56,17 +142,23 @@ impl Core {
         }
     }
 
-    fn search(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32) -> Option<Ex> {
+    /// `chained`: the clock when forward chaining last ran above this goal.
+    fn search(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         if depth == 0 || self.search_steps == 0 {
             return None;
         }
         self.search_steps -= 1;
+        let g = self.whnf(goal);
         for h in hyps.iter().rev() {
+            // Two statements headed by different rigid names (after computing at the head)
+            // are not the same: skip the full comparison.
+            if rigid_clash(&h.w, &g) {
+                continue;
+            }
             if self.defeq(&h.ty, goal) {
                 return Some(h.proof.clone());
             }
         }
-        let g = self.whnf(goal);
         if let E::Pi(x, dom, cod) = &*g {
             let name = self.local_info(*x).name.clone();
             let id = self.fresh_local(&name, dom.clone());
@@ -75,7 +167,7 @@ impl Core {
                 self.push_hyp(hyps, core::local(id), dom.clone());
             }
             let body_goal = self.subst(cod, *x, &core::local(id));
-            let r = self.search(hyps, &body_goal, depth);
+            let r = self.search(hyps, &body_goal, depth, chained);
             hyps.truncate(mark);
             return r.map(|b| self.lam(id, b));
         }
@@ -83,50 +175,40 @@ impl Core {
         match (core::const_name(&head), args.len()) {
             (Some("True"), 0) => return Some(core::cnst("True.intro")),
             (Some("And"), 2) => {
-                let pa = self.search(hyps, &args[0], depth - 1)?;
-                let pb = self.search(hyps, &args[1], depth - 1)?;
-                return Some(core::apps(
-                    core::cnst("And.intro"),
-                    [args[0].clone(), args[1].clone(), pa, pb],
-                ));
+                let pa = self.search(hyps, &args[0], depth - 1, chained)?;
+                let pb = self.search(hyps, &args[1], depth - 1, chained)?;
+                return Some(core::apps(core::cnst("And.intro"), [args[0].clone(), args[1].clone(), pa, pb]));
             }
             (Some("Eq"), 3) if self.defeq(&args[1], &args[2]) => {
-                return Some(core::apps(
-                    core::cnst("Eq.refl"),
-                    [args[0].clone(), args[1].clone()],
-                ));
+                return Some(core::apps(core::cnst("Eq.refl"), [args[0].clone(), args[1].clone()]));
             }
             (Some("Or"), 2) => {
-                if let Some(pa) = self.search(hyps, &args[0], depth - 1) {
-                    return Some(core::apps(
-                        core::cnst("Or.inl"),
-                        [args[0].clone(), args[1].clone(), pa],
-                    ));
+                if let Some(pa) = self.search(hyps, &args[0], depth - 1, chained) {
+                    return Some(core::apps(core::cnst("Or.inl"), [args[0].clone(), args[1].clone(), pa]));
                 }
-                if let Some(pb) = self.search(hyps, &args[1], depth - 1) {
-                    return Some(core::apps(
-                        core::cnst("Or.inr"),
-                        [args[0].clone(), args[1].clone(), pb],
-                    ));
+                if let Some(pb) = self.search(hyps, &args[1], depth - 1, chained) {
+                    return Some(core::apps(core::cnst("Or.inr"), [args[0].clone(), args[1].clone(), pb]));
                 }
             }
             _ => {}
         }
         // Contradictions among the hypotheses.
-        for i in (0..hyps.len()).rev() {
-            if let Some(f) = self.contradiction(&hyps[i]) {
-                return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
-            }
+        if let Some(f) = self.contradiction_in(hyps) {
+            return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
+        }
+        // A name equal to a value: put the value in its place everywhere.
+        if let Some(r) = self.substitute(hyps, &g, depth) {
+            return r;
         }
         // Apply an implication whose conclusion is the goal (or false).
         for i in (0..hyps.len()).rev() {
             let h = hyps[i].clone();
-            let w = self.whnf(&h.ty);
-            if let E::Pi(x, dom, cod) = &*w {
+            if let E::Pi(x, dom, cod) = &*h.w {
                 if cod.as_ref() != &E::Local(*x) && !mentions_local(cod, *x) {
                     let concl_is_false = core::const_name(&self.whnf(cod)) == Some("False");
-                    if self.defeq(cod, goal) || concl_is_false {
-                        if let Some(pa) = self.search(hyps, dom, depth - 1) {
+                    // `not P` is no help in proving `P`.
+                    if (self.defeq(cod, goal) || concl_is_false) && !self.defeq(dom, goal) {
+                        if let Some(pa) = self.search(hyps, dom, depth - 1, chained) {
                             let p = core::app(h.proof.clone(), pa);
                             return Some(if concl_is_false && !self.defeq(cod, goal) {
                                 core::apps(core::cnst("impossible"), [goal.clone(), p])
@@ -138,13 +220,21 @@ impl Core {
                 }
             }
         }
+        // What the hypotheses give together (forward chaining), then the search goes on with it.
+        let now = self.search_clock;
+        let mark = hyps.len();
+        if self.search_costly > 0 && self.forward(hyps, chained) {
+            self.costly();
+            let r = self.search(hyps, goal, depth, now);
+            hyps.truncate(mark);
+            return r;
+        }
         // Cases on a disjunctive hypothesis.
         for i in (0..hyps.len()).rev() {
             if hyps[i].used {
                 continue;
             }
-            let w = self.whnf(&hyps[i].ty);
-            let (head, args) = core::spine(&w);
+            let (head, args) = core::spine(&hyps[i].w);
             if core::const_name(&head) == Some("Or") && args.len() == 2 {
                 hyps[i].used = true;
                 let proof = hyps[i].proof.clone();
@@ -153,7 +243,7 @@ impl Core {
                     let id = self.fresh_local("case", side.clone());
                     let mark = hyps.len();
                     self.push_hyp(hyps, core::local(id), side.clone());
-                    let r = self.search(hyps, goal, depth - 1);
+                    let r = self.search(hyps, goal, depth - 1, chained);
                     hyps.truncate(mark);
                     match r {
                         Some(b) => branches.push(self.lam(id, b)),
@@ -169,6 +259,58 @@ impl Core {
                         [args[0].clone(), args[1].clone(), goal.clone(), proof, l, r],
                     ));
                 }
+                // Cases are taken without backtracking: if one fails, so does the goal.
+                return None;
+            }
+        }
+        // Apply a hypothesis, or a fact about the combinators, once its parameters are worked
+        // out from the goal.
+        for i in (0..hyps.len()).rev() {
+            let (proof, w) = (hyps[i].proof.clone(), hyps[i].w.clone());
+            if let Some(p) = self.apply_fact(hyps, &proof, &w, &g, depth, chained) {
+                return Some(p);
+            }
+        }
+        for (l, w) in self.lemma_statements() {
+            if let Some(p) = self.apply_fact(hyps, &core::cnst(&l), &w, &g, depth, chained) {
+                return Some(p);
+            }
+        }
+        // Cases on a choice the goal or a hypothesis is stuck on.
+        self.split(hyps, &g, depth, chained)
+    }
+
+    // ---- Contradiction ---------------------------------------------------------------------
+
+    /// A proof of `False` from the hypotheses, if they plainly contradict each other.
+    fn contradiction_in(&mut self, hyps: &[Hyp]) -> Option<Ex> {
+        for i in (0..hyps.len()).rev() {
+            if let Some(f) = self.contradiction(&hyps[i]) {
+                return Some(f);
+            }
+        }
+        // Two equations giving one value two different alternatives: `a = x`, `a = y`.
+        let eqs: Vec<(Ex, Ex, Ex, Ex)> = hyps
+            .iter()
+            .filter_map(|h| {
+                let (head, args) = core::spine(&h.w);
+                (core::const_name(&head) == Some("Eq") && args.len() == 3)
+                    .then(|| (args[0].clone(), args[1].clone(), args[2].clone(), h.proof.clone()))
+            })
+            .collect();
+        for i in 0..eqs.len() {
+            for j in (i + 1)..eqs.len() {
+                let (ty, a, x, hx) = &eqs[i];
+                let (_, b, y, hy) = &eqs[j];
+                if !self.defeq(a, b) || !self.defeq(&eqs[i].0, &eqs[j].0) {
+                    continue;
+                }
+                // x = a = y.
+                let xa = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), x.clone(), hx.clone()]);
+                let xy = core::apps(core::cnst("Eq.trans"), [ty.clone(), x.clone(), a.clone(), y.clone(), xa, hy.clone()]);
+                if let Some(f) = self.discriminate(ty, x, y, &xy) {
+                    return Some(f);
+                }
             }
         }
         None
@@ -176,8 +318,7 @@ impl Core {
 
     /// A proof of `False` from one hypothesis, if it is plainly contradictory.
     fn contradiction(&mut self, h: &Hyp) -> Option<Ex> {
-        let w = self.whnf(&h.ty);
-        let (head, args) = core::spine(&w);
+        let (head, args) = core::spine(&h.w);
         match (core::const_name(&head), args.len()) {
             (Some("False"), 0) => Some(h.proof.clone()),
             (Some("Eq"), 3) => self.discriminate(&args[0], &args[1], &args[2], &h.proof),
@@ -188,17 +329,8 @@ impl Core {
     /// From `h : a = b`, where `a` and `b` are different alternatives of the same choice,
     /// a proof of `False`.
     fn discriminate(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: &Ex) -> Option<Ex> {
-        let ctor_of = |core: &mut Core, e: &Ex| -> Option<(Name, usize)> {
-            let w = core.whnf(e);
-            let (head, _) = core::spine(&w);
-            let E::Const(n, _) = &*head else { return None };
-            match &core.env.get(n)?.kind {
-                ConstantKind::Constructor { index, .. } => Some((n.clone(), *index)),
-                _ => None,
-            }
-        };
-        let (_, ia) = ctor_of(self, a)?;
-        let (_, ib) = ctor_of(self, b)?;
+        let (_, ia) = self.ctor_of(a)?;
+        let (_, ib) = self.ctor_of(b)?;
         if ia == ib {
             return None;
         }
@@ -212,10 +344,7 @@ impl Core {
             return None;
         }
         let nctors = ind.ctors.len();
-        let rec = Rc::new(E::Const(
-            ind.recursor.clone(),
-            vec![allium_kernel::Level::of_nat(1)],
-        ));
+        let rec = Rc::new(E::Const(ind.recursor.clone(), vec![allium_kernel::Level::of_nat(1)]));
         // The discriminator: true on `a`'s alternative, false on every other.
         let x = self.fresh_local("x", ty.clone());
         let motive_x = self.fresh_local("_", ty.clone());
@@ -234,15 +363,19 @@ impl Core {
         let disc = self.lam(x, core::app(d, core::local(x)));
         Some(core::apps(
             core::cnst("Eq.subst"),
-            [
-                ty.clone(),
-                disc,
-                a.clone(),
-                b.clone(),
-                h.clone(),
-                core::cnst("True.intro"),
-            ],
+            [ty.clone(), disc, a.clone(), b.clone(), h.clone(), core::cnst("True.intro")],
         ))
+    }
+
+    /// The alternative a value computes to, if it computes to one.
+    fn ctor_of(&mut self, e: &Ex) -> Option<(Name, usize)> {
+        let w = self.whnf(e);
+        let (head, _) = core::spine(&w);
+        let E::Const(n, _) = &*head else { return None };
+        match &self.env.get(n)?.kind {
+            ConstantKind::Constructor { index, .. } => Some((n.clone(), *index)),
+            _ => None,
+        }
     }
 
     /// `fun (fields...) => c`, over the binders of a minor premise's type.
@@ -258,6 +391,445 @@ impl Core {
             _ => core::cnst(c),
         }
     }
+
+    // ---- Substitution ----------------------------------------------------------------------
+
+    /// Where a hypothesis says a name equals a value (`t = t0`), carry on with the value in the
+    /// name's place, in the goal and every hypothesis. `None` if there is no such hypothesis;
+    /// otherwise the result of the search that follows (no backtracking).
+    fn substitute(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32) -> Option<Option<Ex>> {
+        for i in (0..hyps.len()).rev() {
+            let (head, args) = core::spine(&hyps[i].w);
+            if core::const_name(&head) != Some("Eq") || args.len() != 3 {
+                continue;
+            }
+            let (ty, a, b) = (args[0].clone(), args[1].clone(), args[2].clone());
+            // A value, not a proof or a function.
+            if self.is_prop(&ty) || matches!(&*self.whnf(&ty), E::Pi(..)) {
+                continue;
+            }
+            let e = hyps[i].proof.clone();
+            // `x = r` (forward) or `r = x`.
+            let (x, r, forward) = match (&*a, &*b) {
+                (E::Local(x), _) if !mentions_local(&b, *x) => (*x, b.clone(), true),
+                (_, E::Local(x)) if !mentions_local(&a, *x) => (*x, a.clone(), false),
+                _ => continue,
+            };
+            if !self.is_value_local(x) {
+                continue;
+            }
+            // Nothing else in scope may have a type that mentions `x` (a proof of `x = t0`
+            // from a case split, say): replacing `x` would leave it ill-typed.
+            // Normal forms: a proof the goal or a hypothesis mentions only before it computes
+            // (the evidence of a case already taken) does not count.
+            let gn = self.normalise(goal);
+            let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
+            let mut free = Vec::new();
+            free_locals(&gn, &mut Vec::new(), &mut free);
+            for (j, n) in norms.iter().enumerate() {
+                if j != i {
+                    free_locals(n, &mut Vec::new(), &mut free);
+                }
+            }
+            if free.iter().any(|y| *y != x && mentions_local(&self.local_info(*y).ty.clone(), x)) {
+                continue;
+            }
+            // A proof of `x = r`, and of `r = x`.
+            let x_r = if forward { e.clone() } else { core::apps(core::cnst("Eq.symm"), [ty.clone(), r.clone(), core::local(x), e.clone()]) };
+            let r_x = if forward { core::apps(core::cnst("Eq.symm"), [ty.clone(), core::local(x), r.clone(), e.clone()]) } else { e.clone() };
+            let mut next = Vec::new();
+            for (j, h) in hyps.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                if !mentions_local(&norms[j], x) {
+                    next.push(h.clone());
+                    continue;
+                }
+                // h : H(x) gives H(r).
+                let z = self.fresh_local("z", ty.clone());
+                let motive = self.lam(z, self.subst(&norms[j], x, &core::local(z)));
+                let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, core::local(x), r.clone(), x_r.clone(), h.proof.clone()]);
+                let t = self.subst(&norms[j], x, &r);
+                let born = self.tick();
+                let w = self.whnf(&t);
+                next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w });
+            }
+            let g2 = self.subst(&gn, x, &r);
+            let res = self.search(&mut next, &g2, depth, 0).map(|pf| {
+                // From G(r), G(x).
+                let z = self.fresh_local("z", ty.clone());
+                let motive = self.lam(z, self.subst(&gn, x, &core::local(z)));
+                core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, r.clone(), core::local(x), r_x.clone(), pf])
+            });
+            return Some(res);
+        }
+        None
+    }
+
+    /// A local naming a value (not a type, a proof or a function).
+    fn is_value_local(&mut self, x: u32) -> bool {
+        let ty = self.local_info(x).ty.clone();
+        !self.is_prop(&ty) && !matches!(&*self.whnf(&ty), E::Pi(..) | E::Sort(_))
+    }
+
+    // ---- Forward chaining ------------------------------------------------------------------
+
+    /// Add what `every x. A(x) implies B(x)` gives for each `A(t)` at hand, for pairs of
+    /// hypotheses one of which joined after `chained`. Whether anything new was added.
+    fn forward(&mut self, hyps: &mut Vec<Hyp>, chained: u64) -> bool {
+        let mut added = 0;
+        let n = hyps.len();
+        let facts: Vec<usize> = (0..n).filter(|f| !matches!(&*hyps[*f].w, E::Pi(..))).collect();
+        for r in 0..n {
+            let rule = hyps[r].clone();
+            let w = rule.w.clone();
+            if !matches!(&*w, E::Pi(..)) {
+                continue;
+            }
+            if rule.born <= chained && facts.iter().all(|f| hyps[*f].born <= chained) {
+                continue;
+            }
+            // The rule's every-value parameters as unknowns, up to its first premise.
+            let snap = self.snapshot();
+            let mut proof = rule.proof.clone();
+            let mut ty = w;
+            let mut first = None;
+            while let E::Pi(x, dom, cod) = &*ty.clone() {
+                if self.is_prop(dom) {
+                    first = Some((*x, dom.clone(), cod.clone()));
+                    break;
+                }
+                let m = self.new_meta(dom.clone(), "a value forward chaining works out");
+                proof = core::app(proof, m.clone());
+                ty = self.whnf(&self.subst(cod, *x, &m));
+            }
+            let Some((x, dom, cod)) = first else {
+                self.restore(snap);
+                continue;
+            };
+            let want = self.normalise(&dom);
+            for f in &facts {
+                if *f == r || (hyps[*f].born <= chained && rule.born <= chained) {
+                    continue;
+                }
+                let have = self.norm_of(hyps, *f);
+                let inner = self.snapshot();
+                if !self.unify_normal(&want, &have) {
+                    continue;
+                }
+                let fp = hyps[*f].proof.clone();
+                let got = self.finish_chain(core::app(proof.clone(), fp.clone()), self.subst(&cod, x, &fp), hyps);
+                self.restore(inner);
+                if let Some((p, t)) = got {
+                    if hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
+                        continue;
+                    }
+                    self.push_hyp(hyps, p, t);
+                    added += 1;
+                    if added >= FORWARD_FACTS {
+                        self.restore(snap);
+                        return true;
+                    }
+                }
+            }
+            self.restore(snap);
+        }
+        added > 0
+    }
+
+    /// The rest of a rule after its first premise: further premises found among the
+    /// hypotheses; a proof of its conclusion, and the conclusion, with nothing left unknown.
+    fn finish_chain(&mut self, mut proof: Ex, ty: Ex, hyps: &[Hyp]) -> Option<(Ex, Ex)> {
+        let mut ty = self.whnf(&ty);
+        while let E::Pi(x, dom, cod) = &*ty.clone() {
+            if !self.is_prop(dom) {
+                return None;
+            }
+            let want = self.zonk(dom);
+            if self.has_unsolved(&want).is_some() {
+                return None;
+            }
+            let found = hyps.iter().find(|h| self.defeq(&h.ty, &want)).map(|h| h.proof.clone())?;
+            proof = core::app(proof, found.clone());
+            ty = self.whnf(&self.subst(cod, *x, &found));
+        }
+        let (proof, ty) = (self.zonk(&proof), self.zonk(&ty));
+        if self.has_unsolved(&proof).is_some() || self.has_unsolved(&ty).is_some() {
+            return None;
+        }
+        Some((proof, ty))
+    }
+
+    // ---- Applying a fact -------------------------------------------------------------------
+
+    /// Apply `proof : every xs. P1 implies ... implies C` to the goal: its parameters worked
+    /// out by matching `C` against the goal, its premises searched for.
+    /// `w`: the fact's statement in weak head normal form.
+    fn apply_fact(&mut self, hyps: &mut Vec<Hyp>, proof: &Ex, w: &Ex, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let w = w.clone();
+        // Only facts with an every-value parameter: plain implications are applied above.
+        let E::Pi(_, dom0, _) = &*w else { return None };
+        if self.is_prop(dom0) || !self.costly() {
+            return None;
+        }
+        let snap = self.snapshot();
+        let mut args: Vec<(Ex, Option<Ex>)> = Vec::new();
+        let mut t = w;
+        while let E::Pi(x, dom, cod) = &*t.clone() {
+            if self.is_prop(dom) {
+                let hole = self.fresh_local("premise", dom.clone());
+                args.push((core::local(hole), Some(dom.clone())));
+                t = self.whnf(&self.subst(cod, *x, &core::local(hole)));
+            } else {
+                let m = self.new_meta(dom.clone(), "a parameter of a fact the search applies");
+                args.push((m.clone(), None));
+                t = self.whnf(&self.subst(cod, *x, &m));
+            }
+        }
+        let concl = self.normalise(&t);
+        let target = self.normalise(goal);
+        if !self.unify_normal(&concl, &target) {
+            self.restore(snap);
+            return None;
+        }
+        // Premises, in order, with every parameter known.
+        let mut applied = proof.clone();
+        let mut premise_map: Vec<(u32, Ex)> = Vec::new();
+        for (a, prem) in &args {
+            match prem {
+                None => {
+                    let v = self.zonk(a);
+                    if self.has_unsolved(&v).is_some() {
+                        self.restore(snap);
+                        return None;
+                    }
+                    applied = core::app(applied, v);
+                }
+                Some(pty) => {
+                    let mut pty = self.zonk(pty);
+                    for (hole, pf) in &premise_map {
+                        pty = self.subst(&pty, *hole, pf);
+                    }
+                    if self.has_unsolved(&pty).is_some() {
+                        self.restore(snap);
+                        return None;
+                    }
+                    let Some(pf) = self.search(hyps, &pty, depth - 1, chained) else {
+                        self.restore(snap);
+                        return None;
+                    };
+                    let E::Local(hole) = &**a else { unreachable!() };
+                    premise_map.push((*hole, pf.clone()));
+                    applied = core::app(applied, pf);
+                }
+            }
+        }
+        Some(self.zonk(&applied))
+    }
+
+    // ---- Cases on a stuck choice -----------------------------------------------------------
+
+    /// Reason by cases on a value the goal or a hypothesis is stuck on (`T.decide(a, b)`, a
+    /// truth value, a maybe): in each case it computes. The hypotheses that mention it go with
+    /// the goal into each case.
+    fn split(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        if self.search_splits >= SPLITS || !self.costly() {
+            return None;
+        }
+        self.search_splits += 1;
+        let r = self.split_in(hyps, goal, depth, chained);
+        self.search_splits -= 1;
+        r
+    }
+
+    fn split_in(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let gn = self.normalise(goal);
+        let mut cands = Vec::new();
+        self.stuck_in(&gn, &mut Vec::new(), &mut cands);
+        let hn: Vec<Ex> = (0..hyps.len()).map(|i| self.norm_of(hyps, i)).collect();
+        for t in &hn {
+            self.stuck_in(t, &mut Vec::new(), &mut cands);
+        }
+        // A decision first (it carries its evidence), then any other choice.
+        cands.sort_by_key(|(_, decision)| !*decision);
+        let (scrut, _) = cands.into_iter().next()?;
+        let sty = self.infer(&scrut).ok()?;
+        let sty = self.whnf(&sty);
+        let (ihead, iparams) = core::spine(&sty);
+        let E::Const(iname, _) = &*ihead else { return None };
+        let ConstantKind::Inductive(ind) = &self.env.get(iname)?.kind else { return None };
+        let ind = ind.clone();
+        let rec_info = self.env.get(&ind.recursor)?.clone();
+        let rec = if rec_info.level_params.is_empty() { Rc::new(E::Const(ind.recursor.clone(), vec![])) } else { core::cnst_l(ind.recursor.as_str(), 0) };
+        // Revert the hypotheses that mention it.
+        let mut reverted = Vec::new();
+        let mut kept = Vec::new();
+        for (h, n) in hyps.iter().zip(&hn) {
+            if contains(n, &scrut) {
+                reverted.push((h.clone(), n.clone()));
+            } else {
+                kept.push(h.clone());
+            }
+        }
+        let o = self.fresh_local("o", sty.clone());
+        let mut body = self.abstract_term(&gn, &scrut, o);
+        let mut rlocals = Vec::new();
+        for (_, n) in reverted.iter().rev() {
+            let r = self.fresh_local("h", self.abstract_term(n, &scrut, o));
+            body = self.pi(r, body);
+            rlocals.push(r);
+        }
+        let motive = self.lam(o, body);
+        let mut term = core::apps(rec, iparams.iter().cloned());
+        term = core::app(term, motive.clone());
+        let mut tty = self.infer(&term).ok()?;
+        for _ in 0..ind.ctors.len() {
+            let E::Pi(y, dom, cod) = &*self.whnf(&tty) else { return None };
+            // The minor premise: its fields, then the case's goal.
+            let mut fields = Vec::new();
+            let mut mt = dom.clone();
+            while let E::Pi(f, fdom, fcod) = &*self.whnf(&mt) {
+                let id = self.fresh_local(&self.local_info(*f).name.clone(), fdom.clone());
+                fields.push(id);
+                mt = self.subst(fcod, *f, &core::local(id));
+            }
+            let mut sub = kept.clone();
+            // The case's evidence (`a = b`, or that it is not so) is a hypothesis in it.
+            for f in &fields {
+                let fty = self.local_info(*f).ty.clone();
+                if self.is_prop(&fty) {
+                    self.push_hyp(&mut sub, core::local(*f), fty);
+                }
+            }
+            let case = self.search(&mut sub, &mt, depth - 1, chained)?;
+            let minor = self.lams(&fields, case);
+            term = core::app(term, minor.clone());
+            tty = self.subst(cod, *y, &minor);
+        }
+        term = core::app(term, scrut);
+        for (h, _) in &reverted {
+            term = core::app(term, h.proof.clone());
+        }
+        Some(term)
+    }
+
+    /// Values a recursor is stuck on in `e` (free of the binders inside `e`), each with whether
+    /// it is a decision of equality.
+    fn stuck_in(&mut self, e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<(Ex, bool)>) {
+        match &**e {
+            E::App(..) => {
+                let (head, args) = core::spine(e);
+                if let E::Const(n, _) = &*head {
+                    if let Some(info) = self.env.get(n) {
+                        if let ConstantKind::Recursor(r) = &info.kind {
+                            let r = r.clone();
+                            let k = r.major_index();
+                            if args.len() > k && r.nindices == 0 && r.prop_only.is_none() {
+                                let major = args[k].clone();
+                                let splittable = self.splittable(&r.inductive);
+                                // In a normal form a recursor applied to an alternative has
+                                // already computed, so its value here is stuck.
+                                if splittable && !mentions_any(&major, bound) && !out.iter().any(|(c, _)| c == &major) {
+                                    let decision = r.inductive.as_str() == "Decision";
+                                    out.push((major, decision));
+                                }
+                            }
+                        }
+                    }
+                }
+                self.stuck_in(&head, bound, out);
+                for a in &args {
+                    self.stuck_in(a, bound, out);
+                }
+            }
+            E::Lam(x, t, b) | E::Pi(x, t, b) => {
+                self.stuck_in(t, bound, out);
+                bound.push(*x);
+                self.stuck_in(b, bound, out);
+                bound.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// A choice worth splitting on: several alternatives, none of which holds another value
+    /// of the same type (a sequence is not split: it would need induction).
+    fn splittable(&self, ind: &Name) -> bool {
+        let Some(info) = self.env.get(ind) else { return false };
+        let ConstantKind::Inductive(v) = &info.kind else { return false };
+        if v.nindices != 0 || v.ctors.len() < 2 {
+            return false;
+        }
+        // The type itself appears in each constructor's result; a recursive field would make it
+        // appear in a field too.
+        v.ctors.iter().all(|c| self.env.get(c).is_some_and(|ci| count_const(&ci.ty, ind) <= 1))
+    }
+}
+
+fn count_const(t: &allium_kernel::Term, n: &Name) -> usize {
+    use allium_kernel::term::TermKind;
+    match t.kind() {
+        TermKind::Const(m, _) => usize::from(m == n),
+        TermKind::App(f, a) => count_const(f, n) + count_const(a, n),
+        TermKind::Lam(_, ty, b) | TermKind::Pi(_, ty, b) => count_const(ty, n) + count_const(b, n),
+        TermKind::Let(_, ty, v, b) => count_const(ty, n) + count_const(v, n) + count_const(b, n),
+        _ => 0,
+    }
+}
+
+fn contains(e: &Ex, target: &Ex) -> bool {
+    if e == target {
+        return true;
+    }
+    match &**e {
+        E::App(f, a) => contains(f, target) || contains(a, target),
+        E::Lam(_, t, b) | E::Pi(_, t, b) => contains(t, target) || contains(b, target),
+        _ => false,
+    }
+}
+
+/// Both heads are constants and they differ, and neither is a function or a recursor that
+/// could still compute (both terms are in weak head normal form).
+fn rigid_clash(a: &Ex, b: &Ex) -> bool {
+    if matches!((&**a, &**b), (E::Pi(..), E::Pi(..))) {
+        return false;
+    }
+    if matches!(&**a, E::Pi(..)) != matches!(&**b, E::Pi(..)) {
+        return true;
+    }
+    let (ha, _) = core::spine(a);
+    let (hb, _) = core::spine(b);
+    match (&*ha, &*hb) {
+        (E::Const(x, _), E::Const(y, _)) => x != y && !x.as_str().ends_with(".rec") && !y.as_str().ends_with(".rec"),
+        _ => false,
+    }
+}
+
+/// The locals free in `e`.
+fn free_locals(e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<u32>) {
+    match &**e {
+        E::Local(x) => {
+            if !bound.contains(x) && !out.contains(x) {
+                out.push(*x);
+            }
+        }
+        E::App(f, a) => {
+            free_locals(f, bound, out);
+            free_locals(a, bound, out);
+        }
+        E::Lam(x, t, b) | E::Pi(x, t, b) => {
+            free_locals(t, bound, out);
+            bound.push(*x);
+            free_locals(b, bound, out);
+            bound.pop();
+        }
+        _ => {}
+    }
+}
+
+fn mentions_any(e: &Ex, xs: &[u32]) -> bool {
+    xs.iter().any(|x| mentions_local(e, *x))
 }
 
 fn mentions_local(e: &Ex, x: u32) -> bool {

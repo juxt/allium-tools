@@ -117,6 +117,14 @@ pub struct Core {
     pub implicits: HashMap<Name, Vec<ArgKind>>,
     /// Steps left to the current proof search ([`Core::auto`]).
     pub(crate) search_steps: u64,
+    /// Counts hypotheses as the proof search adds them (which pairs forward chaining has tried).
+    pub(crate) search_clock: u64,
+    /// Cases on a stuck choice taken along the current path of the proof search.
+    pub(crate) search_splits: u32,
+    /// The costly moves the current proof search may still make.
+    pub(crate) search_costly: u64,
+    /// The statements of the prelude facts the proof search applies, once read.
+    pub(crate) lemmas: Option<Vec<(String, Ex)>>,
 }
 
 const LOCAL_PREFIX: &str = "$l";
@@ -130,6 +138,10 @@ impl Core {
             metas: Vec::new(),
             implicits: HashMap::new(),
             search_steps: 0,
+            search_clock: 0,
+            search_splits: 0,
+            search_costly: 0,
+            lemmas: None,
         }
     }
 
@@ -165,11 +177,11 @@ impl Core {
         &self.metas[id as usize]
     }
 
-    fn snapshot(&self) -> Vec<Option<Ex>> {
+    pub(crate) fn snapshot(&self) -> Vec<Option<Ex>> {
         self.metas.iter().map(|m| m.solution.clone()).collect()
     }
 
-    fn restore(&mut self, snap: Vec<Option<Ex>>) {
+    pub(crate) fn restore(&mut self, snap: Vec<Option<Ex>>) {
         for (m, s) in self.metas.iter_mut().zip(snap) {
             m.solution = s;
         }
@@ -519,6 +531,52 @@ impl Core {
         }
     }
 
+    /// [`Core::unify`] for two terms in normal form: no unfolding, since neither side can
+    /// compute further (the proof search unifies normal forms).
+    pub fn unify_normal(&mut self, a: &Ex, b: &Ex) -> bool {
+        let snap = self.snapshot();
+        if self.unify_rigid(a, b) {
+            true
+        } else {
+            self.restore(snap);
+            false
+        }
+    }
+
+    fn unify_rigid(&mut self, a: &Ex, b: &Ex) -> bool {
+        let a = self.zonk_head(a);
+        let b = self.zonk_head(b);
+        if a == b {
+            return true;
+        }
+        if let E::Meta(m) = &*a {
+            return self.assign(*m, &b);
+        }
+        if let E::Meta(m) = &*b {
+            return self.assign(*m, &a);
+        }
+        if let Some(ok) = self.unify_pattern(&a, &b).or_else(|| self.unify_pattern(&b, &a)) {
+            return ok;
+        }
+        match (&*a, &*b) {
+            (E::App(f1, x1), E::App(f2, x2)) => self.unify_rigid(f1, f2) && self.unify_rigid(x1, x2),
+            (E::Lam(x, t1, b1), E::Lam(y, t2, b2)) | (E::Pi(x, t1, b1), E::Pi(y, t2, b2)) => {
+                if !self.unify_rigid(t1, t2) {
+                    return false;
+                }
+                let name = self.locals[*x as usize].name.clone();
+                let z = self.fresh_local(&name, t1.clone());
+                let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
+                self.unify_rigid(&b1, &b2)
+            }
+            (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
+            (E::Const(n, ls), E::Const(m, ks)) => n == m && ls == ks,
+            (E::Local(x), E::Local(y)) => x == y,
+            (E::Nat(m), E::Nat(n)) => m == n,
+            _ => false,
+        }
+    }
+
     fn assign(&mut self, m: u32, v: &Ex) -> bool {
         let v = self.zonk(v);
         if self.occurs(m, &v) {
@@ -559,17 +617,24 @@ impl Core {
         if self.has_unsolved(&za).is_none() && self.has_unsolved(&zb).is_none() {
             return self.defeq(&za, &zb);
         }
+        // A pattern: an unknown function applied to distinct names bound here (`?R x = t`)
+        // is solved by abstracting them (`?R := fun x => t`), as Miller's patterns are.
+        if let Some(ok) = self.unify_pattern(&za, &zb).or_else(|| self.unify_pattern(&zb, &za)) {
+            return ok;
+        }
         let snap = self.snapshot();
         let ok = match (&*za, &*zb) {
+            // Structural descent always ends (the terms get smaller); only unfolding, below,
+            // counts against the depth.
             (E::App(f1, x1), E::App(f2, x2)) => {
-                self.unify_in(f1, f2, depth + 1) && self.unify_in(x1, x2, depth + 1)
+                self.unify_in(f1, f2, depth) && self.unify_in(x1, x2, depth)
             }
             (E::Lam(x, t1, b1), E::Lam(y, t2, b2)) | (E::Pi(x, t1, b1), E::Pi(y, t2, b2)) => {
-                if self.unify_in(t1, t2, depth + 1) {
+                if self.unify_in(t1, t2, depth) {
                     let name = self.locals[*x as usize].name.clone();
                     let z = self.fresh_local(&name, t1.clone());
                     let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
-                    self.unify_in(&b1, &b2, depth + 1)
+                    self.unify_in(&b1, &b2, depth)
                 } else {
                     false
                 }
@@ -591,5 +656,62 @@ impl Core {
         } else {
             false
         }
+    }
+
+    /// `?m x1 ... xn = t`, with `?m` unknown and the `xi` distinct locals: `?m := fun xs => t`.
+    /// `None` if `a` is not of that shape.
+    fn unify_pattern(&mut self, a: &Ex, b: &Ex) -> Option<bool> {
+        let (head, args) = spine(a);
+        let E::Meta(m) = &*self.zonk_head(&head) else { return None };
+        if args.is_empty() {
+            return None;
+        }
+        let mut xs = Vec::new();
+        for x in &args {
+            match &**x {
+                E::Local(y) if !xs.contains(y) => xs.push(*y),
+                _ => return None,
+            }
+        }
+        let snap = self.snapshot();
+        // Fresh binders, so the solution does not capture the names it abstracts.
+        let mut body = b.clone();
+        let mut binders = Vec::new();
+        for x in &xs {
+            let ty = self.locals[*x as usize].ty.clone();
+            let z = self.fresh_local(&self.locals[*x as usize].name.clone(), ty);
+            body = self.subst(&body, *x, &local(z));
+            binders.push(z);
+        }
+        let v = self.lams(&binders, body);
+        let m = *m;
+        if self.assign_pattern(m, &v) {
+            Some(true)
+        } else {
+            self.restore(snap);
+            Some(false)
+        }
+    }
+
+    /// Assign a pattern's solution: the binders it abstracts are its own, so only the locals
+    /// free in it count against the unknown's scope.
+    fn assign_pattern(&mut self, m: u32, v: &Ex) -> bool {
+        let v = self.zonk(v);
+        if self.occurs(m, &v) {
+            return false;
+        }
+        let scope = self.metas[m as usize].scope;
+        if self.escapes(&v, scope, &mut Vec::new()) {
+            return false;
+        }
+        self.metas[m as usize].solution = Some(v.clone());
+        let mty = self.metas[m as usize].ty.clone();
+        if let Ok(vty) = self.infer(&v) {
+            if !self.unify_in(&mty, &vty, 1) {
+                self.metas[m as usize].solution = None;
+                return false;
+            }
+        }
+        true
     }
 }

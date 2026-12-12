@@ -92,7 +92,7 @@ fn what_each_verdict_depends_on_is_computed() {
     assert_eq!(h.depends_on[0], "no provider guarantee (the proof covers every provider action directly)");
     assert!(h.depends_on[1].contains("Kafka-3-7-1 (library log, version 1) as `source`"), "{:?}", h.depends_on);
     assert!(h.depends_on[1].contains("TransactionalStore (library store, version 1) as `db`"));
-    assert!(h.depends_on.iter().any(|d| d == "the `where` of key"), "{:?}", h.depends_on);
+    assert!(h.depends_on.iter().any(|d| d.starts_with("axioms: the spec's conditions on the world (the `where` of key")), "{:?}", h.depends_on);
     assert!(h.proof.starts_with("proved for every size (PaymentIntakeOnLibrary.proofs"), "{}", h.proof);
 }
 
@@ -168,8 +168,9 @@ fn cells_with_neither_a_proof_nor_a_counterexample_say_what_would_raise_confiden
     assert!(cell(l, "exactly-once", "DurableStore", "on-applied").to_raise.is_none());
     let h = cell(l, "exactly-once", "TransactionalStore", "on-applied");
     assert!(h.to_raise.is_none());
-    // A proved cell is not searched for a violation, only for a run that exercises it.
-    assert!(h.search.starts_with("not searched for a violation"), "{}", h.search);
+    // A proved cell is searched in full too (proof first, 2026-12-11): the search agrees.
+    assert!(h.search.starts_with("no violation in"), "{}", h.search);
+    assert!(h.trace.is_none());
     assert!(h.exercised.is_some());
     let human = l.human();
     assert!(human.contains("  asked for with: `--size 1 --size Account=2 --numbers 1 --steps 6`"), "{human}");

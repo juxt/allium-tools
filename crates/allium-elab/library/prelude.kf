@@ -107,20 +107,29 @@
 ; A sequence: the contents of a log (its messages in the order appended), a process's messages
 ; not yet sent, an outbox's messages not yet relayed. No surface spelling; the elaborator makes
 ; these for logs and their claims.
+;
+; Built from the end (2026-12-11, proof first): `List.snoc l x` is `l` with `x` added at the
+; end, a constructor. A log only ever grows at its end, so every combinator below is defined by
+; recursion from the end, and a combinator applied to a log with one more message computes:
+; `contains(p)` of `snoc(l, x)` is `contains(p)` of `l`, or `p` of `x`, with no lemma needed.
+; This is what lets the proof search reason about an action's appends by computation. The
+; meaning of every combinator is unchanged (the explorer's equivalence tests run on it).
 (inductive List ((A (Type 0))) (Type 0)
   (List.nil (List A))
-  (List.cons (-> A (List A) (List A))))
+  (List.snoc (-> (List A) A (List A))))
 
 ; Equality of A decided: what a sequence needs to find a message in it.
 (def Decider (-> (Type 0) (Type 0))
   (fun ((A (Type 0))) (pi ((x A) (y A)) (Decision (Eq A x y)))))
 
-; `l` with `x` added at the end.
-(def List.snoc (pi ((A (Type 0))) (-> (List A) A (List A)))
-  (fun ((A (Type 0)) (l (List A)) (x A))
-    ((const List.rec 1) A (fun ((_ (List A))) (List A))
-      (List.cons A x (List.nil A))
-      (fun ((h A) (t (List A)) (ih (List A))) (List.cons A h ih))
+; The first message, if any.
+(def List.first (pi ((A (Type 0))) (-> (List A) (Maybe A)))
+  (fun ((A (Type 0)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (Maybe A))
+      (Maybe.none A)
+      (fun ((t (List A)) (x A) (ih (Maybe A)))
+        ((const Maybe.rec 1) A (fun ((_ (Maybe A))) (Maybe A))
+          (Maybe.some A x) (fun ((y A)) (Maybe.some A y)) ih))
       l)))
 
 ; Every message but the first.
@@ -128,15 +137,17 @@
   (fun ((A (Type 0)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))
       (List.nil A)
-      (fun ((h A) (t (List A)) (ih (List A))) t)
+      (fun ((t (List A)) (x A) (ih (List A)))
+        ((const Maybe.rec 1) A (fun ((_ (Maybe A))) (List A))
+          (List.nil A) (fun ((y A)) (List.snoc A ih x)) (List.first A t)))
       l)))
 
-; The first message, if any.
-(def List.first (pi ((A (Type 0))) (-> (List A) (Maybe A)))
-  (fun ((A (Type 0)) (l (List A)))
-    ((const List.rec 1) A (fun ((_ (List A))) (Maybe A))
-      (Maybe.none A)
-      (fun ((h A) (t (List A)) (ih (Maybe A))) (Maybe.some A h))
+; `x` added at the front of `l`.
+(def List.cons (pi ((A (Type 0))) (-> A (List A) (List A)))
+  (fun ((A (Type 0)) (m A) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.snoc A (List.nil A) m)
+      (fun ((t (List A)) (x A) (ih (List A))) (List.snoc A ih x))
       l)))
 
 ; `P` holds of every message of `l`; of some message of `l`.
@@ -144,13 +155,13 @@
   (fun ((A (Type 0)) (P (-> A Prop)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) Prop)
       True
-      (fun ((h A) (t (List A)) (ih Prop)) (And (P h) ih))
+      (fun ((t (List A)) (x A) (ih Prop)) (And ih (P x)))
       l)))
 (def List.any (pi ((A (Type 0))) (-> (-> A Prop) (List A) Prop))
   (fun ((A (Type 0)) (P (-> A Prop)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) Prop)
       False
-      (fun ((h A) (t (List A)) (ih Prop)) (Or (P h) ih))
+      (fun ((t (List A)) (x A) (ih Prop)) (Or ih (P x)))
       l)))
 
 ;; ---- Sequence combinators (2026-12-11) ---------------------------------------------------------
@@ -176,8 +187,8 @@
   (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))
       (List.nil A)
-      (fun ((h A) (t (List A)) (ih (List A)))
-        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.cons A h ih) (p h)))
+      (fun ((t (List A)) (x A) (ih (List A)))
+        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.snoc A ih x) (p x)))
       l)))
 
 ; `f` of each message of `l`, in order, leaving out the messages where it gives none (a match arm
@@ -186,18 +197,28 @@
   (fun ((A (Type 0)) (B (Type 0)) (f (-> A (Maybe B))) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List B))
       (List.nil B)
-      (fun ((h A) (t (List A)) (ih (List B)))
-        ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B)) ih (fun ((y B)) (List.cons B y ih)) (f h)))
+      (fun ((t (List A)) (x A) (ih (List B)))
+        ((const Maybe.rec 1) B (fun ((_ (Maybe B))) (List B)) ih (fun ((y B)) (List.snoc B ih y)) (f x)))
+      l)))
+
+; `p` is true of every message of `l`, computed.
+(def List.all-b (pi ((A (Type 0))) (-> (-> A Bool) (List A) Bool))
+  (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Bool)
+      Bool.true
+      (fun ((t (List A)) (x A) (ih Bool)) (Bool.and ih (p x)))
       l)))
 
 ; The prefix of `l` strictly before its first message for which `p` is false (Haskell's
-; `takeWhile`); all of `l` where `p` holds throughout.
+; `takeWhile`); all of `l` where `p` holds throughout. From the end: a message is kept when every
+; message before it, and it, pass.
 (def List.take-while (pi ((A (Type 0))) (-> (-> A Bool) (List A) (List A)))
   (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) (List A))
       (List.nil A)
-      (fun ((h A) (t (List A)) (ih (List A)))
-        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.nil A) (List.cons A h ih) (p h)))
+      (fun ((t (List A)) (x A) (ih (List A)))
+        ((const Bool.rec 1) (fun ((_ Bool)) (List A)) ih (List.snoc A ih x)
+          (Bool.and (List.all-b A p t) (p x))))
       l)))
 
 ; `x` appears in `l`, computed.
@@ -205,47 +226,302 @@
   (fun ((A (Type 0)) (d (Decider A)) (x A) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) Bool)
       Bool.false
-      (fun ((h A) (t (List A)) (ih Bool))
-        ((const Decision.rec 1) (Eq A x h) (fun ((_ (Decision (Eq A x h)))) Bool)
-          (fun ((e (Eq A x h))) Bool.true)
-          (fun ((n (Not (Eq A x h)))) ih)
-          (d x h)))
+      (fun ((t (List A)) (y A) (ih Bool))
+        (Bool.or ih
+          ((const Decision.rec 1) (Eq A x y) (fun ((_ (Decision (Eq A x y)))) Bool)
+            (fun ((e (Eq A x y))) Bool.true)
+            (fun ((n (Not (Eq A x y)))) Bool.false)
+            (d x y))))
       l)))
 
 ; The first message of `l` for each key `k` gives, in order; a message with no key is left out.
+; From the end: a message is kept when no message before it has its key.
 (def List.distinct-by (pi ((A (Type 0)) (K (Type 0))) (-> (Decider K) (-> A (Maybe K)) (List A) (List A)))
   (fun ((A (Type 0)) (K (Type 0)) (d (Decider K)) (k (-> A (Maybe K))) (l (List A)))
-    (((const List.rec 1) A (fun ((_ (List A))) (-> (List K) (List A)))
-       (fun ((seen (List K))) (List.nil A))
-       (fun ((h A) (t (List A)) (ih (-> (List K) (List A))) (seen (List K)))
-         ((const Maybe.rec 1) K (fun ((_ (Maybe K))) (List A))
-           (ih seen)
-           (fun ((x K))
-             ((fun ((dup Bool))
-                ((fun ((r (List A)))
-                   ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.cons A h r) r dup))
-                 (ih ((const Bool.rec 1) (fun ((_ Bool)) (List K)) (List.cons K x seen) seen dup))))
-              (List.has K d x seen)))
-           (k h)))
-       l)
-     (List.nil K))))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.nil A)
+      (fun ((t (List A)) (x A) (ih (List A)))
+        ((const Maybe.rec 1) K (fun ((_ (Maybe K))) (List A))
+          ih
+          (fun ((y K))
+            ((const Bool.rec 1) (fun ((_ Bool)) (List A))
+              (List.snoc A ih x) ih (List.has K d y (List.filter-map A K k t))))
+          (k x)))
+      l)))
 
 ; `f` applied along `l` from `init`, first message first.
 (def List.reduce (pi ((A (Type 0)) (B (Type 0))) (-> B (-> B A B) (List A) B))
   (fun ((A (Type 0)) (B (Type 0)) (init B) (f (-> B A B)) (l (List A)))
-    (((const List.rec 1) A (fun ((_ (List A))) (-> B B))
-       (fun ((acc B)) acc)
-       (fun ((h A) (t (List A)) (ih (-> B B)) (acc B)) (ih (f acc h)))
-       l)
-     init)))
+    ((const List.rec 1) A (fun ((_ (List A))) B)
+      init
+      (fun ((t (List A)) (x A) (ih B)) (f ih x))
+      l)))
 
 ; Every two messages of `l` are equal.
 (def List.all-equal (pi ((A (Type 0))) (-> (List A) Prop))
   (fun ((A (Type 0)) (l (List A)))
     ((const List.rec 1) A (fun ((_ (List A))) Prop)
       True
-      (fun ((h A) (t (List A)) (ih Prop)) (And (List.all A (fun ((x A)) (Eq A h x)) t) ih))
+      (fun ((t (List A)) (x A) (ih Prop)) (And ih (List.all A (fun ((y A)) (Eq A y x)) t)))
       l)))
+
+;; ---- What a log may yet hold (proof first, 2026-12-11) --------------------------------------------
+; A claim about a published log is proved for every size through a stronger claim the tool
+; states itself: the claim holds of the log as it stands extended by any prefix of the messages
+; the design has already committed to sending (a process's unsent messages, an outbox's waiting
+; messages), since any of them may yet be appended. The definitions and lemmas below are what
+; those proofs use; each is checked by the kernel here, and none is an axiom.
+
+; `c` followed by every message of `v`.
+(def List.concat (pi ((A (Type 0))) (-> (List A) (List A) (List A)))
+  (fun ((A (Type 0)) (c (List A)) (v (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      c
+      (fun ((t (List A)) (x A) (ih (List A))) (List.snoc A ih x))
+      v)))
+
+; `v` is a prefix of `u` (`u` itself, or a prefix of `u` without its last message).
+(def List.prefix (pi ((A (Type 0))) (-> (List A) (List A) Prop))
+  (fun ((A (Type 0)) (v (List A)) (u (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      (Eq (List A) v (List.nil A))
+      (fun ((t (List A)) (x A) (ih Prop)) (Or (Eq (List A) v (List.snoc A t x)) ih))
+      u)))
+
+; ---- Small facts about maybes
+
+; `some(y)` is never `none`, and `some` keeps values apart.
+(def Maybe.some-not-none (pi ((A (Type 0)) (y A)) (-> (Eq (Maybe A) (Maybe.some A y) (Maybe.none A)) False))
+  (fun ((A (Type 0)) (y A) (h (Eq (Maybe A) (Maybe.some A y) (Maybe.none A))))
+    (Eq.subst (Maybe A)
+      (fun ((o (Maybe A))) ((const Maybe.rec 1) A (fun ((_ (Maybe A))) Prop) False (fun ((z A)) True) o))
+      (Maybe.some A y) (Maybe.none A) h True.intro)))
+(def Maybe.none-not-some (pi ((A (Type 0)) (y A)) (-> (Eq (Maybe A) (Maybe.none A) (Maybe.some A y)) False))
+  (fun ((A (Type 0)) (y A) (h (Eq (Maybe A) (Maybe.none A) (Maybe.some A y))))
+    (Eq.subst (Maybe A)
+      (fun ((o (Maybe A))) ((const Maybe.rec 1) A (fun ((_ (Maybe A))) Prop) True (fun ((z A)) False) o))
+      (Maybe.none A) (Maybe.some A y) h True.intro)))
+(def Maybe.some-inj (pi ((A (Type 0)) (y A) (m A)) (-> (Eq (Maybe A) (Maybe.some A y) (Maybe.some A m)) (Eq A y m)))
+  (fun ((A (Type 0)) (y A) (m A) (h (Eq (Maybe A) (Maybe.some A y) (Maybe.some A m))))
+    (Eq.congr (Maybe A) A
+      (fun ((o (Maybe A))) ((const Maybe.rec 1) A (fun ((_ (Maybe A))) A) y (fun ((z A)) z) o))
+      (Maybe.some A y) (Maybe.some A m) h)))
+
+; ---- Prefixes
+
+(def List.prefix-refl (pi ((A (Type 0)) (u (List A))) (List.prefix A u u))
+  (fun ((A (Type 0)) (u (List A)))
+    ((const List.rec 0) A (fun ((w (List A))) (List.prefix A w w))
+      (Eq.refl (List A) (List.nil A))
+      (fun ((t (List A)) (x A) (ih (List.prefix A t t)))
+        (Or.inl (Eq (List A) (List.snoc A t x) (List.snoc A t x)) (List.prefix A (List.snoc A t x) t)
+          (Eq.refl (List A) (List.snoc A t x))))
+      u)))
+
+(def List.prefix-nil (pi ((A (Type 0)) (u (List A))) (List.prefix A (List.nil A) u))
+  (fun ((A (Type 0)) (u (List A)))
+    ((const List.rec 0) A (fun ((w (List A))) (List.prefix A (List.nil A) w))
+      (Eq.refl (List A) (List.nil A))
+      (fun ((t (List A)) (x A) (ih (List.prefix A (List.nil A) t)))
+        (Or.inr (Eq (List A) (List.nil A) (List.snoc A t x)) (List.prefix A (List.nil A) t) ih))
+      u)))
+
+; Adding one message at the front keeps a prefix a prefix.
+(def List.prefix-cons
+  (pi ((A (Type 0)) (m A) (v (List A)) (w (List A)))
+    (-> (List.prefix A v w) (List.prefix A (List.cons A m v) (List.cons A m w))))
+  (fun ((A (Type 0)) (m A) (v0 (List A)) (w0 (List A)))
+    ((const List.rec 0) A
+      (fun ((w (List A)))
+        (pi ((v (List A))) (-> (List.prefix A v w) (List.prefix A (List.cons A m v) (List.cons A m w)))))
+      ; w = nil: v is nil.
+      (fun ((v (List A)) (h (Eq (List A) v (List.nil A))))
+        (Eq.subst (List A)
+          (fun ((z (List A))) (List.prefix A (List.cons A m z) (List.cons A m (List.nil A))))
+          (List.nil A) v (Eq.symm (List A) v (List.nil A) h)
+          (Or.inl
+            (Eq (List A) (List.snoc A (List.nil A) m) (List.snoc A (List.nil A) m))
+            (List.prefix A (List.snoc A (List.nil A) m) (List.nil A))
+            (Eq.refl (List A) (List.snoc A (List.nil A) m)))))
+      ; w = snoc t x: v is w itself, or a prefix of t.
+      (fun ((t (List A)) (x A)
+            (ih (pi ((v (List A))) (-> (List.prefix A v t) (List.prefix A (List.cons A m v) (List.cons A m t)))))
+            (v (List A)) (h (Or (Eq (List A) v (List.snoc A t x)) (List.prefix A v t))))
+        (Or.elim (Eq (List A) v (List.snoc A t x)) (List.prefix A v t)
+          (List.prefix A (List.cons A m v) (List.cons A m (List.snoc A t x)))
+          h
+          (fun ((e (Eq (List A) v (List.snoc A t x))))
+            (Or.inl
+              (Eq (List A) (List.cons A m v) (List.cons A m (List.snoc A t x)))
+              (List.prefix A (List.cons A m v) (List.cons A m t))
+              (Eq.congr (List A) (List A) (List.cons A m) v (List.snoc A t x) e)))
+          (fun ((p (List.prefix A v t)))
+            (Or.inr
+              (Eq (List A) (List.cons A m v) (List.cons A m (List.snoc A t x)))
+              (List.prefix A (List.cons A m v) (List.cons A m t))
+              (ih v p)))))
+      w0 v0)))
+
+; ---- Taking the first message
+
+; A sequence with no first message is empty.
+(def List.first-none (pi ((A (Type 0)) (u (List A))) (-> (Eq (Maybe A) (List.first A u) (Maybe.none A)) (Eq (List A) u (List.nil A))))
+  (fun ((A (Type 0)) (u0 (List A)))
+    ((const List.rec 0) A
+      (fun ((u (List A))) (-> (Eq (Maybe A) (List.first A u) (Maybe.none A)) (Eq (List A) u (List.nil A))))
+      (fun ((h (Eq (Maybe A) (Maybe.none A) (Maybe.none A)))) (Eq.refl (List A) (List.nil A)))
+      (fun ((t (List A)) (x A)
+            (ih (-> (Eq (Maybe A) (List.first A t) (Maybe.none A)) (Eq (List A) t (List.nil A)))))
+        ((const Maybe.rec 0) A
+          (fun ((o (Maybe A)))
+            (-> (Eq (Maybe A)
+                  ((const Maybe.rec 1) A (fun ((_ (Maybe A))) (Maybe A)) (Maybe.some A x) (fun ((y A)) (Maybe.some A y)) o)
+                  (Maybe.none A))
+                (Eq (List A) (List.snoc A t x) (List.nil A))))
+          (fun ((h (Eq (Maybe A) (Maybe.some A x) (Maybe.none A))))
+            (impossible (Eq (List A) (List.snoc A t x) (List.nil A)) (Maybe.some-not-none A x h)))
+          (fun ((y A) (h (Eq (Maybe A) (Maybe.some A y) (Maybe.none A))))
+            (impossible (Eq (List A) (List.snoc A t x) (List.nil A)) (Maybe.some-not-none A y h)))
+          (List.first A t)))
+      u0)))
+
+; A sequence whose first message is `m` is `m` in front of the rest.
+(def List.uncons
+  (pi ((A (Type 0)) (u (List A)) (m A))
+    (-> (Eq (Maybe A) (List.first A u) (Maybe.some A m)) (Eq (List A) u (List.cons A m (List.tail A u)))))
+  (fun ((A (Type 0)) (u0 (List A)))
+    ((const List.rec 0) A
+      (fun ((u (List A)))
+        (pi ((m A)) (-> (Eq (Maybe A) (List.first A u) (Maybe.some A m)) (Eq (List A) u (List.cons A m (List.tail A u))))))
+      ; u = nil: it has no first message.
+      (fun ((m A) (h (Eq (Maybe A) (Maybe.none A) (Maybe.some A m))))
+        (impossible (Eq (List A) (List.nil A) (List.cons A m (List.nil A))) (Maybe.none-not-some A m h)))
+      ; u = snoc t x: by cases on t's first message, remembering it.
+      (fun ((t (List A)) (x A)
+            (ih (pi ((m A)) (-> (Eq (Maybe A) (List.first A t) (Maybe.some A m)) (Eq (List A) t (List.cons A m (List.tail A t)))))))
+        (((const Maybe.rec 0) A
+          (fun ((o (Maybe A)))
+            (-> (Eq (Maybe A) (List.first A t) o)
+                (pi ((m A))
+                  (-> (Eq (Maybe A)
+                        ((const Maybe.rec 1) A (fun ((_ (Maybe A))) (Maybe A)) (Maybe.some A x) (fun ((y A)) (Maybe.some A y)) o)
+                        (Maybe.some A m))
+                      (Eq (List A) (List.snoc A t x)
+                        (List.cons A m
+                          ((const Maybe.rec 1) A (fun ((_ (Maybe A))) (List A))
+                            (List.nil A) (fun ((y A)) (List.snoc A (List.tail A t) x)) o)))))))
+          ; t has no first message: t is empty and x is m.
+          (fun ((e (Eq (Maybe A) (List.first A t) (Maybe.none A))) (m A)
+                (h (Eq (Maybe A) (Maybe.some A x) (Maybe.some A m))))
+            (Eq.subst (List A)
+              (fun ((z (List A))) (Eq (List A) (List.snoc A z x) (List.snoc A (List.nil A) m)))
+              (List.nil A) t (Eq.symm (List A) t (List.nil A) (List.first-none A t e))
+              (Eq.congr A (List A) (List.snoc A (List.nil A)) x m (Maybe.some-inj A x m h))))
+          ; t starts with y, which is m.
+          (fun ((y A) (e (Eq (Maybe A) (List.first A t) (Maybe.some A y))) (m A)
+                (h (Eq (Maybe A) (Maybe.some A y) (Maybe.some A m))))
+            (Eq.congr (List A) (List A) (fun ((z (List A))) (List.snoc A z x))
+              t (List.cons A m (List.tail A t))
+              (Eq.subst A (fun ((z A)) (Eq (List A) t (List.cons A z (List.tail A t))))
+                y m (Maybe.some-inj A y m h) (ih y e))))
+          (List.first A t))
+         (Eq.refl (Maybe A) (List.first A t))))
+      u0)))
+
+; Moving a message from the front of `v` to the end of `c` leaves `c` followed by `v` unchanged.
+(def List.concat-cons
+  (pi ((A (Type 0)) (c (List A)) (m A) (v (List A)))
+    (Eq (List A) (List.concat A (List.snoc A c m) v) (List.concat A c (List.cons A m v))))
+  (fun ((A (Type 0)) (c (List A)) (m A) (v0 (List A)))
+    ((const List.rec 0) A
+      (fun ((v (List A))) (Eq (List A) (List.concat A (List.snoc A c m) v) (List.concat A c (List.cons A m v))))
+      (Eq.refl (List A) (List.snoc A c m))
+      (fun ((t (List A)) (x A)
+            (ih (Eq (List A) (List.concat A (List.snoc A c m) t) (List.concat A c (List.cons A m t)))))
+        (Eq.congr (List A) (List A) (fun ((z (List A))) (List.snoc A z x))
+          (List.concat A (List.snoc A c m) t) (List.concat A c (List.cons A m t)) ih))
+      v0)))
+
+; ---- The steps of a queue, for any claim
+;
+; `P` is the claim about the log before the step, `Q` after it; `frame` says the step changes
+; nothing else the claim reads. These three rules are what make the stronger claim (the claim over
+; every prefix of what is pending) keep across the steps of the log itself, whatever the claim.
+
+; The log takes the first pending message.
+(def List.queue-append
+  (pi ((A (Type 0)) (P (-> (List A) Prop)) (Q (-> (List A) Prop)) (c (List A)) (u (List A)) (m A))
+    (-> (Eq (Maybe A) (List.first A u) (Maybe.some A m))
+        (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v))))
+        (pi ((l (List A))) (-> (P l) (Q l)))
+        (pi ((v (List A))) (-> (List.prefix A v (List.tail A u)) (Q (List.concat A (List.snoc A c m) v))))))
+  (fun ((A (Type 0)) (P (-> (List A) Prop)) (Q (-> (List A) Prop)) (c (List A)) (u (List A)) (m A)
+        (first (Eq (Maybe A) (List.first A u) (Maybe.some A m)))
+        (h (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v)))))
+        (frame (pi ((l (List A))) (-> (P l) (Q l))))
+        (v (List A)) (hv (List.prefix A v (List.tail A u))))
+    (frame (List.concat A (List.snoc A c m) v)
+      (Eq.subst (List A) P
+        (List.concat A c (List.cons A m v)) (List.concat A (List.snoc A c m) v)
+        (Eq.symm (List A) (List.concat A (List.snoc A c m) v) (List.concat A c (List.cons A m v)) (List.concat-cons A c m v))
+        (h (List.cons A m v)
+          (Eq.subst (List A) (fun ((z (List A))) (List.prefix A (List.cons A m v) z))
+            (List.cons A m (List.tail A u)) u
+            (Eq.symm (List A) u (List.cons A m (List.tail A u)) (List.uncons A u m first))
+            (List.prefix-cons A m v (List.tail A u) hv)))))))
+
+; The pending messages are lost (a restart of the process holding them).
+(def List.queue-drop
+  (pi ((A (Type 0)) (P (-> (List A) Prop)) (Q (-> (List A) Prop)) (c (List A)) (u (List A)))
+    (-> (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v))))
+        (pi ((l (List A))) (-> (P l) (Q l)))
+        (pi ((v (List A))) (-> (List.prefix A v (List.nil A)) (Q (List.concat A c v))))))
+  (fun ((A (Type 0)) (P (-> (List A) Prop)) (Q (-> (List A) Prop)) (c (List A)) (u (List A))
+        (h (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v)))))
+        (frame (pi ((l (List A))) (-> (P l) (Q l))))
+        (v (List A)) (hv (Eq (List A) v (List.nil A))))
+    (Eq.subst (List A) (fun ((z (List A))) (Q (List.concat A c z)))
+      (List.nil A) v (Eq.symm (List A) v (List.nil A) hv)
+      (frame c (h (List.nil A) (List.prefix-nil A u))))))
+
+; The claim over every prefix of what is pending gives the claim about the log as it stands.
+(def List.queue-now
+  (pi ((A (Type 0)) (P (-> (List A) Prop)) (c (List A)) (u (List A)))
+    (-> (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v)))) (P c)))
+  (fun ((A (Type 0)) (P (-> (List A) Prop)) (c (List A)) (u (List A))
+        (h (pi ((v (List A))) (-> (List.prefix A v u) (P (List.concat A c v))))))
+    (h (List.nil A) (List.prefix-nil A u))))
+
+; ---- Facts about the combinators, for the proof search
+;
+; Each is checked here; the search uses them by name (allium-elab src/auto.rs, `LEMMAS`).
+
+; Nothing in `l` passes `q`, so whatever `R` says of the messages that pass, it says of none.
+(def List.all-filter-none
+  (pi ((A (Type 0)) (q (-> A Bool)) (R (-> A Prop)) (l (List A)))
+    (-> (Not (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) l)) (List.all A R (List.filter A q l))))
+  (fun ((A (Type 0)) (q (-> A Bool)) (R (-> A Prop)) (l0 (List A)))
+    ((const List.rec 0) A
+      (fun ((l (List A)))
+        (-> (Not (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) l)) (List.all A R (List.filter A q l))))
+      (fun ((n (Not False))) True.intro)
+      (fun ((t (List A)) (x A)
+            (ih (-> (Not (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) t)) (List.all A R (List.filter A q t))))
+            (n (Not (Or (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) t) (Eq Bool (q x) Bool.true)))))
+        (((const Bool.rec 0)
+           (fun ((b Bool))
+             (-> (Eq Bool (q x) b)
+                 (List.all A R ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.filter A q t) (List.snoc A (List.filter A q t) x) b))))
+           (fun ((e (Eq Bool (q x) Bool.false)))
+             (ih (fun ((a (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) t)))
+                   (n (Or.inl (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) t) (Eq Bool (q x) Bool.true) a)))))
+           (fun ((e (Eq Bool (q x) Bool.true)))
+             (impossible
+               (List.all A R (List.snoc A (List.filter A q t) x))
+               (n (Or.inr (List.any A (fun ((y A)) (Eq Bool (q y) Bool.true)) t) (Eq Bool (q x) Bool.true) e))))
+           (q x))
+         (Eq.refl Bool (q x))))
+      l0)))
 
 ;; ---- Numbers that compute, and integers (2026-12-11) ---------------------------------------------
 

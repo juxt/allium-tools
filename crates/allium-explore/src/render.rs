@@ -30,17 +30,19 @@ pub fn data(m: &Model, d: &Data) -> String {
                 return short_name(m.prog.name(*c)).to_string();
             };
             let fields = &args[(*nparams).min(args.len())..];
-            // A sequence (a log's contents): its messages in order.
+            // A sequence (a log's contents): its messages in order. It is built from the end
+            // (`List.snoc l x`), so the messages are read last first.
             if m.prog.name(*ind) == "List" {
                 let mut items = Vec::new();
                 let mut at = d;
                 while let Data::Ctor(k, xs) = at {
-                    if m.prog.name(*k) != "List.cons" || xs.len() != 3 {
+                    if m.prog.name(*k) != "List.snoc" || xs.len() != 3 {
                         break;
                     }
-                    items.push(data(m, &xs[1]));
-                    at = &xs[2];
+                    items.push(data(m, &xs[2]));
+                    at = &xs[1];
                 }
+                items.reverse();
                 return format!("[{}]", items.join(", "));
             }
             // The kind of message one log carries among several (generated): the message itself.

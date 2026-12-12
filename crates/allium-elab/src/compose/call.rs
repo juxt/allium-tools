@@ -61,6 +61,11 @@ pub struct LogInstance {
     /// The component's parameters whose messages end up here, each with its message type and
     /// the outbox it goes through, if any.
     pub views: Vec<(String, String, Option<String>)>,
+    /// The states holding messages the design has committed to append here and the log has not
+    /// yet taken: the process's unsent messages (`payments-out.unsent`), an outbox's waiting
+    /// messages (`out.waiting`). A proof of a claim about the log reasons about these too
+    /// (allium-elab src/pending.rs).
+    pub queues: Vec<String>,
 }
 
 /// Text with the composition's generated wrappers taken off: `$payments-out:Reply(answered(t, a))`
@@ -605,6 +610,12 @@ impl<'a> Design<'a> {
                     .filter(|(_, v)| &v.log == name)
                     .map(|(p, v)| (p.clone(), v.message.clone(), self.outboxes.keys().find(|o| v.queue.starts_with(&format!("{o}."))).cloned()))
                     .collect(),
+                queues: {
+                    let mut q: Vec<String> = self.views.values().filter(|v| &v.log == name).map(|v| v.queue.clone()).collect();
+                    q.sort();
+                    q.dedup();
+                    q
+                },
             })
             .collect();
         c

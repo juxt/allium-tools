@@ -47,6 +47,7 @@ pub mod expr;
 mod filters;
 pub mod implicits;
 mod sequences;
+pub mod pending;
 pub mod preterm;
 pub mod proofs;
 pub mod report;
@@ -104,7 +105,10 @@ pub struct Elaborated {
     pub environment: Vec<Transition>,
     pub claims: Vec<ClaimInfo>,
     pub obligations: Vec<Obligation>,
+    /// Every elaborated guarantee, the stronger claims of [`pending`] included.
     pub guarantees: Vec<GuaranteeInfo>,
+    /// For a claim about a log, the stronger claims it may be proved through ([`pending`]).
+    pub routes: Vec<pending::PendingRoute>,
     pub settings: Vec<SettingView>,
     pub state: Vec<String>,
     /// For each state component: kept by the composition for its own working (what a store
@@ -199,7 +203,10 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
     {
         return Err(el.errors);
     }
-    let (obligations, guarantees) = el.obligations(&actions, &env, &claims);
+    // Proof first: for each claim about a log, the stronger claims the tool proves it through.
+    let (stronger, routes) = el.pending_claims(&claims);
+    let all_claims: Vec<ClaimInfo> = claims.iter().cloned().chain(stronger).collect();
+    let (obligations, guarantees) = el.obligations(&actions, &env, &all_claims);
     if !el.errors.is_empty() {
         return Err(el.errors);
     }
@@ -231,6 +238,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         claims,
         obligations,
         guarantees,
+        routes,
         settings,
         state,
         internal_state,

@@ -121,7 +121,10 @@ fn conserved_is_gone_and_one_entry_per_transfer_holds() {
     for store in STORES {
         for out in OUTS {
             for ack in ["on-take", "on-applied"] {
-                assert_eq!(cell(l, "same-entry-for-each-transfer", store, out, ack).word, Word::NoViolationWithin, "{store}, {out}, {ack}");
+                // Proved for every size with a transactional store and the dual write, through
+                // lockstep (proof first, 2026-12-12); no violation within the scope elsewhere.
+                let want = if (store, out) == ("TransactionalStore", "payments-out") { Word::Holds } else { Word::NoViolationWithin };
+                assert_eq!(cell(l, "same-entry-for-each-transfer", store, out, ack).word, want, "{store}, {out}, {ack}");
             }
         }
     }
@@ -135,7 +138,10 @@ fn lockstep_one_way_holds_with_a_transactional_store() {
     let l = gate();
     for out in OUTS {
         for ack in ["on-take", "on-applied"] {
-            assert_eq!(cell(l, "lockstep", "TransactionalStore", out, ack).word, Word::NoViolationWithin, "{out}, {ack}");
+            // Proved for every size with the dual write (proof first, 2026-12-12); with the outbox,
+            // whose relays may repeat a message, no violation within the scope.
+            let want = if out == "payments-out" { Word::Holds } else { Word::NoViolationWithin };
+            assert_eq!(cell(l, "lockstep", "TransactionalStore", out, ack).word, want, "{out}, {ack}");
         }
     }
     let v = cell(l, "lockstep", "VolatileStore", "payments-out", "on-applied");

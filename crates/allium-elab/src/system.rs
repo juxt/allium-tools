@@ -33,6 +33,9 @@ pub struct Obligation {
     pub details: Vec<String>,
     /// The kernel definition holding the statement, a function of the configuration.
     pub kname: String,
+    /// The step it is about, as an index into the actions then the environment's steps; none
+    /// for "holds initially".
+    pub step: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -444,8 +447,8 @@ impl<'s> Elab<'s> {
             {
                 let stmt = self.claim_at(&c.name, core::cnst(&self.k("start")));
                 let stmt = self.core.pis(&asm, stmt);
-                let headline = format!("`{}` holds initially", c.name);
-                let o = self.add_obligation(c, headline, details_common.clone(), stmt);
+                let headline = format!("{} holds initially", crate::pending::claim_words(&c.name));
+                let o = self.add_obligation(c, headline, details_common.clone(), stmt, None);
                 mine.insert(0, obligations.len());
                 obligations.push(o);
             }
@@ -475,7 +478,7 @@ impl<'s> Elab<'s> {
                 if !c.by.is_empty() {
                     details.push(format!(
                         "by {}",
-                        c.by.iter().map(|b| format!("`{b}`")).collect::<Vec<_>>().join(", ")
+                        c.by.iter().map(|b| crate::pending::claim_words(b)).collect::<Vec<_>>().join(", ")
                     ));
                 }
                 details.extend(details_common.iter().cloned());
@@ -486,8 +489,8 @@ impl<'s> Elab<'s> {
                     Origin::Action | Origin::With(_) => format!("action `{}`", t.signature),
                     Origin::Environment(_) => format!("environment step `{}`", t.signature),
                 };
-                let headline = format!("{what} preserves `{}`", c.name);
-                let o = self.add_obligation(c, headline, details, stmt);
+                let headline = format!("{what} preserves {}", crate::pending::claim_words(&c.name));
+                let o = self.add_obligation(c, headline, details, stmt, Some(k));
                 mine.insert(1 + k, obligations.len());
                 obligations.push(o);
             }
@@ -651,7 +654,7 @@ impl<'s> Elab<'s> {
         Some((name, Some(in_claim)))
     }
 
-    fn add_obligation(&mut self, c: &ClaimInfo, headline: String, details: Vec<String>, stmt: Ex) -> Obligation {
+    fn add_obligation(&mut self, c: &ClaimInfo, headline: String, details: Vec<String>, stmt: Ex, step: Option<usize>) -> Obligation {
         let n = self
             .core
             .env
@@ -669,6 +672,7 @@ impl<'s> Elab<'s> {
             headline,
             details,
             kname,
+            step,
         }
     }
 
