@@ -104,8 +104,11 @@ fn stores_logs_and_the_outbox_bring_their_own_steps() {
     assert_eq!(t.logs[0].views.len(), 3);
     // The intake's restart takes down its memory, its consumer and what it had not yet sent.
     let StepRole::Restart { parts, .. } = &t.steps["intake.restarts"] else { panic!() };
+    // TransactionalStore's restart is a placeholder: read as no effect, never as code, and every
+    // verdict whose run takes the restart rests on it (PRIN-11).
+    assert!(t.basis.step_placeholders["intake.restarts"].iter().any(|p| p.contains("<placeholder: nothing>")), "{:?}", t.basis.step_placeholders);
     let all = parts.join("; ");
-    for x in ["`scratch` (Memory) loses `waiting`", "not yet sent to `payments-out`", "consumer-restarts", "`ledger-db` (TransactionalStore) keeps `balance` and `answer`"] {
+    for x in ["`scratch` (Memory) loses `waiting`", "not yet sent to `payments-out`", "consumer-restarts", "`ledger-db` (TransactionalStore) is read as keeping (its restart is a placeholder) `balance` and `answer`"] {
         assert!(all.contains(x), "{x} not in {all}");
     }
 }
@@ -246,4 +249,22 @@ fn merging_logs_in_one_order_reads_one_log() {
         })
         .unwrap();
     assert!(body.contains("$merge(payments-out.contents, $payments-out:Posting, $payments-out:Reply)"), "{body}");
+}
+
+/// A placeholder is text the author marked as not yet a construct: never read as code
+/// (2026-12-12). A restart written `<placeholder: every s. held(s) := none>` changes nothing,
+/// and every verdict whose run takes it rests on it.
+#[test]
+fn a_placeholder_is_never_read_as_code() {
+    let store = LIBRARIES[2].1;
+    let prose = store.replacen("then every s. held(s) := none ", "then <placeholder: every s. held(s) := none>", 1);
+    assert_ne!(prose, store);
+    let mut ls = libs();
+    ls[2].spec = allium_surface::parse(&prose).unwrap();
+    let spec = allium_surface::parse(&spec_text()).unwrap();
+    let ds = compose(&spec, &ls).unwrap_or_else(|e| panic!("{e:?}"));
+    let v = design(&ds, "VolatileStore", "payments-out");
+    // The cache's restart reads as no effect, so no step is left for it; the design rests on it.
+    assert!(!v.steps.contains_key("ledger-db.restarts"), "{:?}", steps(v));
+    assert!(v.basis.design_placeholders.iter().any(|p| p.contains("every s. held(s) := none")), "{:?}", v.basis);
 }

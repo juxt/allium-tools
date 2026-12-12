@@ -1131,7 +1131,7 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
                 expr_mentions(a, out);
             }
         }
-        ExprKind::ArmFn { .. } | ExprKind::Match { .. } | ExprKind::Map(_) => {
+        ExprKind::ArmFn { .. } | ExprKind::Match { .. } | ExprKind::Map(_) | ExprKind::Tuple(_) => {
             for c in e.children() {
                 expr_mentions(c, out);
             }

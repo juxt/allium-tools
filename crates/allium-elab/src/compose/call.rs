@@ -130,23 +130,6 @@ fn assign(target: Expr, value: Expr) -> Effect {
     Effect::Assign { target, value }
 }
 
-/// The text after `<placeholder: ` read as an effect, where it is one (`every s. held(s) := none`),
-/// or none at all for `nothing`.
-fn placeholder_effects(text: &str) -> Option<Vec<Effect>> {
-    if text.trim() == "nothing" {
-        return Some(Vec::new());
-    }
-    let src = format!("component X\n  action a\n    then {text}\nend\n");
-    let spec = allium_surface::parse(&src).ok()?;
-    let Item::Component(c) = spec.items.first()? else { return None };
-    let Member::Action(a) = c.members.first()? else { return None };
-    let es = a.effect_list();
-    if es.iter().any(|e| matches!(e, Effect::Bare(Expr { kind: ExprKind::Placeholder(_), .. }))) {
-        return None;
-    }
-    Some(es.to_vec())
-}
-
 /// What a store's restart does to what is placed in it, from its sealed model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StoreKind {
@@ -167,6 +150,9 @@ struct Store {
     own: bool,
     restart: String,
     placed: Vec<String>,
+    /// Placeholders in its restart, read as no effect (never as code): every verdict whose run
+    /// takes that restart rests on them (PRIN-11).
+    placeholders: Vec<String>,
 }
 
 /// A provider instance of one design.
@@ -234,6 +220,15 @@ struct Outbox {
     store: String,
     log: String,
     provider: String,
+}
+
+/// One path through an action's matches.
+#[derive(Clone, Debug, Default)]
+struct Path {
+    labels: Vec<String>,
+    guards: Vec<Expr>,
+    effects: Vec<Effect>,
+    placeholders: Vec<String>,
 }
 
 /// A deployment binding's name and its alternatives.
@@ -516,6 +511,8 @@ struct Design<'a> {
     /// Steps of the process restart.
     restart_effects: Vec<Effect>,
     restart_parts: Vec<String>,
+    /// Placeholders in the stores' restarts that the process restart takes.
+    restart_placeholders: Vec<String>,
     claim_texts: HashMap<String, String>,
     /// The contracts the component satisfies, their parameters bound to its own.
     satisfied: &'a [contracts::Satisfied<'a>],
@@ -581,6 +578,7 @@ impl<'a> Design<'a> {
             choice,
             restart_effects: Vec::new(),
             restart_parts: Vec::new(),
+            restart_placeholders: Vec::new(),
             claim_texts: HashMap::new(),
             satisfied,
             proofs: Vec::new(),
@@ -916,18 +914,15 @@ impl<'a> Design<'a> {
             return;
         };
         let mut effects = Vec::new();
+        let mut placeholders = Vec::new();
         for e in restart.effect_list() {
             match e {
-                Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => match placeholder_effects(t) {
-                    Some(es) => {
-                        self.note(NoteKind::Assumed, *span, format!("in `{provider}`: `<placeholder: {t}>` (a surface gap) is read as written: {}", if es.is_empty() { "a restart that changes nothing".to_string() } else { es.iter().map(printer::effect).collect::<Vec<_>>().join(", ") }));
-                        effects.extend(es);
-                    }
-                    None => {
-                        self.error(*span, &decl, format!("`{provider}`'s restart is `<placeholder: {t}>`, which the tool cannot read"));
-                        return;
-                    }
-                },
+                // A placeholder is text the author marked as not yet a construct: never read as
+                // code. It is read as no effect, and every verdict resting on it lists it.
+                Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
+                    self.note(NoteKind::NotYetExpressible, *span, format!("in `{provider}` `{}`: `<placeholder: {t}>` is read as no effect; every verdict whose run takes it rests on it", restart.name.text));
+                    placeholders.push(t.clone());
+                }
                 other => effects.push(other.clone()),
             }
         }
@@ -974,13 +969,14 @@ impl<'a> Design<'a> {
             ));
         }
         self.f.providers.push(ProviderUse {
+            local: false,
             binding: inst.to_string(),
             provider: provider.clone(),
             library: self.lib.version_of(&provider),
             contract: pc.satisfies.first().map(|s| s.name.text.clone()),
             role: format!("store `{inst}`"),
         });
-        self.stores.push(Store { instance: inst.to_string(), provider, kind, own, restart: restart.name.text.clone(), placed: Vec::new() });
+        self.stores.push(Store { instance: inst.to_string(), provider, kind, own, restart: restart.name.text.clone(), placed: Vec::new(), placeholders });
     }
 
     /// The pure definition `f`: the component's own, or one declared outside it.
@@ -1125,6 +1121,7 @@ impl<'a> Design<'a> {
                 Member::Placeholder(p) => self.note(NoteKind::NotYetExpressible, p.span, format!("<placeholder: {}>", p.text)),
                 // Read with the proofs (`crate::invariant`).
                 Member::Supply(_) | Member::Link(_) => {}
+                Member::Instance(i) => self.error(i.span, &cdecl, format!("`{}` is an instance of another component: a composition is explored from a deployment that calls it (compose/system.rs)", i.name.text)),
                 Member::Open(o) => self.error(o.span, &cdecl, format!("`def {}` has no body: a definition is left open only by a contract, for whatever satisfies it to supply", o.name.text)),
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) => {
                     self.error(Span::default(), &cdecl, "the world's types are declared outside the component (2026-12-11), so its header can refer to them")
@@ -1268,23 +1265,26 @@ impl<'a> Design<'a> {
         let paths = self.expand(a.effect_list(), &decl)?;
         let several = paths.len() > 1;
         let mut out = Vec::new();
-        for (labels, guards, effects) in paths {
+        for p in paths {
             let mut b = a.clone();
             if several {
-                b.name = nm(&format!("{} [{}]", a.name.text, labels.join(", ")), a.name.span);
+                b.name = nm(&format!("{} [{}]", a.name.text, p.labels.join(", ")), a.name.span);
             }
-            b.guard.extend(guards);
-            let effects = self.appends(&effects, &decl)?;
+            b.guard.extend(p.guards);
+            let effects = self.appends(&p.effects, &decl)?;
             b.effects = if a.effects.is_none() && effects.is_empty() { None } else { Some(effects) };
+            if !p.placeholders.is_empty() {
+                self.f.step_placeholders.entry(b.name.text.clone()).or_default().extend(p.placeholders);
+            }
             out.push(b);
         }
         Ok(out)
     }
 
-    /// Every path through the effects: the arms taken, their conditions, and the effects.
-    #[allow(clippy::type_complexity)]
-    fn expand(&mut self, effects: &[Effect], decl: &str) -> Result<Vec<(Vec<String>, Vec<Expr>, Vec<Effect>)>, ElabError> {
-        let mut paths: Vec<(Vec<String>, Vec<Expr>, Vec<Effect>)> = vec![(vec![], vec![], vec![])];
+    /// Every path through the effects: the arms taken, their conditions, the effects, and the
+    /// placeholders read as no effect on the way.
+    fn expand(&mut self, effects: &[Effect], decl: &str) -> Result<Vec<Path>, ElabError> {
+        let mut paths: Vec<Path> = vec![Path::default()];
         for e in effects {
             match e {
                 Effect::Match(m) => {
@@ -1292,28 +1292,30 @@ impl<'a> Design<'a> {
                     let mut next = Vec::new();
                     for arm in &m.arms {
                         let cond = arm_condition(&m.scrutinee, &arm.pattern);
-                        for (l2, g2, e2) in self.expand(&arm.effects, decl)? {
-                            for (l, g, es) in &paths {
-                                let mut l = l.clone();
-                                l.push(printer::expr(&arm.pattern));
-                                l.extend(l2.iter().cloned());
-                                let mut g = g.clone();
-                                g.push(cond.clone());
-                                g.extend(g2.iter().cloned());
-                                let mut es = es.clone();
-                                es.extend(e2.iter().cloned());
-                                next.push((l, g, es));
+                        for inner in self.expand(&arm.effects, decl)? {
+                            for p in &paths {
+                                let mut q = p.clone();
+                                q.labels.push(printer::expr(&arm.pattern));
+                                q.labels.extend(inner.labels.iter().cloned());
+                                q.guards.push(cond.clone());
+                                q.guards.extend(inner.guards.iter().cloned());
+                                q.effects.extend(inner.effects.iter().cloned());
+                                q.placeholders.extend(inner.placeholders.iter().cloned());
+                                next.push(q);
                             }
                         }
                     }
                     paths = next;
                 }
                 Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
-                    self.note(NoteKind::NotYetExpressible, *span, format!("in {decl}: `<placeholder: {t}>` is read as no effect"));
+                    self.note(NoteKind::NotYetExpressible, *span, format!("in {decl}: `<placeholder: {t}>` is read as no effect; every verdict whose run takes it rests on it"));
+                    for p in paths.iter_mut() {
+                        p.placeholders.push(format!("in {decl}: <placeholder: {t}>"));
+                    }
                 }
                 other => {
                     for p in paths.iter_mut() {
-                        p.2.push(other.clone());
+                        p.effects.push(other.clone());
                     }
                 }
             }
@@ -1447,6 +1449,7 @@ impl<'a> Design<'a> {
             self.state(&contents, seq.clone(), nil.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
             let pa = ProviderAction { binding: name.clone(), provider: log.provider.clone(), action: "append".into() };
             self.f.providers.push(ProviderUse {
+            local: false,
                 binding: name.clone(),
                 provider: log.provider.clone(),
                 library: self.lib.version_of(&log.provider),
@@ -1542,6 +1545,7 @@ impl<'a> Design<'a> {
         self.restart_effects.push(assign(name_e(&relayed, span), name_e("none", span)));
         self.restart_parts.push(format!("`{o}` ({}) forgets the message it was relaying", ob.provider));
         self.f.providers.push(ProviderUse {
+            local: false,
             binding: o.to_string(),
             provider: ob.provider.clone(),
             library: self.lib.version_of(&ob.provider),
@@ -1608,17 +1612,25 @@ impl<'a> Design<'a> {
                 StoreKind::Keeps => {}
             }
             if s.own {
+                let name = format!("{}.{}", s.instance, s.restart);
+                if effects.is_empty() {
+                    // A restart that changes nothing is no step; what it rests on is the design's.
+                    self.f.design_placeholders.extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
+                }
                 if !effects.is_empty() {
-                    let name = format!("{}.{}", s.instance, s.restart);
+                    self.f.step_placeholders.entry(name.clone()).or_default().extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
                     self.note(NoteKind::Assumed, Span::default(), format!("`{}` ({}) stands alone: it restarts by itself (`{name}`), and {}'s restart leaves it untouched", s.instance, s.provider, self.process));
                     self.f.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: s.restart.clone() }));
                     self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
                 }
             } else if !effects.is_empty() {
+                self.restart_placeholders.extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
                 self.restart_effects.extend(effects);
                 self.restart_parts.insert(0, format!("`{}` ({}) {what}", s.instance, s.provider));
             } else {
-                self.restart_parts.push(format!("`{}` ({}) keeps {}", s.instance, s.provider, list_or_nothing(&s.placed)));
+                self.restart_placeholders.extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
+                let how = if s.placeholders.is_empty() { "keeps" } else { "is read as keeping (its restart is a placeholder)" };
+                self.restart_parts.push(format!("`{}` ({}) {how} {}", s.instance, s.provider, list_or_nothing(&s.placed)));
             }
         }
     }
@@ -1648,6 +1660,10 @@ impl<'a> Design<'a> {
             parts.push(format!("{provider} `{an}` for `{p}.me`"));
         }
         let name = format!("{}.restarts", self.process);
+        let tainted = std::mem::take(&mut self.restart_placeholders);
+        if !tainted.is_empty() {
+            self.f.step_placeholders.entry(name.clone()).or_default().extend(tainted);
+        }
         self.note(NoteKind::Assumed, span, format!("process `{}` restarts as one step `{name}`: {}", self.process, parts.join("; ")));
         self.f.steps.insert(name.clone(), StepRole::Restart { process: self.process.clone(), parts });
         self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], with: None, guard: vec![], effects: Some(effects), span }));
@@ -2139,13 +2155,10 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
                 let mut effects = Vec::new();
                 for e in a.effect_list() {
                     match e {
-                        Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => match placeholder_effects(t) {
-                            Some(es) => {
-                                notes.push((NoteKind::Assumed, *span, format!("in `{}`: `<placeholder: {t}>` (a surface gap) is read as written", p.text)));
-                                effects.extend(es);
-                            }
-                            None => return Err(vec![err(*span, &format!("component `{}`", p.text), format!("`<placeholder: {t}>` cannot be read, so `{}` cannot be checked against it", c.name.text))]),
-                        },
+                        // Never read as code: no effect, and said so.
+                        Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
+                            notes.push((NoteKind::NotYetExpressible, *span, format!("in `{}` `{}`: `<placeholder: {t}>` is read as no effect; what `{}` is checked against rests on it", p.text, a.name.text, c.name.text)));
+                        }
                         other => effects.push(other.clone()),
                     }
                 }
@@ -2237,7 +2250,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
         claims,
         pinned: Vec::new(),
         notes,
-        providers: vec![ProviderUse { binding: c.name.text.clone(), provider: p.text.clone(), library: version.clone(), contract: contract.map(|k| k.name.text.clone()), role: format!("extended by `{}`", c.name.text) }],
+        providers: vec![ProviderUse { local: false, binding: c.name.text.clone(), provider: p.text.clone(), library: version.clone(), contract: contract.map(|k| k.name.text.clone()), role: format!("extended by `{}`", c.name.text) }],
         labels: HashMap::new(),
         strict_types: true,
         logs: Vec::new(),
@@ -2245,6 +2258,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
         contracts: Vec::new(),
         proofs: Vec::new(),
         links: Vec::new(),
+        basis: Basis::default(),
     };
     Ok(Bench { component: c.name.text.clone(), extends: vec![(p.text.clone(), version)], composition, guarantees })
 }

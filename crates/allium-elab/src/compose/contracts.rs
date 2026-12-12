@@ -21,7 +21,7 @@ use crate::sequences::COMBINATORS;
 
 /// Names any claim may use without declaring them: the sequence combinators, truth values and
 /// maybes, and the few functions the elaborator knows by name.
-const BUILTIN: &[&str] = &["not", "true", "false", "some", "none", "_", "total", "initial", "p99"];
+const BUILTIN: &[&str] = &["not", "true", "false", "some", "none", "_", "total", "initial", "p99", "id"];
 
 fn is_builtin(n: &str) -> bool {
     BUILTIN.contains(&n) || COMBINATORS.contains(&n)
@@ -41,6 +41,7 @@ fn declared(m: &Member) -> Option<(&Name, &'static str)> {
         Member::Requires(r) => (&r.name, "requirement"),
         Member::Setting(s) => (&s.name, "setting"),
         Member::Open(o) => (&o.name, "definition"),
+        Member::Instance(i) => (&i.name, "instance"),
         Member::Placeholder(_) | Member::Supply(_) | Member::Link(_) => return None,
     })
 }
@@ -151,7 +152,7 @@ fn pattern_binders(p: &Expr, ctors: &HashSet<String>, out: &mut Vec<String>) {
                 pattern_binders(&a.value, ctors, out);
             }
         }
-        ExprKind::Choice(xs) => {
+        ExprKind::Choice(xs) | ExprKind::Tuple(xs) => {
             for x in xs {
                 pattern_binders(x, ctors, out);
             }

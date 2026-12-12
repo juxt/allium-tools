@@ -35,11 +35,13 @@ use allium_elab::compose::{compose, ClaimOwner, Composition, LibraryFile};
 use allium_elab::proofs::{read_proof_file, Discharge, ProofFile, Verdict as ProofVerdict};
 use allium_elab::{ClaimRole, Elaborated, NoteKind};
 use allium_surface::ast::{Item, Member, Spec};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
-/// The verdict words. Placeholders by decision of the authority (increment-1 brief, decision 1).
+/// The verdict words, each stating the verdict's kind (PRIN-11, 2026-12-12): proved for every
+/// size, failed with a run, no violation within a named scope. What each rests on is listed
+/// with it ([`CellVerdict::rests_on`]). The spellings are provisional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
     Holds,
@@ -54,13 +56,13 @@ pub enum Word {
 impl Word {
     pub fn text(self) -> &'static str {
         match self {
-            Word::Holds => "placeholder:holds",
-            Word::Fails => "placeholder:fails",
-            Word::NoViolationWithin => "placeholder:no-violation-within",
-            Word::Vacuous => "placeholder:vacuous",
-            Word::NotClaimed => "placeholder:not-claimed",
-            Word::UnknownWithin => "placeholder:unknown-within",
-            Word::NotElaborated => "placeholder:not-elaborated",
+            Word::Holds => "proved for every size",
+            Word::Fails => "fails",
+            Word::NoViolationWithin => "no violation within",
+            Word::Vacuous => "vacuous",
+            Word::NotClaimed => "not claimed here",
+            Word::UnknownWithin => "unknown within",
+            Word::NotElaborated => "not elaborated",
         }
     }
 
@@ -195,6 +197,10 @@ pub struct CellVerdict {
     /// What the verdict depends on: provider guarantees a proof used, the providers' specs,
     /// the world, the proofs.
     pub depends_on: Vec<String>,
+    /// Everything the verdict rests on (PRIN-11): placeholders its run, search or proof involves
+    /// (read as no effect, never as code), the provider models it takes or covers, declared
+    /// simplifications, conditions on givens, models left out, and the scope.
+    pub rests_on: Vec<String>,
     /// For a failure: the environment's steps the run takes.
     pub fails_under: Vec<String>,
     /// What the proof side established for this cell.
@@ -312,6 +318,12 @@ pub struct Ledger {
     pub record_notes: Vec<String>,
     /// The proof record to write, where this run added to it or replaced an entry.
     pub record_text: Option<String>,
+    /// Steps never taken in some cell, each with the claims it could affect (METHOD-6, RI-10):
+    /// a provider's behaviour its model allows that no run shows, or a component's action or
+    /// arm never taken.
+    pub never_taken: Vec<String>,
+    /// Inputs a receiver ignored (PRIN-10): where, and how often.
+    pub ignored: Vec<String>,
 }
 
 struct ProofRun {
@@ -434,12 +446,32 @@ fn matches_assignment(fixed: &[(String, String)], asg: &[(String, String)]) -> b
 
 /// The library files that read, and for each that does not, why: it is reported, and its
 /// providers are unavailable to the design (an error only if the design binds one of them).
+/// A library file given directly whose `library NAME` line carries no version takes the version
+/// its manifest beside it states (`allium.library`: `library NAME`, `version N`), where there is
+/// one; so the ledger can say which version of a provider's model a verdict rests on.
+fn manifest_version(path: &str, spec: &mut Spec) {
+    let Some(dir) = std::path::Path::new(path).parent() else { return };
+    let Ok(text) = std::fs::read_to_string(dir.join("allium.library")) else { return };
+    let field = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()));
+    let (Some(name), Some(version)) = (field("library "), field("version ").and_then(|v| v.parse::<u32>().ok())) else { return };
+    for item in spec.items.iter_mut() {
+        if let Item::Library(l) = item {
+            if l.name.text == name && l.version.is_none() {
+                l.version = Some(version);
+            }
+        }
+    }
+}
+
 fn parse_libraries(opts: &Options) -> (Vec<LibraryFile>, Vec<String>) {
     let mut libs = Vec::new();
     let mut errs = Vec::new();
     for l in &opts.libraries {
         match allium_surface::parse(&l.text) {
-            Ok(spec) => libs.push(LibraryFile { path: l.name.clone(), spec }),
+            Ok(mut spec) => {
+                manifest_version(&l.name, &mut spec);
+                libs.push(LibraryFile { path: l.name.clone(), spec })
+            }
             Err(es) => errs.push(format!(
                 "the library file {} could not be read, so its providers are unavailable: {}",
                 l.name,
@@ -1281,11 +1313,13 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             for e in &o.errors {
                 warnings.push(format!("the explorer could not run the claim: {e}"));
             }
+            let rests_on = rests_on(d, name, word, trace.as_ref(), &co.fired, &scope_text);
             vs.push(CellVerdict {
                 cell: cell.clone(),
                 word,
                 bound,
                 depends_on,
+                rests_on,
                 fails_under: fails,
                 proof: proof_text,
                 search: search_text,
@@ -1393,6 +1427,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         }
         steps.push(StepLine { step: sig, origin, fired });
     }
+    let (never_taken, ignored) = never_taken_and_ignored(&designs, &cells, &bindings, &settings, &outcome_of);
     // The tool's own limits and failures, and performance.
     let mut performance = Vec::new();
     for d in &designs {
@@ -1467,12 +1502,281 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             "off: every instance is explored".into()
         },
         reductions: reductions_text(opts, &designs),
+        never_taken,
+        ignored,
         extensions: Vec::new(),
         scope_lines: Vec::new(),
         filtered: Vec::new(),
         asked: None,
         record_notes: Vec::new(),
         record_text: None,
+    }
+}
+
+/// A cell's search outcome, looked up by its design and settings.
+type OutcomeOf = dyn Fn(&Design, &[(String, String)]) -> Option<CellOutcome>;
+
+/// An ignored input: the step, why, and how often it was taken in each cell.
+type IgnoredLine = (String, String, Vec<(Cell, u64)>);
+
+/// Steps never taken in a cell, with the claims each could affect; and the inputs ignored.
+fn never_taken_and_ignored(
+    designs: &[Design],
+    cells: &[DesignCell],
+    bindings: &[(String, Vec<String>)],
+    settings: &[(String, Vec<String>)],
+    outcome_of: &OutcomeOf,
+) -> (Vec<String>, Vec<String>) {
+    // Per step name: (what it is, the claims it could affect, cells never, cells taken with counts).
+    let mut never: Vec<(String, String, BTreeSet<String>, Vec<Cell>)> = Vec::new();
+    let mut ignored: Vec<IgnoredLine> = Vec::new();
+    for (di, cell, asg) in cells {
+        let d = &designs[*di];
+        let Some(co) = outcome_of(d, asg) else { continue };
+        let Some(c) = d.composition() else { continue };
+        let reach = influence(c);
+        for (si, st) in d.model.steps.iter().enumerate() {
+            let n = co.fired.get(si).copied().unwrap_or(0);
+            if let Some(why) = c.basis.ignored.get(&st.name) {
+                match ignored.iter_mut().find(|(s, _, _)| s == &st.signature) {
+                    Some(x) => x.2.push((cell.clone(), n)),
+                    None => ignored.push((st.signature.clone(), why.clone(), vec![(cell.clone(), n)])),
+                }
+            }
+            if n > 0 {
+                continue;
+            }
+            let what = match c.steps.get(&st.name) {
+                Some(allium_elab::compose::StepRole::Provider(pa)) => format!("{}'s own `{}` (bound to `{}`): its model allows it; no run of the cell shows it", pa.provider, pa.action, pa.binding),
+                Some(allium_elab::compose::StepRole::Action { .. }) => "a component's action, or an arm of one, never taken".to_string(),
+                _ => "a step of the environment never taken".to_string(),
+            };
+            let affects: BTreeSet<String> = reach.get(&st.name).cloned().unwrap_or_default();
+            match never.iter_mut().find(|(s, _, _, _)| s == &st.signature) {
+                Some(x) => {
+                    x.2.extend(affects);
+                    x.3.push(cell.clone());
+                }
+                None => never.push((st.signature.clone(), what, affects, vec![cell.clone()])),
+            }
+        }
+    }
+    let label = |cs: &[Cell]| -> String {
+        let all = cells.len();
+        if cs.len() == all {
+            "every cell".to_string()
+        } else {
+            cs.iter().map(|c| cell_label(bindings, settings, c)).collect::<Vec<_>>().join("; ")
+        }
+    };
+    let mut out = Vec::new();
+    for (sig, what, affects, cs) in &never {
+        let claims = if affects.is_empty() {
+            "no claim reads anything it changes, directly or through other steps".to_string()
+        } else {
+            format!("it could affect {}", allium_elab::system::and_list(&affects.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()))
+        };
+        out.push(format!("{sig}: never taken in {}. {what}; {claims}", label(cs)));
+    }
+    let mut ign = Vec::new();
+    for (sig, why, cs) in &ignored {
+        let total: u64 = cs.iter().map(|(_, n)| n).sum();
+        let taken: Vec<Cell> = cs.iter().filter(|(_, n)| *n > 0).map(|(c, _)| c.clone()).collect();
+        let where_ = if taken.is_empty() { "in no cell".to_string() } else { format!("in {}", label(&taken)) };
+        ign.push(format!("{sig}: {why}; taken {where_} ({total} times in all)"));
+    }
+    (out, ign)
+}
+
+/// For each step, the claims it could affect: those reading state it writes, directly or through
+/// other steps whose guards or effects read it (cone of influence, over the flat component).
+fn influence(c: &allium_elab::compose::Composition) -> HashMap<String, BTreeSet<String>> {
+    use allium_surface::ast::{Effect, Expr, ExprKind};
+    fn names(e: &Expr, out: &mut BTreeSet<String>) {
+        if let ExprKind::Name(n) = &e.kind {
+            out.insert(n.clone());
+        }
+        for ch in e.children() {
+            names(ch, out);
+        }
+    }
+    fn effect_rw(e: &Effect, reads: &mut BTreeSet<String>, writes: &mut BTreeSet<String>) {
+        match e {
+            Effect::Assign { target, value } | Effect::Becomes { target, value } => {
+                match &target.kind {
+                    ExprKind::Name(n) => {
+                        writes.insert(n.clone());
+                    }
+                    ExprKind::Apply { function, args } => {
+                        if let ExprKind::Name(n) = &function.kind {
+                            writes.insert(n.clone());
+                        }
+                        for a in args {
+                            names(&a.value, reads);
+                        }
+                    }
+                    _ => {}
+                }
+                names(value, reads);
+            }
+            Effect::Every { effect, .. } => effect_rw(effect, reads, writes),
+            Effect::Match(m) => {
+                names(&m.scrutinee, reads);
+                for a in &m.arms {
+                    for x in &a.effects {
+                        effect_rw(x, reads, writes);
+                    }
+                }
+            }
+            Effect::Bare(x) => names(x, reads),
+        }
+    }
+    let states: BTreeSet<String> = c.states.keys().cloned().collect();
+    let mut steps: Vec<(String, BTreeSet<String>, BTreeSet<String>)> = Vec::new();
+    let mut claims: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for item in &c.flat.items {
+        let Item::Component(k) = item else { continue };
+        for m in &k.members {
+            match m {
+                Member::Action(a) => {
+                    let (mut r, mut w) = (BTreeSet::new(), BTreeSet::new());
+                    for g in &a.guard {
+                        names(g, &mut r);
+                    }
+                    for e in a.effect_list() {
+                        effect_rw(e, &mut r, &mut w);
+                    }
+                    r.retain(|x| states.contains(x));
+                    steps.push((a.name.text.clone(), r, w));
+                }
+                Member::Claim(k) => {
+                    let mut r = BTreeSet::new();
+                    if let Some(b) = &k.body {
+                        names(b, &mut r);
+                    }
+                    r.retain(|x| states.contains(x));
+                    claims.push((k.name.text.clone(), r));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (claim, reads) in &claims {
+        // Every state that can influence what the claim reads.
+        let mut relevant = reads.clone();
+        loop {
+            let before = relevant.len();
+            for (_, r, w) in &steps {
+                if w.iter().any(|x| relevant.contains(x)) {
+                    relevant.extend(r.iter().cloned());
+                }
+            }
+            if relevant.len() == before {
+                break;
+            }
+        }
+        for (name, _, w) in &steps {
+            if w.iter().any(|x| relevant.contains(x)) {
+                out.entry(name.clone()).or_default().insert(claim.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Everything a verdict rests on (PRIN-11): what its run takes (a failure) or what its search or
+/// proof covers (any other verdict).
+fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &[u64], scope: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let push = |out: &mut Vec<String>, x: String| {
+        if !out.contains(&x) {
+            out.push(x);
+        }
+    };
+    let Some(c) = d.composition() else {
+        if matches!(word, Word::NoViolationWithin | Word::UnknownWithin) {
+            out.push(scope_words(scope));
+        }
+        return out;
+    };
+    let failing = word == Word::Fails;
+    // The steps the verdict involves: those the run takes, or every step the search took (a
+    // proof covers every step).
+    let steps: Vec<&str> = match (word, trace) {
+        (Word::Fails, Some(t)) => t.step_ids.iter().map(|i| d.model.steps[*i].name.as_str()).collect(),
+        (Word::Holds, _) => d.model.steps.iter().map(|s| s.name.as_str()).collect(),
+        _ => d.model.steps.iter().enumerate().filter(|(i, _)| fired.get(*i).is_some_and(|n| *n > 0)).map(|(_, s)| s.name.as_str()).collect(),
+    };
+    for p in c.basis.claim_placeholders.get(claim).into_iter().flatten() {
+        push(&mut out, format!("placeholder: {p}"));
+    }
+    for st in &steps {
+        for p in c.basis.step_placeholders.get(*st).into_iter().flatten() {
+            push(&mut out, format!("placeholder: {p}"));
+        }
+    }
+    if !failing {
+        for p in &c.basis.design_placeholders {
+            push(&mut out, format!("placeholder: {p}"));
+        }
+    }
+    // The provider models: those taking part in the run, or every one the design runs.
+    let mut insts: BTreeSet<String> = BTreeSet::new();
+    for st in &steps {
+        match c.basis.participants.get(*st) {
+            Some(ps) => insts.extend(ps.iter().cloned()),
+            None => match c.steps.get(*st) {
+                Some(allium_elab::compose::StepRole::Provider(pa)) => {
+                    insts.insert(pa.binding.clone());
+                }
+                Some(allium_elab::compose::StepRole::Action { with: Some(pa) }) => {
+                    insts.insert(pa.binding.clone());
+                }
+                _ => {}
+            },
+        }
+    }
+    for p in &c.providers {
+        let not_run = p.role.contains("not run");
+        if !not_run && (!failing || insts.contains(&p.binding)) {
+            push(&mut out, format!("model: {} as `{}`", p.describe(), p.binding));
+        }
+    }
+    for x in &c.basis.simplifications {
+        push(&mut out, format!("declared simplification: {x}"));
+    }
+    // Conditions on givens narrow every instance.
+    for item in &c.flat.items {
+        let Item::Component(k) = item else { continue };
+        for m in &k.members {
+            let Member::Given(g) = m else { continue };
+            if let Some(w) = &g.where_clause {
+                push(&mut out, format!("given `{}` where {}", g.name.text, allium_surface::printer::expr(w)));
+            }
+            for n in &g.narrowed {
+                push(&mut out, format!("given `{}` |> {}", g.name.text, allium_surface::printer::expr(n)));
+            }
+        }
+    }
+    if !failing {
+        for x in &c.basis.not_run {
+            let short = x.split(':').next().unwrap_or(x);
+            push(&mut out, format!("left out: {short} (cone of influence)"));
+        }
+    }
+    if matches!(word, Word::NoViolationWithin | Word::UnknownWithin) {
+        push(&mut out, scope_words(scope));
+    }
+    out
+}
+
+/// `scope `quick`: ...` as what a verdict rests on.
+fn scope_words(scope: &str) -> String {
+    if scope.starts_with("scope ") {
+        scope.to_string()
+    } else {
+        format!("the scope: {scope}")
     }
 }
 
@@ -1799,6 +2103,18 @@ impl Ledger {
             };
             let _ = writeln!(o, "  {:<34} ({}) {where_}; {total} occurrences in all{only}", s.step, s.origin);
         }
+        if !self.never_taken.is_empty() {
+            let _ = writeln!(o, "\n== never taken, and what it could affect (METHOD-6: behaviour allowed, never shown) ==\n");
+            for l in &self.never_taken {
+                let _ = writeln!(o, "  {l}");
+            }
+        }
+        if !self.ignored.is_empty() {
+            let _ = writeln!(o, "\n== inputs ignored (PRIN-10: a receiver cannot block an output; where its `when` does not hold, it ignores it) ==\n");
+            for l in &self.ignored {
+                let _ = writeln!(o, "  {l}");
+            }
+        }
         let _ = writeln!(o, "\n== not elaborated (nothing silent) ==\n");
         for e in self.entries.iter().filter(|e| e.word == Some(Word::NotElaborated)) {
             let _ = writeln!(o, "  {}  {}  [{}]  {}", Word::NotElaborated.text(), e.name, e.kind, e.text);
@@ -1939,6 +2255,9 @@ impl Ledger {
     fn cell_body(&self, v: &CellVerdict, with_settings: bool) -> String {
         let mut o = String::new();
         let _ = writeln!(o, "    {}  {}", v.word.text(), v.bound);
+        if !v.rests_on.is_empty() {
+            let _ = writeln!(o, "      rests on: {}", v.rests_on.join("; "));
+        }
         if !v.depends_on.is_empty() {
             let _ = writeln!(o, "      depends on: {}", v.depends_on.join("; "));
         }
@@ -2031,6 +2350,7 @@ impl Ledger {
                                         ("trust", J::s(v.word.trust())),
                                         ("bound", J::s(&v.bound)),
                                         ("depends_on", J::strs(v.depends_on.iter().cloned())),
+                                        ("rests_on", J::strs(v.rests_on.iter().cloned())),
                                         ("fails_under", J::strs(v.fails_under.iter().cloned())),
                                         ("proof", J::s(&v.proof)),
                                         ("search", J::s(&v.search)),

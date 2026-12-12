@@ -129,7 +129,7 @@ impl Parser {
 
     fn at_member_start(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_supply() || self.at_link(),
+            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_supply() || self.at_link() || self.at_instance(),
             Tok::Placeholder(_) => true,
             _ => false,
         }
@@ -165,13 +165,18 @@ impl Parser {
         }
     }
 
+    /// `name = Component(...)`: an instance inside a composition (2026-12-12).
+    fn at_instance(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym("="))
+    }
+
     /// `promise by proof`: a promise linked to its proof (2026-12-12).
     fn at_link(&self) -> bool {
         matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Ident(s) if s == "by")
     }
 
     fn at_container_boundary(&self) -> bool {
-        self.at_kw("end") || self.at_top_start() || *self.tok() == Tok::Eof
+        (self.at_kw("end") && !self.end_is_name()) || self.at_top_start() || *self.tok() == Tok::Eof
     }
 
     /// `component`, `contract`, `deploy`, `reopen`, `library NAME` or `import NAME` (the last two
@@ -239,10 +244,19 @@ impl Parser {
         }
     }
 
+    /// `end` written against a `(` (`end(p)`, a state of the Kafka library, version 2) is a name:
+    /// the word that closes a container is never followed directly by `(`. Provisional
+    /// (2026-12-12), recorded for the authority.
+    fn end_is_name(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if s == "end")
+            && matches!(self.tok_at(1), Tok::Sym("("))
+            && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
+    }
+
     /// A name that is not a reserved word.
     fn name(&mut self, what: &str) -> PResult<Name> {
         if let Tok::Ident(s) = self.tok() {
-            if !is_keyword(s) {
+            if !is_keyword(s) || self.end_is_name() {
                 let t = self.advance();
                 let Tok::Ident(text) = t.tok else { unreachable!() };
                 return Ok(Name { text, span: t.span });
@@ -565,6 +579,8 @@ impl Parser {
                 self.supply().map(Member::Supply)
             } else if self.at_link() {
                 self.link().map(Member::Link)
+            } else if self.at_instance() {
+                self.instance().map(Member::Instance)
             } else {
                 self.member()
             };
@@ -580,6 +596,16 @@ impl Parser {
             }
         }
         members
+    }
+
+    /// `desk = PaymentDesk(requests: requests, ...)` (2026-12-12).
+    fn instance(&mut self) -> PResult<Instance> {
+        let start = self.span();
+        let name = self.name("the name of an instance")?;
+        self.decl = Some(format!("instance `{}`", name.text));
+        self.expect_sym("=", &format!("`=` after `{}`", name.text))?;
+        let call = self.expr(&format!("a component after `{} =`", name.text))?;
+        Ok(Instance { name, call, span: self.span_from(start) })
     }
 
     fn deploy(&mut self) -> Deploy {
@@ -961,20 +987,26 @@ impl Parser {
                 if params.is_empty() { String::new() } else { format!("({})", params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>().join(", ")) }
             )));
         }
-        let with = if self.eat_kw("with") {
-            Some(self.expr(&format!("a provider's action after `with` in {d}"))?)
-        } else {
-            None
-        };
+        // `with` and `when` in either order (the race gallery writes both; 2026-12-12).
+        let mut with = None;
         let mut guard = Vec::new();
-        if self.eat_kw("when") {
-            guard.push(self.expr(&format!("a condition after `when` in {d}"))?);
-            while self.eat_sym(",") {
-                guard.push(self.expr(&format!("a condition after `,` in the guard of {d}"))?);
+        loop {
+            if with.is_none() && self.eat_kw("with") {
+                with = Some(self.expr(&format!("a provider's action after `with` in {d}"))?);
+                continue;
             }
-            if !self.at_kw("then") {
-                return Err(self.expected(&format!("`then` after the guard of {d}")));
+            if guard.is_empty() && self.eat_kw("when") {
+                guard.push(self.expr(&format!("a condition after `when` in {d}"))?);
+                while self.eat_sym(",") {
+                    guard.push(self.expr(&format!("a condition after `,` in the guard of {d}"))?);
+                }
+                let with_follows = with.is_none() && self.at_kw("with");
+                if !self.at_kw("then") && !with_follows {
+                    return Err(self.expected(&format!("`then` after the guard of {d}")));
+                }
+                continue;
             }
+            break;
         }
         let effects = if self.eat_kw("then") {
             if matches!(self.tok(), Tok::Ident(s) if s == "nothing")
@@ -1156,7 +1188,7 @@ impl Parser {
 
     fn can_start_expr(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match"),
+            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match") || self.end_is_name(),
             Tok::Number(_) | Tok::Placeholder(_) => true,
             Tok::Sym(s) => *s == "(" || *s == "{",
             Tok::Eof => false,
@@ -1380,7 +1412,7 @@ impl Parser {
                 Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())))
             }
             Tok::Ident(s) if s == "match" => self.match_expr(),
-            Tok::Ident(s) if !is_keyword(&s) => {
+            Tok::Ident(s) if !is_keyword(&s) || self.end_is_name() => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Name(s), span: start })
             }
@@ -1390,9 +1422,10 @@ impl Parser {
             }
             Tok::Number(value) => {
                 self.advance();
-                // A number followed by a name is a quantity with a unit: `2 steps`, `80ms`.
+                // A number followed by a name on the same line is a quantity with a unit:
+                // `2 steps`, `80ms`. A name on the next line starts something else (a match arm).
                 if let Tok::Ident(unit) = self.tok().clone() {
-                    if !is_keyword(&unit) {
+                    if !is_keyword(&unit) && self.span().line == start.line {
                         self.advance();
                         return Ok(Expr {
                             kind: ExprKind::Quantity { value, unit },
@@ -1433,6 +1466,25 @@ impl Parser {
             Tok::Sym("(") => {
                 self.advance();
                 let mut inner = self.expr(&format!("an expression after `(`{}", self.in_decl()))?;
+                // `(n, _) -> n + 1`: the parameters of a function of several arguments
+                // (2026-12-12). A tuple is read only there: it must be followed by `->`.
+                if self.at_sym(",") {
+                    let mut parts = vec![inner];
+                    while self.eat_sym(",") {
+                        parts.push(self.expr(&format!("a parameter after `,`{}", self.in_decl()))?);
+                    }
+                    if !self.eat_sym(")") {
+                        return Err(self.expected(&format!("`)` to match the `(` at {}:{}", start.line, start.column)));
+                    }
+                    if !self.at_sym("->") {
+                        return Err(self.expected(&format!(
+                            "`->` after `({})`: parameters in parentheses start a function (`(n, _) -> n + 1`){}",
+                            parts.iter().map(crate::printer::expr).collect::<Vec<_>>().join(", "),
+                            self.in_decl()
+                        )));
+                    }
+                    return Ok(Expr { kind: ExprKind::Tuple(parts), span: self.span_from(start) });
+                }
                 // `(p1 | p2)`: alternatives, as in a pattern (`not(entry(t, _, _, _) | answered(t, _))`).
                 if self.at_sym("|") {
                     let mut alts = vec![inner];

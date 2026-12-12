@@ -1,65 +1,65 @@
 == one transfer, runs up to 6 steps
-source.kept [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.kept [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.in-order [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.in-order [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.in-order [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.in-order [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.in-order [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.in-order [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
-source.nothing-skipped [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.in-order [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+source.nothing-skipped [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [VolatileStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -70,7 +70,7 @@ lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [VolatileStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -81,7 +81,7 @@ lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [DurableStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [DurableStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -92,7 +92,7 @@ lockstep [DurableStore, on-take]: placeholder:fails 4 steps | a violation in 4 s
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [DurableStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [DurableStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -103,17 +103,17 @@ lockstep [DurableStore, on-applied]: placeholder:fails 4 steps | a violation in 
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [TransactionalStore, on-take]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+lockstep [TransactionalStore, on-take]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+lockstep [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [VolatileStore, on-take]: placeholder:fails 6 steps | a violation in 6 steps
+exactly-once [VolatileStore, on-take]: fails 6 steps | a violation in 6 steps
     violation (6 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 0); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -126,7 +126,7 @@ exactly-once [VolatileStore, on-take]: placeholder:fails 6 steps | a violation i
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [VolatileStore, on-applied]: placeholder:fails 6 steps | a violation in 6 steps
+exactly-once [VolatileStore, on-applied]: fails 6 steps | a violation in 6 steps
     violation (6 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 0); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -139,7 +139,7 @@ exactly-once [VolatileStore, on-applied]: placeholder:fails 6 steps | a violatio
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [DurableStore, on-take]: placeholder:fails 6 steps | a violation in 6 steps
+exactly-once [DurableStore, on-take]: fails 6 steps | a violation in 6 steps
     violation (6 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -152,7 +152,7 @@ exactly-once [DurableStore, on-take]: placeholder:fails 6 steps | a violation in
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [DurableStore, on-applied]: placeholder:fails 6 steps | a violation in 6 steps
+exactly-once [DurableStore, on-applied]: fails 6 steps | a violation in 6 steps
     violation (6 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -165,27 +165,27 @@ exactly-once [DurableStore, on-applied]: placeholder:fails 6 steps | a violation
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [TransactionalStore, on-take]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+exactly-once [TransactionalStore, on-take]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+exactly-once [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-conserved [VolatileStore, on-take]: placeholder:fails 1 steps | a violation in 1 steps
+conserved [VolatileStore, on-take]: fails 1 steps | a violation in 1 steps
     violation (1 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       intake.restarts      balance(a1) 1→0, balance(a2) 1→0
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [VolatileStore, on-applied]: placeholder:fails 1 steps | a violation in 1 steps
+conserved [VolatileStore, on-applied]: fails 1 steps | a violation in 1 steps
     violation (1 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       intake.restarts      balance(a1) 1→0, balance(a2) 1→0
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [DurableStore, on-take]: placeholder:fails 5 steps | a violation in 5 steps
+conserved [DurableStore, on-take]: fails 5 steps | a violation in 5 steps
     violation (5 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -194,7 +194,7 @@ conserved [DurableStore, on-take]: placeholder:fails 5 steps | a violation in 5 
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→1, seen(k1) unset
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [DurableStore, on-applied]: placeholder:fails 5 steps | a violation in 5 steps
+conserved [DurableStore, on-applied]: fails 5 steps | a violation in 5 steps
     violation (5 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -203,11 +203,11 @@ conserved [DurableStore, on-applied]: placeholder:fails 5 steps | a violation in
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→1, seen(k1) unset
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+conserved [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+conserved [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-acked-means-applied [VolatileStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [VolatileStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -218,13 +218,13 @@ acked-means-applied [VolatileStore, on-take]: placeholder:fails 3 steps | a viol
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [VolatileStore, on-applied]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+acked-means-applied [VolatileStore, on-applied]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-acked-means-applied [DurableStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [DurableStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -235,13 +235,13 @@ acked-means-applied [DurableStore, on-take]: placeholder:fails 3 steps | a viola
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [DurableStore, on-applied]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+acked-means-applied [DurableStore, on-applied]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-acked-means-applied [TransactionalStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [TransactionalStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -252,14 +252,14 @@ acked-means-applied [TransactionalStore, on-take]: placeholder:fails 3 steps | a
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
+acked-means-applied [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 16 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 1 Transfer, 1 IdempotencyKey; numbers up to 1; runs up to 6 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-prompt-answer [VolatileStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [VolatileStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [VolatileStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [VolatileStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -270,8 +270,8 @@ prompt-answer [VolatileStore, on-applied]: placeholder:fails 3 steps | a violati
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-prompt-answer [DurableStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [DurableStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [DurableStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [DurableStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -282,8 +282,8 @@ prompt-answer [DurableStore, on-applied]: placeholder:fails 3 steps | a violatio
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-prompt-answer [TransactionalStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [TransactionalStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [TransactionalStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [TransactionalStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -294,14 +294,14 @@ prompt-answer [TransactionalStore, on-applied]: placeholder:fails 3 steps | a vi
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-crash-preserves-lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+crash-preserves-lockstep [VolatileStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→0, seen(k1) unset
       note: fails for t = t1
-crash-preserves-lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+crash-preserves-lockstep [VolatileStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -336,67 +336,67 @@ db = TransactionalStore: 16 instances (32 interpretations; 6 candidates discarde
 all, on-take: 16 explorations, 1524 states, 4752 steps taken
 all, on-applied: 16 explorations, 1088 states, 3436 steps taken
 == two transfers, runs up to 4 steps
-source.kept [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.kept [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.kept [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       source.replicate(r1) source.replicated(r1) 1→2
       source.acknowledge(r1) source.acknowledged(r1) set
-source.in-order [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.in-order [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.in-order [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.in-order [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.in-order [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.in-order [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
-source.nothing-skipped [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.in-order [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-source.nothing-skipped [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+source.nothing-skipped [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (2 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
-lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [VolatileStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -407,7 +407,7 @@ lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [VolatileStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -418,7 +418,7 @@ lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [DurableStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [DurableStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -429,7 +429,7 @@ lockstep [DurableStore, on-take]: placeholder:fails 4 steps | a violation in 4 s
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [DurableStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+lockstep [DurableStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -440,65 +440,65 @@ lockstep [DurableStore, on-applied]: placeholder:fails 4 steps | a violation in 
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [TransactionalStore, on-take]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+lockstep [TransactionalStore, on-take]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-lockstep [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+lockstep [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [VolatileStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [VolatileStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [VolatileStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [VolatileStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [TransactionalStore, on-take]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [TransactionalStore, on-take]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-exactly-once [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+exactly-once [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-conserved [VolatileStore, on-take]: placeholder:fails 1 steps | a violation in 1 steps
+conserved [VolatileStore, on-take]: fails 1 steps | a violation in 1 steps
     violation (1 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       intake.restarts      balance(a1) 1→0, balance(a2) 1→0
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [VolatileStore, on-applied]: placeholder:fails 1 steps | a violation in 1 steps
+conserved [VolatileStore, on-applied]: fails 1 steps | a violation in 1 steps
     violation (1 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       intake.restarts      balance(a1) 1→0, balance(a2) 1→0
       note: fails for c = cu1
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [DurableStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+conserved [DurableStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [DurableStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+conserved [DurableStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [TransactionalStore, on-take]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+conserved [TransactionalStore, on-take]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (0 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-conserved [TransactionalStore, on-applied]: placeholder:no-violation-within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+conserved [TransactionalStore, on-applied]: no violation within every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (0 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
-acked-means-applied [VolatileStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [VolatileStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -509,13 +509,13 @@ acked-means-applied [VolatileStore, on-take]: placeholder:fails 3 steps | a viol
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [VolatileStore, on-applied]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+acked-means-applied [VolatileStore, on-applied]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-acked-means-applied [DurableStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [DurableStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -526,13 +526,13 @@ acked-means-applied [DurableStore, on-take]: placeholder:fails 3 steps | a viola
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [DurableStore, on-applied]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+acked-means-applied [DurableStore, on-applied]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-acked-means-applied [TransactionalStore, on-take]: placeholder:fails 3 steps | a violation in 3 steps
+acked-means-applied [TransactionalStore, on-take]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -543,14 +543,14 @@ acked-means-applied [TransactionalStore, on-take]: placeholder:fails 3 steps | a
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       ack-on-take(t1)      acked(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-acked-means-applied [TransactionalStore, on-applied]: placeholder:holds every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
+acked-means-applied [TransactionalStore, on-applied]: proved for every size every size, every run length | no violation in 76 explorations (every instance up to 1 source.Record, 1 source.Partition, 1 source.Consumer, 1 Currency, 2 Account, 2 Transfer, 2 IdempotencyKey; numbers up to 1; runs up to 4 steps)
     exercised (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       ack-on-applied(t1)   acked(t1) set
-prompt-answer [VolatileStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [VolatileStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [VolatileStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [VolatileStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -561,8 +561,8 @@ prompt-answer [VolatileStore, on-applied]: placeholder:fails 3 steps | a violati
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-prompt-answer [DurableStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [DurableStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [DurableStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [DurableStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -573,8 +573,8 @@ prompt-answer [DurableStore, on-applied]: placeholder:fails 3 steps | a violatio
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-prompt-answer [TransactionalStore, on-take]: placeholder:not-claimed only where ack-point = on-applied | not searched: the claim is not made here
-prompt-answer [TransactionalStore, on-applied]: placeholder:fails 3 steps | a violation in 3 steps
+prompt-answer [TransactionalStore, on-take]: not claimed here only where ack-point = on-applied | not searched: the claim is not made here
+prompt-answer [TransactionalStore, on-applied]: fails 3 steps | a violation in 3 steps
     violation (3 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
@@ -585,14 +585,14 @@ prompt-answer [TransactionalStore, on-applied]: placeholder:fails 3 steps | a vi
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       decline(t1)          waiting(t1) unset, declined(t1) set
       commit(p1)           source.committed(co1, p1) 0→1
-crash-preserves-lockstep [VolatileStore, on-take]: placeholder:fails 4 steps | a violation in 4 steps
+crash-preserves-lockstep [VolatileStore, on-take]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-take | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→0, seen(k1) unset
       note: fails for t = t1
-crash-preserves-lockstep [VolatileStore, on-applied]: placeholder:fails 4 steps | a violation in 4 steps
+crash-preserves-lockstep [VolatileStore, on-applied]: fails 4 steps | a violation in 4 steps
     violation (4 steps) source.acks = all, ack-point = on-applied | r1 (source.partition-of p1, source.offset 0); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set

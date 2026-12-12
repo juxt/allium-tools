@@ -1,0 +1,5 @@
+-- the manifest of library `log` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): claims over events, records with identity, offsets in the log's events; `OrderedLog`
+-- split out of `DurableLog`; `AppendLog` takes its order.
+library log
+version 2

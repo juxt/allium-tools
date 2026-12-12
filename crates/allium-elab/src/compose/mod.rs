@@ -33,6 +33,7 @@
 
 pub mod call;
 mod contracts;
+pub mod system;
 
 use crate::elab::NoteKind;
 use crate::error::ElabError;
@@ -120,10 +121,15 @@ pub struct ProviderUse {
     pub contract: Option<String>,
     /// What the binding is: a requirement, a store, process memory.
     pub role: String,
+    /// Written in the spec itself, not taken from a library.
+    pub local: bool,
 }
 
 impl ProviderUse {
     pub fn describe(&self) -> String {
+        if self.local {
+            return format!("{} (written in this spec)", self.provider);
+        }
         match &self.library {
             Some((l, v)) => format!("{} (library {l}, version {v})", self.provider),
             None => format!("{} (no library version declared)", self.provider),
@@ -161,6 +167,32 @@ pub struct Composition {
     /// linked to them (`promise by proof`).
     pub proofs: Vec<crate::invariant::ProofSpec>,
     pub links: Vec<crate::invariant::LinkSpec>,
+    /// What every verdict rests on besides its run (PRIN-11), kept per step and per claim.
+    pub basis: Basis,
+}
+
+/// What the verdicts on one design rest on (PRIN-11): placeholders read as no effect (never as
+/// code), the providers' models, declared simplifications, and what the tool left out.
+#[derive(Clone, Debug, Default)]
+pub struct Basis {
+    /// Per step: the placeholders read as no effect in it. A verdict whose run takes the step,
+    /// or whose search or proof covers it, rests on them.
+    pub step_placeholders: HashMap<String, Vec<String>>,
+    /// Placeholders every verdict on the design rests on (read as no effect where no step is
+    /// left to carry them).
+    pub design_placeholders: Vec<String>,
+    /// Per claim: placeholders its own statement involves (a contract parameter bound to one).
+    pub claim_placeholders: HashMap<String, Vec<String>>,
+    /// Declared simplifications bound in the deployment (`extends ... asserts`), in words.
+    pub simplifications: Vec<String>,
+    /// Models the design binds but does not run, and why (in words).
+    pub not_run: Vec<String>,
+    /// Steps where an input the receiver's guard turns away is ignored (PRIN-10): the step and
+    /// the receiver, in words.
+    pub ignored: HashMap<String, String>,
+    /// Per step: the instances taking part in it (its owner, receivers, and providers its
+    /// outputs reach). Empty where the composition does not record it.
+    pub participants: HashMap<String, Vec<String>>,
 }
 
 impl Composition {
@@ -445,6 +477,9 @@ struct Bind<'a> {
 
 /// Flatten every point of the design space.
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    if system::is_system_form(spec) {
+        return system::compose(spec, libs);
+    }
     if call::is_call_form(spec) {
         return call::compose(spec, libs);
     }
@@ -659,6 +694,9 @@ struct Flattener<'a> {
     /// Provider actions a process restart takes over, besides those `process(...)` names (the
     /// call-style form: a component's own consumer restarts with its process).
     extra_parts: Vec<(String, Vec<Expr>)>,
+    /// Placeholders read as no effect, per step (PRIN-11).
+    step_placeholders: HashMap<String, Vec<String>>,
+    design_placeholders: Vec<String>,
 }
 
 #[derive(Default)]
@@ -698,6 +736,8 @@ impl<'a> Flattener<'a> {
             stores: Vec::new(),
             provider_members: HashMap::new(),
             extra_parts: Vec::new(),
+            step_placeholders: HashMap::new(),
+            design_placeholders: Vec::new(),
         }
     }
 
@@ -748,6 +788,7 @@ impl<'a> Flattener<'a> {
             contracts: Vec::new(),
             proofs: Vec::new(),
             links: Vec::new(),
+            basis: Basis { step_placeholders: self.step_placeholders, design_placeholders: self.design_placeholders, ..Default::default() },
         }
     }
 
@@ -784,6 +825,7 @@ impl<'a> Flattener<'a> {
         let contract = self.lib.contracts.get(&required.name.text).map(|(c, _)| *c);
         let decl = format!("`{binding} = {}`", printer::expr(alt));
         self.providers.push(ProviderUse {
+            local: false,
             binding: binding.to_string(),
             provider: pname.clone(),
             library: self.lib.version_of(&pname),
@@ -834,6 +876,7 @@ impl<'a> Flattener<'a> {
                 Member::Supply(b) => self.errors.push(err(b.span, &format!("component `{pname}`"), "a provider supplying a contract's open names is not yet supported")),
                 Member::Link(l) => self.errors.push(err(l.span, &format!("component `{pname}`"), "a provider linking a promise to a proof is not yet supported")),
                 Member::Open(o) => self.errors.push(err(o.span, &format!("component `{pname}`"), "a definition with no body is left open by a contract; a provider gives every definition a body")),
+                Member::Instance(i) => self.errors.push(err(i.span, &format!("component `{pname}`"), "a provider made of instances of other components is not yet supported")),
             }
         }
         // Settings: fixed by the binding's arguments, or explored.
@@ -1041,7 +1084,7 @@ impl<'a> Flattener<'a> {
                     self.members.push(Member::Claim(Claim { kind: c.kind, name: c.name.clone(), body: Some(body), by: c.by.clone(), span: c.span }));
                 }
                 Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Setting(_) | Member::Placeholder(_) | Member::Definition(_) => self.members.push(m.clone()),
-                Member::Supply(_) | Member::Link(_) | Member::Open(_) => self.errors.push(err(
+                Member::Supply(_) | Member::Link(_) | Member::Open(_) | Member::Instance(_) => self.errors.push(err(
                     comp.span,
                     &format!("component `{}`", comp.name.text),
                     "proofs (`satisfies` blocks, `promise by proof`) are read in the form of 2026-12-11, a component with a header",
@@ -1389,6 +1432,7 @@ impl<'a> Flattener<'a> {
         // Providers used as stores.
         for s in &self.stores {
             self.providers.push(ProviderUse {
+            local: false,
                 binding: s.binding.clone(),
                 provider: s.provider.clone(),
                 library: self.lib.version_of(&s.provider),

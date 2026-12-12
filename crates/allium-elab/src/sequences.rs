@@ -200,6 +200,27 @@ impl<'s> Elab<'s> {
                 Ok((core::apps(core::cnst("List.any"), [a, q, l]), core::prop()))
             }
             "all-equal" => Ok((core::apps(core::cnst("List.all-equal"), [a, l]), core::prop())),
+            // `distinct-by(id)` (2026-12-12, `id` provisional): one entry per event identity
+            // (PRIN-10). Every entry of a log's contents is one append event, and every
+            // combinator keeps one entry per event, so where no relay re-appends an identity it
+            // already holds, no two entries share one: the sequence is kept as it is.
+            "distinct-by" if matches!(&args[0].kind, ExprKind::Name(n) if n == "id" && self.is_unbound(cx, n)) => {
+                let relayed: Vec<String> = self
+                    .info
+                    .map(|c| c.logs.iter().filter(|g| g.views.iter().any(|(_, _, o)| o.is_some())).map(|g| g.name.clone()).collect())
+                    .unwrap_or_default();
+                if !relayed.is_empty() {
+                    return Err(self.le(cx, args[0].span, format!(
+                        "`distinct-by(id)` over a log a relay appends to ({}) is not yet supported: the relay may append one identity twice, and the tool does not yet keep identities in a log's contents",
+                        relayed.join(", ")
+                    )));
+                }
+                self.note(NoteKind::Assumed, args[0].span, format!(
+                    "{}: `distinct-by(id)` keeps every entry: each entry of a log's contents is one append event with its own identity (PRIN-10), no relay re-appends one here, and every combinator keeps one entry per event",
+                    cx.decl
+                ));
+                Ok((l, list(&a)))
+            }
             "map" | "distinct-by" => {
                 let ExprKind::ArmFn { pattern, body } = &args[0].kind else {
                     return Err(self.le(cx, args[0].span, format!("`{x}` takes a match arm used as a function: {usage}")));
@@ -227,6 +248,11 @@ impl<'s> Elab<'s> {
     /// `reduce(start, step)` over `l`: `step` is a definition given all but its last two
     /// arguments, the running value and the message.
     fn reduce(&mut self, cx: &mut Cx, init: &Expr, step: &Expr, l: Ex, a: Ex) -> R<(Ex, Ex)> {
+        // `(n, _) -> n + 1` (2026-12-12, provisional): a function of the running value and the
+        // message, written in place.
+        if let ExprKind::ArmFn { pattern, body } = &step.kind {
+            return self.reduce_with(cx, init, step, pattern, body, l, a);
+        }
         let (dname, given): (&str, Vec<&Expr>) = match &step.kind {
             ExprKind::Name(n) => (n.as_str(), Vec::new()),
             ExprKind::Apply { function, args } => match &function.kind {
@@ -263,6 +289,45 @@ impl<'s> Elab<'s> {
         let f = self.core.lams(&[acc, m], self.core.zonk(&body));
         let (it, ity) = self.expr(cx, init)?;
         let it = self.coerce(cx, it, &ity, &bz, init.span, init)?;
+        Ok((core::apps(core::cnst("List.reduce"), [a, bz.clone(), it, f, l]), bz))
+    }
+
+    /// `reduce(start, (acc, pattern) -> body)`: the running value is named by the first
+    /// parameter; the message is matched against the second. A message the pattern does not
+    /// match leaves the running value as it was (said in a note).
+    #[allow(clippy::too_many_arguments)]
+    fn reduce_with(&mut self, cx: &mut Cx, init: &Expr, step: &Expr, pattern: &Expr, body: &Expr, l: Ex, a: Ex) -> R<(Ex, Ex)> {
+        let shape = "the step of `reduce` written in place takes the running value and the message: `(n, _) -> n + 1`";
+        let ExprKind::Tuple(ps) = &pattern.kind else {
+            return Err(self.le(cx, step.span, shape));
+        };
+        let [accp, msgp] = ps.as_slice() else {
+            return Err(self.le(cx, step.span, shape));
+        };
+        let acc_name = match &accp.kind {
+            ExprKind::Name(n) if n == "_" || self.is_unbound(cx, n) => n.clone(),
+            _ => return Err(self.le(cx, accp.span, format!("{shape}; the running value is named by a name not otherwise bound, found `{}`", printer::expr(accp)))),
+        };
+        // The running value has the start value's type.
+        let (it, ity) = self.expr(cx, init)?;
+        let b = self.core.zonk(&ity);
+        let acc = self.core.fresh_local(if acc_name == "_" { "acc" } else { &acc_name }, b.clone());
+        let m = self.core.fresh_local("m", a.clone());
+        self.note_partial_arm(cx, msgp, &a, step);
+        let mark = cx.locals.len();
+        if acc_name != "_" {
+            cx.locals.push((acc_name.clone(), acc));
+        }
+        let bb = b.clone();
+        let unchanged = core::local(acc);
+        let r = self.select_match(cx, core::local(m), a.clone(), msgp, &b, Some(&unchanged), &mut |this, cx| {
+            let (t, ty) = this.expr(cx, body)?;
+            this.coerce(cx, t, &ty, &bb, body.span, body)
+        });
+        cx.locals.truncate(mark);
+        let r = r?;
+        let bz = self.core.zonk(&b);
+        let f = self.core.lams(&[acc, m], self.core.zonk(&r));
         Ok((core::apps(core::cnst("List.reduce"), [a, bz.clone(), it, f, l]), bz))
     }
 

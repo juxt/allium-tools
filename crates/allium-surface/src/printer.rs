@@ -74,6 +74,7 @@ fn group(m: &Member) -> u8 {
         Member::Claim(_) | Member::Definition(_) | Member::Open(_) => 5,
         Member::Placeholder(_) => 6,
         Member::Supply(_) | Member::Link(_) => 7,
+        Member::Instance(_) => 8,
     }
 }
 
@@ -197,6 +198,7 @@ fn member_at(m: &Member, col: usize) -> String {
         Member::Placeholder(p) => placeholder(p),
         Member::Supply(b) => supply(b, col),
         Member::Link(l) => format!("{} by {}", l.promise.text, l.proof.text),
+        Member::Instance(i) => format!("{} = {}", i.name.text, expr(&i.call)),
         Member::Open(o) => {
             let result = match &o.result {
                 ResultType::Type(t) => format!(" : {}", type_expr(t)),
@@ -427,6 +429,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         }
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
+        ExprKind::Tuple(xs) => format!("({})", xs.iter().map(expr).collect::<Vec<_>>().join(", ")),
         ExprKind::Map(entries) => {
             let es: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", expr_at(k, BinaryOp::Pipe.level() + 1, false), expr(v))).collect();
             if es.is_empty() {

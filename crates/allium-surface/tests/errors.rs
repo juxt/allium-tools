@@ -1,6 +1,7 @@
 //! Malformed variants of the specimen: every message names the line, column and declaration,
 //! says what was expected in Allium words, and the parser recovers to report more than one.
 
+use allium_surface::ast::Item;
 use allium_surface::parse_with_recovery;
 
 /// Every error, rendered as `line:col: message`.
@@ -150,7 +151,7 @@ end
     assert_eq!(
         errors(src),
         [
-            "2:3: this placeholder is never closed: expected `>` to end `<placeholder: ...`",
+            "2:3: this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-`, or before `=` is read as part of the text)",
             "4:1: expected `end` to close component `C`, found the end of the file",
         ]
     );
@@ -215,9 +216,9 @@ fn recovery_on_the_fixture() {
     );
 }
 
-/// A number followed by a name reads as a quantity (`2 steps`, `7d`), so in a deploy whose
-/// bindings are not separated by commas, `replicas = 3 log = ...` cannot be told apart from a
-/// quantity `3 log`. It is reported rather than misread.
+/// A number followed by a name on the same line reads as a quantity (`2 steps`, `7d`); a name on
+/// the next line starts something else (2026-12-12), so `replicas = 3` and `log = ...` on lines
+/// of their own are two bindings, not a quantity `3 log`.
 #[test]
 fn deploy_number_then_binding_is_not_misread() {
     let src = "deploy C
@@ -225,8 +226,7 @@ fn deploy_number_then_binding_is_not_misread() {
   log = Kafka(retention: 7d)
 end
 ";
-    assert_eq!(
-        errors(src),
-        ["3:7: expected a new binding or `end` after `replicas` in deploy `C`, found `=`"]
-    );
+    assert_eq!(errors(src), Vec::<String>::new());
+    let Item::Deploy(d) = &parse_with_recovery(src).spec.items[0] else { panic!() };
+    assert_eq!(d.members.len(), 2);
 }

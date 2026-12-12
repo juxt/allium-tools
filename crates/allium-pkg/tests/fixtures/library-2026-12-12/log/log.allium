@@ -1,0 +1,77 @@
+-- new syntax, illustrative. Revised 2026-12-12 under PRIN-10 and METHOD-6 (library version 2). The tool reads the
+-- version-1 copy in allium-tools (allium-pkg tests/fixtures/library-2026-12-11), not this file.
+--
+-- LIBRARY: a durable, ordered log, and a log that takes appends.
+--
+-- Written as what an application can count on, not how any one log achieves it. Providers are libraries of their
+-- own: Kafka 3.7.1 is `kafka-3-7-1` (../kafka-3-7-1/kafka-3-7-1.allium), which uses this one.
+--
+-- What changed in version 2 (PRIN-9, PRIN-10):
+--   * Every claim is about events an outsider sees: appends, the log's replies, what consumers are handed and where
+--     they resume. Version 1 stated `kept` over the log's own state (`appended`, `acknowledged`, `handed`), which
+--     an observer cannot see.
+--   * A record is one append, with an identity (`id(r)`). Two appends of equal messages are two records. The same
+--     record may be appended twice (a writer that retries); the log holds it twice, at two offsets.
+--   * The offset is the log's to assign, so it travels in the log's events (`acknowledged(r, o)`, `hand(c, r, o)`).
+--     Version 1 made it a `given` with one record per position, which ruled out exactly the failure that matters:
+--     a log that loses a record and later puts a different one at its offset.
+--   * Who owns each event is stated. The writer's `append` and the consumer's `commit` and `replay` are theirs; the
+--     log takes part as receiver and cannot refuse to receive. A refusal is the log's own reply, `refused`.
+
+library log
+
+-- ── WHAT ANY ORDERED LOG GUARANTEES ──────────────────────────────────────────────────────────────────────
+
+contract OrderedLog
+  type Record                                       -- one per append; its identity is the append's (PRIN-10)
+  type Partition
+  type Consumer
+  given partition-of(r : Record) : Partition        -- chosen by the writer (a key, hashed)
+
+  action append(r : Record)                         -- the writer's event; the log takes part as receiver
+  action acknowledged(r : Record, o : Offset)       -- the log's reply: r is held at offset o
+  action refused(r : Record)                        -- the log's reply: r is not held, or not as safely as asked
+  action hand(c : Consumer, r : Record, o : Offset) -- the log's event; the consumer takes part
+  action commit(c : Consumer, p : Partition, o : Offset)    -- the consumer's event: resume from o after a restart
+  action replay(c : Consumer, p : Partition)                -- the consumer's event: start p again from the beginning
+  action resumes(c : Consumer, p : Partition, o : Offset)   -- the log's event: c will next be handed offset o in p
+
+  -- Nothing is invented: a consumer is handed only records some writer appended.
+  guarantee nothing-invented :
+    <placeholder: every hand(c, r, o) comes after an append(r)>
+
+  -- In order with no gaps: between one resumes (or replay) of c in p and the next, the offsets c is handed in p
+  -- are consecutive and increasing, starting where it resumed.
+  guarantee in-order :
+    <placeholder: within each stretch of c's events in p that begins at resumes(c, p, o) or replay(c, p) (o = 0),
+     the hands are at o, o + 1, o + 2, ... in that order>
+end
+
+-- ── WHAT A DURABLE LOG ADDS ──────────────────────────────────────────────────────────────────────────────
+
+-- Acknowledged means kept, stated from outside: once the log has told a writer that r is at o, nobody is ever
+-- handed anything else at that position, and a consumer that reads past o is handed r on the way.
+contract DurableLog extends OrderedLog
+  guarantee kept :
+    <placeholder: after acknowledged(r, o), every hand(c, q, o) with partition-of(q) = partition-of(r) has
+     id(q) = id(r); and a consumer handed an offset above o in that partition, since it last resumed at or below o,
+     was handed r at o>
+end
+
+-- ── WHAT ANY LOG THAT TAKES APPENDS OFFERS ───────────────────────────────────────────────────────────────
+
+-- A log typed by the entries it carries and by the order its readers see them in (`replies : AppendLog(Reply,
+-- order)`; decided 2026-12-11). A writer appends with the log's own `append`, which is the writer's event.
+--
+-- Identity (PRIN-10). Each entry has an identity, `id(e)`, distinct even when two entries have equal content. An
+-- entry keeps the identity of the event that first emitted its message: a relay that appends a message it read
+-- elsewhere appends it with its original identity, so a message relayed twice is two entries with one identity,
+-- and claims about duplicates say `distinct-by(id)`. A writer that sends equal content twice makes two identities.
+-- Written without arguments (`AppendLog`), a log of any entries in its own order.
+contract AppendLog(Entry : Type, order : Order)
+  action append(e : Entry)                          -- the writer's event; the log takes part as receiver
+
+  guarantee in-order :
+    <placeholder: readers see every append, once per append, in `order`, each entry with the identity it was
+     appended with>
+end

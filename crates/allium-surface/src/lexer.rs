@@ -196,8 +196,17 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let body_start = self.pos;
+        // A `>` inside the text does not end it when it is part of the prose's own notation:
+        // an arrow (`->`), a comparison (`e > epoch`, `t >= n`), or the close of a `<` the text
+        // opened (`a <> b`, `<x>`; a `<` before a space or `=` is a comparison and opens
+        // nothing). Any other `>` ends the placeholder (2026-12-12).
+        let mut open = 0usize;
         while let Some(c) = self.peek() {
-            if c == '>' {
+            if c == '<' && !matches!(self.rest()[1..].chars().next(), Some(d) if d.is_whitespace() || d == '=') {
+                open += 1;
+            } else if c == '>' && open > 0 {
+                open -= 1;
+            } else if c == '>' && !self.is_prose_gt(body_start) {
                 let text = normalise(&self.src[body_start..self.pos]);
                 self.bump();
                 self.push(Tok::Placeholder(text), start, line, column);
@@ -209,11 +218,24 @@ impl<'a> Lexer<'a> {
             line,
             column,
             declaration: None,
-            message: "this placeholder is never closed: expected `>` to end `<placeholder: ...`"
+            message: "this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-`, or before `=` is read as part of the text)"
                 .to_string(),
         });
         let text = normalise(&self.src[body_start..self.pos]);
         self.push(Tok::Placeholder(text), start, line, column);
+    }
+}
+
+impl Lexer<'_> {
+    /// Is the `>` at the current position part of a placeholder's prose rather than its end?
+    /// `->` (an arrow), `>=` (a comparison), and `>` with whitespace on both sides
+    /// (`e > epoch`) are prose.
+    fn is_prose_gt(&self, body_start: usize) -> bool {
+        let before = self.src[body_start..self.pos].chars().next_back();
+        let after = self.rest()[1..].chars().next();
+        before == Some('-')
+            || after == Some('=')
+            || (before.is_some_and(char::is_whitespace) && after.is_some_and(char::is_whitespace))
     }
 }
 

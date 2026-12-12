@@ -125,7 +125,7 @@ pub fn verdict_text(v: &Verdict) -> String {
         Some(_) => {
             let _ = writeln!(
                 o,
-                "guarantee {}: placeholder:holds  every size, every run length  ({})",
+                "guarantee {}: proved for every size  every size, every run length  ({})",
                 v.guarantee, v.covers
             );
             let _ = writeln!(
@@ -139,7 +139,7 @@ pub fn verdict_text(v: &Verdict) -> String {
         None => {
             let _ = writeln!(
                 o,
-                "guarantee {}: placeholder:unknown  ({})  some obligations are not discharged",
+                "guarantee {}: not proved  ({})  some obligations are not discharged",
                 v.guarantee, v.covers
             );
         }

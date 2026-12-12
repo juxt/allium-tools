@@ -228,6 +228,19 @@ pub enum Member {
     Link(Link),
     /// `def name(params) : T` with no body: left open by a contract.
     Open(Open),
+    /// `desk = PaymentDesk(requests: requests, ...)`: an instance of another component, inside a
+    /// composition (2026-12-12).
+    Instance(Instance),
+}
+
+/// `name = Component(param: arg, ...)` inside a component: the composition holds one instance of
+/// `Component`, its parameters given from the composition's own (decided 2026-12-12: a
+/// composition is a component made of components, providers left as parameters).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub name: Name,
+    pub call: Expr,
+    pub span: Span,
 }
 
 /// A type as written: `Account`, `decimal(2)`, `Money(ccy(from(t)))`, `source.Record`,
@@ -538,6 +551,9 @@ pub enum ExprKind {
     /// `match e` with arms `pattern -> value` on lines of their own: a value chosen by the arm
     /// whose pattern the scrutinee matches (2026-12-11; spelling provisional).
     Match { scrutinee: Box<Expr>, arms: Vec<ExprArm> },
+    /// `(n, _)`: the parameters of a function of several arguments, read only before `->`
+    /// (`(n, _) -> n + 1`, as `reduce`'s step; 2026-12-12, provisional).
+    Tuple(Vec<Expr>),
     /// `{ Transfer: 1, Account: 2 }`: a map, keyed by expressions (types, in a scope's sizes;
     /// 2026-12-11).
     Map(Vec<(Expr, Expr)>),
@@ -584,6 +600,7 @@ impl Expr {
                 std::iter::once(&**scrutinee).chain(arms.iter().flat_map(|a| [&a.pattern, &a.body])).collect()
             }
             ExprKind::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            ExprKind::Tuple(xs) => xs.iter().collect(),
         }
     }
 
@@ -611,6 +628,7 @@ impl Expr {
                 arms: arms.iter().map(|a| ExprArm { pattern: f(&a.pattern), body: f(&a.body) }).collect(),
             },
             ExprKind::Map(entries) => ExprKind::Map(entries.iter().map(|(k, v)| (f(k), f(v))).collect()),
+            ExprKind::Tuple(xs) => ExprKind::Tuple(xs.iter().map(&mut *f).collect()),
         };
         Expr { kind, span: self.span }
     }

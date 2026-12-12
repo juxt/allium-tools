@@ -62,7 +62,7 @@ component VolatileStore satisfies RecordStore, Volatile
     then held(s) := some(v)
 
   action restarts                                          -- the cache server's own restart
-    then <placeholder: every s. held(s) := none>          -- an effect on every slot at once: a surface gap
+    then every s. held(s) := none                         -- an effect on every slot at once (provisional form, 2026-12-12)
 end
 
 -- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
@@ -86,7 +86,7 @@ component Memory satisfies RecordStore, ProcessMemory
     then held(s) := some(v)
 
   action process-restarts
-    then <placeholder: every s. held(s) := none>
+    then every s. held(s) := none
 end
 
 -- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
@@ -117,7 +117,7 @@ component DurableStore satisfies RecordStore, Durable
          pending(s) := none
 
   action process-restarts
-    then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
+    then every s. pending(s) := none                      -- landed writes are kept; pending ones are lost
 end
 
 -- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────

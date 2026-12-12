@@ -174,6 +174,7 @@ impl<'s> Elab<'s> {
             ExprKind::Before { answer, frame, bound } => self.frame_bound(cx, e, answer, frame, bound),
             ExprKind::Placeholder(_) => Err(self.e(cx, e.span, "a placeholder cannot be elaborated")),
             ExprKind::Choice(_) => Err(self.e(cx, e.span, "alternatives (`a | b`) belong in a deployment's call")),
+            ExprKind::Tuple(_) => Err(self.e(cx, e.span, "parameters in parentheses (`(n, _)`) start a function of several arguments, `(n, _) -> n + 1`, an argument of `reduce`")),
             ExprKind::Map(_) => Err(self.e(cx, e.span, "a map (`{ k: v }`) is an argument of `scope`, not a value a claim can use")),
             ExprKind::ArmFn { .. } => Err(self.e(
                 cx,
