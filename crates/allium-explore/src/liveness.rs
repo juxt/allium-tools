@@ -14,10 +14,12 @@
 //!   eventually(B)` of a component checked before this one, with no violation there): a loop
 //!   that passes through `A(y)` must pass through `B(y)`. Where it does not, the states with
 //!   `A(y)` are taken out and the rest searched again (the Emerson-Lei refinement);
-//! * and is fair: weak fairness on the promising component's own actions (each action, for each
-//!   choice of its arguments): one that is enabled in every state of the loop must be taken in
-//!   it (provisional, 2026-12-13: weak or strong is the authority's decision). If a part fails
-//!   this, so does every loop inside it, so it is dropped.
+//! * and is fair to the promising component's own actions (each action, for each choice of its
+//!   arguments), of the kind its fairness promise names (2026-12-13): weak, one enabled in every
+//!   state of the loop must be taken in it (so a part that fails this is dropped, with every loop
+//!   inside it); strong, one enabled in some state of the loop must be taken in it (the states
+//!   enabling one that is not are taken out and the rest searched again). With no fairness
+//!   promise written, weak is assumed, and the verdict says so.
 //!
 //! A part that survives gives a run ending in a loop: the shortest run from the start to a state
 //! where `P(x)` holds, on within the region to the loop, and a loop through the part that takes or
@@ -129,10 +131,11 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
             }
         }
         let fair: Vec<bool> = g.groups.iter().map(|(o, _)| l.fair.contains(o)).collect();
+        let strong = l.fairness == "strong";
         let mut best: Option<Trace> = None;
         let mut inconclusive: Option<String> = None;
         for t in 0..live.tuples.len() {
-            match analyse(m, &g, &live.bits[t], &relied, &lives, &fair, codec, &step_choices, settings, instance, &keys)? {
+            match analyse(m, &g, &live.bits[t], &relied, &lives, &fair, strong, codec, &step_choices, settings, instance, &keys)? {
                 Found::Loop(mut tr) => {
                     if !live.tuple_text[t].is_empty() {
                         tr.note = format!("{}; fails for {}", tr.note, live.tuple_text[t]);
@@ -336,6 +339,7 @@ fn analyse(
     relied: &[usize],
     lives: &[Live],
     fair: &[bool],
+    strong: bool,
     codec: &Codec,
     step_choices: &[Vec<Choice>],
     settings: &str,
@@ -388,6 +392,26 @@ fn analyse(
                 }
             }
             work.extend(sccs(g, &keep));
+            continue;
+        }
+        // Strong fairness (2026-12-13): an action enabled in some state of the part must be taken
+        // in it; where one is not, the states enabling it cannot be on a fair loop, and the rest
+        // is searched again (the Emerson-Lei refinement, as for promises relied on).
+        if strong {
+            let inside: BTreeSet<u32> = c.iter().copied().collect();
+            let taken: BTreeSet<u32> = c.iter().flat_map(|s| g.succ[*s as usize].iter().filter(|e| inside.contains(&e.to)).filter_map(|e| e.group)).collect();
+            let starved: BTreeSet<u32> = c.iter().flat_map(|s| g.enabled[*s as usize].iter().copied()).filter(|x| fair[*x as usize] && !taken.contains(x)).collect();
+            if !starved.is_empty() {
+                let mut keep = vec![false; n];
+                for s in &c {
+                    if !g.enabled[*s as usize].iter().any(|x| starved.contains(x)) {
+                        keep[*s as usize] = true;
+                    }
+                }
+                work.extend(sccs(g, &keep));
+                continue;
+            }
+            fair_parts.push(c);
             continue;
         }
         // Weak fairness: an action enabled in every state of the part is taken in it.
@@ -455,7 +479,7 @@ fn analyse(
         v
     };
     let part = &fair_parts[part_of[entry as usize]];
-    let cycle = fair_cycle(g, part, entry, fair, &constraints);
+    let cycle = fair_cycle(g, part, entry, fair, strong, &constraints);
     // The run up to the loop keeps the promises relied on too: one that becomes due before the
     // loop must come true by the end of it.
     let states_before: Vec<u32> = std::iter::once(0).chain(prefix.iter().map(|(_, e)| e.to)).collect();
@@ -584,7 +608,7 @@ fn bfs_path(g: &Graph, from: u32, keep: &[bool], goal: impl Fn(u32) -> bool) -> 
 /// it starts as the state repeating itself, and grows, through the part, to a state where an
 /// action fairness asks for is disabled or to a step that takes it, and to a state where a
 /// promise relied on comes true, until nothing is missing. Empty: the run stays at `entry`.
-fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], constraints: &[(&Bits, usize, usize)]) -> Vec<(u32, Edge)> {
+fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], strong: bool, constraints: &[(&Bits, usize, usize)]) -> Vec<(u32, Edge)> {
     let n = g.rows.len();
     let mut keep = vec![false; n];
     for s in part {
@@ -598,7 +622,16 @@ fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], constraints: &
         // An action fairness asks for: enabled in every state visited, not taken.
         let mut always: Vec<u32> = g.enabled[vis[0] as usize].iter().copied().filter(|x| fair[*x as usize]).collect();
         for s in &vis[1..] {
-            always.retain(|x| g.enabled[*s as usize].binary_search(x).is_ok());
+            if strong {
+                // Strong: enabled in some state visited.
+                for x in &g.enabled[*s as usize] {
+                    if fair[*x as usize] && !always.contains(x) {
+                        always.push(*x);
+                    }
+                }
+            } else {
+                always.retain(|x| g.enabled[*s as usize].binary_search(x).is_ok());
+            }
         }
         let missing_action = always.into_iter().find(|x| !taken.contains(x));
         let missing_promise = constraints.iter().find(|(b, _, _)| vis.iter().any(|s| b.premise[*s as usize]) && !vis.iter().any(|s| b.goal[*s as usize]));
@@ -624,6 +657,7 @@ fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], constraints: &
             Some(out)
         };
         let extra = match (missing_action, missing_promise) {
+            (Some(gid), _) if strong => out_and_back(&|_| false, Some(gid)),
             (Some(gid), _) => out_and_back(&|s| g.enabled[s as usize].binary_search(&gid).is_err(), None).or_else(|| out_and_back(&|_| false, Some(gid))),
             (None, Some((b, _, _))) => out_and_back(&|s| b.goal[s as usize], None),
             (None, None) => return cycle,
@@ -736,9 +770,13 @@ fn rising(m: &Model, g: &Graph, codec: &Codec, open: &[usize]) -> String {
 }
 
 /// The fairness a verdict assumes, in words.
-pub fn fairness_words(fair: &[String]) -> String {
+pub fn fairness_words(fair: &[String], kind: &str, why: &[String]) -> String {
     let who = fair.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(" and ");
-    format!(
-        "weak fairness on the actions of {who} only: each of its actions, for each choice of its arguments, that stays enabled is eventually taken (provisional, 2026-12-13: weak or strong fairness is for the authority); every other component, and every provider, may stop for ever"
-    )
+    let what = if kind == "strong" {
+        "strong fairness on the actions of {who} only: each of its actions, for each choice of its arguments, that is enabled again and again is eventually taken"
+    } else {
+        "weak fairness on the actions of {who} only: each of its actions, for each choice of its arguments, that stays enabled is eventually taken"
+    };
+    let why = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
+    format!("{}{why}; every other component, and every provider, may stop for ever", what.replace("{who}", &who))
 }

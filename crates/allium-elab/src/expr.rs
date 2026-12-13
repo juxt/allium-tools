@@ -13,6 +13,7 @@
 use crate::core::{self, Ex, E};
 use crate::elab::{Elab, NoteKind, StateKind, TypeKind};
 use crate::error::ElabError;
+use crate::EVENTUALLY_WITHDRAWN;
 use allium_surface::ast::*;
 use allium_surface::printer;
 
@@ -75,6 +76,9 @@ impl<'s> Elab<'s> {
         let (t, ty) = self.expr(cx, e)?;
         if self.core.unify(&ty, &core::prop()) {
             Ok(t)
+        } else if core::const_name(&self.core.whnf(&self.core.zonk(&ty))) == Some("Bool") {
+            // A computed truth value (a draw from `bernoulli`, 2026-12-13): it holds when it is true.
+            Ok(core::apps(core::cnst("Eq"), [core::cnst("Bool"), t, core::cnst("Bool.true")]))
         } else {
             let shown = self.render(&ty);
             Err(self.e(
@@ -187,13 +191,21 @@ impl<'s> Elab<'s> {
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
         // The composition's internal operations on sequences (never written in a spec).
-        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge") {
+        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge" | "$waiting" | "$within" | "$advance" | "$measure") {
             return self.sequence_op(cx, e, x, args);
+        }
+        // `eventually` is withdrawn (decided 2026-12-13): no bare "eventually".
+        if x == "eventually" && self.is_unbound(cx, x) && self.definition(x).is_none() {
+            return Err(self.e(cx, e.span, EVENTUALLY_WITHDRAWN));
         }
         // `$sent(v)`: the content of an output, read in the state before the step (the
         // composition marks it so; never written in a spec). Its value is `v`.
         if let ("$sent", [v]) = (x, args) {
             return self.expr(cx, v);
+        }
+        // Finite probability (2026-12-13).
+        if self.is_probability_op(cx, x) {
+            return self.probability_op(cx, e, x, args);
         }
         // A combinator over sequences, and a pure definition.
         if self.is_combinator(cx, x) {
@@ -632,6 +644,22 @@ impl<'s> Elab<'s> {
                 return Ok(i);
             }
         }
+        // A computed truth value (`b <- bernoulli(p)`) where a truth value is needed: `b = true`;
+        // `true` or `false` where a computed one is needed (2026-12-13).
+        {
+            let (ew, aw) = (self.core.whnf(&self.core.zonk(expected)), self.core.whnf(&self.core.zonk(actual)));
+            let is_prop = |t: &Ex| matches!(&**t, E::Sort(l) if l.is_zero().unwrap_or(false));
+            if is_prop(&ew) && core::const_name(&aw) == Some("Bool") {
+                return Ok(core::apps(core::cnst("Eq"), [core::cnst("Bool"), v, core::cnst("Bool.true")]));
+            }
+            if core::const_name(&ew) == Some("Bool") && is_prop(&aw) {
+                match core::const_name(&v) {
+                    Some("True") => return Ok(core::cnst("Bool.true")),
+                    Some("False") => return Ok(core::cnst("Bool.false")),
+                    _ => {}
+                }
+            }
+        }
         // `some(x)` where a maybe of another type is needed (`some(1)` for an `Integer?`): its
         // content coerced (2026-12-13).
         {
@@ -737,6 +765,10 @@ impl<'s> Elab<'s> {
                 let b = self.truth(cx, r)?;
                 Ok((self.core.arrow(a, b), core::prop()))
             }
+            BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if self.rational_comparison_applies(l, r) => {
+                self.rational_comparison(cx, op, l, r).unwrap()
+            }
+            BinaryOp::Div => self.fraction(cx, l, r),
             BinaryOp::Eq | BinaryOp::NotEq => {
                 let (a, aty) = self.expr(cx, l)?;
                 let (b, bty) = self.expr(cx, r)?;

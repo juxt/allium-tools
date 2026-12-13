@@ -55,6 +55,15 @@ pub enum Word {
     NotClaimed,
     UnknownWithin,
     NotElaborated,
+    /// The kernel checked a proof of the claim's negation (2026-12-13: a claim decided by
+    /// computation, about the program's own choices, refuted).
+    Refuted,
+    /// The kernel checked a proof of the claim built by computation (2026-12-13): no size enters.
+    ProvedComputed,
+    /// An exact probability, the same under every scheduler, within the scope (2026-12-13).
+    ProbabilityExactly,
+    /// The least and greatest probability over schedulers, within the scope (2026-12-13).
+    ProbabilityBetween,
 }
 
 impl Word {
@@ -69,6 +78,10 @@ impl Word {
             Word::NotClaimed => "not claimed here",
             Word::UnknownWithin => "unknown within",
             Word::NotElaborated => "not elaborated",
+            Word::Refuted => "refuted by proof",
+            Word::ProvedComputed => "proved by computation",
+            Word::ProbabilityExactly => "probability exactly",
+            Word::ProbabilityBetween => "probability between (over schedulers)",
         }
     }
 
@@ -83,6 +96,8 @@ impl Word {
             Word::Vacuous | Word::UnknownWithin | Word::Inconclusive => "none",
             Word::NotClaimed => "not-claimed",
             Word::NotElaborated => "not-elaborated",
+            Word::Refuted | Word::ProvedComputed => "proof",
+            Word::ProbabilityExactly | Word::ProbabilityBetween => "exact-computation-within-scope",
         }
     }
 }
@@ -343,6 +358,8 @@ struct Design {
     choice: Vec<(String, String)>,
     model: Model,
     runs: Vec<ProofRun>,
+    /// Claims decided by computation in the kernel (2026-12-13).
+    computed: Vec<allium_elab::computed::ComputedVerdict>,
     exploration: Exploration,
     e: Elaborated,
 }
@@ -397,10 +414,11 @@ fn assignments(model: &Model) -> Vec<Vec<(String, String)>> {
     out
 }
 
-fn run_proofs(e: &mut Elaborated, model: &Model, opts: &Options, tool: &mut Vec<String>, tag: &str) -> Vec<ProofRun> {
+fn run_proofs(e: &mut Elaborated, model: &Model, opts: &Options, tool: &mut Vec<String>, tag: &str, decided: &[String]) -> Vec<ProofRun> {
     // The claims the spec makes (the stronger claims the elaborator states for them are tried
-    // inside each attempt, never reported as claims of their own).
-    let gs: Vec<String> = e.guarantees.iter().map(|g| g.name.clone()).filter(|g| allium_elab::pending::strengthens(g).is_none()).collect();
+    // inside each attempt, never reported as claims of their own), but those already decided by
+    // computation.
+    let gs: Vec<String> = e.guarantees.iter().map(|g| g.name.clone()).filter(|g| allium_elab::pending::strengthens(g).is_none() && !decided.contains(g)).collect();
     let mut runs = Vec::new();
     let mut attempts: Vec<(String, ProofFile)> = Vec::new();
     for p in &opts.proofs {
@@ -612,7 +630,15 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
             e.record = allium_elab::record::Book { enabled: true, accept: r.accept, entries: record_entries.clone(), cell: tag.clone(), notes: Vec::new(), changed: false };
         }
         let t = Instant::now();
-        let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag);
+        // Claims decided by computation first (2026-12-13): the proof search is not run on them.
+        let tc = Instant::now();
+        let computed = e.compute_claims();
+        let tc = tc.elapsed();
+        let tr = Instant::now();
+        let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag, &computed.iter().map(|c| c.claim.clone()).collect::<Vec<_>>());
+        if std::env::var("ALLIUM_TIMING").is_ok() {
+            eprintln!("{tag}: computed {:?}, proof search {:?}", tc, tr.elapsed());
+        }
         proving += t.elapsed();
         if opts.record.is_some() {
             record_entries = e.record.entries.clone();
@@ -624,7 +650,7 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
         let t = Instant::now();
         let exploration = explore(&model, &opts.scope, &search_everything(&model));
         searching += t.elapsed();
-        designs.push(Design { choice, model, runs, exploration, e });
+        designs.push(Design { choice, model, runs, computed, exploration, e });
     }
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
@@ -1258,7 +1284,28 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                     .composition()
                     .map(|c| c.providers.iter().map(|p| format!("{} as `{}`", p.describe(), p.binding)).collect())
                     .unwrap_or_default();
-                if let Some((r, v)) = proved {
+                if let Some(cv) = d.computed.iter().find(|c| &c.claim == name) {
+                    // Decided by computation in the kernel (2026-12-13): a statement about the
+                    // program's own choices, true or false once and for all.
+                    depends_on.push(if cv.axioms.is_empty() {
+                        "no axiom: the kernel's own rules and the prelude's definitions and lemmas only".to_string()
+                    } else {
+                        format!("axioms: {}", cv.axioms.iter().map(|a| format!("`{a}`")).collect::<Vec<_>>().join(", "))
+                    });
+                    let agree = !(co.complete() && matches!((&cv.outcome, &o.violation), (allium_elab::computed::Computed::Proved, Some(_)) | (allium_elab::computed::Computed::Refuted { .. }, None)));
+                    if !agree {
+                        tool.push(format!("SOUNDNESS BUG: DISAGREEMENT on `{name}` ({}): the kernel decided it by computation one way and the search the other", cell_label(&bindings, &settings, cell)));
+                        warnings.push("SOUNDNESS BUG: the kernel's computation and the search disagree".into());
+                    }
+                    match &cv.outcome {
+                        allium_elab::computed::Computed::Proved => (Word::ProvedComputed, "decided by computation: no size or run length enters".to_string(), None),
+                        allium_elab::computed::Computed::Refuted { at } => (
+                            Word::Refuted,
+                            if at.is_empty() { "computed".to_string() } else { format!("fails at {}", at.join(", ")) },
+                            o.violation.clone(),
+                        ),
+                    }
+                } else if let Some((r, v)) = proved {
                     // Provider guarantees the argument rests on through `by`.
                     let closure = d.e.guarantees.iter().find(|g| &g.name == name).map(|g| g.closure.clone()).unwrap_or_default();
                     let used: Vec<String> = closure
@@ -1326,6 +1373,17 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 warnings.push(format!("the explorer could not run the claim: {e}"));
             }
             let rests_on = rests_on(d, name, word, trace.as_ref(), &co.fired, &scope_text);
+            let proof_text = match d.computed.iter().find(|c| &c.claim == name) {
+                Some(cv) => match &cv.outcome {
+                    allium_elab::computed::Computed::Proved => format!("proved by computation: the kernel checked `{}`, a proof of the claim built from its parts by cases", cv.declaration),
+                    allium_elab::computed::Computed::Refuted { at } => format!(
+                        "refuted by computation: the kernel checked `{}`, a proof that the claim is false{}",
+                        cv.declaration,
+                        if at.is_empty() { String::new() } else { format!(" (it fails at {})", at.join(", ")) }
+                    ),
+                },
+                None => proof_text,
+            };
             vs.push(CellVerdict {
                 cell: cell.clone(),
                 word,
@@ -1344,6 +1402,10 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             });
         }
         let mut lines = Vec::new();
+        // A bounded response states its frame (decided 2026-12-13; PRIN-8: every bound names its frame).
+        if let Some(r) = designs.iter().find_map(|d| d.composition().and_then(|c| c.basis.responses.get(name).cloned())) {
+            lines.push(format!("bounded response, a safety claim (decided 2026-12-13): {r}; a failure is the shortest run in which the bound passes with no outcome"));
+        }
         // Asserted additions: where they are checked, and what contradicts them.
         if kind == "asserted" {
             for d in &designs {
@@ -1416,7 +1478,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 (None, None, false) => (Word::UnknownWithin, scope_text.clone(), None, "no run ending in a loop found, but the search was cut short".into()),
             };
             let mut rests = rests_on(d, name, if word == Word::FailsLoop { Word::Fails } else { Word::NoViolationWithin }, trace.as_ref(), &co.fired, &scope_text);
-            rests.insert(0, format!("fairness: {}", crate::liveness::fairness_words(&l.fair)));
+            rests.insert(0, format!("fairness: {}", crate::liveness::fairness_words(&l.fair, &l.fairness, &l.fairness_text)));
             if !lc.relied.is_empty() {
                 rests.insert(1, format!(
                     "promises relied on, each checked before this one with no violation here (decided 2026-12-13): {}",
@@ -1442,7 +1504,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 depends_on: Vec::new(),
                 rests_on: rests,
                 fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
-                proof: "none: a liveness promise is checked by the search for a run ending in a loop; no proof route yet (a measure that falls, as Event-B's variants, is for the authority)".into(),
+                proof: "none: that a frame advances is checked by the search for a run ending in a loop; no proof route yet (a measure that falls, as Event-B's variants, is for the authority)".into(),
                 search,
                 trace,
                 exercised: None,
@@ -1452,7 +1514,98 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 beyond: None,
             });
         }
-        entries.push(ClaimEntry { kind: kind.into(), contract, private: false, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines: vec!["liveness: checked as a search for a run ending in a loop (SCOPE-2 as amended)".into()] });
+        let response = designs.iter().find_map(|d| d.model.live.iter().find(|l| &l.name == name).and_then(|l| l.response.clone()));
+        let line = match &response {
+            Some(r) => format!("liveness: that the frame of the bounded response `{r}` advances, checked as a search for a run ending in a loop in which an obligation waits for ever (there its frame never advances and the bound never comes due; SCOPE-2 as amended). The bound itself is checked as `{r}`, a safety claim"),
+            None => "liveness: checked as a search for a run ending in a loop (SCOPE-2 as amended)".into(),
+        };
+        entries.push(ClaimEntry { kind: kind.into(), contract, private: false, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines: vec![line] });
+        claim_names.push((name.clone(), ClaimRole::Guarantee));
+    }
+    // Probabilities (2026-12-13): exact, over every state reachable within the bound, the least
+    // and greatest over schedulers.
+    let mut prob_names: Vec<String> = Vec::new();
+    for d in &designs {
+        for p in &d.model.probs {
+            if !prob_names.contains(&p.name) {
+                prob_names.push(p.name.clone());
+            }
+        }
+    }
+    for name in &prob_names {
+        let mut vs = Vec::new();
+        let (mut text, mut contract, mut owner_text) = (String::new(), None, String::new());
+        for (di, cell, asg) in &cells {
+            let d = &designs[*di];
+            let Some(pi) = d.model.probs.iter().position(|p| &p.name == name) else { continue };
+            let p = &d.model.probs[pi];
+            text = p.text.clone();
+            (contract, owner_text) = match &p.contract {
+                Some(k) => (Some(k.clone()), format!("contract `{k}`, which `{}` satisfies", p.owner)),
+                None => (None, format!("`{}` alone (private)", p.owner)),
+            };
+            let Some(co) = outcome_of(d, asg) else { continue };
+            let pc = &co.probability[pi];
+            let bound_q = crate::prob::Q::new(p.bound.0 as u128, p.bound.1 as u128).unwrap_or(crate::prob::Q::ZERO);
+            let (word, bound, search) = match (pc.min, pc.max, pc.errors.is_empty()) {
+                (Some(lo), Some(hi), true) => {
+                    let ok = |q: crate::prob::Q| match p.op.as_str() {
+                        "<=" => q.compare(bound_q).is_le(),
+                        "<" => q.compare(bound_q).is_lt(),
+                        ">=" => q.compare(bound_q).is_ge(),
+                        ">" => q.compare(bound_q).is_gt(),
+                        _ => q == bound_q,
+                    };
+                    let judged = if ok(lo) && ok(hi) {
+                        "holds under every scheduler"
+                    } else if !ok(lo) && !ok(hi) {
+                        "fails under every scheduler"
+                    } else {
+                        "holds under some schedulers and fails under others"
+                    };
+                    let claimed = format!("claimed {} {}", p.op, bound_q);
+                    let factor = if bound_q.n > 0 && hi.compare(bound_q).is_gt() {
+                        crate::prob::Q::new(hi.n * bound_q.d, hi.d * bound_q.n).map(|f| format!(", {f} times the bound")).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let (w, b) = if lo == hi { (Word::ProbabilityExactly, format!("{lo} ({claimed}: {judged}{factor})")) } else { (Word::ProbabilityBetween, format!("{lo} to {hi} ({claimed}: {judged}{factor})")) };
+                    (w, b, format!(
+                        "computed exactly (no rounding, no sampling) over every state reachable within {scope_text}: {} states in {} explorations. Every choice the design leaves open (which step next, its arguments, the providers' faults) is a scheduler's; every drawn value follows its weights; a run ends where nothing can happen or at the bound",
+                        pc.states, pc.explorations
+                    ))
+                }
+                _ => (Word::UnknownWithin, scope_text.clone(), format!("not computed: {}", pc.errors.iter().cloned().collect::<Vec<_>>().join("; "))),
+            };
+            let rests = rests_on(d, name, Word::NoViolationWithin, None, &co.fired, &scope_text);
+            vs.push(CellVerdict {
+                cell: cell.clone(),
+                word,
+                bound,
+                depends_on: vec!["the weights of every distribution drawn from, each summing to one (checked in every state)".into()],
+                rests_on: rests,
+                fails_under: Vec::new(),
+                proof: "none: a probability over runs is computed within the scope; no proof route yet".into(),
+                search,
+                trace: None,
+                exercised: None,
+                warnings: Vec::new(),
+                to_raise: None,
+                random: None,
+                beyond: None,
+            });
+        }
+        entries.push(ClaimEntry {
+            kind: "guarantee".into(),
+            contract,
+            private: false,
+            owner: owner_text,
+            name: name.clone(),
+            text,
+            cells: vs,
+            word: None,
+            lines: vec!["probability of reaching an event within the scope (2026-12-13): the least and greatest over schedulers, as exact fractions".into()],
+        });
         claim_names.push((name.clone(), ClaimRole::Guarantee));
     }
     // Deadlock (PRIN-12, decided 2026-12-13): where some connection is a pull rendezvous, a
@@ -1843,6 +1996,8 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
     let steps: Vec<&str> = match (word, trace) {
         (Word::Fails, Some(t)) => t.step_ids.iter().map(|i| d.model.steps[*i].name.as_str()).collect(),
         (Word::Holds, _) => d.model.steps.iter().map(|s| s.name.as_str()).collect(),
+        // A claim decided by computation involves no step.
+        (Word::ProvedComputed | Word::Refuted, _) => Vec::new(),
         _ => d.model.steps.iter().enumerate().filter(|(i, _)| fired.get(*i).is_some_and(|n| *n > 0)).map(|(_, s)| s.name.as_str()).collect(),
     };
     for p in c.basis.claim_placeholders.get(claim).into_iter().flatten() {
@@ -2046,6 +2201,9 @@ fn short(v: &CellVerdict) -> String {
     match v.word {
         Word::Fails => format!("{} ({})", v.word.text(), v.bound),
         Word::FailsLoop => format!("fails (model, {})", v.bound),
+        Word::Refuted => format!("refuted by proof ({})", v.bound),
+        Word::ProbabilityExactly => format!("probability {}", v.bound.split(" (").next().unwrap_or(&v.bound)),
+        Word::ProbabilityBetween => format!("probability {} over schedulers", v.bound.split(" (").next().unwrap_or(&v.bound)),
         w => w.text().to_string(),
     }
 }
@@ -2181,7 +2339,7 @@ impl Ledger {
             "guarantee",
             Box::new(|e: &ClaimEntry| e.contract.is_none()),
         ));
-        groups.push(("liveness promises of the components the design holds, each checked on its own (fairness on its own actions; decided 2026-12-13)".into(), "component promise", Box::new(|_| true)));
+        groups.push(("bounded responses of the components the design holds: that each frame advances, each checked on its own (fairness on its own actions; decided 2026-12-13)".into(), "component promise", Box::new(|_| true)));
         groups.push(("guarantees of the providers, checked against the composed design".into(), "provider guarantee", Box::new(|_| true)));
         groups.push(("additions this team asserted about a provider".into(), "asserted", Box::new(|_| true)));
         groups.push(("deadlock (PRIN-12: a send waits for a take nobody makes, and nothing of the design can happen)".into(), "deadlock", Box::new(|_| true)));
@@ -2314,8 +2472,8 @@ impl Ledger {
         let vs: Vec<&CellVerdict> = self.entries.iter().flat_map(|e| &e.cells).collect();
         let n = |f: &dyn Fn(Word) -> bool| vs.iter().filter(|v| f(v.word)).count();
         (
-            n(&|w| w == Word::Holds),
-            n(&|w| matches!(w, Word::Fails | Word::FailsLoop)),
+            n(&|w| matches!(w, Word::Holds | Word::ProvedComputed)),
+            n(&|w| matches!(w, Word::Fails | Word::FailsLoop | Word::Refuted)),
             n(&|w| matches!(w, Word::NoViolationWithin | Word::UnknownWithin | Word::Inconclusive)),
             n(&|w| w == Word::NotClaimed),
         )
@@ -2326,8 +2484,9 @@ impl Ledger {
     fn confidence(&self, o: &mut String) {
         let (proved, fails, neither, not_claimed) = self.counts();
         let _ = writeln!(o, "\n== confidence ==\n");
-        let _ = writeln!(o, "  {proved} cells proved for every size (each proof checked by the proof kernel in this run; the search ran there too)");
-        let _ = writeln!(o, "  {fails} cells fail, each with a shortest counterexample");
+        let computed = self.entries.iter().flat_map(|e| &e.cells).filter(|v| v.word == Word::ProvedComputed).count();
+        let _ = writeln!(o, "  {proved} cells proved for every size (each proof checked by the proof kernel in this run; the search ran there too){}", if computed > 0 { format!("; {computed} of them by computation, where no size enters") } else { String::new() });
+        let _ = writeln!(o, "  {fails} cells fail, each with a shortest counterexample (or, for a claim decided by computation, a proof of its negation)");
         let _ = writeln!(o, "  {not_claimed} cells where the claim is not made");
         let _ = writeln!(o, "  {neither} cells with neither a proof nor a counterexample: no violation within the scope, or none found before the search was cut short");
         for e in &self.entries {
@@ -2385,11 +2544,11 @@ impl Ledger {
             }
         }
         // The tool's own checks, and liveness promises, have no non-vacuity line.
-        if e.kind == "deadlock" || e.lines.first().is_some_and(|l| l.starts_with("liveness:")) {
+        if e.kind == "deadlock" || e.lines.first().is_some_and(|l| l.starts_with("liveness:") || l.starts_with("probability of reaching")) {
             return;
         }
         // Non-vacuity: prefer a run from a cell where the claim holds.
-        let good = |v: &&CellVerdict| matches!(v.word, Word::Holds | Word::NoViolationWithin);
+        let good = |v: &&CellVerdict| matches!(v.word, Word::Holds | Word::NoViolationWithin | Word::ProvedComputed);
         let ex = e
             .cells
             .iter()

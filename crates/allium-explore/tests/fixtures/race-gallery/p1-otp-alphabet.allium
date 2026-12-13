@@ -1,0 +1,80 @@
+-- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/p1-otp-alphabet.allium (Fineract's OTP
+-- alphabet), read by the explorer. Fixture-only changes, each also marked `FIXTURE` where it is made:
+--   1. A token is two characters, drawn one after the other in the action's `do` block (the specimen's `otp-token` is
+--      a recursion with a placeholder list constructor, which the tool does not read; its `power` likewise). Two
+--      characters keep the exploration exact and small: 36 x 36 draws. The per-character results do not depend on the
+--      length; the token's grows as (2/36)^n against (1/36)^n, so 4 times at two characters, 32 at five, 64 at six.
+--   2. `NoLikelyToken`'s `every tk : Token` (an infinite type) becomes the explorer's probability of sending the
+--      likeliest token, `probability(emitted(to-user) |> contains(sms(_, q, q))) <= 1 / 1296` (one argument:
+--      provisional, 2026-12-13).
+--   3. Requests are the generator's own step, once per request, in place of a queue's deliveries; `to-user` is a log
+--      the tool keeps, in place of a queue. `MonitoredOtp`'s watch is left out (a placeholder gauge).
+--   4. Two private guarantees state the Lean ground truth (OtpAlphabet.lean): q has probability 2/36, w has 0.
+
+type Alphanumeric = d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7 | d8 | d9
+                  | a | b | c | d | e | f | g | h | i | j | k | l | m
+                  | n | o | p | q | r | s | t | u | v | w | x | y | z
+
+-- The Java string, character for character. Position 33 is q where w should be.
+def fineract-alphabet : List(Alphanumeric) =
+  [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9,
+   a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, q, x, y, z]
+
+-- The fix: the string as meant.
+def intended-alphabet : List(Alphanumeric) =
+  [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9,
+   a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z]
+
+entity OtpRequest
+
+-- FIXTURE 1: a two-character token as two fields.
+type Sms = sms(r : OtpRequest, first : Alphanumeric, second : Alphanumeric)
+
+def otp-character(alphabet : List(Alphanumeric)) : Distribution(Alphanumeric) = uniform(alphabet)
+
+contract UniformCharacters(character : Distribution(Alphanumeric))
+  guarantee each-character-equally-likely :
+    every ch : Alphanumeric. probability(character, ch) = 1 / 36
+end
+
+-- FIXTURE 2.
+contract NoLikelyToken(to-user : AppendLog(Sms))
+  guarantee no-token-likelier-than-intended :
+    probability(emitted(to-user) |> contains(sms(_, q, q))) <= 1 / 1296
+end
+
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+component RandomOtpGenerator(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))
+  satisfies UniformCharacters(otp-character(alphabet)), NoLikelyToken(to-user)
+
+  state issued(rq : OtpRequest) : Boolean = false
+
+  -- FIXTURE 3.
+  action issue(rq)
+    when issued(rq) = false
+    then do
+           first <- otp-character(alphabet)
+           second <- otp-character(alphabet)
+           to-user.append(sms(rq, first, second)),
+           issued(rq) := true
+         end
+
+  -- FIXTURE 4: the Lean ground truth.
+  guarantee q-twice : probability(otp-character(alphabet), q) = 2 / 36
+  guarantee w-never : probability(otp-character(alphabet), w) = 0
+end
+
+component OtpService(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))
+  satisfies NoLikelyToken(to-user)
+  otp = RandomOtpGenerator(alphabet: alphabet, to-user: to-user)
+end
+
+deploy
+  system = OtpService(alphabet: fineract-alphabet | intended-alphabet, to-user: Ledger(Sms))
+end
+
+def one-token = scope(sizes: { OtpRequest: 1 }, depth: 2)

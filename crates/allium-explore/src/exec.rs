@@ -652,6 +652,9 @@ impl<'p> Machine<'p> {
     pub fn constant(&mut self, k: Cid) -> V {
         let prog = self.prog;
         match &prog.entries[k as usize] {
+            // A decision of equality defined by cases (2026-12-13): its type makes it answer yes
+            // exactly for equal values, so the machine decides it by equality, as an assumed one.
+            Entry::Def { .. } if self.deciders[k as usize] => V::head(k),
             Entry::Def { .. } => {
                 if let Some(v) = &self.defs[k as usize] {
                     return v.clone();
@@ -774,7 +777,7 @@ impl<'p> Machine<'p> {
             let out = match &prog.entries[k as usize] {
                 Entry::Rec { major, .. } if sp.len() == major + 1 => self.iota(k, &sp),
                 Entry::Axiom { .. } if Some(k) == prog.finite_sum && sp.len() == 2 => Some(self.finite_sum(&sp)),
-                Entry::Axiom { .. } if self.deciders[k as usize] && sp.len() == 2 => Some(match self.equal(&sp[0], &sp[1]) {
+                Entry::Axiom { .. } | Entry::Def { .. } if self.deciders[k as usize] && sp.len() == 2 => Some(match self.equal(&sp[0], &sp[1]) {
                     Ok(true) => V::Head(prog.dec_yes, Rc::new(vec![V::Proof, V::Proof])),
                     Ok(false) => V::Head(prog.dec_no, Rc::new(vec![V::Proof, V::Proof])),
                     Err(e) => V::Stuck(Rc::from(e.as_str())),
@@ -907,6 +910,15 @@ impl<'p> Machine<'p> {
                         }
                     }
                     Ok(false)
+                } else if sp.len() == 1 && prog.id("Drawn") == Some(c) {
+                    // A drawn value (2026-12-13): possible where its weight is positive.
+                    match self.to_data_untyped(&sp[0])? {
+                        Data::Ctor(_, f) => match f.as_slice() {
+                            [Data::Nat(n), Data::Nat(d)] => Ok(*n > 0 && *d > 0),
+                            _ => Err("a weight that is not a fraction of two numbers".into()),
+                        },
+                        _ => Err("a weight that is not a fraction".into()),
+                    }
                 } else {
                     Err(format!("cannot decide a statement about `{}`", prog.name(c)))
                 }

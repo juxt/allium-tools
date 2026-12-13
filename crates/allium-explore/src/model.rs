@@ -69,6 +69,25 @@ pub struct StepInfo {
     pub quiet: bool,
     /// A component's own `action`: the instance and the action (for fairness on its actions).
     pub owner: Option<(String, String)>,
+    /// The guard conditions (by position) that weigh a drawn value, `Drawn w` (2026-12-13), and
+    /// the positions of the drawn values among the step's parameters and hidden choices.
+    pub draws: Vec<usize>,
+    pub draw_params: Vec<usize>,
+}
+
+/// A claim about the probability of reaching an event within the scope (2026-12-13):
+/// `probability(C) <= r`, and the claim holding `C`.
+#[derive(Clone, Debug)]
+pub struct ProbModel {
+    pub name: String,
+    pub text: String,
+    pub owner: String,
+    pub contract: Option<String>,
+    /// Index into [`Model::claims`] of the event `C`.
+    pub event: usize,
+    /// `<=`, `<`, `>=`, `>`, `=`, and the bound as a fraction.
+    pub op: String,
+    pub bound: (u64, u64),
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +124,11 @@ pub struct LiveModel {
     pub fair: Vec<String>,
     pub relies: Vec<String>,
     pub of_composition: bool,
+    /// The bounded response whose frame this search checks advances (2026-12-13).
+    pub response: Option<String>,
+    /// `weak` or `strong` (2026-12-13), and what it rests on, in words.
+    pub fairness: String,
+    pub fairness_text: Vec<String>,
     /// Indices into [`Model::claims`].
     pub premise: usize,
     pub goal: usize,
@@ -132,6 +156,8 @@ pub struct Model {
     pub claims: Vec<ClaimModel>,
     /// The liveness promises, each after those it relies on.
     pub live: Vec<LiveModel>,
+    /// Claims about the probability of reaching an event (2026-12-13).
+    pub probs: Vec<ProbModel>,
     /// Settings the deployment fixes: (setting index, the alternative's constructor).
     pub pinned: Vec<(usize, Cid)>,
     /// Settings a run restricts to one alternative (`--cell`), without the deployment fixing them:
@@ -194,6 +220,12 @@ impl Model {
                 continue;
             }
             if !n.starts_with(&pre) {
+                continue;
+            }
+            // A decision of equality the elaborator defined by cases and the kernel checked
+            // (2026-12-13): decided by equality, as its type guarantees.
+            if n.ends_with(".decide-by-cases") && matches!(prog.entries[i], Entry::Def { .. }) {
+                deciders.push(i as Cid);
                 continue;
             }
             let Entry::Axiom { ty } = &prog.entries[i] else { continue };
@@ -286,6 +318,11 @@ impl Model {
                     trailing: e.composition.as_ref().and_then(|c| c.basis.trailing.get(&t.name).cloned()),
                     quiet: e.composition.as_ref().is_some_and(|c| c.basis.quiet.contains(&t.name)),
                     owner: e.composition.as_ref().and_then(|c| c.basis.owned.get(&t.name).cloned()),
+                    draws: e.composition.as_ref().and_then(|c| c.basis.draws.get(&t.name)).map(|d| d.iter().map(|(h, _)| *h).collect()).unwrap_or_default(),
+                    draw_params: e.composition.as_ref().and_then(|c| c.basis.draws.get(&t.name)).map(|d| {
+                        let names: Vec<String> = t.params.iter().chain(&t.hidden).map(|x| e.core.local_info(*x).name.clone()).collect();
+                        d.iter().filter_map(|(_, p)| names.iter().position(|n| n == p)).collect()
+                    }).unwrap_or_default(),
                 });
             }
         }
@@ -357,14 +394,27 @@ impl Model {
                     fair: l.fair.clone(),
                     relies: l.relies.clone(),
                     of_composition: l.of_composition,
+                    response: l.response.clone(),
+                    fairness: l.fairness.clone(),
+                    fairness_text: l.fairness_text.clone(),
                     premise,
                     goal,
                 })
             })
             .collect();
+        let probs = e
+            .composition
+            .iter()
+            .flat_map(|c| c.basis.probabilities.iter())
+            .filter_map(|p| {
+                let event = claims.iter().position(|c| c.name == p.event)?;
+                Some(ProbModel { name: p.name.clone(), text: p.text.clone(), owner: p.owner.clone(), contract: p.contract.clone(), event, op: p.op.clone(), bound: p.bound })
+            })
+            .collect();
         Ok(Model {
             component: comp,
             live,
+            probs,
             carriers,
             interpreted,
             refinements,

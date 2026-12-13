@@ -144,8 +144,9 @@ contract Bank(postings : AppendLog(Posting))
   -- Progress (goal 19). A withdrawal ends debited or declined. A decline is never published, so half of the claim
   -- has no observable (E-10). Stated over `emitted`, so it rests on no promise of Kafka's to hand records out.
   guarantee every-withdrawal-settles :
-    every w. eventually(emitted(postings) |> contains(debited(w, _, _, _))
-                        or <placeholder: w was declined; nothing publishes a decline>)
+    <placeholder: FIXTURE (2026-12-13) every withdrawal a teller has started ends paid, declined or handed to a person
+     within three of the teller's attempts. Restated in allium-rnd as a bounded response over the tellers' own log
+     `desk`, which this fixture's tellers do not publish (`eventually` is withdrawn)>
 end
 
 -- ── PROVIDERS WRITTEN LOCALLY: A DATABASE WITH MULTI-STATEMENT TRANSACTIONS ───────────────────────────────
@@ -165,10 +166,10 @@ contract TxStore(requests : QueueOut(Request), replies : QueueIn(DbReply), chang
   -- asked for is eventually answered. Without it the store may stall for ever.
   guarantee answers-every-read :
     every tx, s. emitted(requests) |> contains(read(tx, s)) implies
-      eventually(emitted(replies) |> contains(read-value(tx, s, _)))
+      emitted(replies) |> responds(read(tx, s), read-value(tx, s, _), within(emitted(replies), 2))
   guarantee answers-every-commit :
     every tx. emitted(requests) |> contains(commit(tx)) implies
-      eventually(emitted(replies) |> contains(outcome(tx, _)))
+      emitted(replies) |> responds(commit(tx), outcome(tx, _), within(emitted(replies), 2))
 end
 
 -- The isolation levels, as what a client can observe. Still placeholders (F1-07, FM-06; narrowed to E-6).
@@ -353,7 +354,8 @@ type Step = idle | reading | committing | done
 -- teller may never take one, and the progress claim fails by a teller standing idle (E-11).
 contract TellerDuty(me : Till, requests : QueueIn(Request))
   guarantee takes-every-withdrawal :
-    every w. till(w) = me implies eventually(emitted(requests) |> contains(begin(attempt(w, _))))
+    <placeholder: FIXTURE (2026-12-13, as restated in allium-rnd) every w with till(w) = me is taken: begin(attempt(w, _))
+     is in emitted(requests), within a bound counted from an event that does not exist>
 end
 
 -- A teller handles a withdrawal in one database transaction: begin and read, then (on the reply) check, write,

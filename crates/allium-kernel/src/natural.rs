@@ -13,7 +13,7 @@
 //! enough to read in full, and tested against the `u64` path and against the unary definitions.
 //!
 //! Only what the kernel needs is here: successor and predecessor (to convert a literal to a
-//! constructor), addition, truncated subtraction and comparison (the native operations; see
+//! constructor), addition, multiplication, truncated subtraction and comparison (the native operations; see
 //! [`crate::nat`]), and decimal reading and printing (the textual format).
 
 use std::cmp::Ordering;
@@ -73,6 +73,16 @@ impl Natural {
             return Natural::ZERO;
         }
         Natural::from_limbs(limbs::sub(&self.limbs(), &other.limbs()))
+    }
+
+    /// `self * other`.
+    pub fn mul(&self, other: &Natural) -> Natural {
+        if let (Natural::Small(a), Natural::Small(b)) = (self, other) {
+            if let Some(p) = a.checked_mul(*b) {
+                return Natural::Small(p);
+            }
+        }
+        Natural::from_limbs(limbs::mul(&self.limbs(), &other.limbs()))
     }
 
     /// Read a decimal numeral: digits only, no sign, no leading zero (except `0` itself), so
@@ -217,6 +227,28 @@ mod limbs {
         out
     }
 
+    /// `a * b`, schoolbook.
+    pub fn mul(a: &[u32], b: &[u32]) -> Vec<u32> {
+        let mut out = vec![0u32; a.len() + b.len()];
+        for (i, x) in a.iter().enumerate() {
+            let mut carry = 0u64;
+            for (j, y) in b.iter().enumerate() {
+                let cur = u64::from(out[i + j]) + u64::from(*x) * u64::from(*y) + carry;
+                out[i + j] = cur as u32;
+                carry = cur >> 32;
+            }
+            let mut k = i + b.len();
+            while carry > 0 {
+                let cur = u64::from(out[k]) + carry;
+                out[k] = cur as u32;
+                carry = cur >> 32;
+                k += 1;
+            }
+        }
+        trim(&mut out);
+        out
+    }
+
     /// `v := v * m + c`.
     pub fn mul_small_add(v: &mut Vec<u32>, m: u32, c: u32) {
         let mut carry = u64::from(c);
@@ -317,7 +349,15 @@ mod tests {
                     "{a} - {b}"
                 );
                 assert_eq!(nat(a).cmp(&nat(b)), a.cmp(&b), "{a} <=> {b}");
+                if let Some(p) = a.checked_mul(b) {
+                    assert_eq!(nat(a).mul(&nat(b)), nat(p), "{a} * {b}");
+                }
             }
         }
+        // Past u128: (2^100 + 1)^2 = 2^200 + 2^101 + 1, and back down by subtraction.
+        let x = nat((1 << 100) + 1);
+        let sq = x.mul(&x);
+        let two_200 = nat(1 << 100).mul(&nat(1 << 100));
+        assert_eq!(sq.sub_truncated(&two_200), nat((1 << 101) + 1));
     }
 }

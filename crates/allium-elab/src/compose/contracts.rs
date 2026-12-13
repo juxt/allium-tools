@@ -21,7 +21,7 @@ use crate::sequences::COMBINATORS;
 
 /// Names any claim may use without declaring them: the sequence combinators, truth values and
 /// maybes, and the few functions the elaborator knows by name.
-const BUILTIN: &[&str] = &["not", "true", "false", "some", "none", "_", "total", "initial", "p99", "id"];
+const BUILTIN: &[&str] = &["not", "true", "false", "some", "none", "_", "total", "initial", "p99", "id", "emitted", "acknowledged", "within"];
 
 fn is_builtin(n: &str) -> bool {
     BUILTIN.contains(&n) || COMBINATORS.contains(&n)

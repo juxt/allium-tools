@@ -27,6 +27,9 @@ const EXTRA: &str = r#"(kernel-format 1)
 (def unary.add (-> Nat Nat Nat)
   (fun ((a Nat) (b Nat))
     ((const Nat.rec 1) (fun ((_ Nat)) Nat) a (fun ((k Nat) (ih Nat)) (Nat.succ ih)) b)))
+(def unary.mul (-> Nat Nat Nat)
+  (fun ((a Nat) (b Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) (unary.add ih a)) b)))
 (def unary.sub (-> Nat Nat Nat)
   (fun ((a Nat) (b Nat))
     ((const Nat.rec 1) (fun ((_ Nat)) Nat) a (fun ((k Nat) (ih Nat)) (Nat.pred ih)) b)))
@@ -80,7 +83,8 @@ fn the_reference_definitions_are_recognised_and_copies_are_not() {
     assert_eq!(op("Nat.add"), Some(NatOp::Add));
     assert_eq!(op("Nat.sub"), Some(NatOp::Sub));
     assert_eq!(op("Nat.le"), Some(NatOp::Le));
-    assert_eq!(op("Nat.mul"), None);
+    assert_eq!(op("Nat.mul"), Some(NatOp::Mul));
+    assert_eq!(op("unary.mul"), None);
     assert_eq!(op("Nat.pred"), None);
     assert_eq!(op("unary.add"), None);
     assert_eq!(op("unary.le"), None);
@@ -106,6 +110,13 @@ fn native_operations_agree_with_their_definitions_on_unary_numerals() {
                 &format!("(unary.add {ua} {ub})"),
                 &(a + b + 1).to_string()
             ));
+            // Multiplication (native since 2026-12-13).
+            let native = normal(&env, &format!("(Nat.mul {a} {b})"));
+            assert_eq!(native, (a * b).to_string(), "{a} * {b}");
+            assert!(
+                def_eq(&env, &format!("(unary.mul {ua} {ub})"), &native),
+                "{a} * {b}"
+            );
             // Truncated subtraction.
             let native = normal(&env, &format!("(Nat.sub {a} {b})"));
             assert_eq!(native, a.saturating_sub(b).to_string(), "{a} - {b}");

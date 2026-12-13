@@ -167,6 +167,19 @@ pub struct CellOutcome {
     /// Per liveness promise of the model ([`crate::liveness`]): what the search for a run ending
     /// in a loop found, folded over the explorations.
     pub liveness: Vec<LiveCell>,
+    /// Per probability claim of the model ([`crate::prob`]): the least and greatest probability
+    /// over schedulers, folded over the explorations (instances and settings).
+    pub probability: Vec<ProbCell>,
+}
+
+/// What the exact computation of probabilities found for one claim in one cell.
+#[derive(Clone, Debug, Default)]
+pub struct ProbCell {
+    pub min: Option<crate::prob::Q>,
+    pub max: Option<crate::prob::Q>,
+    pub explorations: u64,
+    pub states: u64,
+    pub errors: BTreeSet<String>,
 }
 
 /// What the search for a run ending in a loop found for one liveness promise in one cell.
@@ -220,7 +233,7 @@ pub(crate) struct Choice {
     /// computed from.
     args: Vec<V>,
     /// `Π s. guard1 -> ... -> fires cfg label s after`.
-    rest: Clo,
+    pub(crate) rest: Clo,
 }
 
 /// Every choice for a step under settings `cfg`.
@@ -615,6 +628,7 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                 random_steps: 0,
                 deadlock: None,
                 liveness: vec![LiveCell::default(); m.live.len()],
+                probability: vec![ProbCell::default(); m.probs.len()],
             });
         }
     }
@@ -777,6 +791,24 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                                 }
                                 crate::liveness::Found::None => {}
                             }
+                        }
+                    }
+                }
+            }
+            // Exact probabilities over schedulers (2026-12-13), searched without symmetry.
+            if !m.probs.is_empty() {
+                match crate::prob::compute(m, &mut mach, &mut codec, &cfg, scope.steps, scope.state_cap, deadline) {
+                    Err(e) => {
+                        for pc in cell.probability.iter_mut() {
+                            pc.errors.insert(e.clone());
+                        }
+                    }
+                    Ok((ranges, n)) => {
+                        for (pc, r) in cell.probability.iter_mut().zip(ranges) {
+                            pc.explorations += 1;
+                            pc.states += n as u64;
+                            pc.min = Some(pc.min.map_or(r.min, |x| x.min(r.min)));
+                            pc.max = Some(pc.max.map_or(r.max, |x| x.max(r.max)));
                         }
                     }
                 }

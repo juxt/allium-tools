@@ -1,10 +1,11 @@
--- FIXTURE (allium-tools), 2026-12-13: liveness as a run ending in a loop (SCOPE-2 as amended). A worker promises to
--- finish each job it is given. The tests vary its manners: one that finishes; one that dithers between two states, in
+-- FIXTURE (allium-tools), 2026-12-13: the one unbounded part of a bounded response, that its frame advances, checked
+-- as a run ending in a loop (SCOPE-2 as amended; `eventually` withdrawn the same day). A worker promises to finish
+-- each job it starts within three of its own postings. The tests vary its manners: one that finishes; one that dithers between two states, in
 -- one of which it could finish (weak fairness lets it dither for ever); one that counts every turn (states never
 -- repeat, so the search cannot close a loop); and a pair that rely on each other.
 
 entity Job
-type Event = done(j : Job)
+type Event = started(j : Job) | done(j : Job)
 
 -- A log nobody reads from: what the worker appends is kept for the claims.
 component Ledger(T : Type) satisfies AppendLog(T)
@@ -14,17 +15,23 @@ end
 
 contract Finishes(out : AppendLog(Event))
   guarantee finishes-every-job :
-    every j. eventually(emitted(out) |> contains(done(j)))
+    every j. emitted(out) |> responds(started(j), done(j), within(_, 3))
 end
 
 component Worker(out : AppendLog(Event))
   satisfies Finishes(out)
+  state begun(j : Job) : Boolean = false
   state finished(j : Job) : Boolean = false
   state ready : Boolean = true
   state turns : Natural = 0
 
+  action start(j)
+    when begun(j) = false
+    then out.append(started(j)),
+         begun(j) := true
+
   action finish(j)
-    when ready = true, finished(j) = false
+    when ready = true, begun(j) = true, finished(j) = false
     then out.append(done(j)),
          finished(j) := true
 

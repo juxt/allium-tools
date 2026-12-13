@@ -129,29 +129,27 @@ fn never_names_an_action_of_the_provider() {
 }
 
 #[test]
-fn liveness_promises_are_searched_for_runs_ending_in_a_loop() {
+fn the_store_s_frames_advance_in_runs_ending_in_a_loop() {
+    // Restated 2026-12-13 as bounded responses (`eventually` withdrawn): that each frame advances
+    // is the search for a run ending in a loop, the old liveness check, with the same verdict.
     let l = ledger(SPEC, Some(READ_COMMITTED), Some(12));
-    // The store's promises, fair to the store's own actions, and each teller's.
-    for claim in ["answers-every-read", "answers-every-commit", "takes-every-withdrawal", "teller-2.takes-every-withdrawal"] {
+    for claim in ["answers-every-read: frame advances", "answers-every-commit: frame advances"] {
         assert_eq!(verdict(&l, claim, READ_COMMITTED).word, Word::NoViolationWithin, "{claim}");
     }
-    // The bank's promise waits for a decline nothing publishes: a placeholder, so not checked.
+    // The teller's duty and the bank's progress are placeholders in the restatement: not checked.
     let text = l.human();
-    assert!(text.contains("guarantee `every-withdrawal-settles` of `Bank` is not checked: a liveness promise with a placeholder in it"), "{text}");
+    assert!(text.contains("guarantee `takes-every-withdrawal` : <placeholder:"), "{text}");
+    assert!(text.contains("guarantee `every-withdrawal-settles` : <placeholder:"), "{text}");
 }
 
 #[test]
-fn without_the_placeholder_a_declined_withdrawal_never_settles() {
-    // Read with the placeholder left out, the promise relies on the store's (checked first) and
-    // fails where a withdrawal is declined: nothing more ever happens to it.
-    let src = SPEC.replace(
-        "every w. eventually(emitted(postings) |> contains(debited(w, _, _, _))\n                        or <placeholder: w was declined; nothing publishes a decline>)",
-        "every w. eventually(emitted(postings) |> contains(debited(w, _, _, _)))",
-    );
-    assert_ne!(src, SPEC);
-    let l = ledger(&src, Some(READ_COMMITTED), Some(12));
-    let v = verdict(&l, "every-withdrawal-settles", READ_COMMITTED);
-    assert_eq!((v.word, v.bound.as_str()), (Word::FailsLoop, "2 steps, then the last state for ever"));
-    assert!(v.rests_on.iter().any(|r| r.contains("`answers-every-commit`, `answers-every-read`")), "{:?}", v.rests_on);
-    assert!(v.rests_on[0].contains("the actions of `teller-1` and `teller-2` only"), "{:?}", v.rests_on);
+fn the_store_s_bound_of_two_replies_is_overtaken() {
+    // The bound itself, a safety claim: one teller with two withdrawals in flight, the store
+    // answers the second first, and the first waits through two replies (the bound 2 is the
+    // specimen author's own, PB-17).
+    let l = ledger(SPEC, Some(READ_COMMITTED), Some(12));
+    let r = verdict(&l, "answers-every-read", READ_COMMITTED);
+    assert_eq!(shape(&r), (Word::Fails, Some(4)));
+    assert!(r.trace.as_ref().unwrap().note.contains("fails for tx = attempt(w1, first)"), "{}", r.trace.unwrap().note);
+    assert_eq!(shape(&verdict(&l, "answers-every-commit", READ_COMMITTED)), (Word::Fails, Some(5)));
 }

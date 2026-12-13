@@ -51,7 +51,7 @@ type Leaf<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx) -> R<Ex> + 'e;
 type Branch<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx, &str, &[u32]) -> R<Ex> + 'e;
 
 /// The combinators over sequences (2026-12-11; names provisional).
-pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "all", "take-while", "distinct-by", "reduce", "scan", "merge"];
+pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "all", "take-while", "distinct-by", "reduce", "scan", "merge", "responds"];
 
 fn is_wildcard(p: &Expr) -> bool {
     matches!(&p.kind, ExprKind::Name(n) if n == "_")
@@ -128,6 +128,37 @@ impl<'s> Elab<'s> {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.tail"), [a.clone(), lt]), core::app(core::cnst("List"), a)))
             }
+            // `$waiting(trigger, outcomes, within(frame, n), s)`: an obligation of a response read
+            // along `s` is waiting (2026-12-13; what the search for a loop reads).
+            ("$waiting", [t, o, w, v]) => {
+                let (lt, a) = self.seq(cx, v)?;
+                let (t, o, f, n) = self.response_parts(cx, t, o, w, v, &a)?;
+                Ok((core::apps(core::cnst("List.waiting"), [a, t, o, f, n, lt]), core::prop()))
+            }
+            // `$within(waiting, elapsed, n)`: while the obligation waits, its frame has advanced
+            // fewer than `n` times; `$advance(elapsed, before, after, m0, m1, n)`: how far after a
+            // step; `$measure(frame)`: a log's length, or a count as it is (2026-12-13).
+            ("$within", [w, e1, n]) => {
+                let w = self.test(cx, w)?;
+                let e1 = self.natural(cx, e1)?;
+                let n = self.natural(cx, n)?;
+                Ok((core::apps(core::cnst("Response.within"), [w, e1, n]), core::prop()))
+            }
+            ("$advance", [e1, b, a, m0, m1, n]) => {
+                let e1 = self.natural(cx, e1)?;
+                let (b, a) = (self.test(cx, b)?, self.test(cx, a)?);
+                let (m0, m1) = (self.natural(cx, m0)?, self.natural(cx, m1)?);
+                let n = self.natural(cx, n)?;
+                Ok((core::apps(core::cnst("Response.advance"), [e1, b, a, m0, m1, n]), core::cnst("Nat")))
+            }
+            ("$measure", [m]) => {
+                let (t, ty) = self.expr(cx, m)?;
+                if let Some(a) = self.entry_of(&ty) {
+                    return Ok((core::apps(core::cnst("List.length"), [a, t]), core::cnst("Nat")));
+                }
+                let t = self.coerce(cx, t, &ty, &core::cnst("Nat"), m.span, m)?;
+                Ok((t, core::cnst("Nat")))
+            }
             ("$length", [l]) => {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.length"), [a, lt]), core::cnst("Nat")))
@@ -160,6 +191,79 @@ impl<'s> Elab<'s> {
         }
     }
 
+    /// A number: a count, a measure of a frame.
+    fn natural(&mut self, cx: &mut Cx, e: &Expr) -> R<Ex> {
+        let (t, ty) = self.expr(cx, e)?;
+        self.coerce(cx, t, &ty, &core::cnst("Nat"), e.span, e)
+    }
+
+    /// Written as a pattern of messages: `_`, a name, a constructor applied to patterns, or
+    /// alternatives of these; not a condition (a comparison, a connective, a combinator).
+    pub(crate) fn pattern_like(&self, p: &Expr) -> bool {
+        match &p.kind {
+            ExprKind::Name(_) | ExprKind::Number(_) | ExprKind::Placeholder(_) => true,
+            ExprKind::Choice(xs) => xs.iter().all(|x| self.pattern_like(x)),
+            ExprKind::Binary { op: BinaryOp::Or, left, right } => self.pattern_like(left) && self.pattern_like(right),
+            ExprKind::Apply { function, args } => match &function.kind {
+                ExprKind::Name(n) => self.pattern_ctor(n).is_some() && args.iter().all(|a| self.pattern_like(&a.value)),
+                _ => false,
+            },
+            ExprKind::ArmFn { pattern, .. } => self.pattern_like(pattern),
+            _ => false,
+        }
+    }
+
+    /// The parts of a response read along one view (sequence `view` of `a`): the trigger, the
+    /// outcomes and the frame as computed predicates on its messages, and the bound. The frame
+    /// is `_` or the view itself (every message advances it) or a pattern of its messages (each
+    /// one that matches does): a frame counted outside the view has no order with it here.
+    fn response_parts(&mut self, cx: &mut Cx, trigger: &Expr, outcomes: &Expr, bound: &Expr, view: &Expr, a: &Ex) -> R<(Ex, Ex, Ex, Ex)> {
+        let (frame, n) = self.within(cx, bound)?;
+        // `within(view |> filter(p), n)`: the messages of the view matching `p`.
+        let frame = match &frame.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } if printer::expr(left) == printer::expr(view) && head_of(right) == Some("filter") => match &right.kind {
+                ExprKind::Apply { args, .. } if args.len() == 1 => &args[0].value,
+                _ => frame,
+            },
+            _ => frame,
+        };
+        let t = self.predicate(cx, trigger, a)?;
+        let o = self.predicate(cx, outcomes, a)?;
+        let every = is_wildcard(frame) || printer::expr(frame) == printer::expr(view) || (matches!(&frame.kind, ExprKind::Apply { function, args } if head_of(frame) == Some("emitted") && args.len() == 1 && matches!(&function.kind, ExprKind::Name(_)) && printer::expr(&args[0].value) == printer::expr(view)));
+        let f = if every {
+            let x = self.core.fresh_local("m", a.clone());
+            self.core.lam(x, core::cnst("Bool.true"))
+        } else if self.pattern_like(frame) && head_of(frame).is_some_and(|h| self.pattern_ctor(h).is_some()) {
+            self.predicate(cx, frame, a)?
+        } else {
+            return Err(self.le(cx, frame.span, format!(
+                "the frame `{}` is not the view `{}`, `_`, or a pattern of its messages: a frame counted outside the view has no order with its messages here (PRIN-8). Count it in the view (a pattern of its messages, or a log merged with it in one order), or state the trigger as a condition, `responds(emitted(requests) |> contains(r), outcomes, within(frame, n))`, so the composition keeps how far the frame has advanced",
+                printer::expr(frame),
+                printer::expr(view)
+            )));
+        };
+        Ok((t, o, f, n))
+    }
+
+    /// `within(frame, n)`: the frame and the bound, a count of the frame's own advances.
+    pub(crate) fn within<'e>(&mut self, cx: &mut Cx, bound: &'e Expr) -> R<(&'e Expr, Ex)> {
+        let usage = "the bound of a response is `within(frame, n)`: `n` advances of a named frame (a log's postings, a pattern of the view's messages, a count, a clock's readings; PRIN-8)";
+        let ExprKind::Apply { function, args } = &bound.kind else {
+            return Err(self.le(cx, bound.span, format!("`{}`: {usage}", printer::expr(bound))));
+        };
+        if head_of(bound) != Some("within") || args.len() != 2 || !matches!(&function.kind, ExprKind::Name(_)) {
+            return Err(self.le(cx, bound.span, format!("`{}`: {usage}", printer::expr(bound))));
+        }
+        let n = &args[1].value;
+        if let ExprKind::Quantity { value, unit } = &n.kind {
+            return Err(self.le(cx, n.span, format!(
+                "`{value} {unit}`: a bound counts the frame's own advances, a number with no unit (a clock's readings are counted in its own ticks, PRIN-8)"
+            )));
+        }
+        let n = self.natural(cx, n)?;
+        Ok((&args[0].value, n))
+    }
+
     /// Is `x` a combinator here (not a name the spec declares or binds)?
     pub(crate) fn is_combinator(&self, cx: &Cx, x: &str) -> bool {
         COMBINATORS.contains(&x) && self.is_unbound(cx, x) && self.definition(x).is_none()
@@ -178,11 +282,13 @@ impl<'s> Elab<'s> {
             "distinct-by" => "`s |> distinct-by(pattern -> key)`",
             "reduce" => "`s |> reduce(start, step)`",
             "scan" => "`s |> scan(start, step)`",
+            "responds" => "`s |> responds(trigger, outcomes, within(frame, n))`",
             _ => "`merge(log1, log2)`",
         };
         let want = match x {
             "all-equal" => 1,
             "reduce" | "scan" => 3,
+            "responds" => 4,
             _ => 2,
         };
         if args.len() != want {
@@ -249,6 +355,20 @@ impl<'s> Elab<'s> {
                 Ok((core::apps(core::cnst("List.distinct-by"), [a.clone(), b, dec, f, l]), list(&a)))
             }
             "reduce" => self.reduce(cx, args[0], args[1], l, a),
+            // `s |> responds(trigger, outcomes, within(frame, n))` (2026-12-13, provisional): a
+            // bounded response read along one view. A condition in place of the trigger is
+            // rewritten by the composition, which keeps how far the frame has advanced.
+            "responds" => {
+                if !self.pattern_like(args[0]) {
+                    return Err(self.le(cx, args[0].span, format!(
+                        "`{}` is a condition, not a pattern of the messages of `{}`: a response whose obligation starts when a condition becomes true is read by the composition of a deployed design (a component's or a contract's guarantee); here, write the trigger as a pattern of the view's messages",
+                        printer::expr(args[0]),
+                        printer::expr(args[3])
+                    )));
+                }
+                let (t, o, f, n) = self.response_parts(cx, args[0], args[1], args[2], args[3], &a)?;
+                Ok((core::apps(core::cnst("List.responds"), [a, t, o, f, n, l]), core::prop()))
+            }
             // `scan(start, step)` (2026-12-12, provisional): the running value after each message,
             // in order, not the start value itself (for the authority: Haskell's and F#'s `scan`
             // begin with it).
@@ -815,6 +935,22 @@ impl<'s> Elab<'s> {
         match &e.kind {
             ExprKind::Name(n) if (n == "true" || n == "false") && self.is_unbound(cx, n) => Ok(b(if n == "true" { "Bool.true" } else { "Bool.false" })),
             ExprKind::Not(x) => Ok(core::app(b("Bool.not"), self.test(cx, x)?)),
+            // `s |> contains(p)` and `s |> all(p)`, computed (2026-12-13: the condition that
+            // starts an obligation is read in a step).
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } if right.piped(left).is_some() => {
+                let call = right.piped(left).unwrap();
+                self.test(cx, &call)
+            }
+            ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if (n == "contains" || n == "all") && self.is_combinator(cx, n)) && args.len() == 2 => {
+                let (l, a) = self.seq(cx, &args[1].value)?;
+                let p = self.predicate(cx, &args[0].value, &a)?;
+                let k = if head_of(e) == Some("contains") { "List.any-b" } else { "List.all-b" };
+                Ok(core::apps(b(k), [a, p, l]))
+            }
+            ExprKind::Binary { op: BinaryOp::Implies, left, right } => {
+                let (l, r) = (self.test(cx, left)?, self.test(cx, right)?);
+                Ok(core::apps(b("Bool.or"), [core::app(b("Bool.not"), l), r]))
+            }
             ExprKind::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right } => {
                 let (l, r) = (self.test(cx, left)?, self.test(cx, right)?);
                 Ok(core::apps(b(if *op == BinaryOp::And { "Bool.and" } else { "Bool.or" }), [l, r]))

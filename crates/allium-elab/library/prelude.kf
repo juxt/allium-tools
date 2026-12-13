@@ -789,3 +789,259 @@
   (fun ((a Int) (b Int)) (Eq Bool (Int.ble a b) Bool.true)))
 (def Int.lt (-> Int Int Prop)
   (fun ((a Int) (b Int)) (Eq Bool (Int.ble b a) Bool.false)))
+
+;; ---- Bounded response (2026-12-13) ----------------------------------------------------------------
+; Liveness as real software states it (allium-rnd DECISIONS.md, 2026-12-13): every obligation reaches
+; an outcome before a bound in a named frame is reached (Dwyer's response pattern, bounded). A safety
+; property: a run breaks it at the frame's advance that passes the bound with no outcome. Names
+; provisional (allium-rnd frontier/increments/provisional-names.md).
+
+; Where one bounded response stands, read along a sequence from its start: no obligation waiting;
+; the oldest obligation waiting, with how many advances of the frame it has left; or broken (the
+; bound passed with no outcome). Only the oldest waiting obligation matters: one outcome answers
+; every obligation waiting, and the oldest has the fewest advances left.
+(inductive Response () (Type 0)
+  (Response.clear Response)
+  (Response.waiting (-> Nat Response))
+  (Response.broken Response))
+
+; One message `x` read: `t` starts an obligation, `o` is an outcome, `f` advances the frame, `n` is
+; the bound. An outcome answers what waits before anything else is read of the message; a frame
+; advance that leaves no room breaks it; a trigger while one waits starts nothing new.
+(def Response.step
+  (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat Response A Response))
+  (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (r Response) (x A))
+    ((const Response.rec 1) (fun ((_ Response)) Response)
+      ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear (Response.waiting n) (t x))
+      (fun ((k Nat))
+        ((const Bool.rec 1) (fun ((_ Bool)) Response)
+          ((const Bool.rec 1) (fun ((_ Bool)) Response)
+            (Response.waiting k)
+            ((const Bool.rec 1) (fun ((_ Bool)) Response)
+              (Response.waiting (Nat.pred k))
+              Response.broken
+              (Nat.ble k one))
+            (f x))
+          ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear (Response.waiting n) (t x))
+          (o x)))
+      Response.broken
+      r)))
+
+; Where the response stands after all of `l`, read from its start (by recursion from the end, as
+; every combinator: one more message is one more step).
+(def List.response
+  (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat (List A) Response))
+  (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Response)
+      Response.clear
+      (fun ((u (List A)) (x A) (ih Response)) (Response.step A t o f n ih x))
+      l)))
+
+; `s |> responds(trigger, outcomes, within(frame, n))`: no obligation in `l` waited through `n`
+; advances of the frame without an outcome.
+(def List.responds
+  (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat (List A) Prop))
+  (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (l (List A)))
+    ((const Response.rec 1) (fun ((_ Response)) Prop)
+      True (fun ((k Nat)) True) False
+      (List.response A t o f n l))))
+
+; An obligation in `l` is waiting for its outcome (what the search for a run ending in a loop reads:
+; a loop where one waits for ever is one where its frame never advances).
+(def List.waiting
+  (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat (List A) Prop))
+  (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (l (List A)))
+    ((const Response.rec 1) (fun ((_ Response)) Prop)
+      False (fun ((k Nat)) True) False
+      (List.response A t o f n l))))
+
+; `p` is true of some message of `l`, computed.
+(def List.any-b (pi ((A (Type 0))) (-> (-> A Bool) (List A) Bool))
+  (fun ((A (Type 0)) (p (-> A Bool)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Bool)
+      Bool.false
+      (fun ((t (List A)) (x A) (ih Bool)) (Bool.or ih (p x)))
+      l)))
+
+; The smaller of two numbers.
+(def Nat.min (-> Nat Nat Nat)
+  (fun ((a Nat) (b Nat)) ((const Bool.rec 1) (fun ((_ Bool)) Nat) b a (Nat.ble a b))))
+
+; An obligation that starts when a condition becomes true, in a frame measured outside the view
+; (a log's length, a count, a clock's reading). The composition keeps, per obligation, how far the
+; frame has advanced while it waits: `advance e before after m0 m1 n` is that count after a step,
+; where the obligation waited before the step (`before`) and after it (`after`), and the frame
+; measured `m0` before and `m1` after. A new obligation starts at zero; the count stops at `n`,
+; where the bound is passed (so the state stays finite). A frame that goes back (a wall clock set
+; back) advances by nothing.
+(def Response.advance (-> Nat Bool Bool Nat Nat Nat Nat)
+  (fun ((e Nat) (before Bool) (after Bool) (m0 Nat) (m1 Nat) (n Nat))
+    ((const Bool.rec 1) (fun ((_ Bool)) Nat)
+      Nat.zero
+      ((const Bool.rec 1) (fun ((_ Bool)) Nat) Nat.zero (Nat.min n (Nat.add e (Nat.sub m1 m0))) before)
+      after)))
+
+; While the obligation waits, the frame has advanced fewer than `n` times.
+(def Response.within (-> Bool Nat Nat Prop)
+  (fun ((waiting Bool) (e Nat) (n Nat))
+    ((const Bool.rec 1) (fun ((_ Bool)) Prop) True (Nat.lt e n) waiting)))
+
+;; ---- Finite probability (2026-12-13) ---------------------------------------------------------------
+; Randomness is a choice the program makes, drawn from a distribution over a finite type
+; (allium-rnd DECISIONS.md, 2026-12-13: probabilistic fairness in scope). Exact and small: rationals
+; are a numerator over a denominator, a distribution is its finite list of weighted values, and every
+; probability is computed by the kernel's own reduction (with `Nat.mul` native, as `Nat.add`). No
+; axiom: the lemmas below are proved here. Names provisional (allium-rnd
+; frontier/increments/provisional-names.md).
+
+; A non-negative rational: numerator over denominator. Equal when the cross products are, so
+; `2 / 36` and `1 / 18` are equal and `Eq` on the pair is never what a claim means by `=`.
+(inductive Rat () (Type 0)
+  (Rat.make (-> Nat Nat Rat)))
+(def Rat.num (-> Rat Nat)
+  (fun ((q Rat)) ((const Rat.rec 1) (fun ((_ Rat)) Nat) (fun ((a Nat) (b Nat)) a) q)))
+(def Rat.den (-> Rat Nat)
+  (fun ((q Rat)) ((const Rat.rec 1) (fun ((_ Rat)) Nat) (fun ((a Nat) (b Nat)) b) q)))
+(def Rat.eq (-> Rat Rat Prop)
+  (fun ((p Rat) (q Rat)) (Eq Nat (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p)))))
+(def Rat.le (-> Rat Rat Prop)
+  (fun ((p Rat) (q Rat)) (Nat.le (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p)))))
+(def Rat.lt (-> Rat Rat Prop)
+  (fun ((p Rat) (q Rat)) (Nat.lt (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p)))))
+(def Rat.zero Rat (Rat.make Nat.zero one))
+(def Rat.one Rat (Rat.make one one))
+(def Rat.of-nat (-> Nat Rat) (fun ((n Nat)) (Rat.make n one)))
+
+; Equality of numbers, computed (through the native truncated subtraction).
+(def Nat.beq (-> Nat Nat Bool)
+  (fun ((m Nat) (n Nat)) (Bool.and (Nat.ble m n) (Nat.ble n m))))
+
+; Sum and product. A sum of two over one denominator keeps it (so the weights of a uniform
+; choice add up without growing): the same value as the general rule, in a smaller form.
+(def Rat.add (-> Rat Rat Rat)
+  (fun ((p Rat) (q Rat))
+    ((const Bool.rec 1) (fun ((_ Bool)) Rat)
+      (Rat.make (Nat.add (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p))) (Nat.mul (Rat.den p) (Rat.den q)))
+      (Rat.make (Nat.add (Rat.num p) (Rat.num q)) (Rat.den p))
+      (Nat.beq (Rat.den p) (Rat.den q)))))
+(def Rat.mul (-> Rat Rat Rat)
+  (fun ((p Rat) (q Rat)) (Rat.make (Nat.mul (Rat.num p) (Rat.num q)) (Nat.mul (Rat.den p) (Rat.den q)))))
+
+; `n < n` never holds (by induction: `1 <= 0` is false, and `k+2 <= k+1` is `k+1 <= k`).
+(def Nat.lt-irrefl (pi ((n Nat)) (Not (Nat.lt n n)))
+  (fun ((n Nat))
+    ((const Nat.rec 0) (fun ((k Nat)) (Not (Nat.lt k k)))
+      (fun ((h False)) h)
+      (fun ((k Nat) (ih (Not (Nat.lt k k)))) ih)
+      n)))
+; Two numbers one of which is smaller are not equal: with `Nat.lt` computed on numerals, this is
+; how the kernel refutes a closed equation (`Nat.ne-of-lt 0 36 True.intro`).
+(def Nat.ne-of-lt (pi ((m Nat) (n Nat)) (-> (Nat.lt m n) (Not (Eq Nat m n))))
+  (fun ((m Nat) (n Nat) (h (Nat.lt m n)) (e (Eq Nat m n)))
+    (Nat.lt-irrefl n (Eq.subst Nat (fun ((x Nat)) (Nat.lt x n)) m n e h))))
+(def Nat.ne-of-gt (pi ((m Nat) (n Nat)) (-> (Nat.lt n m) (Not (Eq Nat m n))))
+  (fun ((m Nat) (n Nat) (h (Nat.lt n m)) (e (Eq Nat m n)))
+    (Nat.lt-irrefl n (Eq.subst Nat (fun ((x Nat)) (Nat.lt n x)) m n e h))))
+; Likewise for rationals: one strictly below another is not equal to it.
+(def Rat.ne-of-lt (pi ((p Rat) (q Rat)) (-> (Rat.lt p q) (Not (Rat.eq p q))))
+  (fun ((p Rat) (q Rat) (h (Rat.lt p q)))
+    (Nat.ne-of-lt (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p)) h)))
+(def Rat.ne-of-gt (pi ((p Rat) (q Rat)) (-> (Rat.lt q p) (Not (Rat.eq p q))))
+  (fun ((p Rat) (q Rat) (h (Rat.lt q p)))
+    (Nat.ne-of-gt (Nat.mul (Rat.num p) (Rat.den q)) (Nat.mul (Rat.num q) (Rat.den p)) h)))
+
+; A value with its weight.
+(inductive Weighted ((A (Type 0))) (Type 0)
+  (Weighted.make (-> A Rat (Weighted A))))
+
+; `Distribution(T)`: a finite distribution over T, as its weighted values (a value may appear more
+; than once; its probability is the sum of its weights). It is proper when the weights sum to one
+; (`Distribution.proper`), which the kernel decides by computing for each distribution a claim
+; names, and every verdict on a probability lists.
+(inductive Distribution ((A (Type 0))) (Type 0)
+  (Distribution.of (-> (List (Weighted A)) (Distribution A))))
+(def Distribution.weights (pi ((A (Type 0))) (-> (Distribution A) (List (Weighted A))))
+  (fun ((A (Type 0)) (d (Distribution A)))
+    ((const Distribution.rec 1) A (fun ((_ (Distribution A))) (List (Weighted A))) (fun ((w (List (Weighted A)))) w) d)))
+
+; Every value of `xs` with weight `w`, in order.
+(def List.weigh (pi ((A (Type 0))) (-> Rat (List A) (List (Weighted A))))
+  (fun ((A (Type 0)) (w Rat) (xs (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List (Weighted A)))
+      (List.nil (Weighted A))
+      (fun ((t (List A)) (x A) (ih (List (Weighted A)))) (List.snoc (Weighted A) ih (Weighted.make A x w)))
+      xs)))
+
+; `uniform(xs)`: each position of `xs` equally likely, so a value listed twice is twice as likely
+; (the alphabet `Q`, twice). Over an empty list it is no distribution: its weights sum to zero.
+(def Distribution.uniform (pi ((A (Type 0))) (-> (List A) (Distribution A)))
+  (fun ((A (Type 0)) (xs (List A)))
+    (Distribution.of A (List.weigh A (Rat.make one (List.length A xs)) xs))))
+
+; The certain value.
+(def Distribution.pure (pi ((A (Type 0))) (-> A (Distribution A)))
+  (fun ((A (Type 0)) (x A))
+    (Distribution.of A (List.snoc (Weighted A) (List.nil (Weighted A)) (Weighted.make A x Rat.one)))))
+
+; `bernoulli(p)`: true with probability `p` (at most one), false otherwise.
+(def Distribution.bernoulli (-> Rat (Distribution Bool))
+  (fun ((p Rat))
+    (Distribution.of Bool
+      (List.snoc (Weighted Bool)
+        (List.snoc (Weighted Bool) (List.nil (Weighted Bool)) (Weighted.make Bool Bool.true p))
+        (Weighted.make Bool Bool.false (Rat.make (Nat.sub (Rat.den p) (Rat.num p)) (Rat.den p)))))))
+
+; Every weight of `ws` multiplied by `w`.
+(def List.scale (pi ((B (Type 0))) (-> Rat (List (Weighted B)) (List (Weighted B))))
+  (fun ((B (Type 0)) (w Rat) (ws (List (Weighted B))))
+    ((const List.rec 1) (Weighted B) (fun ((_ (List (Weighted B)))) (List (Weighted B)))
+      (List.nil (Weighted B))
+      (fun ((t (List (Weighted B))) (y (Weighted B)) (ih (List (Weighted B))))
+        (List.snoc (Weighted B) ih
+          ((const Weighted.rec 1) B (fun ((_ (Weighted B))) (Weighted B)) (fun ((v B) (u Rat)) (Weighted.make B v (Rat.mul w u))) y)))
+      ws)))
+
+; Composition (a `do` block's `x <- d`): draw `x` from `d`, then from `f x`.
+(def Distribution.bind (pi ((A (Type 0)) (B (Type 0))) (-> (Distribution A) (-> A (Distribution B)) (Distribution B)))
+  (fun ((A (Type 0)) (B (Type 0)) (d (Distribution A)) (f (-> A (Distribution B))))
+    (Distribution.of B
+      ((const List.rec 1) (Weighted A) (fun ((_ (List (Weighted A)))) (List (Weighted B)))
+        (List.nil (Weighted B))
+        (fun ((t (List (Weighted A))) (y (Weighted A)) (ih (List (Weighted B))))
+          ((const Weighted.rec 1) A (fun ((_ (Weighted A))) (List (Weighted B)))
+            (fun ((x A) (w Rat)) (List.concat (Weighted B) ih (List.scale B w (Distribution.weights B (f x)))))
+            y))
+        (Distribution.weights A d)))))
+
+; `probability(d, x)`: the sum of the weights of `x` in `d` (the distribution as a function to
+; the rationals).
+(def Distribution.probability (pi ((A (Type 0))) (-> (Decider A) (Distribution A) A Rat))
+  (fun ((A (Type 0)) (dec (Decider A)) (d (Distribution A)) (x A))
+    ((const List.rec 1) (Weighted A) (fun ((_ (List (Weighted A)))) Rat)
+      Rat.zero
+      (fun ((t (List (Weighted A))) (y (Weighted A)) (ih Rat))
+        ((const Weighted.rec 1) A (fun ((_ (Weighted A))) Rat)
+          (fun ((v A) (w Rat))
+            ((const Decision.rec 1) (Eq A v x) (fun ((_ (Decision (Eq A v x)))) Rat)
+              (fun ((h (Eq A v x))) (Rat.add ih w))
+              (fun ((h (Not (Eq A v x)))) ih)
+              (dec v x)))
+          y))
+      (Distribution.weights A d))))
+
+; The sum of all the weights, and the distribution being proper: they sum to one.
+(def Distribution.total (pi ((A (Type 0))) (-> (Distribution A) Rat))
+  (fun ((A (Type 0)) (d (Distribution A)))
+    ((const List.rec 1) (Weighted A) (fun ((_ (List (Weighted A)))) Rat)
+      Rat.zero
+      (fun ((t (List (Weighted A))) (y (Weighted A)) (ih Rat))
+        ((const Weighted.rec 1) A (fun ((_ (Weighted A))) Rat) (fun ((v A) (w Rat)) (Rat.add ih w)) y))
+      (Distribution.weights A d))))
+(def Distribution.proper (pi ((A (Type 0))) (-> (Distribution A) Prop))
+  (fun ((A (Type 0)) (d (Distribution A))) (Rat.eq (Distribution.total A d) Rat.one)))
+
+; A value an action draws: possible, its weight positive. An inductive proposition rather than a
+; definition so that the explorer sees the weight (`w`) where the step's guard names it, and
+; reads the step as a probabilistic choice.
+(inductive Drawn ((w Rat)) Prop
+  (Drawn.intro (-> (Rat.lt Rat.zero w) (Drawn w))))

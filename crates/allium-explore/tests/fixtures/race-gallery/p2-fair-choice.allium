@@ -1,0 +1,113 @@
+-- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/p2-fair-choice.allium (a fair choice among
+-- waiting desks), read by the explorer. Fixture-only changes, each also marked `FIXTURE` where it is made:
+--   1. The desks are the lock's environment, written as the lock's own steps (`asks`, `releases`): which desk asks and
+--      when is the scheduler's, as the specimen's Markov decision process has it. No queues.
+--   2. The lock keeps the waiting desks as a list in arrival order (`line`) in place of `waiting`, `since` and
+--      `arrivals`; `oldest-first` is left out (no surface for a list's first element without `reduce` over maybes).
+--   3. The choice is the definition `next-holder(pick, line)`, a distribution over desks (not over `DeskName?`: the
+--      grant's guard rules out an empty line). The probe's first waiting desk is the definition `probe`.
+--   4. `equal-chance` is stated over the lock's state as the specimen does, with `count` written as `reduce`.
+--   5. `served-at-last` (a placeholder) is the lock's fairness promise, `fair(strong)` (a kind named, 2026-12-13).
+--   6. `seldom-sent-away` (new): the chance a desk is sent away, over schedulers, which the specimen computes by hand
+--      as 8/27 for both random designs (PB-11: no surface asked for it); the bound 1/10 is the fixture's.
+
+type DeskName = desk-1 | desk-2 | desk-3
+type Pick = random-probe | uniform-waiting
+type LockEvent = asked(dn : DeskName) | granted(dn : DeskName) | released(dn : DeskName) | timed-out(dn : DeskName)
+
+def all-desks : List(DeskName) = [desk-1, desk-2, desk-3]
+
+-- FIXTURE 3: the first of x, y, z that waits (z where neither x nor y does).
+def probe(line : List(DeskName), x : DeskName, y : DeskName, z : DeskName) : DeskName =
+  match line |> contains(x)
+    true -> x
+    false -> match line |> contains(y)
+               true -> y
+               false -> z
+
+def next-holder(pick : Pick, line : List(DeskName)) : Distribution(DeskName) =
+  match pick
+    random-probe ->
+      do
+        start <- uniform(all-desks)
+        match start
+          desk-1 -> probe(line, desk-1, desk-2, desk-3)
+          desk-2 -> probe(line, desk-2, desk-3, desk-1)
+          desk-3 -> probe(line, desk-3, desk-1, desk-2)
+      end
+    uniform-waiting ->
+      uniform(line)
+
+contract FairLock(events : AppendLog(LockEvent))
+  -- Bounded, in the lock's own frame: its grants. The escape is `timed-out`.
+  guarantee served-within-four-grants :
+    every dn : DeskName. emitted(events) |> responds(asked(dn), granted(dn) | timed-out(dn), within(emitted(events) |> filter(granted(_)), 4))
+
+  -- FIXTURE 6.
+  guarantee seldom-sent-away :
+    probability(emitted(events) |> contains(timed-out(_))) <= 1 / 10
+end
+
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+component Lock(pick : Pick, events : AppendLog(LockEvent))
+  satisfies FairLock(events)
+
+  state holder : DeskName? = none
+  state line : List(DeskName) = []
+  state passed(dn : DeskName) : Natural = 0
+
+  -- FIXTURE 5.
+  guarantee served-at-last : fair(strong)
+
+  -- FIXTURE 4: whenever the lock chooses, each waiting desk is equally likely.
+  guarantee equal-chance :
+    every dn : DeskName. holder = none and line |> contains(dn) implies
+      probability(next-holder(pick, line), dn) = 1 / (line |> reduce(0, (n, _) -> n + 1))
+
+  -- FIXTURE 1: a desk asks.
+  action asks(dn)
+    when not (line |> contains(dn)), holder <> some(dn)
+    then line := line ++ [dn],
+         passed(dn) := 0,
+         events.append(asked(dn))
+
+  -- FIXTURE 1: the holder releases.
+  action releases(dn)
+    when holder = some(dn)
+    then holder := none,
+         events.append(released(dn))
+
+  -- Grant only while nobody has been passed over three times: the escape is taken first.
+  action grants
+    when holder = none, line |> contains(_), passed(desk-1) < 3, passed(desk-2) < 3, passed(desk-3) < 3
+    then do
+           chosen <- next-holder(pick, line)
+           holder := some(chosen),
+           line := line |> filter(x -> x <> chosen),
+           events.append(granted(chosen)),
+           every other : DeskName. passed(other) := match line |> contains(other) and other <> chosen
+                                                     true -> passed(other) + 1
+                                                     false -> passed(other)
+         end
+
+  -- The escape: passed over three times, sent away.
+  action sends-away(dn)
+    when line |> contains(dn), passed(dn) >= 3
+    then line := line |> filter(x -> x <> dn),
+         events.append(timed-out(dn))
+end
+
+component NostroPosting(pick : Pick, events : AppendLog(LockEvent))
+  satisfies FairLock(events)
+  lock = Lock(pick: pick, events: events)
+end
+
+deploy
+  system = NostroPosting(pick: random-probe | uniform-waiting, events: Ledger(LockEvent))
+end
+
+def contention = scope(sizes: { }, depth: 12)

@@ -39,6 +39,7 @@
 
 mod auto;
 pub mod behaviour;
+pub mod computed;
 pub mod compose;
 pub mod core;
 pub mod elab;
@@ -50,6 +51,7 @@ pub mod invariant;
 mod sequences;
 pub mod pending;
 pub mod preterm;
+mod probability;
 pub mod proofs;
 pub mod record;
 pub mod report;
@@ -68,6 +70,9 @@ pub const LOGIC: &str = include_str!("../../allium-kernel/tests/std.kf");
 /// The verification library (`System`, `reachable`, the inductive-invariant rule).
 pub const VERIFICATION: &str = include_str!("../../allium-kernel/library/verification.kf");
 /// The elaborator's prelude (decisions, order on numbers, rules with implicit arguments).
+/// The error for `eventually(...)`, withdrawn from the surface (decided 2026-12-13).
+pub const EVENTUALLY_WITHDRAWN: &str = "`eventually` is withdrawn (decided 2026-12-13): real software never promises it, it tries three times and then fails, or backs off and then raises it to a person. State a bounded response with its escape outcome: `view |> responds(trigger, outcome | failed(...) | escalated(...), within(frame, n))`, the bound counted in a named frame (a log's postings, a pattern of the view's messages, a count, a clock's readings; PRIN-8). The trigger is a pattern of the view's messages, or a condition (`emitted(requests) |> contains(r)`) where the obligation starts when it becomes true";
+
 pub const PRELUDE: &str = include_str!("../library/prelude.kf");
 
 thread_local! {

@@ -294,9 +294,10 @@ impl Parser {
     /// `end` or `before` written against a `(` (`end(p)`, a state of the Kafka library, version
     /// 2; `before(log, y)`, a definition in the race gallery) is a name: the word that closes a
     /// container, and the infix `answer before frame passes bound`, are never followed directly
-    /// by `(`. Provisional (2026-12-12), recorded for the authority.
+    /// by `(`. Provisional (2026-12-12), recorded for the authority. `within(frame, n)`, the bound
+    /// of a response (2026-12-13), likewise: the infix `P within W` is never written against `(`.
     fn end_is_name(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if s == "end" || s == "before")
+        matches!(self.tok(), Tok::Ident(s) if s == "end" || s == "before" || s == "within")
             && matches!(self.tok_at(1), Tok::Sym("("))
             && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
     }
@@ -1012,7 +1013,12 @@ impl Parser {
         }
         let mut name = self.name(what)?;
         // A qualified type: `source.Record`, a type of what `source` is bound to.
-        while self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+        // The dot of a qualified name is written against both sides; `every c : T. body` has a
+        // space after its dot (2026-12-13).
+        while self.at_sym(".")
+            && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s))
+            && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
+        {
             self.advance();
             let part = self.name("a type name after `.`")?;
             name = Name { text: format!("{}.{}", name.text, part.text), span: self.span_from(name.span) };
@@ -1240,6 +1246,9 @@ impl Parser {
         if self.at_kw("match") {
             return Ok(Effect::Match(self.match_effect()?));
         }
+        if self.at_kw("do") {
+            return self.do_effect(what);
+        }
         // `every k. not held(k)`: an effect on every value at once.
         if self.at_kw("every") {
             let at = self.span();
@@ -1247,7 +1256,9 @@ impl Parser {
             let mut binders = Vec::new();
             while matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
                 let name = self.name("a name")?;
-                binders.push(Param { name, ty: None });
+                let ty = if self.eat_sym(":") { Some(self.type_expr(&format!("a type for `{}`{}", name.text, self.in_decl()))?) } else { None };
+                binders.push(Param { name, ty });
+                self.eat_sym(",");
             }
             if binders.is_empty() {
                 let _ = at;
@@ -1267,6 +1278,70 @@ impl Parser {
         } else {
             Ok(Effect::Bare(target))
         }
+    }
+
+    /// `name <- step` at the cursor?
+    fn at_draw(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym("<-"))
+    }
+
+    /// The `name <- step` lines of a `do` block.
+    fn draws(&mut self, d: &str) -> PResult<Vec<(Name, Expr)>> {
+        let mut out = Vec::new();
+        while self.at_draw() {
+            let name = self.name("a name")?;
+            self.advance(); // `<-`
+            let step = self.expr(&format!("a step after `{} <-` in {d}", name.text))?;
+            out.push((name, step));
+        }
+        Ok(out)
+    }
+
+    /// `do ... end` as a value: each `x <- d` draws from `d`, and the last line is the value.
+    fn do_expr(&mut self) -> PResult<Expr> {
+        let start = self.advance().span; // `do`
+        let d = self.decl_name();
+        let draws = self.draws(&d)?;
+        let value = self.expr(&format!("the value of the `do` block in {d}, after its `name <- step` lines"))?;
+        if !self.eat_kw("end") {
+            return Err(self.expected(&format!("`end` closing the `do` block opened at {}:{} in {d}", start.line, start.column)));
+        }
+        let span = self.span_from(start);
+        let call = |f: &str, args: Vec<Expr>| Expr {
+            kind: ExprKind::Apply { function: Box::new(Expr { kind: ExprKind::Name(f.into()), span }), args: args.into_iter().map(|value| Arg { label: None, value }).collect() },
+            span,
+        };
+        let mut out = call("$pure", vec![value]);
+        for (name, step) in draws.into_iter().rev() {
+            let arm = Expr { kind: ExprKind::ArmFn { pattern: Box::new(Expr { kind: ExprKind::Name(name.text), span: name.span }), body: Box::new(out) }, span };
+            out = call("$bind", vec![step, arm]);
+        }
+        Ok(out)
+    }
+
+    /// `do ... end` after `then`: each `x <- d` draws from `d` (a probabilistic choice of the
+    /// step), then the effects. Read as `match $draw(d)` with one arm `x -> effects`.
+    fn do_effect(&mut self, what: &str) -> PResult<Effect> {
+        let start = self.advance().span; // `do`
+        let d = self.decl_name();
+        let draws = self.draws(&d)?;
+        let mut effects = vec![self.effect(what)?];
+        while self.eat_sym(",") {
+            effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+        }
+        if !self.eat_kw("end") {
+            return Err(self.expected(&format!("`end` closing the `do` block opened at {}:{} in {d}", start.line, start.column)));
+        }
+        let span = self.span_from(start);
+        for (name, step) in draws.into_iter().rev() {
+            let scrutinee = Expr {
+                kind: ExprKind::Apply { function: Box::new(Expr { kind: ExprKind::Name("$draw".into()), span: step.span }), args: vec![Arg { label: None, value: step }] },
+                span,
+            };
+            let pattern = Expr { kind: ExprKind::Name(name.text), span: name.span };
+            effects = vec![Effect::Match(Match { scrutinee, arms: vec![Arm { pattern, effects }], span })];
+        }
+        Ok(effects.pop().unwrap())
     }
 
     /// Is the token after this one on a later line, starting left of `column`?
@@ -1395,9 +1470,9 @@ impl Parser {
 
     fn can_start_expr(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match") || self.end_is_name(),
+            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match" | "do") || self.end_is_name(),
             Tok::Number(_) | Tok::Placeholder(_) => true,
-            Tok::Sym(s) => *s == "(" || *s == "{",
+            Tok::Sym(s) => *s == "(" || *s == "{" || *s == "[",
             Tok::Eof => false,
         }
     }
@@ -1552,7 +1627,9 @@ impl Parser {
                 binders.push(Param { name, ty: Some(ty) });
             } else if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
                 let name = self.name("a name")?;
-                binders.push(Param { name, ty: None });
+                // `every c : T.` (2026-12-13: quantify over a type).
+                let ty = if self.eat_sym(":") { Some(self.type_expr(&format!("a type for `{}`{}", name.text, self.in_decl()))?) } else { None };
+                binders.push(Param { name, ty });
             } else if !binders.is_empty() && self.at_sym(",") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
                 // `every t, u. body`: binders may be separated by commas.
                 self.advance();
@@ -1619,6 +1696,30 @@ impl Parser {
                 Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())))
             }
             Tok::Ident(s) if s == "match" => self.match_expr(),
+            // `do` with `name <- step` lines, then the value (2026-12-12 working forms; a
+            // generator is a distribution, 2026-12-13): `$bind(step, name -> ...)`, the value
+            // `$pure(value)`. Internal names; the printer shows the block.
+            Tok::Ident(s) if s == "do" => self.do_expr(),
+            // `[a, b, c]`: a list (2026-12-13, provisional), `$list(a, b, c)`.
+            Tok::Sym("[") => {
+                self.advance();
+                let mut args = Vec::new();
+                if !self.eat_sym("]") {
+                    loop {
+                        let value = self.expr(&format!("an element of the list opened at {}:{}{}", start.line, start.column, self.in_decl()))?;
+                        args.push(Arg { label: None, value });
+                        if self.eat_sym(",") {
+                            continue;
+                        }
+                        if !self.eat_sym("]") {
+                            return Err(self.expected(&format!("`,` or `]` to close the list opened at {}:{}", start.line, start.column)));
+                        }
+                        break;
+                    }
+                }
+                let f = Expr { kind: ExprKind::Name("$list".into()), span: start };
+                Ok(Expr { kind: ExprKind::Apply { function: Box::new(f), args }, span: self.span_from(start) })
+            }
             Tok::Ident(s) if !is_keyword(&s) || self.end_is_name() => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Name(s), span: start })

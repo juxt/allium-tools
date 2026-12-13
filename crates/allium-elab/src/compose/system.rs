@@ -498,6 +498,22 @@ struct Design<'a> {
     narrowed: HashMap<String, BTreeSet<String>>,
     /// Some write to state keyed by a number needs the scope's numbers (`$numbers`).
     needs_numbers: bool,
+    /// Bounded responses whose obligation starts when a condition becomes true (2026-12-13): each
+    /// keeps, per obligation, how far its frame has advanced while it waits, in ghost state every
+    /// step updates.
+    elapsed: Vec<Elapsed>,
+}
+
+/// The ghost state of one bounded response whose trigger is a condition: its name, the
+/// obligation's binders (typed), the condition under which an obligation waits, the frame's
+/// measure, and the bound.
+#[derive(Clone, Debug)]
+struct Elapsed {
+    state: String,
+    binders: Vec<Param>,
+    waiting: Expr,
+    measure: Expr,
+    bound: Expr,
 }
 
 /// An input handler of a component (`on x.y(patterns) then ...`), resolved: the component, the
@@ -578,6 +594,7 @@ impl<'a> Design<'a> {
             instances: BTreeMap::new(),
             sums,
             ctor_sum,
+            elapsed: Vec::new(),
             world_names,
             members: Vec::new(),
             steps: HashMap::new(),
@@ -722,6 +739,7 @@ impl<'a> Design<'a> {
         self.events();
         self.store_steps();
         self.kept_logs();
+        self.elapsed_updates();
         self.provider_notes();
     }
 
@@ -1545,6 +1563,9 @@ impl<'a> Design<'a> {
                     let target = match &a.kind {
                         ExprKind::Name(n) => inst.args.get(n).cloned(),
                         ExprKind::Placeholder(t) => Some(Bound::Placeholder(t.clone())),
+                        // A value computed from the component's parameters (2026-12-13:
+                        // `satisfies UniformCharacters(otp-character(alphabet))`).
+                        ExprKind::Apply { .. } => Some(Bound::Value(self.rename(&u, a, &[]))),
                         _ => None,
                     };
                     match target {
@@ -1597,7 +1618,7 @@ impl<'a> Design<'a> {
                 }
                 for m in &k.members {
                     let Member::Claim(c) = m else { continue };
-                    let taken = self.claims.contains_key(&c.name.text) || self.basis.liveness.iter().any(|l| l.name == c.name.text);
+                    let taken = self.claims.contains_key(&c.name.text) || self.basis.liveness.iter().any(|l| l.name == c.name.text) || self.basis.probabilities.iter().any(|p| p.name == c.name.text) || self.basis.fairness.values().any(|(_, n)| n == &c.name.text);
                     let name = if taken { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
                     // The view of each log the claim names (decided 2026-12-12).
@@ -1624,9 +1645,16 @@ impl<'a> Design<'a> {
                         self.basis.claim_placeholders.insert(name.clone(), resting);
                     }
                     if is_liveness(body) {
-                        self.liveness_claim(&name, Some(&k.name.text), &u, body, &flat, c.span);
+                        self.error(c.span, &format!("guarantee `{name}` of `{}`", k.name.text), crate::EVENTUALLY_WITHDRAWN);
                         continue;
                     }
+                    if self.probability_claim(&name, Some(&k.name.text), &u, body, &flat, c.span) {
+                        continue;
+                    }
+                    if self.fairness_promise(&name, &u, body, c.span) {
+                        continue;
+                    }
+                    let flat = if names_in(body).contains("responds") { self.response_claim(&name, Some(&k.name.text), &u, body, &flat, c.span) } else { flat };
                     self.claims.insert(name.clone(), ClaimOwner::Contract { contract: k.name.text.clone() });
                     self.claim_texts.insert(name.clone(), printer::expr(body));
                     self.members.push(Member::Claim(Claim { kind: c.kind, name: nm(&name, c.name.span), body: Some(flat), by: c.by.clone(), span: c.span }));
@@ -1638,10 +1666,42 @@ impl<'a> Design<'a> {
                 let Some(body) = &c.body else { continue };
                 let name = format!("{u}.{}", c.name.text);
                 let flat = self.rename(&u, body, &[]);
+                // The views of the logs its own parameters are bound to (2026-12-13: a component's
+                // own guarantee may read what it appended, as its contracts' do).
+                let flat = if names_in(body).contains("emitted") || names_in(body).contains("acknowledged") {
+                    let mut logs: HashMap<String, (String, String)> = HashMap::new();
+                    for p in inst.comp.header() {
+                        let Some(t) = p.ty.as_ref().filter(|t| t.name.text == "AppendLog") else { continue };
+                        let (Some(Bound::Inst(j)), Some(msg)) = (inst.args.get(&p.name.text), t.args.first()) else { continue };
+                        logs.insert(j.clone(), (j.clone(), printer::expr(msg)));
+                    }
+                    let mut promises = Vec::new();
+                    match self.views(&flat, &logs, &mut promises) {
+                        Ok(v) => {
+                            if !promises.is_empty() {
+                                self.basis.durability.insert(name.clone(), promises);
+                            }
+                            v
+                        }
+                        Err(why) => {
+                            self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` is not checked: {why}"));
+                            continue;
+                        }
+                    }
+                } else {
+                    flat
+                };
                 if is_liveness(body) {
-                    self.liveness_claim(&name, None, &u, body, &flat, c.span);
+                    self.error(c.span, &format!("guarantee `{name}`"), crate::EVENTUALLY_WITHDRAWN);
                     continue;
                 }
+                if self.probability_claim(&name, None, &u, body, &flat, c.span) {
+                    continue;
+                }
+                if self.fairness_promise(&name, &u, body, c.span) {
+                    continue;
+                }
+                let flat = if names_in(body).contains("responds") { self.response_claim(&name, None, &u, body, &flat, c.span) } else { flat };
                 self.claims.insert(name.clone(), ClaimOwner::Component);
                 self.claim_texts.insert(name.clone(), printer::expr(body));
                 self.members.push(Member::Claim(Claim { kind: c.kind, name: nm(&name, c.name.span), body: Some(flat), by: c.by.clone(), span: c.span }));
@@ -1649,18 +1709,25 @@ impl<'a> Design<'a> {
         }
     }
 
-    /// A liveness promise (2026-12-13), `every x. P implies eventually(Q)` in flat terms: its
-    /// premise and its goal become two claims the search for a run ending in a loop reads, under
-    /// the same binders. Other shapes, and a promise holding a placeholder, are not checked, and
-    /// the note says why.
-    fn liveness_claim(&mut self, name: &str, contract: Option<&str>, owner: &str, body: &Expr, flat: &Expr, span: Span) {
+    /// A bounded response (decided 2026-12-13), in flat terms: `every x. [P implies] view |>
+    /// responds(trigger, outcomes, within(frame, n))`. It is a safety claim, returned for the
+    /// search and the proofs to check like any other. Two readings, by what the trigger is:
+    ///
+    /// * a pattern of the view's messages: the obligation starts at each such message, and the
+    ///   frame is the view itself, `_` or a pattern of its messages (`List.responds`, read along
+    ///   the view alone);
+    /// * a condition (`emitted(requests) |> contains(r)`, `till(w) = me`): the obligation starts
+    ///   when the condition becomes true and waits until the view holds an outcome; the frame is
+    ///   anything that can be measured (a log's length, a pattern of the view's messages counted,
+    ///   a count, a clock's reading). The composition keeps, per obligation, how far the frame has
+    ///   advanced while it waits, in ghost state every step updates ([`Elapsed`]), and the claim
+    ///   reads it.
+    ///
+    /// Either way, the one unbounded part, that the frame advances at all, is checked as a search
+    /// for a run ending in a loop in which an obligation waits for ever (SCOPE-2 as amended): there
+    /// the frame never advances, so the bound never comes due.
+    fn response_claim(&mut self, name: &str, contract: Option<&str>, owner: &str, body: &Expr, flat: &Expr, span: Span) -> Expr {
         let whose = contract.map(|k| format!(" of `{k}`")).unwrap_or_default();
-        if has_placeholder(flat) {
-            self.note(NoteKind::NotElaborated, span, format!(
-                "guarantee `{name}`{whose} is not checked: a liveness promise with a placeholder in it (read as false it would fail where the placeholder might hold; read as true it would hold vacuously)"
-            ));
-            return;
-        }
         let (binders, inner) = match &flat.kind {
             ExprKind::Quantified { quantifier: Quantifier::Every, binders, body } => (binders.clone(), &**body),
             _ => (Vec::new(), flat),
@@ -1669,33 +1736,315 @@ impl<'a> Design<'a> {
             ExprKind::Binary { op: BinaryOp::Implies, left, right } => (Some((**left).clone()), &**right),
             _ => (None, inner),
         };
-        let q = match &goal.kind {
-            ExprKind::Apply { function, args } if head_name(function) == Some("eventually") && args.len() == 1 => args[0].value.clone(),
-            _ => {
-                self.note(NoteKind::NotElaborated, span, format!(
-                    "guarantee `{name}`{whose} is not checked: the tool reads a liveness promise written `every x. P implies eventually(Q)` (the `every` and the `P implies` optional), and this one is written otherwise"
-                ));
-                return;
+        let call = match &goal.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => right.piped(left),
+            ExprKind::Apply { .. } => Some(goal.clone()),
+            _ => None,
+        };
+        let parts = call.as_ref().and_then(|c| match &c.kind {
+            ExprKind::Apply { function, args } if head_name(function) == Some("responds") && args.len() == 4 => Some(args.iter().map(|a| a.value.clone()).collect::<Vec<_>>()),
+            _ => None,
+        });
+        let Some(parts) = parts else {
+            self.note(NoteKind::Assumed, span, format!(
+                "guarantee `{name}`{whose}: checked as a safety claim; that its frames advance is not checked, as the tool reads that only of a promise written `every x. [P implies] view |> responds(trigger, outcomes, within(frame, n))`"
+            ));
+            return flat.clone();
+        };
+        let [trigger, outcomes, bound, view] = [&parts[0], &parts[1], &parts[2], &parts[3]];
+        let frame = match &bound.kind {
+            ExprKind::Apply { function, args } if head_name(function) == Some("within") && args.len() == 2 => (args[0].value.clone(), args[1].value.clone()),
+            // The elaborator reports the malformed bound.
+            _ => return flat.clone(),
+        };
+        let close = |e: Expr, bs: &[Param]| if bs.is_empty() { e } else { ex(ExprKind::Quantified { quantifier: Quantifier::Every, binders: bs.to_vec(), body: Box::new(e) }, span) };
+        let with_premise = |e: Expr| match &premise {
+            Some(p) => bin(BinaryOp::And, p.clone(), e),
+            None => e,
+        };
+        let shown = |e: &Expr| printer::expr(e);
+        let every = is_wildcard_e(&frame.0) || shown(&frame.0) == shown(view);
+        // `within(view |> filter(p), n)`: the messages of the view matching `p`.
+        let frame = match &frame.0.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } if shown(left) == shown(view) && head_name(right) == Some("filter") && call_args(right).len() == 1 => (call_args(right)[0].value.clone(), frame.1),
+            _ => frame,
+        };
+        // A pattern of another log's messages (`emitted(requests) |> contains(read(tx, s)) implies
+        // emitted(replies) |> responds(read(tx, s), ...)`, the working form of 2026-12-13): the
+        // obligation starts where the premise says the trigger happened, on its own log.
+        let view_message = match &view.kind {
+            ExprKind::Name(n) => n.strip_suffix(".contents").and_then(|j| self.logs.get(j)).cloned(),
+            _ => None,
+        };
+        // Foreign where its constructor belongs to another sum than the view's messages, or where the
+        // premise says it is contained in a log other than the view.
+        let contained_elsewhere = premise.as_ref().is_some_and(|p| {
+            let text = printer::expr(p);
+            text.contains(&format!("contains({})", shown(trigger))) && !text.contains(&shown(view))
+        });
+        let foreign = self.response_pattern(trigger)
+            && (contained_elsewhere || head_name(trigger).and_then(|h| self.ctor_sum.get(h)).zip(view_message.as_ref()).is_some_and(|(sum, msg)| sum != msg));
+        if foreign && premise.is_none() {
+            self.error(span, &format!("guarantee `{name}`{whose}"), format!(
+                "the trigger `{}` is not a message of the view `{}`: say where the obligation starts, `{} |> contains({}) implies ...`, or write the trigger as a condition",
+                shown(trigger), self.shown_view(view), "emitted(log)", shown(trigger)
+            ));
+            return flat.clone();
+        }
+        if self.response_pattern(trigger) && !foreign {
+            let waiting = apply_e("$waiting", vec![trigger.clone(), outcomes.clone(), bound.clone(), view.clone()], span);
+            let frame_text = if every {
+                format!("every message of `{}` advances it", self.shown_view(view))
+            } else {
+                format!("each message of `{}` matching `{}` advances it", self.shown_view(view), shown(&frame.0))
+            };
+            self.basis.responses.insert(name.to_string(), format!("frame: {frame_text}; bound: {} advances; an obligation starts at each message matching `{}` and is answered by a later one matching `{}`", shown(&frame.1), shown(trigger), shown(outcomes)));
+            let premise = with_premise(waiting.clone());
+            let goal = ex(ExprKind::Not(Box::new(waiting)), span);
+            self.loop_check(name, contract, owner, body, close(premise, &binders), close(goal, &binders), span);
+            return flat.clone();
+        }
+        // The trigger is a condition: the obligation starts when it becomes true.
+        let typed = match self.binder_types(&binders, flat) {
+            Ok(t) => t,
+            Err(why) => {
+                self.error(span, &format!("guarantee `{name}`{whose}"), why);
+                return flat.clone();
             }
         };
-        if premise.as_ref().is_some_and(is_liveness) || is_liveness(&q) {
-            self.note(NoteKind::NotElaborated, span, format!("guarantee `{name}`{whose} is not checked: `eventually` inside `eventually`, or in its premise, is not read"));
+        let answered = apply_e("contains", vec![outcomes.clone(), view.clone()], span);
+        let unanswered = ex(ExprKind::Not(Box::new(answered.clone())), span);
+        let waiting = if foreign { with_premise(unanswered) } else { with_premise(bin(BinaryOp::And, trigger.clone(), unanswered)) };
+        let starts = if foreign { premise.as_ref().map(|p| self.shown_view(p)).unwrap_or_default() } else { self.shown_view(trigger) };
+        let (measure, frame_text) = if every {
+            (apply_e("$measure", vec![view.clone()], span), format!("the length of `{}` (each message added advances it)", self.shown_view(view)))
+        } else if self.response_pattern(&frame.0) && head_name(&frame.0).is_some_and(|h| self.is_constructor(h)) {
+            (apply_e("$measure", vec![apply_e("filter", vec![frame.0.clone(), view.clone()], span)], span), format!("the messages of `{}` matching `{}`, counted", self.shown_view(view), shown(&frame.0)))
+        } else {
+            (apply_e("$measure", vec![frame.0.clone()], span), format!("`{}`, measured (a log's length, or a count as it stands; one that goes back advances by nothing)", self.shown_view(&frame.0)))
+        };
+        let state = format!("{name}.$elapsed");
+        let key: Vec<Expr> = typed.iter().map(|b| name_e(&b.name.text, span)).collect();
+        let elapsed = apply_e(&state, key, span);
+        self.states.insert(state.clone(), StateRole { ghost: true, internal: true, ..Default::default() });
+        self.members.push(Member::State(State {
+            ghost: true,
+            store: None,
+            name: nm(&state, span),
+            params: (!typed.is_empty()).then(|| typed.clone()),
+            result: Some(TypeExpr::named(nm("Natural", span))),
+            start: Some(ex(ExprKind::Number("0".into()), span)),
+            span,
+        }));
+        self.elapsed.push(Elapsed { state, binders: typed.clone(), waiting: waiting.clone(), measure, bound: frame.1.clone() });
+        self.basis.responses.insert(name.to_string(), format!(
+            "frame: {frame_text}; bound: {} advances; an obligation starts when `{}` becomes true and is answered when `{}` holds a message matching `{}` (the tool keeps how far the frame advanced while it waits)",
+            shown(&frame.1), starts, self.shown_view(view), shown(outcomes)
+        ));
+        self.loop_check(name, contract, owner, body, close(waiting.clone(), &typed), close(answered, &typed), span);
+        close(apply_e("$within", vec![waiting, elapsed, frame.1.clone()], span), &typed)
+    }
+
+    /// `probability(C) <= r` with one argument (provisional, 2026-12-13): the probability that a
+    /// run within the scope reaches a state where `C` holds. `C` becomes a claim of its own the
+    /// explorer reads (never checked as a guarantee); the bound is a fraction of whole numbers.
+    /// True where the claim is of this shape and was taken.
+    fn probability_claim(&mut self, name: &str, contract: Option<&str>, owner: &str, body: &Expr, flat: &Expr, span: Span) -> bool {
+        let ExprKind::Binary { op, left, right } = &flat.kind else { return false };
+        let opname = match op {
+            BinaryOp::Le => "<=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Ge => ">=",
+            BinaryOp::Gt => ">",
+            BinaryOp::Eq => "=",
+            _ => return false,
+        };
+        let event = match &left.kind {
+            ExprKind::Apply { function, args } if head_name(function) == Some("probability") && args.len() == 1 => args[0].value.clone(),
+            _ => return false,
+        };
+        let whose = contract.map(|k| format!(" of `{k}`")).unwrap_or_default();
+        let number = |e: &Expr| match &e.kind {
+            ExprKind::Number(n) => n.parse::<u64>().ok(),
+            _ => None,
+        };
+        let bound = match &right.kind {
+            ExprKind::Binary { op: BinaryOp::Div, left: a, right: b } => number(a).zip(number(b)).filter(|(_, d)| *d > 0),
+            _ => number(right).map(|n| (n, 1)),
+        };
+        let Some(bound) = bound else {
+            self.error(span, &format!("guarantee `{name}`{whose}"), format!(
+                "`{}`: the bound on a probability is a fraction of two whole numbers (`1 / 1296`)",
+                printer::expr(right)
+            ));
+            return true;
+        };
+        let ev = format!("{name}.$event");
+        self.claims.insert(ev.clone(), ClaimOwner::Liveness { claim: name.to_string() });
+        self.claim_texts.insert(ev.clone(), printer::expr(&event));
+        self.members.push(Member::Claim(Claim { kind: ClaimKind::Guarantee, name: nm(&ev, span), body: Some(event), by: Vec::new(), span }));
+        self.basis.probabilities.push(ProbabilityClaim {
+            name: name.to_string(),
+            text: printer::expr(body),
+            owner: owner.to_string(),
+            contract: contract.map(str::to_string),
+            event: ev,
+            op: opname.to_string(),
+            bound,
+        });
+        true
+    }
+
+    /// A fairness promise (2026-12-13: a fairness promise names its kind; spelling provisional):
+    /// `guarantee g : fair(weak)`, `fair(strong)`, `fair(within(frame, n))` (bounded in a frame)
+    /// or `fair(probabilistic)`, about the promising component's own actions. One that names no
+    /// kind is an error. True where the claim is one (it is then not a claim of its own).
+    fn fairness_promise(&mut self, name: &str, owner: &str, body: &Expr, span: Span) -> bool {
+        let ExprKind::Apply { function, args } = &body.kind else {
+            if matches!(&body.kind, ExprKind::Name(n) if n == "fair") {
+                self.error(span, &format!("guarantee `{name}`"), FAIRNESS_KINDS);
+                return true;
+            }
+            return false;
+        };
+        if head_name(function) != Some("fair") {
+            return false;
+        }
+        let kind = match args.as_slice() {
+            [a] => match &a.value.kind {
+                ExprKind::Name(k) if k == "weak" || k == "strong" || k == "probabilistic" => k.clone(),
+                ExprKind::Apply { function, args } if head_name(function) == Some("within") && args.len() == 2 => "bounded".to_string(),
+                _ => {
+                    self.error(span, &format!("guarantee `{name}`"), format!("`{}`: {FAIRNESS_KINDS}", printer::expr(body)));
+                    return true;
+                }
+            },
+            _ => {
+                self.error(span, &format!("guarantee `{name}`"), format!("`{}`: {FAIRNESS_KINDS}", printer::expr(body)));
+                return true;
+            }
+        };
+        if matches!(kind.as_str(), "bounded" | "probabilistic") {
+            self.note(NoteKind::NotElaborated, span, format!(
+                "guarantee `{name}`: a fairness promise of kind {kind} is read but not yet checked: the search for a run ending in a loop checks qualitative fairness only, and assumes weak fairness of `{owner}`'s actions in its place (every verdict that rests on it says so)"
+            ));
+        }
+        self.basis.fairness.insert(owner.to_string(), (kind, name.to_string()));
+        true
+    }
+
+    /// A trigger written as a pattern of messages (as against a condition).
+    fn response_pattern(&self, p: &Expr) -> bool {
+        match &p.kind {
+            ExprKind::Binary { op: BinaryOp::Or, left, right } => self.response_pattern(left) && self.response_pattern(right),
+            ExprKind::Choice(xs) => xs.iter().all(|x| self.response_pattern(x)),
+            ExprKind::Placeholder(_) => true,
+            _ => self.pattern_shape(p),
+        }
+    }
+
+    /// A view as the spec names it: `emitted(replies)` for the kept contents of `replies`.
+    fn shown_view(&self, e: &Expr) -> String {
+        let mut text = printer::expr(e);
+        for log in self.logs.keys() {
+            text = text.replace(&format!("{log}.contents"), &format!("emitted({log})"));
+        }
+        text
+    }
+
+    /// The binders of a response with their types: as written, or the type of the constructor
+    /// field each is used in (`read(tx, s)` gives `tx` the type of `read`'s first field).
+    fn binder_types(&self, binders: &[Param], e: &Expr) -> Result<Vec<Param>, String> {
+        let mut out = Vec::new();
+        for b in binders {
+            if b.ty.is_some() {
+                out.push(b.clone());
+                continue;
+            }
+            let ty = self.field_type_of(&b.name.text, e);
+            let Some(ty) = ty else {
+                return Err(format!(
+                    "a bounded response whose trigger is a condition keeps how far its frame has advanced for each `{}`, so it needs the binder's type: write `every {} : T.`",
+                    b.name.text, b.name.text
+                ));
+            };
+            out.push(Param { name: b.name.clone(), ty: Some(ty) });
+        }
+        Ok(out)
+    }
+
+    /// The type of the constructor field `x` is written in, somewhere in `e`.
+    fn field_type_of(&self, x: &str, e: &Expr) -> Option<TypeExpr> {
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if let Some(c) = head_name(function) {
+                if let Some(alts) = self.ctor_sum.get(c).and_then(|sum| self.sums.get(sum)) {
+                    if let Some(alt) = alts.iter().find(|a| a.name.text == c) {
+                        for (a, p) in args.iter().zip(&alt.payload) {
+                            if matches!(&a.value.kind, ExprKind::Name(n) if n == x) {
+                                if let Some(t) = &p.ty {
+                                    return Some(t.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // A given or a state applied to `x`: the type of its parameter.
+            if let Some(f) = head_name(function) {
+                if let Some(t) = self.param_type_of(f, x, args) {
+                    return Some(t);
+                }
+            }
+        }
+        e.children().into_iter().find_map(|c| self.field_type_of(x, c))
+    }
+
+    /// Where `f(args)` is a given of the world with `x` among its arguments: the type of that
+    /// parameter.
+    fn param_type_of(&self, f: &str, x: &str, args: &[Arg]) -> Option<TypeExpr> {
+        let given = self.spec.items.iter().find_map(|i| match i {
+            Item::Member(Member::Given(g)) if g.name.text == f => Some(g),
+            _ => None,
+        })?;
+        let params = given.params.as_ref()?;
+        args.iter().zip(params).find_map(|(a, p)| matches!(&a.value.kind, ExprKind::Name(n) if n == x).then(|| p.ty.clone()).flatten())
+    }
+
+    /// The search for a run ending in a loop, for the one unbounded part of a bounded response:
+    /// that its frame advances. `premise` is the obligation waiting and `goal` its being
+    /// answered, each closed under the response's binders; a run that reaches `premise` and then
+    /// loops for ever without `goal` is one where the obligation waits and its frame never
+    /// advances (were it to advance, the state would change, or the bound would pass).
+    #[allow(clippy::too_many_arguments)]
+    fn loop_check(&mut self, name: &str, contract: Option<&str>, owner: &str, body: &Expr, premise: Expr, goal: Expr, span: Span) {
+        if has_placeholder(&premise) || has_placeholder(&goal) {
+            let whose = contract.map(|k| format!(" of `{k}`")).unwrap_or_default();
+            self.note(NoteKind::NotElaborated, span, format!(
+                "guarantee `{name}`{whose}: that its frame advances is not checked: a placeholder in the trigger or the outcomes (read as false it would fail where the placeholder might hold; read as true it would hold vacuously)"
+            ));
             return;
         }
-        let close = |e: Expr| if binders.is_empty() { e } else { ex(ExprKind::Quantified { quantifier: Quantifier::Every, binders: binders.clone(), body: Box::new(e) }, span) };
+        let check = format!("{name}: frame advances");
         let premise_name = format!("{name}.$premise");
         let goal_name = format!("{name}.$goal");
         // Each half mentions the other (`or true`, which changes nothing) so that every binder's
         // type is fixed by its uses, wherever in the promise they are.
-        let p = premise.unwrap_or_else(|| name_e("true", span));
+        let strip = |e: &Expr| -> (Vec<Param>, Expr) {
+            match &e.kind {
+                ExprKind::Quantified { quantifier: Quantifier::Every, binders, body } => (binders.clone(), (**body).clone()),
+                _ => (Vec::new(), e.clone()),
+            }
+        };
+        let ((bs, p), (_, q)) = (strip(&premise), strip(&goal));
+        let close = |e: Expr| if bs.is_empty() { e } else { ex(ExprKind::Quantified { quantifier: Quantifier::Every, binders: bs.clone(), body: Box::new(e) }, span) };
         let either = |x: &Expr, y: &Expr| bin(BinaryOp::And, x.clone(), bin(BinaryOp::Or, y.clone(), name_e("true", span)));
         for (n, e) in [(&premise_name, close(either(&p, &q))), (&goal_name, close(either(&q, &p)))] {
-            self.claims.insert(n.clone(), ClaimOwner::Liveness { claim: name.to_string() });
+            self.claims.insert(n.clone(), ClaimOwner::Liveness { claim: check.clone() });
             self.claim_texts.insert(n.clone(), printer::expr(&e));
             self.members.push(Member::Claim(Claim { kind: ClaimKind::Guarantee, name: nm(n, span), body: Some(e), by: Vec::new(), span }));
         }
         self.basis.liveness.push(LivenessClaim {
-            name: name.to_string(),
+            name: check,
             contract: contract.map(str::to_string),
             text: printer::expr(body),
             owner: owner.to_string(),
@@ -1704,7 +2053,45 @@ impl<'a> Design<'a> {
             premise: premise_name,
             goal: goal_name,
             of_composition: owner == self.system,
+            response: Some(name.to_string()),
+            fairness: "weak".into(),
+            fairness_text: Vec::new(),
         });
+    }
+
+    /// Every step updates the ghost state of each bounded response whose trigger is a condition
+    /// (2026-12-13): how far its frame advanced while its obligation waited, read from the state
+    /// before the step and the state after it.
+    fn elapsed_updates(&mut self) {
+        if self.elapsed.is_empty() {
+            return;
+        }
+        let elapsed = std::mem::take(&mut self.elapsed);
+        for m in self.members.iter_mut() {
+            let Member::Action(a) = m else { continue };
+            let Some(effects) = a.effects.as_mut() else { continue };
+            let changes: Vec<Effect> = effects.iter().filter(|e| matches!(e, Effect::Assign { .. } | Effect::Becomes { .. } | Effect::Every { .. })).cloned().collect();
+            let changed: BTreeSet<String> = changes.iter().filter_map(|e| effect_head(e).map(str::to_string)).collect();
+            let refs: Vec<&Effect> = changes.iter().collect();
+            let span = a.span;
+            for g in &elapsed {
+                // The obligation's binders, renamed apart from the step's own parameters (an
+                // action `answer(j)` and a promise `every j.` must not share `j`).
+                let fresh: HashMap<String, String> = g.binders.iter().map(|b| (b.name.text.clone(), format!("{}$obligation", b.name.text))).collect();
+                let rn = |n: &str| fresh.get(n).map(|x| name_e(x, span));
+                let waiting = map_names(&g.waiting, &mut Vec::new(), &rn);
+                let measure = map_names(&g.measure, &mut Vec::new(), &rn);
+                let binders: Vec<Param> = g.binders.iter().map(|b| Param { name: nm(&fresh[&b.name.text], b.name.span), ty: b.ty.clone() }).collect();
+                let key: Vec<Expr> = binders.iter().map(|b| name_e(&b.name.text, span)).collect();
+                let now = apply_e(&g.state, key, span);
+                let after = |e: &Expr| value_after(e, &refs, &changed);
+                let value = apply_e("$advance", vec![now.clone(), waiting.clone(), after(&waiting), measure.clone(), after(&measure), g.bound.clone()], span);
+                let assign = Effect::Assign { target: now, value };
+                let eff = if binders.is_empty() { assign } else { Effect::Every { binders, effect: Box::new(assign) } };
+                effects.push(eff);
+            }
+        }
+        self.elapsed = elapsed;
     }
 
     /// Whose actions are fair, and whose promises each liveness promise relies on, in an order
@@ -1777,6 +2164,17 @@ impl<'a> Design<'a> {
             for l in self.basis.liveness.iter().filter(|l| &l.owner == o) {
                 let mut l = l.clone();
                 l.fair = if *o == self.system { held.clone() } else { vec![o.clone()] };
+                // The kind of fairness assumed: each fair instance's own promise (2026-12-13).
+                let kinds: Vec<(String, Option<(String, String)>)> = l.fair.iter().map(|f| (f.clone(), self.basis.fairness.get(f).cloned())).collect();
+                l.fairness = if !kinds.is_empty() && kinds.iter().all(|(_, k)| k.as_ref().is_some_and(|(k, _)| k == "strong")) { "strong".into() } else { "weak".into() };
+                l.fairness_text = kinds
+                    .iter()
+                    .map(|(f, k)| match k {
+                        Some((k, n)) if k == "weak" || k == "strong" => format!("`{f}` promises {k} fairness of its own actions (`{n}`)"),
+                        Some((k, n)) => format!("`{f}` promises {k} fairness (`{n}`), which is not yet checked; weak fairness of its actions is assumed in its place"),
+                        None => format!("`{f}` writes no fairness promise: weak fairness of its own actions is assumed (provisional, 2026-12-13)"),
+                    })
+                    .collect();
                 l.relies = relies[o].iter().cloned().collect();
                 sorted.push(l);
             }
@@ -2435,6 +2833,38 @@ impl<'a> Design<'a> {
         let mut paths = vec![Piece::default()];
         for e in effects {
             match e {
+                // `do x <- d ... end` in an action (2026-12-13): `x` is drawn from `d`, a
+                // probabilistic choice of the step. It becomes a parameter of the step, possible
+                // where `d` gives it weight (`$possible(d, x)`, which the explorer reads as the
+                // choice's probability).
+                Effect::Match(m) if head_name(&m.scrutinee) == Some("$draw") => {
+                    let [arm] = m.arms.as_slice() else {
+                        return Err(err(m.span, decl, "internal error: a draw with more than one arm"));
+                    };
+                    let drawn_from = call_args(&m.scrutinee);
+                    let (ExprKind::Name(x), [d]) = (&arm.pattern.kind, drawn_from.as_slice()) else {
+                        return Err(err(m.span, decl, "a `do` block in an action draws into a name: `x <- distribution`"));
+                    };
+                    self.renamed_arms += 1;
+                    let k = self.renamed_arms;
+                    let drawn = format!("{x}'{k}");
+                    let d = self.rename(inst, &d.value, params);
+                    let ren = |n: &str| (n == x).then(|| name_e(&drawn, arm.pattern.span));
+                    let arm_effects: Vec<Effect> = arm.effects.iter().map(|e| map_effect(e, &mut Vec::new(), &ren)).collect();
+                    let guard = apply_e("$possible", vec![d, name_e(&drawn, arm.pattern.span)], m.span);
+                    let mut reads = BTreeSet::new();
+                    self.state_names(&guard, &mut reads);
+                    let head = Piece { params: vec![Param { name: nm(&drawn, arm.pattern.span), ty: None }], guards: vec![guard], labels: vec![format!("{x} drawn")], reads, ..Default::default() };
+                    let mut bound = params.to_vec();
+                    bound.push(drawn.clone());
+                    let mut next = Vec::new();
+                    for inner in self.expand(inst, &arm_effects, &bound, decl)? {
+                        for p in &paths {
+                            next.push(p.join(&head).join(&inner));
+                        }
+                    }
+                    paths = next;
+                }
                 Effect::Match(m) => {
                     let scrutinee = self.rename(inst, &m.scrutinee, params);
                     let mut next = Vec::new();
@@ -2851,6 +3281,11 @@ impl<'a> Design<'a> {
         }
         if !p.placeholders.is_empty() {
             self.basis.step_placeholders.insert(name.clone(), p.placeholders);
+        }
+        // The step's draws (2026-12-13): which of its guard conditions weigh a drawn value.
+        let draws: Vec<(usize, String)> = guards.iter().enumerate().filter(|(_, g)| head_name(g) == Some("$possible")).map(|(i, g)| (i, call_args(g).get(1).map(|a| printer::expr(&a.value)).unwrap_or_default())).collect();
+        if !draws.is_empty() {
+            self.basis.draws.insert(name.clone(), draws);
         }
         if !p.ignored.is_empty() {
             self.basis.ignored.insert(name.clone(), p.ignored.join("; "));
@@ -3590,10 +4025,17 @@ fn split_and(e: &Expr) -> Vec<Expr> {
 }
 
 /// The names a pattern binds: the names among a constructor's arguments, `_` aside.
-/// Does a claim say that something eventually happens? Such a claim fails only on an infinite
-/// run, shown as a run ending in a loop (2026-12-13).
+/// Does a claim say that something eventually happens? `eventually` is withdrawn (decided
+/// 2026-12-13): an error pointing to `responds`.
 fn is_liveness(e: &Expr) -> bool {
     names_in(e).contains("eventually")
+}
+
+/// What a fairness promise must name (2026-12-13; spellings provisional).
+const FAIRNESS_KINDS: &str = "a fairness promise names its kind (decided 2026-12-13): `fair(weak)` or `fair(strong)` (qualitative: an action that stays enabled, or is enabled again and again, is taken), `fair(within(frame, n))` (bounded in a named frame) or `fair(probabilistic)` (every outcome of the component's own random choices as likely as it says)";
+
+fn is_wildcard_e(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Name(n) if n == "_")
 }
 
 /// Is `p` a parameter of type `Order`, which a call need not give (SYNTAX-NOW: "stated in the

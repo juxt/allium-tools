@@ -1,0 +1,44 @@
+-- FIXTURE (allium-tools), 2026-12-13: bounded response (decided 2026-12-13: no bare "eventually"). A worker starts
+-- jobs and finishes them, publishing both on one log; it promises that every job started is finished, or given up,
+-- within a bound counted in the log's own postings. The tests vary the bound and its manners.
+
+entity Job
+type Event = started(j : Job) | done(j : Job) | gave-up(j : Job)
+
+-- A log nobody reads from: what the worker appends is kept for the claims.
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+contract Finishes(out : AppendLog(Event))
+  guarantee finishes-every-job :
+    every j. emitted(out) |> responds(started(j), done(j) | gave-up(j), within(_, 3))
+end
+
+component Worker(out : AppendLog(Event))
+  satisfies Finishes(out)
+  state begun(j : Job) : Boolean = false
+  state finished(j : Job) : Boolean = false
+
+  action start(j)
+    when begun(j) = false
+    then out.append(started(j)),
+         begun(j) := true
+
+  action finish(j)
+    when begun(j) = true, finished(j) = false
+    then out.append(done(j)),
+         finished(j) := true
+end
+
+component Shop(out : AppendLog(Event))
+  satisfies Finishes(out)
+  worker = Worker(out: out)
+end
+
+deploy
+  system = Shop(out: Ledger(Event))
+end
+
+def small = scope(sizes: { Job: 2 }, depth: 8)

@@ -124,10 +124,14 @@ contract ReplicatedLedger(
 
   -- No acknowledged debit is lost: it eventually appears in every node's published ledger. Writable at last; the
   -- afternoon version had "once that ledger has caught up" as a placeholder.
-  guarantee acked-is-kept :
+  -- FIXTURE (2026-12-13, `eventually` withdrawn): bounded in A's own acknowledgements (before A acknowledges two
+  -- more debits), one guarantee per follower; allium-rnd restates it on A's clock, which this fixture does not bind.
+  guarantee acked-is-kept-b :
     every t. emitted(acks-a) |> contains(acked(t)) implies
-      eventually(emitted(ledger-a) |> contains(t) and emitted(ledger-b) |> contains(t)
-                 and emitted(ledger-c) |> contains(t))
+      emitted(ledger-b) |> responds(acked(t), t, within(emitted(acks-a), 2))
+  guarantee acked-is-kept-c :
+    every t. emitted(acks-a) |> contains(acked(t)) implies
+      emitted(ledger-c) |> responds(acked(t), t, within(emitted(acks-a), 2))
   -- Only for node A's acknowledgements: three copies of this, one per node, or a quantifier over nodes whose logs
   -- are separate parameters. I wrote one.
 end
@@ -137,7 +141,7 @@ end
 contract Answers(order : Order, asked : AppendLog(Debit, order), acks : AppendLog(Ack, order))
   guarantee every-debit-answered :
     every t. emitted(asked) |> contains(t) implies
-      eventually(emitted(acks) |> contains(acked(t) | declined(t) | redirected(t)))
+      emitted(acks) |> responds(t, acked(t) | declined(t) | redirected(t), within(emitted(acks), 2))
 end
 
 -- ── THE NETWORK: a mesh a partition can cut ─────────────────────────────────────────────────────────────

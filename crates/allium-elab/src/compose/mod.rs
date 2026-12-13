@@ -140,6 +140,29 @@ pub struct LivenessClaim {
     pub goal: String,
     /// Promised by the composition itself (its contract), not by a component it holds.
     pub of_composition: bool,
+    /// The bounded response whose frame it checks advances (2026-12-13: every such search is one).
+    pub response: Option<String>,
+    /// The kind of fairness the search assumes of the fair instances' own actions (2026-12-13):
+    /// `weak` or `strong`, from their fairness promises, or `weak` where none is written (said so).
+    pub fairness: String,
+    /// What the fairness rests on, in words: each fair instance's fairness promise, or that it
+    /// wrote none.
+    pub fairness_text: Vec<String>,
+}
+
+/// `probability(C) <= r` (one argument; provisional, 2026-12-13): the probability that a run
+/// within the scope reaches a state where `C` holds, computed exactly by the explorer as the least
+/// and the greatest over schedulers, against the bound `r`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbabilityClaim {
+    pub name: String,
+    pub text: String,
+    pub owner: String,
+    pub contract: Option<String>,
+    /// The flat claim holding `C`.
+    pub event: String,
+    pub op: String,
+    pub bound: (u64, u64),
 }
 
 /// A provider bound in this design.
@@ -257,6 +280,18 @@ pub struct Basis {
     /// The liveness promises of this design, in the order they are checked: every promise a
     /// promise relies on comes before it.
     pub liveness: Vec<LivenessClaim>,
+    /// Per bounded response (2026-12-13): its frame, bound and how an obligation starts, in words
+    /// (every verdict on it states the frame).
+    pub responses: HashMap<String, String>,
+    /// Per step that draws (2026-12-13): the guard conditions (by position) that weigh a drawn
+    /// value, `Drawn (probability d x)`, and the drawn parameter. The explorer reads the step's
+    /// choices of those parameters as a probabilistic choice.
+    pub draws: HashMap<String, Vec<(usize, String)>>,
+    /// Claims about the probability of reaching an event within the scope (2026-12-13).
+    pub probabilities: Vec<ProbabilityClaim>,
+    /// Per instance: its fairness promise (2026-12-13: a fairness promise names its kind), the
+    /// kind and the promise's name.
+    pub fairness: HashMap<String, (String, String)>,
     /// Per step that is a component's own `action`: the instance and the action's name (for
     /// fairness on that component's actions, in the liveness check).
     pub owned: HashMap<String, (String, String)>,

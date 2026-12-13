@@ -51,6 +51,7 @@ pub mod ledger;
 pub mod liveness;
 pub mod model;
 pub mod por;
+pub mod prob;
 pub mod render;
 pub mod scopes;
 pub mod state;

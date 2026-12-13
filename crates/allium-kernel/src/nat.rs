@@ -7,14 +7,16 @@
 //! what keeps arithmetic on stored numbers from walking a chain of successors. This is Lean 4's
 //! design.
 //!
-//! **The native operations.** Three definitions reduce by a native computation when both their
+//! **The native operations.** Four definitions reduce by a native computation when both their
 //! arguments are numerals (literals, or `Nat.zero`/`Nat.succ` applied to one): `Nat.add`,
-//! `Nat.sub` (truncated) and `Nat.le` (to `True` or `False`). These are the arithmetic and
+//! `Nat.mul` (2026-12-13: exact probabilities multiply), `Nat.sub` (truncated) and `Nat.le` (to
+//! `True` or `False`). These are the arithmetic and
 //! comparisons the elaborator emits: `+` and the money `add` are `Nat.add`; covered subtraction
 //! (`-`, money `sub`) is `Nat.sub-covered`, which unfolds to `Nat.sub`; `<=` and `>=` are
-//! `Nat.le`; `<` and `>` are `Nat.lt`, which unfolds to `Nat.le` of a successor. Multiplication,
-//! division and the rest are not native, because nothing the elaborator produces uses them; they
-//! still compute, by their definitions.
+//! `Nat.le`; `<` and `>` are `Nat.lt`, which unfolds to `Nat.le` of a successor; `*` and the
+//! cross-multiplication that compares two probabilities are `Nat.mul`. Division and the rest are
+//! not native, because nothing the elaborator produces uses them; they still compute, by their
+//! definitions.
 //!
 //! **The trust argument.** A native result must be the value the definition would reduce to, or
 //! the kernel would accept proofs that the definitions do not justify. Three things secure it.
@@ -29,6 +31,7 @@
 //! 2. *Each native operation is the definition's value on numerals.* By induction on the second
 //!    argument, using the ι rules of `Nat.rec`:
 //!    `Nat.add m n` is `m + n` (`add m 0 = m`, `add m (k+1) = succ (add m k)`);
+//!    `Nat.mul m n` is `m * n` (`mul m 0 = 0`, `mul m (k+1) = add (mul m k) m`);
 //!    `Nat.sub m n` is `m - n` truncated at zero (`sub m 0 = m`, `sub m (k+1) = pred (sub m k)`,
 //!    `pred 0 = 0`, `pred (j+1) = j`);
 //!    `Nat.le m n` is `True` when `m <= n` and `False` otherwise (`le 0 n = True`,
@@ -64,6 +67,9 @@ pub const REFERENCE: &str = r#"(kernel-format 1)
 (def Nat.add (-> Nat Nat Nat)
   (fun ((m Nat) (n Nat))
     ((const Nat.rec 1) (fun ((_ Nat)) Nat) m (fun ((k Nat) (ih Nat)) (Nat.succ ih)) n)))
+(def Nat.mul (-> Nat Nat Nat)
+  (fun ((m Nat) (n Nat))
+    ((const Nat.rec 1) (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) (Nat.add ih m)) n)))
 (def Nat.pred (-> Nat Nat)
   (fun ((n Nat)) ((const Nat.rec 1) (fun ((_ Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n)))
 (def Nat.sub (-> Nat Nat Nat)
@@ -82,6 +88,7 @@ pub const REFERENCE: &str = r#"(kernel-format 1)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NatOp {
     Add,
+    Mul,
     Sub,
     Le,
 }
@@ -91,6 +98,7 @@ impl NatOp {
     pub(crate) fn of(name: &str) -> Option<NatOp> {
         match name {
             "Nat.add" => Some(NatOp::Add),
+            "Nat.mul" => Some(NatOp::Mul),
             "Nat.sub" => Some(NatOp::Sub),
             "Nat.le" => Some(NatOp::Le),
             _ => None,
@@ -110,6 +118,7 @@ pub enum NatResult {
 pub fn compute(op: NatOp, m: &Natural, n: &Natural) -> NatResult {
     match op {
         NatOp::Add => NatResult::Number(m.add(n)),
+        NatOp::Mul => NatResult::Number(m.mul(n)),
         NatOp::Sub => NatResult::Number(m.sub_truncated(n)),
         NatOp::Le => NatResult::Truth(m <= n),
     }

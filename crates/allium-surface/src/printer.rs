@@ -414,7 +414,22 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
                     None => expr(&a.value),
                 })
                 .collect();
-            format!("{}({})", expr_at(function, POSTFIX_LEVEL, false), args.join(", "))
+            match &function.kind {
+                // `[a, b]` and `do x <- d ... end`, kept under internal names (2026-12-13).
+                ExprKind::Name(n) if n == "$list" => format!("[{}]", args.join(", ")),
+                ExprKind::Name(n) if n == "$pure" && args.len() == 1 => format!("do {} end", args[0]),
+                ExprKind::Name(n) if n == "$bind" && args.len() == 2 => {
+                    let body = args[1].trim_start();
+                    match body.split_once(" -> ") {
+                        Some((x, rest)) => {
+                            let rest = rest.strip_prefix("do ").unwrap_or(rest);
+                            format!("do {x} <- {}; {rest}", args[0])
+                        }
+                        None => format!("do {} {body}", args[0]),
+                    }
+                }
+                _ => format!("{}({})", expr_at(function, POSTFIX_LEVEL, false), args.join(", ")),
+            }
         }
         ExprKind::Field { target, field } => {
             format!("{}.{field}", expr_at(target, POSTFIX_LEVEL, false))

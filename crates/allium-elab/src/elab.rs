@@ -955,6 +955,18 @@ impl<'s> Elab<'s> {
         if name == "$List" {
             return self.sequence_type(cx, t);
         }
+        // `List(T)` and `Distribution(T)` (2026-12-13, provisional), unless the spec declares
+        // its own.
+        if (name == "List" || name == "Distribution") && t.args.len() == 1 && !self.types.contains_key(name) {
+            let Some(inner) = type_of_expr(&t.args[0]) else {
+                let decl = cx.decl.clone();
+                self.err(t.span, &decl, format!("`{name}(...)` takes a type"));
+                return Err(());
+            };
+            let a = self.type_expr(cx, &inner)?;
+            let whole = core::app(core::cnst(name), a);
+            return Ok(if t.maybe { core::app(core::cnst("Maybe"), whole) } else { whole });
+        }
         if name == "Offset" && !self.offset_noted {
             self.offset_noted = true;
             self.note(
@@ -1086,6 +1098,25 @@ impl<'s> Elab<'s> {
             ));
         }
         Some(core::cnst(&name))
+    }
+}
+
+/// A type written as an argument (`Alphanumeric`, `List(Alphanumeric)`, `DeskName?` is not read).
+fn type_of_expr(e: &allium_surface::ast::Expr) -> Option<TypeExpr> {
+    use allium_surface::ast::ExprKind;
+    match &e.kind {
+        ExprKind::Name(n) => Some(TypeExpr::named(allium_surface::ast::Name { text: n.clone(), span: e.span })),
+        ExprKind::Apply { function, args } => match &function.kind {
+            ExprKind::Name(n) => Some(TypeExpr {
+                name: allium_surface::ast::Name { text: n.clone(), span: function.span },
+                args: args.iter().map(|a| a.value.clone()).collect(),
+                maybe: false,
+                to: None,
+                span: e.span,
+            }),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
