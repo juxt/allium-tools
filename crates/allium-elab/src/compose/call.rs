@@ -2254,6 +2254,26 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             }
         }
     }
+    // `never(a)` (2026-12-13): checked against the provider's own model through a flag `a` sets.
+    let nevers: Vec<String> = c
+        .members
+        .iter()
+        .filter_map(|m| match m {
+            Member::Claim(k) if k.kind == ClaimKind::Asserts => match k.body.as_ref().map(|b| &b.kind) {
+                Some(ExprKind::Apply { function, args }) if head_name(function) == Some("never") && args.len() == 1 => match &args[0].value.kind {
+                    ExprKind::Name(a) => Some(a.clone()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for a in &nevers {
+        let flag = format!("$took-{a}");
+        states.insert(flag.clone(), StateRole { ghost: true, ..Default::default() });
+        members.push(Member::State(State { ghost: true, store: None, name: nm(&flag, span), params: None, result: Some(named("Boolean", span)), start: Some(name_e("false", span)), span }));
+    }
     // The provider's sealed model: its state, and its actions as the environment's steps.
     let mut model_states = Vec::new();
     for m in &pc.members {
@@ -2289,6 +2309,9 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
                         apply_e("last-written", vec![name_e(&a.params[0].name.text, span)], span),
                         name_e(&a.params[1].name.text, span),
                     ));
+                }
+                if nevers.contains(&a.name.text) {
+                    effects.push(assign(name_e(&format!("$took-{}", a.name.text), span), name_e("true", span)));
                 }
                 a.effects = Some(effects);
                 steps.insert(a.name.text.clone(), StepRole::Provider(ProviderAction { binding: p.text.clone(), provider: p.text.clone(), action: a.name.text.clone() }));
@@ -2340,7 +2363,21 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             }
             Member::Claim(k) if k.kind == ClaimKind::Asserts => {
                 let Some(body) = &k.body else { continue };
+                if has_placeholder(body) {
+                    return Err(vec![err(k.span, &format!("asserts `{}` of `{}`", k.name.text, c.name.text), super::system::PLACEHOLDER_ASSERTS)]);
+                }
+                // `never(a)`: the flag `a` sets stays unset.
+                let never = match &body.kind {
+                    ExprKind::Apply { function, args } if head_name(function) == Some("never") && args.len() == 1 => match &args[0].value.kind {
+                        ExprKind::Name(a) => Some(bin(BinaryOp::Eq, name_e(&format!("$took-{a}"), span), name_e("false", span))),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let body = never.as_ref().unwrap_or(body);
                 let body = map_names(body, &mut Vec::new(), &|n| (n == "start").then(|| name_e(START, span)));
+                let mut model_states = model_states.clone();
+                model_states.extend(nevers.iter().map(|a| format!("$took-{a}")));
                 let body = reads(&body, &model_states).map_err(|m| vec![err(k.span, &format!("asserts `{}`", k.name.text), m)])?;
                 claims.insert(k.name.text.clone(), ClaimOwner::Asserted { provider: p.text.clone(), version: version.as_ref().map(|v| v.1).unwrap_or(0), binding: c.name.text.clone(), loaded: version.as_ref().map(|v| v.1) });
                 members.push(Member::Claim(Claim { kind: ClaimKind::Guarantee, name: k.name.clone(), body: Some(body), by: vec![], span: k.span }));

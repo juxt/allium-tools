@@ -56,6 +56,7 @@ use crate::por::Transitions;
 use crate::render;
 use crate::state::{Codec, Row};
 use crate::symmetry::{compose, identity, inverse, Perm, Symmetry};
+use allium_elab::compose::Trailing;
 use allium_kernel::TermKind;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -159,6 +160,28 @@ pub struct CellOutcome {
     /// Random runs made, and the steps they took.
     pub random_runs: u64,
     pub random_steps: u64,
+    /// A shortest run to a deadlock (PRIN-12, CSP): a state where some send waits for a take
+    /// that has not been made, and no step of the design can happen (a provider's fault on its
+    /// own is not progress). Its note names the sends waiting.
+    pub deadlock: Option<Trace>,
+    /// Per liveness promise of the model ([`crate::liveness`]): what the search for a run ending
+    /// in a loop found, folded over the explorations.
+    pub liveness: Vec<LiveCell>,
+}
+
+/// What the search for a run ending in a loop found for one liveness promise in one cell.
+#[derive(Clone, Debug, Default)]
+pub struct LiveCell {
+    /// A shortest run ending in a loop (prefix and loop together) over every exploration.
+    pub lasso: Option<Trace>,
+    /// Why some exploration could not close a loop, where none was found.
+    pub inconclusive: Option<String>,
+    pub explorations: u64,
+    pub states: u64,
+    /// The promises relied on in some exploration, and those not relied on (with why).
+    pub relied: BTreeSet<String>,
+    pub not_relied: BTreeSet<String>,
+    pub errors: BTreeSet<String>,
 }
 
 impl CellOutcome {
@@ -190,9 +213,9 @@ struct Ctx<'a> {
 /// its parameters and hidden choices. The step's type, instantiated with the settings and these
 /// values, is left waiting for the state (`rest`). The choices do not depend on the state, so
 /// they are listed once per exploration rather than once per state.
-struct Choice {
+pub(crate) struct Choice {
     /// The step's parameters (not its hidden choices), as data.
-    params_data: R<Vec<Data>>,
+    pub(crate) params_data: R<Vec<Data>>,
     /// The settings, then every parameter and hidden choice: what a footprint's keys are
     /// computed from.
     args: Vec<V>,
@@ -201,7 +224,7 @@ struct Choice {
 }
 
 /// Every choice for a step under settings `cfg`.
-fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_params: usize, cfg: &V) -> R<Vec<Choice>> {
+pub(crate) fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_params: usize, cfg: &V) -> R<Vec<Choice>> {
     let ty = mach.eval_in(code, &[]);
     let V::Pi(_, clo) = ty else { return Err("a step that is not a rule (an explorer bug)".into()) };
     let ty = mach.inst(&clo, cfg.clone());
@@ -232,7 +255,7 @@ fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_params: usiz
 
 /// Every choice of a step from state `s`: the state after where its guard holds, or the first
 /// guard condition that fails.
-fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<Result<V, u16>>> {
+pub(crate) fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<Result<V, u16>>> {
     let mut out = Vec::with_capacity(choices.len());
     'each: for c in choices.iter() {
         let mut t = mach.inst(&c.rest, s.clone());
@@ -590,6 +613,8 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                 reductions: ReductionStats::default(),
                 random_runs: 0,
                 random_steps: 0,
+                deadlock: None,
+                liveness: vec![LiveCell::default(); m.live.len()],
             });
         }
     }
@@ -624,6 +649,10 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     // first pass also counts the steps and the hazards' effects.
     let mut passes: Vec<(Vec<bool>, Vec<bool>)> = vec![(vec![false; m.steps.len()], vec![false; m.claims.len()])];
     for (i, c) in m.claims.iter().enumerate() {
+        // The parts of a liveness promise are read by the search for a loop, never checked alone.
+        if c.role == allium_elab::ClaimRole::Liveness {
+            continue;
+        }
         match passes.iter_mut().find(|(x, _)| *x == c.excluded) {
             Some((_, check)) => check[i] = true,
             None => {
@@ -719,9 +748,37 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                 }
             }
             for (k, (excluded, check)) in passes.iter().enumerate() {
-                let pass = Pass { excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
+                let pass = Pass { deadline, excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
                 if let Err(e) = bfs(&cx, &mut mach, &mut codec, &mut sym, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
                     cell.errors.insert(e);
+                }
+            }
+            // Liveness promises: a run ending in a loop (2026-12-13), searched without symmetry.
+            if !m.live.is_empty() {
+                let ls = crate::liveness::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline);
+                for (li, lc) in cell.liveness.iter_mut().enumerate() {
+                    lc.explorations += 1;
+                    match &ls {
+                        Err(e) => {
+                            lc.errors.insert(e.clone());
+                        }
+                        Ok(o) => {
+                            lc.states += o.states as u64;
+                            lc.relied.extend(o.relied[li].iter().cloned());
+                            lc.not_relied.extend(o.not_relied[li].iter().cloned());
+                            match &o.found[li] {
+                                crate::liveness::Found::Loop(t) => {
+                                    if lc.lasso.as_ref().is_none_or(|b| t.len < b.len) {
+                                        lc.lasso = Some(t.clone());
+                                    }
+                                }
+                                crate::liveness::Found::Inconclusive(w) => {
+                                    lc.inconclusive.get_or_insert(w.clone());
+                                }
+                                crate::liveness::Found::None => {}
+                            }
+                        }
+                    }
                 }
             }
             if scope.random_runs > 0 {
@@ -748,6 +805,9 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
 /// (checked only until exercised), whether to count steps and hazards (only on the search of the
 /// whole system), and whether to use partial-order reduction.
 struct Pass<'a> {
+    /// When the search of this design must stop (the time cap), checked within an exploration
+    /// too, so one large instance cannot run past it.
+    deadline: Instant,
     excluded: &'a [bool],
     check: &'a [bool],
     proved: &'a [bool],
@@ -909,6 +969,14 @@ fn bfs(
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
     let run_limit = crate::por::RUN as u8;
     while let Some((label, id)) = frontier.pop() {
+        if Instant::now() > pass.deadline {
+            let msg = format!("the time cap ({} s) was hit within an exploration", scope.time_cap.as_secs());
+            if !cell.capped.contains(&msg) {
+                cell.capped.push(msg);
+            }
+            count_states(cell, pass, states.len());
+            return Ok(());
+        }
         {
             let n = &nodes[id as usize];
             // A node reached again by a better path was queued again; this entry is stale.
@@ -987,6 +1055,44 @@ fn bfs(
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
             fs.push((si, firings(mach, step_choices, step.n_hyps, &sv).map_err(|e| cannot(&e))?));
+        }
+        // A deadlock (PRIN-12): some send waits for a take, and nothing of the design can happen.
+        if pass.stats {
+            let mut waiting: BTreeSet<String> = BTreeSet::new();
+            let mut moves = false;
+            for (si, f) in &fs {
+                let step = &m.steps[*si];
+                for r in f {
+                    match (r, &step.trailing) {
+                        (Ok(_), _) if !step.quiet => moves = true,
+                        (Err(h), Some((from, ts))) if (*h as usize) >= *from => match ts.get(*h as usize - from) {
+                            Some(Trailing::Wait(q)) => {
+                                waiting.insert(format!("`{}` waits for a take on `{q}`", step.name.split(" / ").next().unwrap_or(&step.name)));
+                            }
+                            // A write beyond the scope's numbers: the run is cut here, and the
+                            // search is no longer complete (reported, never dropped silently).
+                            Some(Trailing::WithinNumbers(st)) => {
+                                let msg = format!(
+                                    "`{}` writes `{st}` at a key beyond the scope's numbers (up to {}), where the explorer keeps no slot: the run is cut there, so the search is incomplete; a larger `--numbers` reaches further",
+                                    step.name.split(" / ").next().unwrap_or(&step.name),
+                                    scope.numbers
+                                );
+                                if !cell.capped.iter().any(|c| c.starts_with(&msg)) {
+                                    let (t, _) = trace_to(codec, sym, &states, &nodes, id, None);
+                                    cell.capped.push(format!("{msg} (first after {} steps: {})", t.len, if t.summary.is_empty() { "at the start".to_string() } else { t.summary }));
+                                }
+                            }
+                            None => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+            if !moves && !waiting.is_empty() && better(&cell.deadlock, depth as usize, rank) {
+                let (mut t, _) = trace_to(codec, sym, &states, &nodes, id, None);
+                t.note = format!("deadlocked: {}; no step of the design can happen", waiting.into_iter().collect::<Vec<_>>().join("; "));
+                cell.deadlock = Some(t);
+            }
         }
         // Partial-order reduction: the enabled transitions of a stubborn set, where a smaller
         // one than all of them exists and the run of uncounted steps may grow.
@@ -1238,6 +1344,7 @@ fn random_runs(
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
         claimed[i] = !proved[i]
+            && c.role != allium_elab::ClaimRole::Liveness
             && c.assuming.iter().all(|(_, a)| {
                 let p = mach.eval_in(a, std::slice::from_ref(cfg));
                 mach.decide(&p).unwrap_or(false)

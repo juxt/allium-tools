@@ -184,9 +184,10 @@ component PartitionableMesh(Message : Type) satisfies Mesh(Message)
     when cut(from, to) = true
     then cut(from, to) := false
 
-  asserts never-full :
-    <placeholder: the mesh holds any number of messages in flight and never refuses or drops one for want of room;
-     real links have buffers, and a full one drops>
+  -- declared simplification `never-full`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the mesh holds any number of messages in flight and never refuses or drops one for want of room; real links
+  --   have buffers, and a full one drops
 end
 
 <placeholder: marking `cuts` and `heals` as visible to the explorer and to no production observer (the network
@@ -359,9 +360,9 @@ component ThreeNodeLedger(
   satisfies ReplicatedLedger(order-a, acks-a, ledger-a, order-b, acks-b, ledger-b, order-c, acks-c, ledger-c)
 
   -- A client's connection to its node: unbounded, a declared simplification.
-  requests-a = Queue(Debit, capacity: unbounded, full: block)
-  requests-b = Queue(Debit, capacity: unbounded, full: block)
-  requests-c = Queue(Debit, capacity: unbounded, full: block)
+  requests-a = Queue(Debit, capacity: unbounded, full: block, delivery: push)
+  requests-b = Queue(Debit, capacity: unbounded, full: block, delivery: push)
+  requests-c = Queue(Debit, capacity: unbounded, full: block, delivery: push)
   detector-a = AnyTimeSuspicion
   detector-b = AnyTimeSuspicion
   detector-c = AnyTimeSuspicion
@@ -382,7 +383,7 @@ component ThreeNodeLedger(
 end
 
 component SteadyMemory extends Memory
-  asserts never-restarts : <placeholder: process-restarts never happens>
+  asserts never-restarts : never(process-restarts)    -- FIXTURE 2026-12-13: written as a claim (spelling provisional)
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────

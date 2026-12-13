@@ -65,6 +65,9 @@ pub enum ClaimRole {
     Guarantee,
     /// A team's own addition to a provider (a reopening): checked, never proved, never relied on.
     Asserted,
+    /// The premise or goal of a liveness promise (2026-12-13): read by the search for a run
+    /// ending in a loop, never checked or proved on its own.
+    Liveness,
 }
 
 #[derive(Clone, Debug)]
@@ -719,6 +722,7 @@ impl<'s> Elab<'s> {
         }
         let role = match self.info.and_then(|i| i.claims.get(&c.name.text)) {
             Some(crate::compose::ClaimOwner::Asserted { .. }) => ClaimRole::Asserted,
+            Some(crate::compose::ClaimOwner::Liveness { .. }) => ClaimRole::Liveness,
             _ => ClaimRole::Guarantee,
         };
         // `(P) @ after X`: P just after every step X.

@@ -79,13 +79,16 @@ component VolatileStore satisfies RecordStore, Volatile
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   -- Where this model is gentler than a cache server; every verdict resting on this model lists them.
-  asserts never-evicts :
-    <placeholder: it never drops a slot it holds except by restarting. A real cache under memory pressure evicts
-     (Redis `maxmemory` with any policy but `noeviction`); a read then returns start(s) while the server runs>
-  asserts always-answers :
-    <placeholder: every write and read is answered: no time-outs, no connection loss, no unknown outcome>
-  asserts one-copy :
-    <placeholder: a single server: no replica serving reads that lag its writes>
+  -- declared simplification `never-evicts`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   it never drops a slot it holds except by restarting. A real cache under memory pressure evicts (Redis
+  --   `maxmemory` with any policy but `noeviction`); a read then returns start(s) while the server runs
+  -- declared simplification `always-answers`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   every write and read is answered: no time-outs, no connection loss, no unknown outcome
+  -- declared simplification `one-copy`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a single server: no replica serving reads that lag its writes
 end
 
 -- ── PROCESS MEMORY ───────────────────────────────────────────────────────────────────────────────────────
@@ -147,14 +150,16 @@ component DurableStore satisfies RecordStore, Durable
     then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
-  asserts whole-writes :
-    <placeholder: a write lands whole or not at all. A real file can be left with a torn record after a power
-     loss, unless the format checksums its records and drops the torn one>
-  asserts landed-is-kept :
-    <placeholder: once a write has landed it survives every restart: the disk and `fsync` do not lie, and the disk
-     is never lost>
-  asserts always-answers :
-    <placeholder: a write is never refused (disk full, permission, I/O error)>
+  -- declared simplification `whole-writes`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a write lands whole or not at all. A real file can be left with a torn record after a power loss, unless the
+  --   format checksums its records and drops the torn one
+  -- declared simplification `landed-is-kept`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   once a write has landed it survives every restart: the disk and `fsync` do not lie, and the disk is never lost
+  -- declared simplification `always-answers`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a write is never refused (disk full, permission, I/O error)
 end
 
 -- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
@@ -186,15 +191,19 @@ component TransactionalStore satisfies RecordStore, Transactional
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   -- Where this model is gentler than a database server. The name promises more than the model shows (hostile H-20);
   -- these say how much more.
-  asserts every-action-commits :
-    <placeholder: every action's writes commit: the server never refuses, aborts or times out a transaction>
-  asserts outcome-always-known :
-    <placeholder: the user always learns the outcome; a real client whose connection drops during COMMIT cannot
-     tell whether it committed>
-  asserts serialisable-actions :
-    <placeholder: each action sees every earlier action's writes and none of a concurrent one's>
-  asserts commits-survive-failover :
-    <placeholder: a committed write is never lost: no failover to an asynchronous replica that had not received it>
+  -- declared simplification `every-action-commits`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   every action's writes commit: the server never refuses, aborts or times out a transaction
+  -- declared simplification `outcome-always-known`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the user always learns the outcome; a real client whose connection drops during COMMIT cannot tell whether it
+  --   committed
+  -- declared simplification `serialisable-actions`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   each action sees every earlier action's writes and none of a concurrent one's
+  -- declared simplification `commits-survive-failover`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a committed write is never lost: no failover to an asynchronous replica that had not received it
 end
 
 -- What this means for a design: an idempotency record kept in a VolatileStore is gone after a restart; in a
@@ -248,8 +257,10 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
     then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
-  asserts one-relay :
-    <placeholder: one relay, relaying one message at a time, first waiting first>
-  asserts relay-append-lands :
-    <placeholder: the relay's `log.append` is never lost and never refused>
+  -- declared simplification `one-relay`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   one relay, relaying one message at a time, first waiting first
+  -- declared simplification `relay-append-lands`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the relay's `log.append` is never lost and never refused
 end

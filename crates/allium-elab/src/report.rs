@@ -47,6 +47,7 @@ impl Elaborated {
             let role = match c.role {
                 ClaimRole::Asserted => "asserted by this team",
                 ClaimRole::Guarantee => "guarantee",
+                ClaimRole::Liveness => "part of a liveness promise",
             };
             let mut extra = Vec::new();
             if !c.by.is_empty() {

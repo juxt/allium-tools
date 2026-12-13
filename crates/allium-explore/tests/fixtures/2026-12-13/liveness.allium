@@ -1,0 +1,49 @@
+-- FIXTURE (allium-tools), 2026-12-13: liveness as a run ending in a loop (SCOPE-2 as amended). A worker promises to
+-- finish each job it is given. The tests vary its manners: one that finishes; one that dithers between two states, in
+-- one of which it could finish (weak fairness lets it dither for ever); one that counts every turn (states never
+-- repeat, so the search cannot close a loop); and a pair that rely on each other.
+
+entity Job
+type Event = done(j : Job)
+
+-- A log nobody reads from: what the worker appends is kept for the claims.
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+contract Finishes(out : AppendLog(Event))
+  guarantee finishes-every-job :
+    every j. eventually(emitted(out) |> contains(done(j)))
+end
+
+component Worker(out : AppendLog(Event))
+  satisfies Finishes(out)
+  state finished(j : Job) : Boolean = false
+  state ready : Boolean = true
+  state turns : Natural = 0
+
+  action finish(j)
+    when ready = true, finished(j) = false
+    then out.append(done(j)),
+         finished(j) := true
+
+  action pause
+    when ready = true
+    then ready := false
+
+  action resume
+    when ready = false
+    then ready := true
+end
+
+component Shop(out : AppendLog(Event))
+  satisfies Finishes(out)
+  worker = Worker(out: out)
+end
+
+deploy
+  system = Shop(out: Ledger(Event))
+end
+
+def small = scope(sizes: { Job: 1 }, depth: 8)

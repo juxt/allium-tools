@@ -504,6 +504,9 @@ pub type R<T> = Result<T, String>;
 pub enum Purpose {
     /// A quantifier in a claim or guard: it must be finite; numbers are refused.
     Quantifier,
+    /// The keys of state: numbers range over `0..=nat_bound` (state keyed by numbers, 2026-12-13;
+    /// a write beyond is cut and reported by the composition's guard, never dropped).
+    Key,
     /// A value an instance or a step chooses: numbers range over `0..=nat_bound`.
     Choice,
 }
@@ -950,7 +953,7 @@ impl<'p> Machine<'p> {
                 let _ = params;
                 match purpose {
                     Purpose::Quantifier => Err("it quantifies over every number, which no finite scope covers".into()),
-                    Purpose::Choice => Ok((0..=self.nat_bound).map(V::Nat).collect()),
+                    Purpose::Choice | Purpose::Key => Ok((0..=self.nat_bound).map(V::Nat).collect()),
                 }
             }
             V::Head(k, params) => {

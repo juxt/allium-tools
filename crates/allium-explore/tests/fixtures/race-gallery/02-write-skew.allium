@@ -1,0 +1,529 @@
+-- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/02-write-skew.allium, read by the explorer
+-- with the evening libraries (allium-pkg tests/fixtures/library-2026-12-12-evening). Fixture-only changes, each also
+-- marked `FIXTURE` where it is made:
+--   1. The import of race 1's stores (a placeholder) replaced by race 1's fixture copy of `TxStore`, `SnapshotStore`
+--      and the contracts and names they use, pasted in (`ReadCommittedStore` left out: not in this design space).
+--   2. Queues as in race 1's fixture: the tool's ends (`QueueIn`, `QueueOut`), `full: drop-newest` (inert at capacity
+--      0) and `delivery: push`, the reading the specimen was written for.
+--   3. `Money(ccy(...))`, `Balance(ccy(...))` read as `Natural` and `Integer`; `Value(s)` (a placeholder) as `Integer`
+--      for every row, the stamp's start value 0 and a stamp written as 1 (in place of `none` and `some(w)`: only the
+--      write conflict matters).
+--   4. The attempt counter a finite `Try` (as race 1's fixture): the stores quantify over attempts (`every u.`), and
+--      a quantifier over attempts holding numbers covers every number, which no scope does. A third try retries as
+--      itself.
+--   5. `abort-victim`'s placeholder guard (a cycle in waits-for, which needs a transitive closure) written for two
+--      transactions: another open transaction holds a lock `tx` waits for and waits for one `tx` holds. With two
+--      withdrawals in scope, every cycle is of this length.
+--   6. `postings` bound to `KeptKafka`, race 1's extension stating the durability promise the tool reads, so the
+--      claim over what readers get is checked (Kafka-3-7-1 states none).
+--   7. The placeholder `asserts` of the stores kept as comments (an `asserts` must assert, 2026-12-13);
+--      `SteadyMemory.never-restarts` written `never(process-restarts)`.
+--   8. `on changes.acknowledged(e) then ()` removed: the tool's AppendLog has no acknowledgement.
+-- new syntax; DRAFT specimen (2026-12-12), written cold by spec-author from SYNTAX-NOW.md. Not read by the tool.
+-- Revised the same day under PRIN-10, PRIN-11 and METHOD-6 (friction/revision-01-06.md, entries V02-*), and
+-- REWRITTEN the same evening to the consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"). What the forms
+-- resolved and what friction remains: friction/evening-01-07.md (E02-*). Queue vocabulary as in race 1 (E-1).
+--
+-- RACE 2: WRITE SKEW.
+--
+-- The failure. A joint holding is two accounts that must together stay at or above zero: either may go negative if
+-- the other covers it. Two withdrawals, one from each account, each read both balances, each see the holding cover
+-- them, and each debit its own account. They wrote different rows, so snapshot isolation sees no conflict. Both
+-- commit, and the holding is short.
+--
+-- Evidence (frontier/increments/race-gallery-specimens.md, class 2). Cahill, Rohm and Fekete, "Serializable
+-- isolation for snapshot databases", SIGMOD 2008 (doctors on call; the basis of PostgreSQL 9.1's SSI). Jepsen
+-- PostgreSQL 12.3 (June 2020): serializable allowed G2-item, six cases in a two-minute run, fixed after the report.
+-- Hermitage (Kleppmann, 2014) tests G2-item per database and level.
+--
+-- Minimal run (2 writers, 1 store, 6 events). X holds 60, Y holds 40.
+--   1. T1 snapshot: X 60, Y 40.        2. T2 snapshot: X 60, Y 40.
+--   3. T1: 100 - 90 >= 0, X := -30.    4. T2: 100 - 90 >= 0, Y := -50.
+--   5. T1 commits.                     6. T2 commits. The holding is at -80.
+--
+-- The design space: the isolation level (as in race 1, plus a locking repeatable read), and one design choice in
+-- the teller: whether it also writes a row for the holding, which turns the skew into a write conflict
+-- ("materialising the conflict").
+
+-- The stores of race 1 are written over the names `Slot`, `Value`, `start`, `Request`, `DbReply`, `Attempt` and
+-- `Posting`; this file declares its own under the same names and takes the stores over them (E-5).
+-- FIXTURE: the import of race 1's stores replaced by the pasted copy below (change 1).
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Currency
+-- FIXTURE: `Money` and `Balance` read as `Natural` and `Integer` (change 3).
+
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Integer
+  |> filter(b -> b >= 0)
+
+def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)
+
+-- A joint holding of exactly two accounts. "The other account in my holding" is the form the check needs.
+entity Holding
+given holding(a : Account) : Holding
+given partner(a : Account) : Account
+  |> filter(b -> b <> a)
+  |> filter(same-currency-as(a))
+  |> filter(b -> holding(b) = holding(a))
+  where every b. partner(b) = a implies partner(a) = b     -- symmetric (F2-02: guessed form, unchanged)
+
+entity Withdrawal
+given from(w : Withdrawal)   : Account
+given amount(w : Withdrawal) : Natural
+given till(w : Withdrawal)   : Till                         -- one teller takes it (PRIN-10; V01-6)
+
+-- FIXTURE: a finite attempt counter (change 4); `Till` and `Outcome` as race 1 declares them.
+type Till = till-1 | till-2
+type Try = first | second | third
+def next-try(t : Try) : Try =
+  match t
+    first  -> second
+    second -> third
+    third  -> third
+type Attempt = attempt(w : Withdrawal, n : Try)
+type Outcome = committed | aborted
+
+type Posting = debited(w : Withdrawal, a : Account, m : Natural)
+
+-- The rows: balances, and the holding's stamp, the materialised conflict.
+type Slot = balance(a : Account) | stamp(h : Holding)
+-- FIXTURE: `Value(s)` read as `Integer`; a stamp starts at 0 (change 3).
+def start(s : Slot) =
+  match s
+    balance(a) -> opening-balance(a)
+    stamp(_)   -> 0
+
+type Request = begin(tx : Attempt) | read(tx : Attempt, s : Slot) | write(tx : Attempt, s : Slot, v : Integer)
+             | stage(tx : Attempt, m : Posting) | commit(tx : Attempt)
+type DbReply = read-value(tx : Attempt, s : Slot, v : Integer) | outcome(tx : Attempt, o : Outcome)
+
+-- The holding's running total as readers get it: both openings, less every debit on either account, each event once
+-- (`distinct-by(id)` removes a relay's redeliveries, not a second execution: C12).
+def holding-total(a : Account, postings) =
+  postings |> filter(debited(_, a, _) | debited(_, partner(a), _))
+           |> distinct-by(id)
+           |> scan(opening-balance(a) + opening-balance(partner(a)),
+                   (b, x) -> match x
+                     debited(_, _, m) -> b - m)
+
+def own-or(mine, theirs) =
+  match mine
+    some(x) -> x
+    none    -> theirs
+
+-- ── FIXTURE (change 1): RACE 1'S STORES, PASTED FROM ITS FIXTURE ─────────────────────────────────────────
+
+contract TxStore(requests : QueueOut(Request), replies : QueueIn(DbReply), changes : AppendLog(Posting))
+  guarantee no-dirty-reads :
+    <placeholder: a read-value(tx, s, v) in emitted(replies) carries tx's own write to s, or a value some committed
+     transaction wrote, or start(s). The history is now observable, as emitted(requests) and emitted(replies), but in
+     two queues with two orders, and `merge` of two orders is a type error (E-6)>
+  guarantee publishes-at-commit :
+    <placeholder: a message staged by tx is in emitted(changes) once if tx commits, and never if it aborts>
+
+  -- The store's liveness promise about its own outputs (fairness, DECISIONS 2026-12-12): every read and every commit
+  -- asked for is eventually answered. Without it the store may stall for ever.
+  guarantee answers-every-read :
+    every tx, s. emitted(requests) |> contains(read(tx, s)) implies
+      eventually(emitted(replies) |> contains(read-value(tx, s, _)))
+  guarantee answers-every-commit :
+    every tx. emitted(requests) |> contains(commit(tx)) implies
+      eventually(emitted(replies) |> contains(outcome(tx, _)))
+end
+
+-- The isolation levels, as what a client can observe. Still placeholders (F1-07, FM-06; narrowed to E-6).
+contract SnapshotReads
+  guarantee reads-a-snapshot :
+    <placeholder: every read by tx returns the value as of one point, tx's snapshot, plus tx's own writes>
+end
+
+contract FirstCommitterWins
+  guarantee no-lost-update :
+    <placeholder: two committed transactions that both wrote s do not both have snapshots taken before the other
+     committed>
+end
+
+contract Serializable
+  guarantee serializable :
+    <placeholder: the committed transactions' reads and writes are those of some serial order; Adya's "no cycle in
+     the direct serialisation graph", which needs a transitive closure the combinators do not have>
+end
+
+-- Read committed: each read sees the latest committed value; commit always succeeds; last writer wins.
+-- FIXTURE: race 1's ReadCommittedStore is not part of this race's design space; left out.
+
+-- Snapshot isolation, with the conflict check as a design choice. `unchecked` is MySQL 8.0.34's repeatable read as
+-- Jepsen found it (a snapshot, no conflict check); `write-write` is first-committer-wins, PostgreSQL's repeatable
+-- read; `read-write` also aborts if anything tx READ was committed by another since tx began: optimistic
+-- validation, which is serialisable for reads of fixed rows (not for predicates, specimen 3).
+type Check = unchecked | write-write | read-write
+
+-- FIXTURE: `outcome-of` is inlined into `decide` below (the tool reads a `Boolean` as a proposition, which a
+-- definition cannot match on).
+
+component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply), changes : AppendLog(Posting),
+                        check : Check)
+  satisfies TxStore(requests, replies, changes), SnapshotReads
+  <placeholder: also satisfies FirstCommitterWins when check <> unchecked, and Serializable when check = read-write
+   (conditional satisfaction, FM-16)>
+
+  state value(s : Slot)            : Integer = start(s)
+  state commits                    : Natural  = 0                -- the store's own commit count: its frame
+  state last-commit(s : Slot)      : Natural  = 0                -- the commit that last wrote s
+  state began-at(tx : Attempt)     : Natural  = 0                -- meaningful while open(tx)
+  state snap(tx : Attempt, s : Slot)    : Integer? = none
+  state read-it(tx : Attempt, s : Slot) : Boolean = false
+  state asked(tx : Attempt, s : Slot)   : Boolean = false
+  state wrote(tx : Attempt, s : Slot)   : Integer? = none
+  state staged(tx : Attempt)  : Posting? = none
+  state open(tx : Attempt)    : Boolean = false
+  state closing(tx : Attempt) : Boolean = false
+
+  on requests.deliver(m) then
+    match m
+      begin(tx)       -> open(tx) := true,
+                         began-at(tx) := commits
+      read(tx, s)     -> asked(tx, s) := true
+      write(tx, s, v) -> wrote(tx, s) := some(v)
+      stage(tx, p)    -> staged(tx) := some(p)
+      commit(tx)      -> closing(tx) := true
+
+
+  -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
+  action answer-read(tx, s)
+    when open(tx) and asked(tx, s)
+    then asked(tx, s) := false,
+         read-it(tx, s) := true,
+         replies.send(read-value(tx, s, own-or(wrote(tx, s), own-or(snap(tx, s), value(s))))),
+         match snap(tx, s)
+           some(_) -> ()
+           none    -> snap(tx, s) := some(value(s))
+
+  action decide(tx)
+    when open(tx) and closing(tx)
+    then open(tx) := false,
+         closing(tx) := false,
+         match check
+           unchecked ->
+             commits := commits + 1,
+             replies.send(outcome(tx, committed)),
+             every s. match wrote(tx, s)
+                        some(x) -> value(s) := x,
+                                   last-commit(s) := commits + 1
+                        none    -> (),
+             match staged(tx)
+               some(p) -> changes.append(p)
+               none    -> ()
+           write-write ->
+             match every s. wrote(tx, s) = none or last-commit(s) <= began-at(tx)
+               true ->
+                 commits := commits + 1,
+                 replies.send(outcome(tx, committed)),
+                 every s. match wrote(tx, s)
+                            some(x) -> value(s) := x,
+                                       last-commit(s) := commits + 1
+                            none    -> (),
+                 match staged(tx)
+                   some(p) -> changes.append(p)
+                   none    -> ()
+               false ->
+                 replies.send(outcome(tx, aborted))
+           read-write ->
+             match (every s. wrote(tx, s) = none or last-commit(s) <= began-at(tx)) and
+                   (every s. not(read-it(tx, s)) or last-commit(s) <= began-at(tx))
+               true ->
+                 commits := commits + 1,
+                 replies.send(outcome(tx, committed)),
+                 every s. match wrote(tx, s)
+                            some(x) -> value(s) := x,
+                                       last-commit(s) := commits + 1
+                            none    -> (),
+                 match staged(tx)
+                   some(p) -> changes.append(p)
+                   none    -> ()
+               false ->
+                 replies.send(outcome(tx, aborted))
+
+  -- declared simplification `never-crashes`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the server never restarts: no transaction is lost in flight, no connection drops
+  -- declared simplification `never-aborts-on-its-own`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a commit is aborted only by the conflict check: no deadlock victim, no timeout
+  -- Not gentler than snapshot isolation, but different from it (incomparable, FM-05). The only form for a declared
+  -- difference is the form for a declared kindness (E-8). Under `read-write` it is harmless: any read of a newer
+  -- value aborts the transaction.
+  -- declared simplification `snapshot-at-first-read`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a slot's snapshot is the value at tx's first read of it, not at tx's begin
+end
+
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- The invariant spans two rows, but stated from outside it is one fold over the published debits. Over what readers
+-- get: losing a debit can only raise a total, so Kafka's losses cannot make it fail and no durability promise is
+-- needed. Over `emitted` it would say the same of the bank's own conduct; I chose readers because that is what a
+-- reconciling reader sees, and the choice costs nothing here.
+contract Bank(postings : AppendLog(Posting))
+  guarantee holding-covered :
+    every a. holding-total(a, postings) |> all(b -> b >= 0)
+
+  -- Progress, as in race 1 (E-10: a decline is never published).
+  guarantee every-withdrawal-settles :
+    every w. eventually(emitted(postings) |> contains(debited(w, _, _))
+                        or <placeholder: w was declined; nothing publishes a decline>)
+end
+
+-- ── A FURTHER PROVIDER: REPEATABLE READ BY LOCKING ───────────────────────────────────────────────────────
+
+-- Two-phase locking on rows read and written, no predicate locks: what SQL Server and DB2 call repeatable read.
+-- It forbids this race (by deadlock and a victim), and allows the phantom of race 3.
+contract RepeatableRead
+  guarantee rows-read-stay-put :
+    <placeholder: a row tx has read does not change until tx ends>
+end
+
+-- The relationship the catalogue demands (N69): repeatable read and snapshot isolation are incomparable. Still no
+-- form for saying that one contract does or does not imply another (F2-03, unchanged).
+<placeholder: neither RepeatableRead nor (SnapshotReads and FirstCommitterWins) implies the other>
+
+-- A write that must wait for a lock is pending, and the store's own step takes the lock when it is free. A deadlock
+-- victim is told through `outcome(tx, aborted)`.
+component LockingStore(requests : QueueOut(Request), replies : QueueIn(DbReply), changes : AppendLog(Posting))
+  satisfies TxStore(requests, replies, changes), RepeatableRead
+
+  state value(s : Slot) : Integer = start(s)
+  state shares(tx : Attempt, s : Slot)  : Boolean = false        -- tx holds a shared lock on s
+  state owns(tx : Attempt, s : Slot)    : Boolean = false        -- tx holds the exclusive lock on s
+  state pending(tx : Attempt, s : Slot) : Integer? = none       -- a write requested and waiting for its lock
+  state wrote(tx : Attempt, s : Slot)   : Integer? = none
+  state asked(tx : Attempt, s : Slot)   : Boolean = false
+  state staged(tx : Attempt)  : Posting? = none
+  state open(tx : Attempt)    : Boolean = false
+  state closing(tx : Attempt) : Boolean = false
+
+  on requests.deliver(m) then
+    match m
+      begin(tx)       -> open(tx) := true
+      read(tx, s)     -> asked(tx, s) := true
+      write(tx, s, v) -> pending(tx, s) := some(v)
+      stage(tx, p)    -> staged(tx) := some(p)
+      commit(tx)      -> closing(tx) := true
+
+  -- FIXTURE: no `on changes.acknowledged(e) then ()` (change 8).
+
+  -- A read is answered once no other transaction holds the row exclusively; the shared lock is held to the end.
+  action answer-read(tx, s)
+    when open(tx) and asked(tx, s) and (every u. u = tx or not(owns(u, s)))
+    then asked(tx, s) := false,
+         shares(tx, s) := true,
+         replies.send(read-value(tx, s, own-or(wrote(tx, s), value(s))))
+
+  -- A waiting write takes the exclusive lock once no other transaction holds any lock on s.
+  action lock-for-write(tx, s)
+    when open(tx) and pending(tx, s) <> none
+         and (every u. u = tx or (not(shares(u, s)) and not(owns(u, s))))
+    then owns(tx, s) := true,
+         wrote(tx, s) := pending(tx, s),
+         pending(tx, s) := none
+
+  -- Commits once every write holds its lock.
+  action commit-one(tx)
+    when open(tx) and closing(tx) and (every s. pending(tx, s) = none)
+    then open(tx) := false,
+         closing(tx) := false,
+         replies.send(outcome(tx, committed)),
+         every s. shares(tx, s) := false,
+         every s. owns(tx, s) := false,
+         every s. match wrote(tx, s)
+                    some(x) -> value(s) := x
+                    none    -> (),
+         match staged(tx)
+           some(p) -> changes.append(p)
+           none    -> ()
+
+  -- Aborts a deadlock victim. Only a transaction that has asked to commit is chosen.
+  action abort-victim(tx)
+    when open(tx) and closing(tx)
+         and (some u. u <> tx and open(u)                   -- FIXTURE (change 5): a cycle of two
+              and (some s. pending(tx, s) <> none and (shares(u, s) or owns(u, s)))
+              and (some s. pending(u, s) <> none and (shares(tx, s) or owns(tx, s))))
+    then open(tx) := false,
+         closing(tx) := false,
+         replies.send(outcome(tx, aborted)),
+         every s. shares(tx, s) := false,
+         every s. owns(tx, s) := false,
+         every s. pending(tx, s) := none
+
+  -- declared simplification `never-crashes`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the server never restarts: no transaction is lost in flight, no connection drops
+  -- declared simplification `victims-only-when-closing`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   only a transaction that has asked to commit is chosen as a deadlock victim; a real server may choose one still
+  --   reading
+end
+
+-- ── THE TELLER ─────────────────────────────────────────────────────────────────────────────────────────
+
+type Step = idle | reading-own | reading-partner | committing | done
+
+contract TellerDuty(me : Till, requests : QueueIn(Request))
+  guarantee takes-every-withdrawal :
+    every w. till(w) = me implies eventually(emitted(requests) |> contains(begin(attempt(w, _))))
+end
+
+component Teller(
+  requests      : QueueIn(Request),
+  replies       : QueueOut(DbReply),
+  scratch       : RecordStore,
+  me            : Till,
+  touch-holding : Boolean)                          -- the design choice: also write the holding's row
+  satisfies TellerDuty(me, requests)
+
+  state scratch.step(w : Withdrawal)  : Step    = idle
+  state scratch.tries(w : Withdrawal) : Try = first
+  state scratch.own(w : Withdrawal)   : Integer? = none
+
+  action take(w)
+    when till(w) = me and step(w) = idle
+    then requests.send(begin(attempt(w, tries(w)))),
+         requests.send(read(attempt(w, tries(w)), balance(from(w)))),
+         step(w) := reading-own
+
+  -- The materialised conflict is a blind write of the stamp. The conditional write is now `()` in one arm, no longer
+  -- a placeholder; it still sits last, because nothing shows how an effect list continues after a nested match
+  -- (V02-2, narrowed). All requests made in one handler reach the store in this one step (V-2, E-4).
+  on replies.deliver(m) then
+    match m
+      read-value(attempt(w, n), s, x) ->
+        match till(w) = me and n = tries(w)
+          true ->
+            match step(w)
+              reading-own ->
+                own(w) := some(x),
+                requests.send(read(attempt(w, n), balance(partner(from(w))))),
+                step(w) := reading-partner
+              reading-partner ->
+                match own(w)
+                  some(y) ->
+                    match x + y >= amount(w)
+                      true  -> requests.send(write(attempt(w, n), balance(from(w)), y - amount(w))),
+                               requests.send(stage(attempt(w, n), debited(w, from(w), amount(w)))),
+                               requests.send(commit(attempt(w, n))),
+                               step(w) := committing,
+                               match touch-holding
+                                 true  -> requests.send(write(attempt(w, n), stamp(holding(from(w))), 1))
+                                 false -> ()
+                      false -> step(w) := done
+                  none -> ()                         -- cannot happen: own(w) is set on the way to reading-partner
+              _ -> ()                                -- a late reply to a read this attempt has moved past
+          false -> ()                                -- another teller's, or a reply to an attempt this one has left
+      outcome(attempt(w, n), o) ->
+        match till(w) = me and n = tries(w) and step(w) = committing
+          true ->
+            match o
+              committed -> step(w) := done
+              aborted   -> step(w) := idle,
+                           tries(w) := next-try(tries(w)),
+                           own(w) := none
+          false -> ()
+end
+
+-- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────
+
+component BankSystem(
+  postings      : AppendLog(Posting),
+  requests      : QueueIn(Request),
+  replies       : QueueOut(DbReply),
+  books         : TxStore(requests, replies, postings),
+  scratch-1     : RecordStore,
+  scratch-2     : RecordStore,
+  touch-holding : Boolean)                         -- a design choice passed through to both tellers
+  satisfies Bank(postings)
+
+  teller-1 = Teller(requests: requests, replies: replies, scratch: scratch-1, me: till-1, touch-holding: touch-holding)
+  teller-2 = Teller(requests: requests, replies: replies, scratch: scratch-2, me: till-2, touch-holding: touch-holding)
+end
+
+-- FIXTURE (changes 6 and 7): race 1's extensions.
+component SteadyMemory extends Memory
+  asserts never-restarts : never(process-restarts)
+end
+
+component KeptKafka extends Kafka-3-7-1
+  asserts appended-is-kept : KeptKafka = emitted(KeptKafka)
+end
+
+deploy
+  requests = Queue(Request, capacity: 0, full: drop-newest, delivery: push)   -- FIXTURE (change 2)
+  replies  = Queue(DbReply, capacity: 0, full: drop-newest, delivery: push)
+  postings = KeptKafka(acks: all, min-in-sync-replicas: 2, replicas: 3,      -- FIXTURE (change 6)
+                       unclean-leader-election: false, auto-commit: false)
+  db  = SnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write) -- PostgreSQL RR
+      | LockingStore(requests: requests, replies: replies, changes: postings)                       -- SQL Server RR
+      | SnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)   -- serialisable
+  system = BankSystem(postings: postings, requests: requests, replies: replies, books: db,
+                      scratch-1: SteadyMemory, scratch-2: SteadyMemory, touch-holding: false | true)
+end
+
+def joint = scope(sizes: { Holding: 1, Account: 2, Withdrawal: 2 }, depth: 14)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
+
+-- Openings X 60, Y 40; w1 = 90 from X at till-1, w2 = 90 from Y at till-2. Faults that fire: Kafka's refusals,
+-- leader changes and lost tails (not load-bearing: holding-covered is over readers and loss only raises a total; the
+-- progress claim is over emitted). Every line rests on the placeholder `Value(s)`, the queues at capacity 0 and the
+-- every-slot effects read as written (E-9); those are not repeated below.
+--
+-- db = SnapshotStore(check: write-write), touch-holding = false
+--   Bank.holding-covered  predicted: fails (run, 8 events: take w1; take w2; answer-read w1 X 60; answer-read w2 Y 40;
+--                         answer-read w1 Y 40, so w1 writes X -30 and asks to commit; answer-read w2 X 60, so w2
+--                         writes Y -50 and asks to commit; decide w1 committed; decide w2 committed, since it wrote
+--                         only Y. holding-total [100, 10, -80]); rests on: no simplification.
+-- db = SnapshotStore(check: write-write), touch-holding = true
+--   Bank.holding-covered  predicted: no violation within scope joint (both write stamp(h); decide w2 aborts; on retry
+--                         w2 reads X -30, Y 40, sum 10 < 90, declined); rests on: SteadyMemory.never-restarts,
+--                         SnapshotStore.never-crashes, SnapshotStore.never-aborts-on-its-own,
+--                         SnapshotStore.snapshot-at-first-read.
+-- db = LockingStore, either touch-holding
+--   Bank.holding-covered  predicted: no violation within scope joint (both share-lock X and Y; both writes wait; one
+--                         is the deadlock victim, told through outcome(aborted); the other's write takes its lock and
+--                         commits; the victim retries and declines); rests on: SteadyMemory.never-restarts,
+--                         LockingStore.never-crashes, LockingStore.victims-only-when-closing; placeholder: the
+--                         deadlock cycle condition (LockingStore.abort-victim).
+-- db = SnapshotStore(check: read-write), either touch-holding
+--   Bank.holding-covered  predicted: no violation within scope joint (decide w2 aborts: X, which w2 read, was
+--                         written by commit 1 after w2 began); rests on: SteadyMemory.never-restarts,
+--                         SnapshotStore.never-crashes, SnapshotStore.never-aborts-on-its-own.
+--
+-- Bank.every-withdrawal-settles  NEW.
+--   db = SnapshotStore, either check, either touch-holding
+--                         predicted: no violation within scope joint (no run ending in a loop: the first committer
+--                         wins, the other retries once and is declined); rests on: TellerDuty.takes-every-withdrawal,
+--                         TxStore.answers-every-read and answers-every-commit, SteadyMemory.never-restarts; the
+--                         decline placeholder, which this scope reaches (w2 is declined): the verdict holds only by
+--                         reading the placeholder as "declined counts" (E-10).
+--   db = LockingStore     predicted: no violation within scope joint, and this is the wrong answer. There is a livelock:
+--                         victims in turn. w1 is the victim and releases its locks; w2's lock-for-write is now enabled,
+--                         but before it fires w1 retries, share-locks X and Y again, and the cycle is back; now w2 is
+--                         the victim; and so on. Every promise stated is kept (the store answers every commit, with
+--                         `aborted`), so this is a real design flaw, not an unfair model. But every lap raises
+--                         tries(w), so no state repeats: there is no run ending in a loop for the explorer to show,
+--                         only ever longer prefixes up to depth 14 (E-13). It also turns on how the store's promise
+--                         is read: lock-for-write is enabled, then disabled, then enabled; "keeps doing it while it
+--                         can" (weak) allows the livelock, "gets through if retried for ever" (strong) forbids it, and
+--                         nothing says which the store promises (E-12). The earlier note (V01-8) is now a claim with
+--                         no verdict that can be trusted.
+--
+-- Roughest providers (METHOD-6): without SteadyMemory a teller can take a withdrawal again after a restart, reusing
+-- its attempt id (V01-4). Predicted: holding-covered unchanged in every cell, because the re-run reads its own stale
+-- write and so checks against the balance after its first debit; but a withdrawal can be debited twice, which no
+-- claim in this specimen counts (race 1's debited-once does). Worked for this scope only.
+--
+-- Not witnessed by this race: anything snapshot isolation forbids and locking repeatable read allows. The
+-- incomparability (N69) needs that run too; race 3 does not supply it either (see the note there).

@@ -46,6 +46,10 @@ use std::time::{Duration, Instant};
 pub enum Word {
     Holds,
     Fails,
+    /// A liveness promise fails in the model: a run ending in a loop (SCOPE-2 as amended).
+    FailsLoop,
+    /// The search could not close a loop: states did not repeat within the bound (2026-12-13).
+    Inconclusive,
     NoViolationWithin,
     Vacuous,
     NotClaimed,
@@ -58,6 +62,8 @@ impl Word {
         match self {
             Word::Holds => "proved for every size",
             Word::Fails => "fails",
+            Word::FailsLoop => "fails (model): a run ending in a loop",
+            Word::Inconclusive => "inconclusive",
             Word::NoViolationWithin => "no violation within",
             Word::Vacuous => "vacuous",
             Word::NotClaimed => "not claimed here",
@@ -72,8 +78,9 @@ impl Word {
         match self {
             Word::Holds => "proof",
             Word::Fails => "counterexample",
+            Word::FailsLoop => "counterexample-loop",
             Word::NoViolationWithin => "search-within-scope",
-            Word::Vacuous | Word::UnknownWithin => "none",
+            Word::Vacuous | Word::UnknownWithin | Word::Inconclusive => "none",
             Word::NotClaimed => "not-claimed",
             Word::NotElaborated => "not-elaborated",
         }
@@ -1076,6 +1083,9 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
     let mut claim_names: Vec<(String, ClaimRole)> = Vec::new();
     for d in &designs {
         for c in &d.e.claims {
+            if c.role == ClaimRole::Liveness {
+                continue;
+            }
             if !claim_names.iter().any(|(n, _)| n == &c.name) {
                 claim_names.push((c.name.clone(), c.role));
             }
@@ -1368,6 +1378,127 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         }
         entries.push(ClaimEntry { kind, contract, private, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines });
     }
+    // Liveness promises (SCOPE-2 as amended, decided 2026-12-13): a run ending in a loop.
+    let mut live_names: Vec<String> = Vec::new();
+    for d in &designs {
+        for l in &d.model.live {
+            if !live_names.contains(&l.name) {
+                live_names.push(l.name.clone());
+            }
+        }
+    }
+    for name in &live_names {
+        let mut vs = Vec::new();
+        let (mut text, mut contract, mut owner_text, mut kind) = (String::new(), None, String::new(), "guarantee");
+        for (di, cell, asg) in &cells {
+            let d = &designs[*di];
+            let Some(li) = d.model.live.iter().position(|l| &l.name == name) else { continue };
+            let l = &d.model.live[li];
+            text = l.text.clone();
+            (contract, owner_text, kind) = match &l.contract {
+                Some(k) if l.of_composition => (Some(k.clone()), format!("contract `{k}`, which `{}` satisfies (public)", d.e.component), "guarantee"),
+                Some(k) => (None, format!("contract `{k}`, which the component `{}` satisfies", l.owner), "component promise"),
+                None => (None, format!("`{}` alone (private)", l.owner), "component promise"),
+            };
+            let Some(co) = outcome_of(d, asg) else { continue };
+            let lc = &co.liveness[li];
+            let (word, bound, trace, search) = match (&lc.lasso, &lc.inconclusive, co.complete() && lc.errors.is_empty()) {
+                (Some(t), _, _) => {
+                    let lp = t.note.strip_prefix("the loop: steps ").and_then(|x| x.split(' ').next()).and_then(|k| k.parse::<usize>().ok()).map(|k| t.len + 1 - k);
+                    let shape = match lp {
+                        Some(k) => format!("{} steps, then a loop of {k}", t.len - k),
+                        None => format!("{} steps, then the last state for ever", t.len),
+                    };
+                    (Word::FailsLoop, shape, Some(t.clone()), format!("a run ending in a loop{within} ({} explorations, {} states)", lc.explorations, lc.states))
+                }
+                (None, Some(why), _) => (Word::Inconclusive, scope_text.clone(), None, format!("inconclusive: {why}")),
+                (None, None, true) => (Word::NoViolationWithin, scope_text.clone(), None, format!("no run ending in a loop in {} explorations ({}; every state reachable within the bound, {} in all)", lc.explorations, scope_text, lc.states)),
+                (None, None, false) => (Word::UnknownWithin, scope_text.clone(), None, "no run ending in a loop found, but the search was cut short".into()),
+            };
+            let mut rests = rests_on(d, name, if word == Word::FailsLoop { Word::Fails } else { Word::NoViolationWithin }, trace.as_ref(), &co.fired, &scope_text);
+            rests.insert(0, format!("fairness: {}", crate::liveness::fairness_words(&l.fair)));
+            if !lc.relied.is_empty() {
+                rests.insert(1, format!(
+                    "promises relied on, each checked before this one with no violation here (decided 2026-12-13): {}",
+                    lc.relied.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            if !lc.not_relied.is_empty() {
+                rests.insert(1, format!("not relied on: {}", lc.not_relied.iter().cloned().collect::<Vec<_>>().join("; ")));
+            }
+            if lc.relied.is_empty() && lc.not_relied.is_empty() {
+                rests.insert(1, "no promise of another component relied on".into());
+            }
+            let mut warnings: Vec<String> = lc.errors.iter().map(|e| format!("the explorer could not run the search for a loop: {e}")).collect();
+            if let Some(t) = &trace {
+                for a in &t.assumed {
+                    warnings.push(format!("the run passes through a step the elaborator assumed: {a}"));
+                }
+            }
+            vs.push(CellVerdict {
+                cell: cell.clone(),
+                word,
+                bound,
+                depends_on: Vec::new(),
+                rests_on: rests,
+                fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
+                proof: "none: a liveness promise is checked by the search for a run ending in a loop; no proof route yet (a measure that falls, as Event-B's variants, is for the authority)".into(),
+                search,
+                trace,
+                exercised: None,
+                warnings,
+                to_raise: None,
+                random: None,
+                beyond: None,
+            });
+        }
+        entries.push(ClaimEntry { kind: kind.into(), contract, private: false, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines: vec!["liveness: checked as a search for a run ending in a loop (SCOPE-2 as amended)".into()] });
+        claim_names.push((name.clone(), ClaimRole::Guarantee));
+    }
+    // Deadlock (PRIN-12, decided 2026-12-13): where some connection is a pull rendezvous, a
+    // send can wait for a take nobody makes. Checked by the search in every cell.
+    if designs.iter().any(|d| d.model.steps.iter().any(|s| s.trailing.as_ref().is_some_and(|(_, ts)| ts.iter().any(|t| matches!(t, allium_elab::compose::Trailing::Wait(_)))))) {
+        let name = DEADLOCK.to_string();
+        let mut vs = Vec::new();
+        for (di, cell, asg) in &cells {
+            let d = &designs[*di];
+            let Some(co) = outcome_of(d, asg) else { continue };
+            let (word, bound, trace, search) = match (&co.deadlock, co.complete()) {
+                (Some(t), _) => (Word::Fails, format!("{} steps", t.len), Some(t.clone()), format!("a deadlock in {} steps{within}", t.len)),
+                (None, true) => (Word::NoViolationWithin, scope_text.clone(), None, format!("no deadlock in {} explorations ({})", co.explorations, scope_text)),
+                (None, false) => (Word::UnknownWithin, scope_text.clone(), None, "no deadlock found, but the search was cut short".into()),
+            };
+            let rests_on = rests_on(d, &name, word, trace.as_ref(), &co.fired, &scope_text);
+            vs.push(CellVerdict {
+                cell: cell.clone(),
+                word,
+                bound,
+                depends_on: Vec::new(),
+                rests_on,
+                fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
+                proof: "none: the tool checks for deadlock by search only".into(),
+                search,
+                trace,
+                exercised: None,
+                warnings: Vec::new(),
+                to_raise: None,
+                random: None,
+                beyond: None,
+            });
+        }
+        entries.push(ClaimEntry {
+            kind: "deadlock".into(),
+            contract: None,
+            private: false,
+            owner: "the tool (PRIN-12: CSP's deadlock, read as quiescence of the design)".into(),
+            name: name.clone(),
+            text: "no reachable state in which a send waits for a take nobody has made and no step of the design can happen (a provider's fault on its own is not progress)".into(),
+            cells: vs,
+            word: None,
+            lines: Vec::new(),
+        });
+        claim_names.push((name, ClaimRole::Guarantee));
+    }
     // Everything recorded instead of elaborated, assumed or found, across designs.
     let mut findings = Vec::new();
     let mut assumed = Vec::new();
@@ -1514,6 +1645,9 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         record_text: None,
     }
 }
+
+/// The name of the tool's deadlock check in the table (provisional).
+pub const DEADLOCK: &str = "deadlock-free";
 
 /// A cell's search outcome, looked up by its design and settings.
 type OutcomeOf = dyn Fn(&Design, &[(String, String)]) -> Option<CellOutcome>;
@@ -1752,6 +1886,10 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten() {
                 push(&mut out, format!("declared simplification: {x}"));
             }
+            // A written `asserts` that narrows the model (decided 2026-12-13).
+            for x in c.basis.narrowings.get(&p.binding).into_iter().flatten() {
+                push(&mut out, format!("assumption: {x}"));
+            }
         }
     }
     for x in &c.basis.simplifications {
@@ -1907,6 +2045,7 @@ fn cell_label(bindings: &[(String, Vec<String>)], settings: &[(String, Vec<Strin
 fn short(v: &CellVerdict) -> String {
     match v.word {
         Word::Fails => format!("{} ({})", v.word.text(), v.bound),
+        Word::FailsLoop => format!("fails (model, {})", v.bound),
         w => w.text().to_string(),
     }
 }
@@ -2042,8 +2181,10 @@ impl Ledger {
             "guarantee",
             Box::new(|e: &ClaimEntry| e.contract.is_none()),
         ));
+        groups.push(("liveness promises of the components the design holds, each checked on its own (fairness on its own actions; decided 2026-12-13)".into(), "component promise", Box::new(|_| true)));
         groups.push(("guarantees of the providers, checked against the composed design".into(), "provider guarantee", Box::new(|_| true)));
         groups.push(("additions this team asserted about a provider".into(), "asserted", Box::new(|_| true)));
+        groups.push(("deadlock (PRIN-12: a send waits for a take nobody makes, and nothing of the design can happen)".into(), "deadlock", Box::new(|_| true)));
         for (heading, kind, keep) in &groups {
             let kind = *kind;
             let es: Vec<&ClaimEntry> = self.entries.iter().filter(|e| e.kind == kind && keep(e)).collect();
@@ -2052,7 +2193,12 @@ impl Ledger {
             }
             let _ = writeln!(o, "\n== {heading} ==");
             for e in es {
-                let _ = writeln!(o, "\n{} {} : {}", if kind == "asserted" { "asserted" } else { "guarantee" }, e.name, e.text);
+                let word = match kind {
+                    "asserted" => "asserted",
+                    "deadlock" => "check",
+                    _ => "guarantee",
+                };
+                let _ = writeln!(o, "\n{word} {} : {}", e.name, e.text);
                 if kind != "guarantee" || e.contract.is_some() || e.private {
                     let _ = writeln!(o, "  by: {}", e.owner);
                 }
@@ -2169,8 +2315,8 @@ impl Ledger {
         let n = |f: &dyn Fn(Word) -> bool| vs.iter().filter(|v| f(v.word)).count();
         (
             n(&|w| w == Word::Holds),
-            n(&|w| w == Word::Fails),
-            n(&|w| matches!(w, Word::NoViolationWithin | Word::UnknownWithin)),
+            n(&|w| matches!(w, Word::Fails | Word::FailsLoop)),
+            n(&|w| matches!(w, Word::NoViolationWithin | Word::UnknownWithin | Word::Inconclusive)),
             n(&|w| w == Word::NotClaimed),
         )
     }
@@ -2238,6 +2384,10 @@ impl Ledger {
                 let _ = writeln!(o, "{l}");
             }
         }
+        // The tool's own checks, and liveness promises, have no non-vacuity line.
+        if e.kind == "deadlock" || e.lines.first().is_some_and(|l| l.starts_with("liveness:")) {
+            return;
+        }
         // Non-vacuity: prefer a run from a cell where the claim holds.
         let good = |v: &&CellVerdict| matches!(v.word, Word::Holds | Word::NoViolationWithin);
         let ex = e
@@ -2304,7 +2454,16 @@ impl Ledger {
                 let _ = writeln!(o, "{l}");
             }
         }
-        if let Some(t) = &v.trace {
+        if let (Some(t), Word::FailsLoop) = (&v.trace, v.word) {
+            let _ = writeln!(o, "      a run ending in a loop (from the step marked `(the loop begins)`, the run repeats for ever):");
+            let mut lines = String::new();
+            trace_lines(&mut lines, t, "        ");
+            for l in lines.lines() {
+                if with_settings || !l.trim_start().starts_with("settings:") {
+                    let _ = writeln!(o, "{l}");
+                }
+            }
+        } else if let Some(t) = &v.trace {
             match t.at_least {
                 Some(k) => {
                     let _ = writeln!(o, "      counterexample (a shortest has at least {k} steps):");

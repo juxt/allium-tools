@@ -4,10 +4,10 @@
 //! comments (allium-rnd frontier/race-gallery/results/01-ledger.txt has the full ledger and the
 //! comparison with the specimen's `predicted:` lines).
 //!
-//! `SteadyMemory.never-restarts` is a placeholder assertion, so it does not narrow the model: the
-//! tellers' memory restarts, and the run lengths below are the specimen's "roughest provider"
-//! predictions. With the tellers' scratch in a store their restart leaves untouched, the main
-//! predictions are reproduced.
+//! Since 2026-12-13 an `asserts` must assert: `SteadyMemory.never-restarts` is written as the claim
+//! `never(process-restarts)`, which narrows the model (runs that restart a teller's memory are not
+//! explored), and the main predictions are reproduced as written. With the tellers' scratch bound
+//! to plain `Memory` (the roughest provider), the specimen's "without SteadyMemory" run appears.
 
 use allium_explore::instance::Scope;
 use allium_explore::ledger::{run_with, Cell, CellVerdict, Ledger, LibrarySource, Options, Overrides, Request, Word};
@@ -52,16 +52,16 @@ fn shape(v: &CellVerdict) -> (Word, Option<usize>) {
     (v.word, v.trace.as_ref().map(|t| t.len))
 }
 
-/// The tellers' scratch in a store that a restart leaves untouched: what `SteadyMemory` asserts.
-fn steady() -> String {
-    let src = SPEC.replace("scratch-1: SteadyMemory, scratch-2: SteadyMemory", "scratch-1: TransactionalStore, scratch-2: TransactionalStore");
+/// The tellers' scratch in plain `Memory`, which restarts: the roughest provider (METHOD-6).
+fn roughest() -> String {
+    let src = SPEC.replace("scratch-1: SteadyMemory, scratch-2: SteadyMemory", "scratch-1: Memory, scratch-2: Memory");
     assert_ne!(src, SPEC);
     src
 }
 
 #[test]
-fn with_steady_tellers_the_isolation_level_decides_the_lost_update() {
-    let l = ledger(&steady(), None, None);
+fn as_written_the_isolation_level_decides_the_lost_update() {
+    let l = ledger(SPEC, None, None);
     let f = Word::Fails;
     // Read committed and an unchecked snapshot lose an update: both read, both commit.
     for db in [READ_COMMITTED.to_string(), snapshot("unchecked")] {
@@ -88,21 +88,70 @@ fn the_lost_update_rests_on_the_durability_promise_it_is_read_through() {
 }
 
 #[test]
-fn a_placeholder_assertion_does_not_stop_a_teller_restarting() {
-    // As written, `SteadyMemory.never-restarts` is listed but narrows nothing: the teller forgets
-    // and takes a withdrawal again (the specimen's "without SteadyMemory" run, 7 events).
+fn a_written_assertion_narrows_the_model_and_is_listed() {
+    // `never(process-restarts)` leaves every run that restarts a teller's memory unexplored: the
+    // double debit needs one, so none is found, and the verdict lists the assumption.
     let l = ledger(SPEC, Some(READ_COMMITTED), Some(7));
     let v = verdict(&l, "debited-once", READ_COMMITTED);
-    assert_eq!(shape(&v), (Word::Fails, Some(7)));
-    assert!(v.trace.as_ref().unwrap().summary.contains("process-restarts"));
+    assert_eq!(v.word, Word::NoViolationWithin);
     let line = v.rests_on.iter().find(|r| r.contains("SteadyMemory.never-restarts")).unwrap_or_else(|| panic!("{:?}", v.rests_on));
-    assert!(line.contains("not narrowed"), "{line}");
+    assert!(line.starts_with("assumption: ") && line.contains("runs that take it are not explored"), "{line}");
+    assert!(l.never_taken.iter().all(|x| !x.contains("process-restarts")), "{:?}", l.never_taken);
 }
 
 #[test]
-fn liveness_is_reported_as_not_checked() {
-    let l = ledger(&steady(), Some(READ_COMMITTED), Some(2));
+fn at_the_roughest_provider_the_teller_forgets_and_debits_again() {
+    // The specimen's "without SteadyMemory" run, 7 events.
+    let l = ledger(&roughest(), Some(READ_COMMITTED), Some(7));
+    let v = verdict(&l, "debited-once", READ_COMMITTED);
+    assert_eq!(shape(&v), (Word::Fails, Some(7)));
+    assert!(v.trace.as_ref().unwrap().summary.contains("process-restarts"));
+}
+
+#[test]
+fn a_placeholder_assertion_is_an_error() {
+    let src = SPEC.replace("asserts never-restarts : never(process-restarts)", "asserts never-restarts : <placeholder: process-restarts never happens>");
+    assert_ne!(src, SPEC);
+    let req = Request { scope: Some("two-tellers".into()), ..Request::default() };
+    let errs = run_with(&src, &options(), &req).map(|_| ()).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("asserts `never-restarts` of `SteadyMemory`") && e.contains("says nothing the tool can use") && e.contains("Write the claim")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn never_names_an_action_of_the_provider() {
+    let src = SPEC.replace("never(process-restarts)", "never(reboots)");
+    let req = Request { scope: Some("two-tellers".into()), ..Request::default() };
+    let errs = run_with(&src, &options(), &req).map(|_| ()).unwrap_err();
+    assert!(errs.iter().any(|e| e.contains("`never(reboots)`: `Memory` has no action `reboots` of its own (it has `process-restarts`)")), "{errs:?}");
+}
+
+#[test]
+fn liveness_promises_are_searched_for_runs_ending_in_a_loop() {
+    let l = ledger(SPEC, Some(READ_COMMITTED), Some(12));
+    // The store's promises, fair to the store's own actions, and each teller's.
+    for claim in ["answers-every-read", "answers-every-commit", "takes-every-withdrawal", "teller-2.takes-every-withdrawal"] {
+        assert_eq!(verdict(&l, claim, READ_COMMITTED).word, Word::NoViolationWithin, "{claim}");
+    }
+    // The bank's promise waits for a decline nothing publishes: a placeholder, so not checked.
     let text = l.human();
-    assert!(text.contains("guarantee `every-withdrawal-settles` of `Bank` is not checked: liveness (model loops not built)"), "{text}");
-    assert!(text.contains("is not checked: liveness (model loops not built)") && text.contains("takes-every-withdrawal"), "{text}");
+    assert!(text.contains("guarantee `every-withdrawal-settles` of `Bank` is not checked: a liveness promise with a placeholder in it"), "{text}");
+}
+
+#[test]
+fn without_the_placeholder_a_declined_withdrawal_never_settles() {
+    // Read with the placeholder left out, the promise relies on the store's (checked first) and
+    // fails where a withdrawal is declined: nothing more ever happens to it.
+    let src = SPEC.replace(
+        "every w. eventually(emitted(postings) |> contains(debited(w, _, _, _))\n                        or <placeholder: w was declined; nothing publishes a decline>)",
+        "every w. eventually(emitted(postings) |> contains(debited(w, _, _, _)))",
+    );
+    assert_ne!(src, SPEC);
+    let l = ledger(&src, Some(READ_COMMITTED), Some(12));
+    let v = verdict(&l, "every-withdrawal-settles", READ_COMMITTED);
+    assert_eq!((v.word, v.bound.as_str()), (Word::FailsLoop, "2 steps, then the last state for ever"));
+    assert!(v.rests_on.iter().any(|r| r.contains("`answers-every-commit`, `answers-every-read`")), "{:?}", v.rests_on);
+    assert!(v.rests_on[0].contains("the actions of `teller-1` and `teller-2` only"), "{:?}", v.rests_on);
 }

@@ -20,6 +20,9 @@
 //!   explored once.
 //! * [`footprint`]: what each step reads and writes and each claim reads, from the kernel terms.
 //! * [`por`]: partial-order reduction (stubborn sets) under a step bound; off by default.
+//! * [`liveness`]: liveness promises checked as a search for a run ending in a loop (SCOPE-2 as
+//!   amended, 2026-12-13), fair to the promising component's own actions, relying only on
+//!   promises checked before.
 //! * [`ledger`]: the design-space table and the ledger (what each verdict depends on and fails
 //!   under, the providers' guarantees, a team's asserted additions), in the spec's words and as
 //!   JSON.
@@ -45,6 +48,7 @@ pub mod imports;
 pub mod instance;
 pub mod json;
 pub mod ledger;
+pub mod liveness;
 pub mod model;
 pub mod por;
 pub mod render;

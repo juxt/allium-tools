@@ -60,6 +60,15 @@ pub struct StepInfo {
     pub n_hyps: usize,
     /// Assumptions the elaborator made where the spec is silent, about this step.
     pub assumed: Vec<String>,
+    /// Where the step's trailing conditions begin among its guard conditions, and what each is:
+    /// a send on a pull rendezvous waiting for the consumer's take (PRIN-12, 2026-12-13), or a
+    /// write to state keyed by a number within the scope's numbers. A step whose first false
+    /// condition is one of these is waiting, or cut by the bound, not disabled by its own guard.
+    pub trailing: Option<(usize, Vec<allium_elab::compose::Trailing>)>,
+    /// Only providers take part, on their own (a restart, a fault): not progress of the design.
+    pub quiet: bool,
+    /// A component's own `action`: the instance and the action (for fairness on its actions).
+    pub owner: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +94,22 @@ pub struct ClaimModel {
     pub excluded: Vec<bool>,
 }
 
+/// A liveness promise (2026-12-13): its premise and goal claims, and whose actions are fair and
+/// whose promises it relies on while it is checked ([`crate::liveness`]).
+#[derive(Clone, Debug)]
+pub struct LiveModel {
+    pub name: String,
+    pub contract: Option<String>,
+    pub text: String,
+    pub owner: String,
+    pub fair: Vec<String>,
+    pub relies: Vec<String>,
+    pub of_composition: bool,
+    /// Indices into [`Model::claims`].
+    pub premise: usize,
+    pub goal: usize,
+}
+
 pub struct Model {
     pub component: String,
     pub prog: Program,
@@ -92,6 +117,9 @@ pub struct Model {
     pub interpreted: Vec<Interpreted>,
     pub refinements: Vec<Refinement>,
     pub deciders: Vec<Cid>,
+    /// `$numbers`, the scope's largest number, where a write to state keyed by a number needs it:
+    /// read as the explorer's number bound in every instance (2026-12-13).
+    pub numbers: Option<Cid>,
     /// Axioms the explorer cannot interpret, by name (reported).
     pub unread: Vec<String>,
     pub fields: Vec<String>,
@@ -102,6 +130,8 @@ pub struct Model {
     pub settings: Vec<(String, Vec<(String, Cid)>)>,
     pub steps: Vec<StepInfo>,
     pub claims: Vec<ClaimModel>,
+    /// The liveness promises, each after those it relies on.
+    pub live: Vec<LiveModel>,
     /// Settings the deployment fixes: (setting index, the alternative's constructor).
     pub pinned: Vec<(usize, Cid)>,
     /// Settings a run restricts to one alternative (`--cell`), without the deployment fixing them:
@@ -155,8 +185,14 @@ impl Model {
         let mut refinements = Vec::new();
         let mut deciders = Vec::new();
         let mut unread = Vec::new();
+        let mut numbers = None;
         for (i, n) in prog.names.iter().enumerate() {
             let n = n.as_str();
+            // Equality of numbers decided (a write to state keyed by a number, 2026-12-13).
+            if !n.starts_with(&pre) && matches!(n, "Nat.decide" | "Int.decide") && matches!(prog.entries[i], Entry::Axiom { .. }) {
+                deciders.push(i as Cid);
+                continue;
+            }
             if !n.starts_with(&pre) {
                 continue;
             }
@@ -174,6 +210,8 @@ impl Model {
                 ty.constants(&mut cs);
                 let deps = cs.iter().filter_map(|c| prog.ids.get(c).copied()).collect();
                 refinements.push(Refinement { cid, name: s, deps });
+            } else if s == allium_elab::compose::system::NUMBERS {
+                numbers = Some(cid);
             } else if s.ends_with(".decide") {
                 deciders.push(cid);
             } else if s.starts_with('$') || s.contains("$") {
@@ -245,6 +283,9 @@ impl Model {
                     n_hidden: t.hidden.len(),
                     n_hyps: t.hyps.len(),
                     assumed,
+                    trailing: e.composition.as_ref().and_then(|c| c.basis.trailing.get(&t.name).cloned()),
+                    quiet: e.composition.as_ref().is_some_and(|c| c.basis.quiet.contains(&t.name)),
+                    owner: e.composition.as_ref().and_then(|c| c.basis.owned.get(&t.name).cloned()),
                 });
             }
         }
@@ -301,12 +342,34 @@ impl Model {
             };
             pinned.push((i, prog.id(k).ok_or("an alternative was not declared")?));
         }
+        let live = e
+            .composition
+            .iter()
+            .flat_map(|c| c.basis.liveness.iter())
+            .filter_map(|l| {
+                let premise = claims.iter().position(|c| c.name == l.premise)?;
+                let goal = claims.iter().position(|c| c.name == l.goal)?;
+                Some(LiveModel {
+                    name: l.name.clone(),
+                    contract: l.contract.clone(),
+                    text: l.text.clone(),
+                    owner: l.owner.clone(),
+                    fair: l.fair.clone(),
+                    relies: l.relies.clone(),
+                    of_composition: l.of_composition,
+                    premise,
+                    goal,
+                })
+            })
+            .collect();
         Ok(Model {
             component: comp,
+            live,
             carriers,
             interpreted,
             refinements,
             deciders,
+            numbers,
             unread,
             fields: e.state.clone(),
             hidden_fields: e.internal_state.clone(),

@@ -56,6 +56,17 @@ use super::call::{assign, LogInstance, is_scope_value};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// The scope's largest number, as the flat component names it: the explorer reads it as its
+/// number bound (2026-12-13; internal, never written in a spec).
+pub const NUMBERS: &str = "$numbers";
+
+/// What a queue says about its delivery (decided 2026-12-13: push and pull are both first class).
+pub(crate) const DELIVERY: &str = "a queue states its delivery: `delivery: push` (delivery is the queue's own output; the receiver cannot refuse it) or `delivery: pull` (taking the next message is the consumer's own event, `q.take`) (PRIN-12, 2026-12-13)";
+
+/// The error for an `asserts` whose body is a placeholder (decided 2026-12-13).
+pub(crate) const PLACEHOLDER_ASSERTS: &str =
+    "this `asserts` says nothing the tool can use: its body is a placeholder. Write the claim (`never(a)` for an action that never happens), or make it a comment";
+
 /// Is this spec a composition of its own components (a component holding instances)?
 pub fn is_system_form(spec: &Spec) -> bool {
     spec.items.iter().any(|i| matches!(i, Item::Component(c) if c.members.iter().any(|m| matches!(m, Member::Instance(_)))))
@@ -96,6 +107,18 @@ struct QueueShape {
     /// `None` for `unbounded`.
     capacity: Option<u64>,
     full: String,
+    /// Pull delivery (decided 2026-12-13): taking the next message is the consumer's own event,
+    /// `q.take`; the queue delivers only what was asked for. Push: delivery is the queue's own
+    /// output, which the receiver cannot refuse.
+    pull: bool,
+}
+
+impl QueueShape {
+    /// Capacity 0 with pull delivery: a rendezvous (CSP's synchronous channel). A send happens
+    /// only together with a take the consumer has made, and waits for one otherwise.
+    fn rendezvous(&self) -> bool {
+        self.pull && self.capacity == Some(0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +187,11 @@ struct Piece {
     parts: BTreeSet<String>,
     /// A `()` arm was taken: where this is an input's handler, the input is ignored.
     nothing: bool,
+    /// Conditions under which a send can complete, each with the queue it waits on: a send on a
+    /// pull rendezvous waits for the consumer's take (PRIN-12, decided 2026-12-13). Kept apart
+    /// from `guards` so they come last in the step's guard, and the explorer can tell a step
+    /// that waits only for a taker from one whose own guard is false.
+    waits: Vec<(Expr, Trailing)>,
 }
 
 impl Piece {
@@ -186,6 +214,7 @@ impl Piece {
         let after = |e: &Expr| value_after(e, &changes, &clash);
         let mut moved = next.clone();
         moved.guards = next.guards.iter().map(after).collect();
+        moved.waits = next.waits.iter().map(|(g, q)| (after(g), q.clone())).collect();
         moved.effects = next.effects.iter().map(|e| effect_after(e, &changes, &clash)).collect();
         moved.appended = next.appended.iter().map(|(l, m)| (l.clone(), after(m))).collect();
         Ok(self.join(&moved))
@@ -206,6 +235,7 @@ impl Piece {
         p.appended.extend(next.appended.iter().cloned());
         p.parts.extend(next.parts.iter().cloned());
         p.nothing |= next.nothing;
+        p.waits.extend(next.waits.iter().cloned());
         p
     }
 }
@@ -462,6 +492,12 @@ struct Design<'a> {
     renamed_arms: usize,
     /// Stores already reported as bound into several components (FR-08).
     shared_reported: BTreeSet<String>,
+    /// Per provider instance: its actions a written `asserts` says never happen
+    /// (`asserts never-restarts : never(process-restarts)`): runs that take them are not
+    /// explored (decided 2026-12-13: an `asserts` narrows the model).
+    narrowed: HashMap<String, BTreeSet<String>>,
+    /// Some write to state keyed by a number needs the scope's numbers (`$numbers`).
+    needs_numbers: bool,
 }
 
 /// An input handler of a component (`on x.y(patterns) then ...`), resolved: the component, the
@@ -559,6 +595,8 @@ impl<'a> Design<'a> {
             handlers: Vec::new(),
             renamed_arms: 0,
             shared_reported: BTreeSet::new(),
+            narrowed: HashMap::new(),
+            needs_numbers: false,
         }
     }
 
@@ -578,8 +616,20 @@ impl<'a> Design<'a> {
         self.axes.iter().position(|a| a.name == axis).map(|i| &self.axes[i].alternatives[self.point[i]])
     }
 
-    fn finish(self) -> Composition {
+    fn finish(mut self) -> Composition {
         let choice = self.choice();
+        if self.basis.impossible > 0 {
+            let span = self.comp.span;
+            let n = self.basis.impossible;
+            self.notes.push((NoteKind::Assumed, span, format!(
+                "{n} combination(s) of arms were not built as steps: their conditions contradict each other on their face (one value equal to two different constructors, or equal and not equal to one), so they can never happen"
+            )));
+        }
+        // The scope's numbers, read by the explorer as its number bound (never chosen per instance).
+        if self.needs_numbers {
+            let span = self.comp.span;
+            self.members.insert(0, Member::Given(Given { name: nm(NUMBERS, span), params: None, result: TypeExpr::named(nm("Natural", span)), narrowed: Vec::new(), where_clause: None, span }));
+        }
         let logs = self
             .logs
             .iter()
@@ -655,6 +705,10 @@ impl<'a> Design<'a> {
             return;
         }
         self.claims_of_contracts();
+        self.liveness_reliance();
+        if !self.errors.is_empty() {
+            return;
+        }
         self.decide_kinds();
         self.declared_simplifications();
         self.state();
@@ -788,6 +842,10 @@ impl<'a> Design<'a> {
                 if is_order(p) {
                     out.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{path}.{}", p.name.text), call.span)));
                     continue;
+                }
+                if p.name.text == "delivery" && c.name.text == "Queue" {
+                    self.error(call.span, decl, format!("`{}`: {DELIVERY}", printer::expr(call)));
+                    return None;
                 }
                 self.error(call.span, decl, format!("`{}` needs `{}`", c.name.text, p.name.text));
                 return None;
@@ -957,6 +1015,7 @@ impl<'a> Design<'a> {
                 }
                 let Ok(shape) = self.queue_shape(j) else { continue };
                 let says = match shape.full.as_str() {
+                    "block" if shape.rendezvous() => None,
                     "block" => Some("room"),
                     "reject" if shape.capacity != Some(0) => Some("rejected"),
                     _ => None,
@@ -1237,25 +1296,56 @@ impl<'a> Design<'a> {
 
     /// The simplifications declared about each provider the design binds (METHOD-6): its own
     /// `asserts` items, and those of an extension bound in its place. Listed in every verdict
-    /// resting on the provider (PRIN-11); never proved, and read only as statements: a placeholder
-    /// does not narrow the model.
+    /// resting on the provider (PRIN-11); never proved.
+    ///
+    /// An `asserts` must assert something (decided 2026-12-13): a body that is, or holds, a
+    /// placeholder is an error, wherever the `asserts` is written. A written one narrows the
+    /// model: `never(a)`, `a` an action of the provider, leaves every run that takes `a`
+    /// unexplored; a durability promise links two views of a log (read where claims name a
+    /// view); any other written claim is listed as not yet read, so the model is not narrowed by
+    /// it, and the verdict says so.
     fn declared_simplifications(&mut self) {
-        let insts: Vec<Inst<'a>> = self.instances.values().filter(|i| i.kind != Kind::User).cloned().collect();
+        let insts: Vec<Inst<'a>> = self.instances.values().cloned().collect();
+        let mut reported: BTreeSet<String> = BTreeSet::new();
         for i in insts {
-            let mut out = Vec::new();
-            for m in &i.comp.members {
-                if let Member::Claim(c) = m {
-                    if c.kind == ClaimKind::Asserts {
-                        out.push(format!("`{}.{}` (declared by the provider about itself; not proved)", i.comp.name.text, c.name.text));
+            let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.ext).collect();
+            for c in &owners {
+                for m in &c.members {
+                    let Member::Claim(k) = m else { continue };
+                    if k.kind != ClaimKind::Asserts || !k.body.as_ref().is_none_or(has_placeholder) {
+                        continue;
+                    }
+                    if reported.insert(format!("{}.{}", c.name.text, k.name.text)) {
+                        self.error(k.span, &format!("asserts `{}` of `{}`", k.name.text, c.name.text), PLACEHOLDER_ASSERTS);
                     }
                 }
             }
-            if let Some(e) = i.ext {
-                for m in &e.members {
-                    if let Member::Claim(c) = m {
-                        if c.kind == ClaimKind::Asserts {
-                            let narrows = if c.body.as_ref().is_some_and(has_placeholder) { "; a placeholder, so the model is not narrowed by it" } else { "" };
-                            out.push(format!("`{}.{}` (asserted about `{}` by `{}` extending it; not proved{narrows})", e.name.text, c.name.text, i.comp.name.text, e.name.text));
+            if i.kind == Kind::User {
+                continue;
+            }
+            let mut out = Vec::new();
+            for (c, own) in owners.iter().map(|c| (*c, std::ptr::eq(*c, i.comp))) {
+                for m in &c.members {
+                    let Member::Claim(k) = m else { continue };
+                    let Some(body) = k.body.as_ref().filter(|_| k.kind == ClaimKind::Asserts) else { continue };
+                    if has_placeholder(body) {
+                        continue;
+                    }
+                    let who = if own {
+                        format!("`{}.{}` (declared by the provider about itself; not proved", c.name.text, k.name.text)
+                    } else {
+                        format!("`{}.{}` (asserted about `{}` by `{}` extending it; not proved", c.name.text, k.name.text, i.comp.name.text, c.name.text)
+                    };
+                    match self.never_action(&i, body) {
+                        Some(Ok(a)) => {
+                            self.narrowed.entry(i.name.clone()).or_default().insert(a.clone());
+                            self.basis.narrowings.entry(i.name.clone()).or_default().push(format!("{who}): `{}.{a}` never happens, so runs that take it are not explored", i.name));
+                        }
+                        Some(Err(why)) => self.error(k.span, &format!("asserts `{}` of `{}`", k.name.text, c.name.text), why),
+                        None if self.is_durability_promise(body, &owners) => out.push(format!("{who}; a durability promise, read where a claim names a view of the log)")),
+                        None => {
+                            self.note(NoteKind::NotElaborated, k.span, format!("asserts `{}` of `{}`: {}: written, but the tool does not yet read this form, so the model is not narrowed by it", k.name.text, c.name.text, printer::expr(body)));
+                            out.push(format!("{who}; written, but not yet read by the tool, so the model is not narrowed by it)"));
                         }
                     }
                 }
@@ -1264,6 +1354,55 @@ impl<'a> Design<'a> {
                 self.basis.provider_asserts.entry(i.name.clone()).or_default().extend(out);
             }
         }
+    }
+
+    /// Does a written `asserts` say that action `a` of instance `i` never happens?
+    fn is_narrowed(&self, i: &str, a: &str) -> bool {
+        self.narrowed.get(i).is_some_and(|x| x.contains(a))
+    }
+
+    /// `never(a)`: the action `a` of provider `i` never happens. `None` where the body is not of
+    /// this form; an error where it names no action of the provider.
+    fn never_action(&self, i: &Inst<'a>, body: &Expr) -> Option<Result<String, String>> {
+        let ExprKind::Apply { function, args } = &body.kind else { return None };
+        if head_name(function) != Some("never") {
+            return None;
+        }
+        let [a] = args.as_slice() else {
+            return Some(Err("`never(a)` takes one action of the provider".into()));
+        };
+        let ExprKind::Name(n) = &a.value.kind else {
+            return Some(Err(format!("`never({})`: name one action of `{}` (its arguments are not yet read)", printer::expr(&a.value), i.comp.name.text)));
+        };
+        let own: Vec<String> = i.comp.members.iter().filter_map(|m| match m {
+            Member::Action(x) if !x.is_input() => Some(x.name.text.clone()),
+            _ => None,
+        }).collect();
+        if own.contains(n) {
+            Some(Ok(n.clone()))
+        } else {
+            Some(Err(format!(
+                "`never({n})`: `{}` has no action `{n}` of its own{}",
+                i.comp.name.text,
+                if own.is_empty() { String::new() } else { format!(" (it has {})", own.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")) }
+            )))
+        }
+    }
+
+    /// Does an `asserts` equate two views of the log it is about (`KeptKafka = emitted(KeptKafka)`)?
+    fn is_durability_promise(&self, body: &Expr, owners: &[&Component]) -> bool {
+        let me = |e: &Expr| -> bool {
+            let n = match &e.kind {
+                ExprKind::Name(n) => Some(n.as_str()),
+                ExprKind::Apply { function, args } if matches!(head_name(function), Some("emitted" | "acknowledged")) && args.len() == 1 => match &args[0].value.kind {
+                    ExprKind::Name(n) => Some(n.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            n.is_some_and(|n| owners.iter().any(|c| c.name.text == n))
+        };
+        matches!(&body.kind, ExprKind::Binary { op: BinaryOp::Eq, left, right } if me(left) && me(right))
     }
 
     // ---- Renaming -------------------------------------------------------------------------------
@@ -1414,6 +1553,17 @@ impl<'a> Design<'a> {
                             // multiply the states.
                             let read = k.members.iter().any(|m| matches!(m, Member::Claim(c) if c.body.as_ref().is_some_and(|b| names_in(b).contains(&p.name.text))));
                             let is_log = read && p.ty.as_ref().is_some_and(|t| t.name.text == "AppendLog");
+                            // A queue's end read by a claim: `emitted(q)` is what its producers sent
+                            // into it, in order (PRIN-10: each send is the producer's event).
+                            if read && self.instances[&j].kind == Kind::Queue {
+                                match self.queue_shape(&j) {
+                                    Ok(shape) => {
+                                        log_params.insert(p.name.text.clone(), (j.clone(), shape.message));
+                                    }
+                                    Err(m) => self.error(a.span, &decl, m),
+                                }
+                                continue;
+                            }
                             if is_log {
                                 let msg = p.ty.as_ref().and_then(|t| t.args.first()).map(printer::expr);
                                 let Some(msg) = msg else {
@@ -1447,12 +1597,9 @@ impl<'a> Design<'a> {
                 }
                 for m in &k.members {
                     let Member::Claim(c) = m else { continue };
-                    let name = if self.claims.contains_key(&c.name.text) { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
+                    let taken = self.claims.contains_key(&c.name.text) || self.basis.liveness.iter().any(|l| l.name == c.name.text);
+                    let name = if taken { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
-                    if is_liveness(body) {
-                        self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` of `{}` is not checked: liveness (model loops not built)", k.name.text));
-                        continue;
-                    }
                     // The view of each log the claim names (decided 2026-12-12).
                     let mut promises = Vec::new();
                     let viewed = match self.views(body, &log_params, &mut promises) {
@@ -1476,6 +1623,10 @@ impl<'a> Design<'a> {
                     if !resting.is_empty() {
                         self.basis.claim_placeholders.insert(name.clone(), resting);
                     }
+                    if is_liveness(body) {
+                        self.liveness_claim(&name, Some(&k.name.text), &u, body, &flat, c.span);
+                        continue;
+                    }
                     self.claims.insert(name.clone(), ClaimOwner::Contract { contract: k.name.text.clone() });
                     self.claim_texts.insert(name.clone(), printer::expr(body));
                     self.members.push(Member::Claim(Claim { kind: c.kind, name: nm(&name, c.name.span), body: Some(flat), by: c.by.clone(), span: c.span }));
@@ -1486,16 +1637,151 @@ impl<'a> Design<'a> {
                 let Member::Claim(c) = m else { continue };
                 let Some(body) = &c.body else { continue };
                 let name = format!("{u}.{}", c.name.text);
+                let flat = self.rename(&u, body, &[]);
                 if is_liveness(body) {
-                    self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` is not checked: liveness (model loops not built)"));
+                    self.liveness_claim(&name, None, &u, body, &flat, c.span);
                     continue;
                 }
-                let flat = self.rename(&u, body, &[]);
                 self.claims.insert(name.clone(), ClaimOwner::Component);
                 self.claim_texts.insert(name.clone(), printer::expr(body));
                 self.members.push(Member::Claim(Claim { kind: c.kind, name: nm(&name, c.name.span), body: Some(flat), by: c.by.clone(), span: c.span }));
             }
         }
+    }
+
+    /// A liveness promise (2026-12-13), `every x. P implies eventually(Q)` in flat terms: its
+    /// premise and its goal become two claims the search for a run ending in a loop reads, under
+    /// the same binders. Other shapes, and a promise holding a placeholder, are not checked, and
+    /// the note says why.
+    fn liveness_claim(&mut self, name: &str, contract: Option<&str>, owner: &str, body: &Expr, flat: &Expr, span: Span) {
+        let whose = contract.map(|k| format!(" of `{k}`")).unwrap_or_default();
+        if has_placeholder(flat) {
+            self.note(NoteKind::NotElaborated, span, format!(
+                "guarantee `{name}`{whose} is not checked: a liveness promise with a placeholder in it (read as false it would fail where the placeholder might hold; read as true it would hold vacuously)"
+            ));
+            return;
+        }
+        let (binders, inner) = match &flat.kind {
+            ExprKind::Quantified { quantifier: Quantifier::Every, binders, body } => (binders.clone(), &**body),
+            _ => (Vec::new(), flat),
+        };
+        let (premise, goal) = match &inner.kind {
+            ExprKind::Binary { op: BinaryOp::Implies, left, right } => (Some((**left).clone()), &**right),
+            _ => (None, inner),
+        };
+        let q = match &goal.kind {
+            ExprKind::Apply { function, args } if head_name(function) == Some("eventually") && args.len() == 1 => args[0].value.clone(),
+            _ => {
+                self.note(NoteKind::NotElaborated, span, format!(
+                    "guarantee `{name}`{whose} is not checked: the tool reads a liveness promise written `every x. P implies eventually(Q)` (the `every` and the `P implies` optional), and this one is written otherwise"
+                ));
+                return;
+            }
+        };
+        if premise.as_ref().is_some_and(is_liveness) || is_liveness(&q) {
+            self.note(NoteKind::NotElaborated, span, format!("guarantee `{name}`{whose} is not checked: `eventually` inside `eventually`, or in its premise, is not read"));
+            return;
+        }
+        let close = |e: Expr| if binders.is_empty() { e } else { ex(ExprKind::Quantified { quantifier: Quantifier::Every, binders: binders.clone(), body: Box::new(e) }, span) };
+        let premise_name = format!("{name}.$premise");
+        let goal_name = format!("{name}.$goal");
+        // Each half mentions the other (`or true`, which changes nothing) so that every binder's
+        // type is fixed by its uses, wherever in the promise they are.
+        let p = premise.unwrap_or_else(|| name_e("true", span));
+        let either = |x: &Expr, y: &Expr| bin(BinaryOp::And, x.clone(), bin(BinaryOp::Or, y.clone(), name_e("true", span)));
+        for (n, e) in [(&premise_name, close(either(&p, &q))), (&goal_name, close(either(&q, &p)))] {
+            self.claims.insert(n.clone(), ClaimOwner::Liveness { claim: name.to_string() });
+            self.claim_texts.insert(n.clone(), printer::expr(&e));
+            self.members.push(Member::Claim(Claim { kind: ClaimKind::Guarantee, name: nm(n, span), body: Some(e), by: Vec::new(), span }));
+        }
+        self.basis.liveness.push(LivenessClaim {
+            name: name.to_string(),
+            contract: contract.map(str::to_string),
+            text: printer::expr(body),
+            owner: owner.to_string(),
+            fair: Vec::new(),
+            relies: Vec::new(),
+            premise: premise_name,
+            goal: goal_name,
+            of_composition: owner == self.system,
+        });
+    }
+
+    /// Whose actions are fair, and whose promises each liveness promise relies on, in an order
+    /// with no cycles (decided 2026-12-13, after Abadi and Lamport 1995: liveness assumptions used
+    /// in a cycle prove false things). A component's own actions are fair while its promise is
+    /// checked; a composition's are those of the components it holds. It relies on the
+    /// liveness promises of the components bound to its parameters, each checked before it. A
+    /// cycle of reliance is an error naming the components.
+    fn liveness_reliance(&mut self) {
+        if self.basis.liveness.is_empty() {
+            return;
+        }
+        let held: Vec<String> = self.comp.members.iter().filter_map(|m| match m {
+            Member::Instance(i) if self.instances.get(&i.name.text).is_some_and(|x| x.kind == Kind::User) => Some(i.name.text.clone()),
+            _ => None,
+        }).collect();
+        let promising: BTreeSet<String> = self.basis.liveness.iter().map(|l| l.owner.clone()).collect();
+        // The components an instance holds through its parameters.
+        let bound_to = |me: &str| -> BTreeSet<String> {
+            self.instances[me].args.values().filter_map(|b| match b {
+                Bound::Inst(v) => Some(v.clone()),
+                Bound::Value(Expr { kind: ExprKind::Name(v), .. }) => Some(v.clone()),
+                _ => None,
+            }).filter(|v| v != me && self.instances.get(v).is_some_and(|x| x.kind == Kind::User)).collect()
+        };
+        let mut relies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for o in &promising {
+            let mut r = bound_to(o);
+            if *o == self.system {
+                for h in &held {
+                    r.extend(bound_to(h).into_iter().filter(|v| !held.contains(v)));
+                }
+                r.retain(|v| !held.contains(v));
+            }
+            r.retain(|v| promising.contains(v));
+            relies.insert(o.clone(), r);
+        }
+        // An order with no cycles: each promise after those it relies on.
+        let mut order: Vec<String> = Vec::new();
+        let mut left: Vec<String> = promising.iter().cloned().collect();
+        while !left.is_empty() {
+            let ready: Vec<String> = left.iter().filter(|o| relies[*o].iter().all(|v| order.contains(v))).cloned().collect();
+            if ready.is_empty() {
+                // Every component left relies on another left: name a cycle.
+                let mut cycle = vec![left[0].clone()];
+                loop {
+                    let last = cycle.last().unwrap().clone();
+                    let next = relies[&last].iter().find(|v| left.contains(v)).unwrap().clone();
+                    if let Some(at) = cycle.iter().position(|c| *c == next) {
+                        cycle.drain(..at);
+                        break;
+                    }
+                    cycle.push(next);
+                }
+                let name = |i: &String| format!("`{i}` ({})", self.instances[i].comp.name.text);
+                let steps: Vec<String> = cycle.iter().enumerate().map(|(k, c)| format!("{} relies on {}", name(c), name(&cycle[(k + 1) % cycle.len()]))).collect();
+                self.error(self.comp.span, &format!("component `{}`", self.comp.name.text), format!(
+                    "liveness promises rely on each other in a cycle: {}. Each would be checked assuming the other's promise, which is circular and can prove false things (Abadi and Lamport 1995); a promise may rely only on promises checked before it (decided 2026-12-13). Break the cycle: let one side rely on nothing of the other's liveness",
+                    steps.join(", and ")
+                ));
+                return;
+            }
+            for o in ready {
+                left.retain(|x| *x != o);
+                order.push(o);
+            }
+        }
+        let mut sorted = Vec::new();
+        for o in &order {
+            for l in self.basis.liveness.iter().filter(|l| &l.owner == o) {
+                let mut l = l.clone();
+                l.fair = if *o == self.system { held.clone() } else { vec![o.clone()] };
+                l.relies = relies[o].iter().cloned().collect();
+                sorted.push(l);
+            }
+        }
+        self.basis.liveness = sorted;
     }
 
     /// A claim's logs read through the view it names (decided 2026-12-12): `emitted(log)` is what
@@ -1669,6 +1955,9 @@ impl<'a> Design<'a> {
                         // An input (`on append(m)`, or an action a component outputs into)
                         // happens only when something sends it.
                         if a.is_input() || inputs.contains(&(n.clone(), a.name.text.clone())) {
+                            continue;
+                        }
+                        if self.is_narrowed(n, &a.name.text) {
                             continue;
                         }
                         self.provider_event(n, a);
@@ -2376,11 +2665,37 @@ impl<'a> Design<'a> {
         }
         let base = Piece { appended, parts: [j.clone()].into_iter().collect(), ..Default::default() };
         if ji.kind == Kind::Queue {
+            let shape = self.queue_shape(&j).map_err(|x| err(span, decl, x))?;
+            // Pull: the consumer takes the next message as its own event (decided 2026-12-13).
+            if action == "take" {
+                if !shape.pull {
+                    return Err(err(span, decl, format!("`{target}.take`: `{j}` delivers by push (its own output, which the receiver cannot refuse), so there is nothing to take; bind it with `delivery: pull` for the consumer to take each message")));
+                }
+                if !args.is_empty() {
+                    return Err(err(span, decl, format!("`{target}.take` takes no arguments: it asks for the next message")));
+                }
+                let asked = name_e(&format!("{j}.asked"), span);
+                let p = Piece {
+                    effects: vec![assign(asked.clone(), bin(BinaryOp::Add, asked, ex(ExprKind::Number("1".into()), span)))],
+                    labels: vec![format!("{PART}{j} is asked for its next message")],
+                    writes: [format!("{j}.asked")].into_iter().collect(),
+                    reads: [format!("{j}.asked")].into_iter().collect(),
+                    parts: [j.clone()].into_iter().collect(),
+                    ..Default::default()
+                };
+                return Ok(vec![base.then(&p, decl, span)?]);
+            }
             if action != "send" {
-                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`; `{action}` is the queue's own event")));
+                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`, and takes from a pull queue with `take`; `{action}` is the queue's own event")));
             }
             let [m] = args.as_slice() else {
                 return Err(err(span, decl, format!("`{target}.send` takes one message")));
+            };
+            // What the producer emitted into the queue, where a claim reads `emitted(q)`.
+            let base = if self.logs.contains_key(&j) {
+                Piece { appended: vec![(format!("{j}.contents"), m.clone())], ..base }
+            } else {
+                base
             };
             let mut out = Vec::new();
             for piece in self.queue_send(&j, m, decl, span)? {
@@ -2501,6 +2816,20 @@ impl<'a> Design<'a> {
     /// One flat step, with the kept logs' contents extended by what it appends.
     fn add_step(&mut self, name: String, p: Piece, role: StepRole, span: Span) {
         let mut effects = p.effects;
+        // A send's waits come last: the explorer reads a step whose first false condition is one
+        // of them as waiting for a taker.
+        let mut guards = p.guards;
+        // A write to state keyed by a number stays within the scope's numbers; beyond, the run is
+        // cut and reported (2026-12-13).
+        let mut waits = p.waits;
+        let mut bound: BTreeSet<String> = p.params.iter().map(|x| x.name.text.clone()).collect();
+        for e in &effects {
+            self.within_numbers(e, &mut bound, &mut waits);
+        }
+        if !waits.is_empty() {
+            self.basis.trailing.insert(name.clone(), (guards.len(), waits.iter().map(|(_, q)| q.clone()).collect()));
+            guards.extend(waits.into_iter().map(|(g, _)| g));
+        }
         let mut by_log: BTreeMap<String, Expr> = BTreeMap::new();
         for (state, m) in &p.appended {
             let acc = by_log.remove(state).unwrap_or_else(|| name_e(state, span));
@@ -2511,6 +2840,13 @@ impl<'a> Design<'a> {
         }
         if self.steps.contains_key(&name) {
             self.error(span, &name, format!("two steps are named `{name}`"));
+            return;
+        }
+        // Arms that can never be taken together (one value equal to two different constructors,
+        // or equal and not equal to one): the step can never happen, so it is not built. Common
+        // where several receivers each match on the same event (`to = me` in three replicas).
+        if self.contradictory(&guards) {
+            self.basis.impossible += 1;
             return;
         }
         if !p.placeholders.is_empty() {
@@ -2526,9 +2862,123 @@ impl<'a> Design<'a> {
                 parts.insert(st);
             }
         }
+        // A step only a provider takes part in, on its own (a store's restart, a fault): it is not
+        // progress of the design, for the deadlock check.
+        let design = parts.iter().any(|x| self.instances.get(x).is_some_and(|i| matches!(i.kind, Kind::User | Kind::Queue)));
+        if !design && !matches!(role, StepRole::Action { .. }) {
+            self.basis.quiet.insert(name.clone());
+        }
         self.basis.participants.insert(name.clone(), parts.into_iter().collect());
+        if let StepRole::Action { .. } = &role {
+            if let Some((owner, action)) = name.split(" ").next().and_then(|h| h.split_once('.')) {
+                self.basis.owned.insert(name.clone(), (owner.to_string(), action.to_string()));
+            }
+        }
         self.steps.insert(name.clone(), role);
-        self.members.push(Member::Action(Action { name: nm(&name, span), params: p.params, on: None, with: None, guard: p.guards, effects: Some(effects), span }));
+        self.members.push(Member::Action(Action { name: nm(&name, span), params: p.params, on: None, with: None, guard: guards, effects: Some(effects), span }));
+    }
+
+    /// Do these conditions contradict each other on their face: one value equal to two different
+    /// constructors, or equal to one and not equal to it?
+    fn contradictory(&self, guards: &[Expr]) -> bool {
+        let ctor = |e: &Expr| -> Option<String> {
+            let h = head_name(e)?;
+            (self.is_constructor(h) || matches!(h, "true" | "false")).then(|| printer::expr(e))
+        };
+        let mut is: HashMap<String, String> = HashMap::new();
+        let mut is_not: Vec<(String, String)> = Vec::new();
+        let mut eqs: Vec<(String, String)> = Vec::new();
+        for g in guards.iter().flat_map(split_and) {
+            match &g.kind {
+                ExprKind::Binary { op: BinaryOp::Eq, left, right } => {
+                    if let (None, Some(c)) = (ctor(left), ctor(right)) {
+                        eqs.push((printer::expr(left), c));
+                    } else if let (Some(c), None) = (ctor(left), ctor(right)) {
+                        eqs.push((printer::expr(right), c));
+                    }
+                }
+                ExprKind::Not(inner) => {
+                    if let ExprKind::Binary { op: BinaryOp::Eq, left, right } = &inner.kind {
+                        if let (None, Some(c)) = (ctor(left), ctor(right)) {
+                            is_not.push((printer::expr(left), c));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Two constructors differ for certain where their heads do; with arguments under one head
+        // (`append(e, i, t)` and `append(e2, i2, t2)`) they may be equal.
+        let head = |c: &str| c.split('(').next().unwrap_or(c).to_string();
+        for (x, c) in eqs {
+            match is.get(&x) {
+                Some(d) if head(d) != head(&c) => return true,
+                Some(_) => {}
+                None => {
+                    is.insert(x, c);
+                }
+            }
+        }
+        // Not equal to a constructor with no arguments, and equal to it.
+        is_not.iter().any(|(x, c)| !c.contains('(') && is.get(x) == Some(c))
+    }
+
+    /// The conditions that keep a write to state keyed by a number within the scope's numbers:
+    /// each key that is a number, or a constructor holding numbers, other than a parameter of the
+    /// step or an `every` binder (those range over the scope already).
+    fn within_numbers(&mut self, e: &Effect, bound: &mut BTreeSet<String>, out: &mut Vec<(Expr, Trailing)>) {
+        match e {
+            Effect::Assign { target, .. } | Effect::Becomes { target, .. } => {
+                let Some(st) = head_name(target).map(str::to_string) else { return };
+                let Some(params) = self.members.iter().find_map(|m| match m {
+                    Member::State(x) if x.name.text == st => x.params.clone(),
+                    _ => None,
+                }) else {
+                    return;
+                };
+                for (a, p) in call_args(target).iter().zip(&params) {
+                    let Some(ty) = &p.ty else { continue };
+                    for g in self.fits(&a.value, &ty.name.text, bound) {
+                        if !out.iter().any(|(x, _)| x == &g) {
+                            self.needs_numbers = true;
+                            out.push((g, Trailing::WithinNumbers(st.clone())));
+                        }
+                    }
+                }
+            }
+            Effect::Every { binders, effect } => {
+                let added: Vec<String> = binders.iter().map(|b| b.name.text.clone()).filter(|b| bound.insert(b.clone())).collect();
+                self.within_numbers(effect, bound, out);
+                for b in added {
+                    bound.remove(&b);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `a <= $numbers` for each number in a key of type `ty`.
+    fn fits(&self, a: &Expr, ty: &str, bound: &BTreeSet<String>) -> Vec<Expr> {
+        if let ExprKind::Name(n) = &a.kind {
+            if bound.contains(n) {
+                return Vec::new();
+            }
+        }
+        // What a message carries is read as it was sent (`$sent`): so are its numbers.
+        if let ExprKind::Apply { function, args } = &a.kind {
+            if head_name(function) == Some("$sent") && args.len() == 1 {
+                return self.fits(&args[0].value, ty, bound).into_iter().map(|g| match g.kind {
+                    ExprKind::Binary { op, left, right } => bin(op, apply_e("$sent", vec![*left], a.span), *right),
+                    _ => g,
+                }).collect();
+            }
+        }
+        if ty == "Natural" {
+            return vec![bin(BinaryOp::Le, a.clone(), name_e(NUMBERS, a.span))];
+        }
+        let (Some(alts), ExprKind::Apply { function, args }) = (self.sums.get(ty), &a.kind) else { return Vec::new() };
+        let Some(alt) = head_name(function).and_then(|c| alts.iter().find(|x| x.name.text == c)) else { return Vec::new() };
+        alt.payload.iter().zip(args).flat_map(|(p, x)| p.ty.as_ref().map(|t| self.fits(&x.value, &t.name.text, bound)).unwrap_or_default()).collect()
     }
 
     // ---- Queues (PRIN-12) ------------------------------------------------------------------------
@@ -2550,7 +3000,15 @@ impl<'a> Design<'a> {
             Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if matches!(n.as_str(), "block" | "reject" | "drop-newest" | "drop-oldest") => n.clone(),
             _ => return Err(format!("`{q}`: a queue states its full policy: `block`, `reject`, `drop-newest` or `drop-oldest` (PRIN-12)")),
         };
-        Ok(QueueShape { message, capacity, full })
+        let pull = match i.args.get("delivery") {
+            Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if n == "push" => false,
+            Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if n == "pull" => true,
+            _ => return Err(format!("`{q}`: {DELIVERY}")),
+        };
+        if pull && capacity == Some(0) && full != "block" {
+            return Err(format!("`{q}`: a pull rendezvous (capacity 0, delivery: pull) holds nothing, so a send waits for the consumer's take; its full policy is `block`, not `{full}`"));
+        }
+        Ok(QueueShape { message, capacity, full, pull })
     }
 
     /// Each queue's state, its guarantee, and what it rests on.
@@ -2574,7 +3032,10 @@ impl<'a> Design<'a> {
             if shape.capacity != Some(0) {
                 add(self, "held", seq(&shape.message), name_e("$nil", span), false);
             }
-            if shape.full == "block" {
+            if shape.pull {
+                add(self, "asked", TypeExpr::named(nm("Natural", span)), ex(ExprKind::Number("0".into()), span), false);
+            }
+            if shape.full == "block" && !shape.rendezvous() {
                 add(self, "granted", TypeExpr::named(nm("Natural", span)), ex(ExprKind::Number("0".into()), span), false);
                 add(self, "sent-without-room", TypeExpr::named(nm("Boolean", span)), name_e("false", span), true);
                 let name = format!("{q}.sends-only-with-room");
@@ -2592,9 +3053,10 @@ impl<'a> Design<'a> {
                 add(self, "refusing", seq(&shape.message), name_e("$nil", span), false);
             }
             let cap = match shape.capacity {
-                Some(0) => "capacity 0 (a rendezvous: the consumer takes part in the send itself)".to_string(),
-                Some(n) => format!("capacity {n}, full: {}", shape.full),
-                None => "unbounded".to_string(),
+                Some(0) if shape.pull => "capacity 0, delivery: pull (a rendezvous: a send happens only together with a take the consumer has made, and waits for one otherwise)".to_string(),
+                Some(0) => "capacity 0, delivery: push (the consumer takes part in the send itself, and cannot refuse it)".to_string(),
+                Some(n) => format!("capacity {n}, full: {}, delivery: {}", shape.full, if shape.pull { "pull (it delivers only what the consumer has taken)" } else { "push" }),
+                None => format!("unbounded, delivery: {}", if shape.pull { "pull" } else { "push" }),
             };
             if shape.capacity.is_none() {
                 self.basis.provider_asserts.entry(q.clone()).or_default().push(format!("`{q}` is an unbounded queue (PRIN-12: unbounded is a declared simplification)"));
@@ -2639,6 +3101,18 @@ impl<'a> Design<'a> {
             Piece { guards, effects, labels: vec![format!("{PART}{q} {label}")], reads, writes, parts: [q.to_string()].into_iter().collect(), ..Default::default() }
         };
         let mut out = Vec::new();
+        // A pull rendezvous: the send happens with a take the consumer has made, in one event,
+        // and waits for one otherwise (CSP). The wait is the step's last condition.
+        if shape.rendezvous() {
+            let asked = || name_e(&format!("{q}.asked"), span);
+            for t in self.delivered_now(q, m, decl, span)? {
+                let mut p = piece(Vec::new(), vec![assign(asked(), bin(BinaryOp::Sub, asked(), num(1)))], "hands it over to the consumer's take");
+                p.reads.insert(format!("{q}.asked"));
+                p.waits.push((bin(BinaryOp::Gt, asked(), num(0)), Trailing::Wait(q.to_string())));
+                out.push(p.join(&t));
+            }
+            return Ok(out);
+        }
         // Block: the producer must hold room; a send without breaks the queue's protocol.
         let room = shape.full == "block";
         let (with_room, without_room) = if room {
@@ -2788,14 +3262,17 @@ impl<'a> Design<'a> {
         let mut out = Vec::new();
         let held = name_e(&format!("{q}.held"), span);
         if shape.capacity != Some(0) {
-            out.push(mk(
-                "deliver",
-                param(),
-                vec![bin(BinaryOp::Eq, apply_e("$first", vec![held.clone()], span), apply_e("some", vec![m()], span))],
-                vec![assign(held.clone(), apply_e("$tail", vec![held.clone()], span))],
-            ));
+            let mut guard = vec![bin(BinaryOp::Eq, apply_e("$first", vec![held.clone()], span), apply_e("some", vec![m()], span))];
+            let mut effects = vec![assign(held.clone(), apply_e("$tail", vec![held.clone()], span))];
+            // Pull: only what the consumer has taken is delivered.
+            if shape.pull {
+                let asked = name_e(&format!("{q}.asked"), span);
+                guard.push(bin(BinaryOp::Gt, asked.clone(), num(0)));
+                effects.push(assign(asked.clone(), bin(BinaryOp::Sub, asked, num(1))));
+            }
+            out.push(mk("deliver", param(), guard, effects));
         }
-        if shape.full == "block" {
+        if shape.full == "block" && !shape.rendezvous() {
             let granted = name_e(&format!("{q}.granted"), span);
             let used = match shape.capacity {
                 Some(0) => granted.clone(),
@@ -2838,7 +3315,7 @@ impl<'a> Design<'a> {
                 Member::Action(a) if a.effect_list().iter().any(|x| matches!(x, Effect::Assign { target, .. } if head_name(target) == Some("landed"))) => Some(a.name.text.clone()),
                 _ => None,
             });
-            if let Some(lands) = &lands {
+            if let Some(lands) = lands.as_ref().filter(|l| !self.is_narrowed(&s.name, l)) {
                 for f in &placed {
                     let st = self.declared[f].clone();
                     let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
@@ -2868,6 +3345,9 @@ impl<'a> Design<'a> {
                 // Writes are what the components placing state there do; an input to a store
                 // is not one of its own steps. A landing is read above.
                 if a.name.text == "write" || a.is_input() || lands.as_deref() == Some(a.name.text.as_str()) {
+                    continue;
+                }
+                if self.is_narrowed(&s.name, &a.name.text) {
                     continue;
                 }
                 if !a.guard.is_empty() || a.with.is_some() {
@@ -3111,7 +3591,7 @@ fn split_and(e: &Expr) -> Vec<Expr> {
 
 /// The names a pattern binds: the names among a constructor's arguments, `_` aside.
 /// Does a claim say that something eventually happens? Such a claim fails only on an infinite
-/// run, which the explorer does not build yet (2026-12-12).
+/// run, shown as a run ending in a loop (2026-12-13).
 fn is_liveness(e: &Expr) -> bool {
     names_in(e).contains("eventually")
 }

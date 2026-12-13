@@ -54,16 +54,21 @@ component Kafka-3-7-1(
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   -- Where this model is gentler than Kafka 3.7.1; every verdict resting on this model lists them.
-  asserts retention-keeps-unread :
-    <placeholder: retention and compaction never delete a record before every consumer has been handed it>
-  asserts one-consumer-per-group :
-    <placeholder: each consumer is its own group, so a partition never moves to another consumer>
-  asserts starts-at-beginning :
-    <placeholder: a consumer with no commit starts at offset 0 (`auto.offset.reset: earliest`)>
-  asserts no-transactions :
-    <placeholder: no transactional producer and no `isolation.level: read_committed`>
-  asserts one-leader-at-a-time :
-    <placeholder: the leader's log is the partition's log; a deposed leader takes no appends>
+  -- declared simplification `retention-keeps-unread`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   retention and compaction never delete a record before every consumer has been handed it
+  -- declared simplification `one-consumer-per-group`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   each consumer is its own group, so a partition never moves to another consumer
+  -- declared simplification `starts-at-beginning`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   a consumer with no commit starts at offset 0 (`auto.offset.reset: earliest`)
+  -- declared simplification `no-transactions`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   no transactional producer and no `isolation.level: read_committed`
+  -- declared simplification `one-leader-at-a-time`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the leader's log is the partition's log; a deposed leader takes no appends
   -- Rougher than Kafka, not declared as smoothness but worth knowing: after a truncation, a consumer past the new end
   -- may skip records written in the gap before it resumes (KIP-320's reset to the point of divergence is modelled
   -- only while it is still past the end); and the high-water mark may advance as fast as the model likes.

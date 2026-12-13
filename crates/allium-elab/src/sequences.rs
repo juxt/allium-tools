@@ -20,6 +20,7 @@
 //! | `map(pattern -> v)` | `List.filter-map` of the arm (messages it does not match are left out) |
 //! | `all-equal` | `List.all-equal` |
 //! | `contains(p)` | `List.any` of the predicate |
+//! | `all(p)` | `List.all` of the predicate: every message matches, its condition holding (2026-12-13) |
 //! | `take-while(p)` | `List.take-while`: the prefix strictly before the first message `p` does not match (Haskell's `takeWhile`) |
 //! | `not(p)` in a pattern | the opposite predicate (`not(entry(t, _, _, _) \| answered(t, _))`) |
 //! | `distinct-by(pattern -> k)` | `List.distinct-by`: the first message for each key |
@@ -50,7 +51,7 @@ type Leaf<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx) -> R<Ex> + 'e;
 type Branch<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx, &str, &[u32]) -> R<Ex> + 'e;
 
 /// The combinators over sequences (2026-12-11; names provisional).
-pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "take-while", "distinct-by", "reduce", "scan", "merge"];
+pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "all", "take-while", "distinct-by", "reduce", "scan", "merge"];
 
 fn is_wildcard(p: &Expr) -> bool {
     matches!(&p.kind, ExprKind::Name(n) if n == "_")
@@ -172,6 +173,7 @@ impl<'s> Elab<'s> {
             "map" => "`s |> map(pattern -> value)`",
             "all-equal" => "`s |> all-equal`",
             "contains" => "`s |> contains(pattern)`",
+            "all" => "`s |> all(pattern)`",
             "take-while" => "`s |> take-while(pattern)`",
             "distinct-by" => "`s |> distinct-by(pattern -> key)`",
             "reduce" => "`s |> reduce(start, step)`",
@@ -197,12 +199,15 @@ impl<'s> Elab<'s> {
                 let k = if x == "filter" { "List.filter" } else { "List.take-while" };
                 Ok((core::apps(core::cnst(k), [a.clone(), p, l]), list(&a)))
             }
-            "contains" => {
+            // `contains(p)`: some message matches; `all(p)` (2026-12-13, provisional): every message
+            // matches, and a condition given with the pattern holds of it (`all(b -> b >= 0)`).
+            "contains" | "all" => {
                 let p = self.predicate(cx, args[0], &a)?;
                 let y = self.core.fresh_local("m", a.clone());
                 let holds = core::apps(core::cnst("Eq"), [core::cnst("Bool"), core::app(p, core::local(y)), core::cnst("Bool.true")]);
                 let q = self.core.lam(y, holds);
-                Ok((core::apps(core::cnst("List.any"), [a, q, l]), core::prop()))
+                let k = if x == "contains" { "List.any" } else { "List.all" };
+                Ok((core::apps(core::cnst(k), [a, q, l]), core::prop()))
             }
             "all-equal" => Ok((core::apps(core::cnst("List.all-equal"), [a, l]), core::prop())),
             // `distinct-by(id)` (2026-12-12, `id` provisional): one entry per event identity

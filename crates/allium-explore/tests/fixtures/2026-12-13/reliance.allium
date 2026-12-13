@@ -1,0 +1,62 @@
+-- FIXTURE (allium-tools), 2026-12-13: a liveness promise relying on another's (decided 2026-12-13). The office's
+-- promise that every job is finished needs the server to answer; the server promises that, with fairness on its own
+-- actions, and is checked first; the office's promise is then checked relying on it.
+
+entity Job
+type Ask = ask(j : Job)
+type Answer = answer(j : Job)
+type Event = done(j : Job)
+
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+contract Finishes(out : AppendLog(Event))
+  guarantee finishes-every-job :
+    every j. eventually(emitted(out) |> contains(done(j)))
+end
+
+contract Answers(asks : QueueOut(Ask), answers : QueueIn(Answer))
+  guarantee answers-every-ask :
+    every j. emitted(asks) |> contains(ask(j)) implies eventually(emitted(answers) |> contains(answer(j)))
+end
+
+component Server(asks : QueueOut(Ask), answers : QueueIn(Answer))
+  satisfies Answers(asks, answers)
+  state pending(j : Job) : Boolean = false
+
+  on asks.deliver(ask(j))
+    then pending(j) := true
+
+  action reply(j)
+    when pending(j) = true
+    then answers.send(answer(j)),
+         pending(j) := false
+end
+
+component Client(asks : QueueIn(Ask), answers : QueueOut(Answer), out : AppendLog(Event))
+  state asked(j : Job) : Boolean = false
+
+  action ask(j)
+    when asked(j) = false
+    then asks.send(ask(j)),
+         asked(j) := true
+
+  on answers.deliver(answer(j))
+    then out.append(done(j))
+end
+
+component Office(asks : QueueIn(Ask), answers : QueueOut(Answer), server : Answers(asks, answers), out : AppendLog(Event))
+  satisfies Finishes(out)
+  client = Client(asks: asks, answers: answers, out: out)
+end
+
+deploy
+  asks    = Queue(Ask, capacity: 0, full: drop-newest, delivery: push)
+  answers = Queue(Answer, capacity: 0, full: drop-newest, delivery: push)
+  srv     = Server(asks: asks, answers: answers)
+  system  = Office(asks: asks, answers: answers, server: srv, out: Ledger(Event))
+end
+
+def small = scope(sizes: { Job: 1 }, depth: 8)

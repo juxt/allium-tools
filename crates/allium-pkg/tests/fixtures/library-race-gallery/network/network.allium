@@ -55,13 +55,15 @@ component CrashingHost(site : Site, may-crash : Boolean) satisfies Host(site)
 
   -- A real host can be partly failed (a full disk, a hung thread, a slow NIC): up to its heartbeats and down to its
   -- work. No event of this contract shows partial failure, so the claim is about what the host's processes do.
-  asserts crash-stop-whole :
-    <placeholder: between crashes and the next recovers no process on `site` takes any action, and between recovers
-     and the next crashes every process on `site` can take every action it has>
+  -- declared simplification `crash-stop-whole`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   between crashes and the next recovers no process on `site` takes any action, and between recovers and the next
+  --   crashes every process on `site` can take every action it has
 
   -- A real host can crash. With may-crash = false the model says it never does.
-  asserts never-crashes :
-    may-crash = false implies <placeholder: crashes never happens>
+  -- declared simplification `never-crashes`, not a claim the tool can read (FIXTURE 2026-12-13: an `asserts` must
+  -- assert; this one's body held a placeholder, so it is kept as a comment): may-crash = false implies crashes never
+  -- happens
 end
 
 <placeholder: a way for a component that runs on a host to stop taking any action while the host is down. The
@@ -87,8 +89,9 @@ end
 component SoundLink(first : Site, second : Site) satisfies Link(first, second)
   -- True of two parts in one process; for two sites it is a choice to ignore the network, and every verdict resting
   -- on it lists it (what version 1 said "the tool should report").
-  asserts never-cut :
-    <placeholder: cuts never happens, in either direction>
+  -- declared simplification `never-cut`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   cuts never happens, in either direction
 
   action cuts(d)
     when <placeholder: never: an action that is never enabled>
@@ -131,14 +134,16 @@ component PartitionedLink(first : Site, second : Site, one-way : Boolean, may-he
   -- A real link can be slow, or lose some packets and not others (a flapping link, a congested queue). Channels model
   -- loss on their own account (`may-lose`), not tied to the link. The claim is about the link's own events and so is
   -- weak: a link has no event for "slow".
-  asserts cut-or-open :
-    <placeholder: in each direction the link either carries everything sent over it, at once, or nothing, and changes
-     between the two only by cuts and heals>
+  -- declared simplification `cut-or-open`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   in each direction the link either carries everything sent over it, at once, or nothing, and changes between the
+  --   two only by cuts and heals
 
   -- With may-heal = false: once cut, never healed. Gentler for a design that needs a partition to last (a test of
   -- split-brain), rougher for one that needs it to end.
-  asserts stays-cut :
-    may-heal = false implies <placeholder: no heals after a cuts in the same direction>
+  -- declared simplification `stays-cut`, not a claim the tool can read (FIXTURE 2026-12-13: an `asserts` must
+  -- assert; this one's body held a placeholder, so it is kept as a comment): may-heal = false implies no heals after a
+  -- cuts in the same direction
 end
 
 def opposite(d : Direction) : Direction =

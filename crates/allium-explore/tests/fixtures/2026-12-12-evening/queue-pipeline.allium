@@ -42,7 +42,7 @@ component Pipeline(q : QueueOut(Msg), done : AppendLog(Msg))
 end
 
 deploy
-  system = Pipeline(q: Queue(Msg, capacity: 1 | 0, full: block), done: Ledger(Msg))
+  system = Pipeline(q: Queue(Msg, capacity: 1 | 0, full: block, delivery: push), done: Ledger(Msg))
 end
 
 def small = scope(sizes: { Order: 2 }, depth: 8)

@@ -24,6 +24,13 @@ proof kernel) and searches the scope for a counterexample. The search runs in fu
 holds too; a proved claim the search refutes is reported as a soundness bug. Most design mistakes
 show up in small instances; a proof covers every size.
 
+Liveness (2026-12-13): a promise `every x. P implies eventually(Q)` is checked as a search for a run
+ending in a loop in which Q never comes true, fair (weakly) to the promising component's own actions
+and keeping the promises of components it relies on, each checked first. Where states never repeat
+within the bound, the verdict is inconclusive, never `no violation`. Where a queue is a pull
+rendezvous, the ledger adds a deadlock check (a send waits for a take nobody makes). A write to state
+keyed by a number beyond --numbers cuts the run there, and the ledger says so.
+
 Scopes are values in the spec (2026-12-11): `def quick = scope(sizes: {{ Transfer: 1, Account: 2 }},
 depth: 12)`, composed with `|> deeper(n)` and `|> with-size(T, n)`. The types a scope leaves out
 take the least size the spec's conditions admit, from 1; the ledger says what was derived.

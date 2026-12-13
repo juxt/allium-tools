@@ -88,17 +88,17 @@ fn every_verdict_states_what_it_rests_on() {
     assert!(v.rests_on.iter().any(|r| r.starts_with("model: LossyChannel (written in this spec)")), "{:?}", v.rests_on);
     assert!(v.rests_on.iter().all(|r| !r.starts_with("placeholder:")), "{:?}", v.rests_on);
     assert!(v.rests_on.iter().all(|r| !r.contains("Kafka")), "{:?}", v.rests_on);
-    // No violation within the scope rests on the scope, every model run with the simplifications
-    // it declares about itself (METHOD-6, now `asserts` items), and the model left out. The
-    // rewrite to the evening forms (2026-12-12) removed the placeholders it rested on before:
+    // No violation within the scope rests on the scope, every model run, and the model left out.
+    // The rewrite to the evening forms (2026-12-12) removed the placeholders it rested on before:
     // `hear`'s empty arm and TransactionalStore's empty restart are now `()`, and the key's
-    // uniqueness is the entity's business identity (by construction, not an assumption).
+    // uniqueness is the entity's business identity (by construction, not an assumption). Since
+    // 2026-12-13 an `asserts` must assert: the store library's declared simplifications were
+    // placeholders, so the fixture keeps them as comments, and no verdict lists them.
     let v = verdict(l, "paid-once", "false", "ledger-db", "keep-for(8)");
+    assert!(v.rests_on.iter().all(|r| !r.starts_with("declared simplification: `TransactionalStore.")), "{:?}", v.rests_on);
     for want in [
         "scope `one-payment`",
         "model: TransactionalStore (library store, version 2)",
-        "declared simplification: `TransactionalStore.every-action-commits`",
-        "declared simplification: `TransactionalStore.serialisable-actions`",
         "left out: `postings`",
     ] {
         assert!(v.rests_on.iter().any(|r| r.contains(want)), "{want} not in {:?}", v.rests_on);
@@ -149,21 +149,23 @@ fn a_run_names_each_payment_by_its_business_key() {
 }
 
 /// METHOD-6: a simplification declared by extending a provider is listed in every verdict
-/// resting on it, and a placeholder is said not to narrow the model.
+/// resting on it; written as `never(a)`, it narrows the model (decided 2026-12-13).
 #[test]
-fn an_extension_s_assertions_are_listed_where_the_verdict_rests_on_the_provider() {
+fn an_extension_s_assertions_narrow_the_model_and_are_listed() {
     let src = SPEC.replace("    desk-scratch: Memory,", "    desk-scratch: SteadyMemory,")
-        + "\ncomponent SteadyMemory extends Memory\n  asserts never-restarts : <placeholder: process-restarts never happens>\nend\n";
+        + "\ncomponent SteadyMemory extends Memory\n  asserts never-restarts : never(process-restarts)\nend\n";
     let req = Request {
         scope: Some("one-payment".into()),
-        cell: [("requests.duplicates", "false"), ("dedup-db", "ledger-db"), ("dedup", "keep-for(8)")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        cell: [("requests.duplicates", "false"), ("dedup-db", "ledger-db"), ("dedup", "keep-for(1)")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         ..Request::default()
     };
     let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(8)");
+    // keep-for(1) with duplicates off failed only through the desk's restart (8 events); with the
+    // restart narrowed away, nothing is found.
+    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
     assert_eq!(v.word, Word::NoViolationWithin);
     let line = v.rests_on.iter().find(|r| r.contains("SteadyMemory.never-restarts")).unwrap_or_else(|| panic!("{:?}", v.rests_on));
-    assert!(line.contains("asserted about `Memory` by `SteadyMemory` extending it; not proved; a placeholder, so the model is not narrowed by it"), "{line}");
+    assert!(line.contains("asserted about `Memory` by `SteadyMemory` extending it; not proved): `desk-scratch.process-restarts` never happens, so runs that take it are not explored"), "{line}");
 }
 
 /// Under the evening decisions a claim names its view of a log: over plain `postings` (what

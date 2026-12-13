@@ -632,6 +632,21 @@ impl<'s> Elab<'s> {
                 return Ok(i);
             }
         }
+        // `some(x)` where a maybe of another type is needed (`some(1)` for an `Integer?`): its
+        // content coerced (2026-12-13).
+        {
+            let (va, vargs) = core::spine(&self.core.whnf(&v));
+            let (ah, aargs) = core::spine(&self.core.whnf(actual));
+            let (eh, eargs) = core::spine(&self.core.whnf(expected));
+            if core::const_name(&va) == Some("Maybe.some") && vargs.len() == 2 && core::const_name(&ah) == Some("Maybe") && core::const_name(&eh) == Some("Maybe") && aargs.len() == 1 && eargs.len() == 1 {
+                let inner_src = match &src.kind {
+                    ExprKind::Apply { args, .. } if args.len() == 1 => args[0].value.clone(),
+                    _ => src.clone(),
+                };
+                let x = self.coerce(cx, vargs[1].clone(), &aargs[0], &eargs[0], span, &inner_src)?;
+                return Ok(core::apps(core::cnst("Maybe.some"), [eargs[0].clone(), x]));
+            }
+        }
         // A whole-number literal is a value of a dimension in minor units: `0` money.
         if let (ExprKind::Number(_), Some((d, ix))) = (&src.kind, self.dim_of(expected)) {
             if self.is_number(actual) {

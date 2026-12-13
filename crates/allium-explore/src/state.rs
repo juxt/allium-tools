@@ -66,7 +66,7 @@ impl Shape {
             V::Sort(true) => Ok(Shape::Value { prop: true }),
             V::Pi(dom, clo) if !mach.is_prop(ty)? => {
                 let mut entries = Vec::new();
-                for k in mach.values_of(dom, Purpose::Quantifier)? {
+                for k in mach.values_of(dom, Purpose::Key)? {
                     let kd = mach.to_data_untyped(&k)?;
                     let cod = mach.inst(clo, k.clone());
                     entries.push((kd, k, Shape::of(mach, &cod)?));

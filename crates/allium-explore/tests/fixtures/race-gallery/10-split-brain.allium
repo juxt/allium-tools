@@ -1,8 +1,10 @@
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/10-split-brain.allium. Fixture-only changes,
 -- each also marked `FIXTURE`: imports given as libraries; queue ends (`QueueIn`, `QueueOut`, `full: drop-newest` on the
 -- unbounded queues); one store per replica and per client (FR-08), the replica stores as three axes run equal; one
--- Kafka per log; `Money`/`Balance` as `Natural`/`Integer`; `on mesh.cuts`/`on mesh.heals` handled with `()`. It does
--- not run: the replicas keep state keyed by numbers (`slot(i : Natural)`, epochs in the mesh's messages).
+-- Kafka per log; `Money`/`Balance` as `Natural`/`Integer`; `on mesh.cuts`/`on mesh.heals` handled with `()`. Since
+-- 2026-12-13 it runs (state keyed by numbers, within the scope's numbers); the request queues state `delivery: push`,
+-- and `SteadyMemory.never-restarts` is written as `never(process-restarts)`; the mesh's placeholder `asserts` is a
+-- comment; an opening balance is not negative (`|> filter(b -> b >= 0)`, as race 1's fixture).
 -- new syntax, illustrative, not CLI-checkable (race gallery, specimen 10; written cold 2026-12-12; revised the same
 -- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
 -- between components, log views, liveness as a component's own promise; friction/revision-07-12.md,
@@ -58,6 +60,7 @@ type Currency
 entity Account
 given ccy(a : Account) : Currency
 given opening-balance(a : Account) : Integer
+  |> filter(b -> b >= 0)                    -- FIXTURE: an opening balance is not negative (as race 1's fixture)
 
 -- A debit has identity but no business key here: the claims count acknowledgement events, and a key would let a
 -- double application hide behind `distinct-by(key)`.
@@ -189,9 +192,10 @@ component PartitionableMesh(Message : Type) satisfies Mesh(Message)
     when cut(from, to) = true
     then cut(from, to) := false
 
-  asserts never-full :
-    <placeholder: the mesh holds any number of messages in flight and never refuses or drops one for want of room;
-     real links have buffers, and a full one drops>
+  -- declared simplification `never-full`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   the mesh holds any number of messages in flight and never refuses or drops one for want of room; real links
+  --   have buffers, and a full one drops
 end
 
 <placeholder: marking `cuts` and `heals` as visible to the explorer and to no production observer (the network
@@ -373,9 +377,9 @@ component ThreeNodeLedger(
   satisfies ReplicatedLedger(order-a, acks-a, ledger-a, order-b, acks-b, ledger-b, order-c, acks-c, ledger-c)
 
   -- A client's connection to its node: unbounded, a declared simplification.
-  requests-a = Queue(Debit, capacity: unbounded, full: drop-newest)
-  requests-b = Queue(Debit, capacity: unbounded, full: drop-newest)
-  requests-c = Queue(Debit, capacity: unbounded, full: drop-newest)
+  requests-a = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
+  requests-b = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
+  requests-c = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
   detector-a = AnyTimeSuspicion
   detector-b = AnyTimeSuspicion
   detector-c = AnyTimeSuspicion
@@ -396,7 +400,7 @@ component ThreeNodeLedger(
 end
 
 component SteadyMemory extends Memory
-  asserts never-restarts : <placeholder: process-restarts never happens>
+  asserts never-restarts : never(process-restarts)    -- FIXTURE 2026-12-13: written as a claim (spelling provisional)
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────

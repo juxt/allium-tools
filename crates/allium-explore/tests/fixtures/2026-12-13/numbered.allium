@@ -1,0 +1,47 @@
+-- FIXTURE (allium-tools), 2026-12-13: state keyed by a number (unblocks race-gallery specimen 10). A keeper writes
+-- each item it is given into the next numbered slot; the slots are kept for the numbers the scope allows, and a
+-- write beyond them is reported, never dropped.
+
+entity Item
+type Event = kept(t : Item, at : Natural)
+
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+contract Keeps(out : AppendLog(Event))
+  guarantee first-slot-first :
+    emitted(out) |> filter(kept(_, 0)) |> reduce(0, (n, _) -> n + 1) <= 1
+  guarantee within-two :
+    emitted(out) |> all(kept(_, n) -> n <= 1)
+end
+
+component Keeper(out : AppendLog(Event))
+  satisfies Keeps(out)
+  state length : Natural = 0
+  state slot(i : Natural) : Item? = none
+  state placed(t : Item) : Boolean = false
+
+  action put(t)
+    when placed(t) = false
+    then slot(length) := some(t),
+         length := length + 1,
+         placed(t) := true,
+         out.append(kept(t, length))
+
+  action takes-back(i, t)
+    when slot(i) = some(t)
+    then slot(i) := none
+end
+
+component Shelf(out : AppendLog(Event))
+  satisfies Keeps(out)
+  keeper = Keeper(out: out)
+end
+
+deploy
+  system = Shelf(out: Ledger(Event))
+end
+
+def two = scope(sizes: { Item: 2 }, depth: 6)

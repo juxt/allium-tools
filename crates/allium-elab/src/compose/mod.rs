@@ -109,6 +109,37 @@ pub enum ClaimOwner {
     /// The `holds` a proof supplies (2026-12-12): checked as a private claim, so the search can
     /// look for a counterexample to induction.
     Proof { proof: String },
+    /// One half of a liveness promise `every x. P implies eventually(Q)` (2026-12-13): its premise
+    /// `P` or its goal `Q`, each a state predicate under the same binders. Never checked on its
+    /// own; the search for a run ending in a loop reads both ([`LivenessClaim`]).
+    Liveness { claim: String },
+}
+
+/// A liveness promise, `every x. P implies eventually(Q)`, checked as a search for a run ending in
+/// a loop (SCOPE-2 as amended; decided 2026-12-13): a run that reaches a state where `P(x)` holds
+/// and `Q(x)` does not, and from there never reaches `Q(x)`, its infinite part a loop that is fair
+/// to the promising component's own actions and keeps every promise relied on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LivenessClaim {
+    pub name: String,
+    /// The contract that publishes it, where one does.
+    pub contract: Option<String>,
+    /// As the spec writes it.
+    pub text: String,
+    /// The instance that promises it (a component, or the composition itself).
+    pub owner: String,
+    /// The instances whose own actions are taken to be weakly fair while it is checked: the
+    /// promising component, or the components a composition holds (decided 2026-12-13: fairness
+    /// on the promising component's own actions only).
+    pub fair: Vec<String>,
+    /// The instances whose liveness promises it may rely on (each checked before it, in an order
+    /// with no cycles): the components bound to its parameters.
+    pub relies: Vec<String>,
+    /// The flat claims holding its premise and its goal.
+    pub premise: String,
+    pub goal: String,
+    /// Promised by the composition itself (its contract), not by a component it holds.
+    pub of_composition: bool,
 }
 
 /// A provider bound in this design.
@@ -171,6 +202,18 @@ pub struct Composition {
     pub basis: Basis,
 }
 
+/// A condition the composition puts last in a step's guard, so the explorer can tell why the
+/// step cannot happen where it is the first that fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trailing {
+    /// A send on this pull rendezvous waits for the consumer's take.
+    Wait(String),
+    /// A write to this state, keyed by a number, at a key within the scope's numbers (`$numbers`,
+    /// which the explorer reads as its number bound): beyond it the state has no slot, and the run
+    /// is cut there and reported, never silently dropped.
+    WithinNumbers(String),
+}
+
 /// What the verdicts on one design rest on (PRIN-11): placeholders read as no effect (never as
 /// code), the providers' models, declared simplifications, and what the tool left out.
 #[derive(Clone, Debug, Default)]
@@ -197,6 +240,26 @@ pub struct Basis {
     /// `asserts` items, those of an extension bound in its place (`extends ... asserts`), and an
     /// unbounded queue. Every verdict whose run or search depends on the provider lists them.
     pub provider_asserts: HashMap<String, Vec<String>>,
+    /// Per provider binding: the written `asserts` that narrow its model (`never(a)`: runs that
+    /// take `a` are not explored), in words (decided 2026-12-13). Every verdict whose run or
+    /// search depends on the provider lists them as assumptions.
+    pub narrowings: HashMap<String, Vec<String>>,
+    /// Per step: where its trailing conditions begin among its guard conditions, and what each
+    /// is: a send on a pull rendezvous waiting for the consumer's take (PRIN-12, decided
+    /// 2026-12-13), or a write to state keyed by a number staying within the scope's numbers.
+    pub trailing: HashMap<String, (usize, Vec<Trailing>)>,
+    /// Steps only providers take part in, on their own (a store's restart, a fault): not progress
+    /// of the design, for the deadlock check (quiescence, as in I/O automata).
+    pub quiet: std::collections::BTreeSet<String>,
+    /// Combinations of arms never built because their conditions contradict each other on their
+    /// face (one value equal to two different constructors).
+    pub impossible: usize,
+    /// The liveness promises of this design, in the order they are checked: every promise a
+    /// promise relies on comes before it.
+    pub liveness: Vec<LivenessClaim>,
+    /// Per step that is a component's own `action`: the instance and the action's name (for
+    /// fairness on that component's actions, in the liveness check).
+    pub owned: HashMap<String, (String, String)>,
     /// Durability promises a verdict's claim was carried over by (a claim over what readers get
     /// computed from what was emitted), per claim, in words.
     pub durability: HashMap<String, Vec<String>>,

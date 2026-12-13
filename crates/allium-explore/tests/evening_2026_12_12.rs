@@ -54,9 +54,10 @@ fn a_producer_that_waits_for_room_keeps_the_queue_s_protocol() {
             assert_eq!(verdict(&l, claim, &[cap]).word, Word::NoViolationWithin, "{claim} at capacity {cap}");
         }
     }
-    // The queue's own declared simplification is listed in what a verdict rests on.
+    // The queue's declared simplification was a placeholder `asserts`; since 2026-12-13 one must
+    // assert, so the fixture library keeps it as a comment and no verdict lists it.
     let v = verdict(&l, "each-at-most-once", &["1"]);
-    assert!(v.rests_on.iter().any(|r| r.contains("Queue.in-order-exactly-once")), "{:?}", v.rests_on);
+    assert!(v.rests_on.iter().all(|r| !r.contains("Queue.in-order-exactly-once")), "{:?}", v.rests_on);
     assert!(v.rests_on.iter().any(|r| r.contains("model: Queue (library queue, version 1)")), "{:?}", v.rests_on);
 }
 

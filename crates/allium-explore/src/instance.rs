@@ -145,6 +145,9 @@ pub fn install(m: &Model, mach: &mut Machine, inst: &Instance) {
     for (a, v) in m.interpreted.iter().zip(&inst.values) {
         mach.axioms[a.cid as usize] = Some(mach.from_data(v));
     }
+    if let Some(n) = m.numbers {
+        mach.axioms[n as usize] = Some(V::Nat(mach.nat_bound));
+    }
 }
 
 /// What enumeration found, besides the instances.

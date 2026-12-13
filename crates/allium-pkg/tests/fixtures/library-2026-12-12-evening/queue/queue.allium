@@ -16,6 +16,11 @@
 -- `rejected`; one that blocks needs a producer that handles `room`. Binding a queue to an end that cannot hear what
 -- the queue will say is an error.
 --
+-- Delivery (decided 2026-12-13): `push` makes delivery the queue's own output, which the consumer cannot refuse;
+-- `pull` makes taking the next message the consumer's own event (`q.take`, through the end `PullQueueOut`), and the
+-- queue delivers only what was taken. Capacity 0 with pull is a rendezvous: a send happens only together with a take
+-- the consumer has made, and waits for one otherwise (CSP), so a send nobody ever takes is a deadlock.
+--
 -- Capacity: `0` is a rendezvous (CSP's synchronous channel: the consumer takes part in the send itself); `n` holds up
 -- to n messages, in order, then the full policy applies; `unbounded` holds any number and is a declared
 -- simplification (METHOD-6): every verdict resting on such a queue lists it.
@@ -34,6 +39,7 @@
 library queue
 
 type Full = block | reject | drop-newest | drop-oldest
+type Delivery = push | pull                     -- decided 2026-12-13: both first class, stated per connection
 type Capacity                                   -- a whole number, or `unbounded`
 
 -- ── THE ENDS ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -55,15 +61,22 @@ contract RejectingQueueIn(T : Type)
   action rejected(m : T)                        -- the queue's event: m was not taken
 end
 
--- The consumer's end.
+-- The consumer's end, under push delivery.
 contract QueueOut(T : Type)
   action deliver(m : T)                         -- the queue's event; the consumer takes part
 end
 
+-- The consumer's end, under pull delivery: the consumer asks for its next message as its own event, and the queue
+-- delivers it (a request and a reply, as calls are).
+contract PullQueueOut(T : Type)
+  action take                                   -- the consumer's event: it asks for the next message
+  action deliver(m : T)                         -- the queue's event, answering a take
+end
+
 -- ── THE QUEUE ────────────────────────────────────────────────────────────────────────────────────────────
 
-component Queue(T : Type, capacity : Capacity, full : Full)
-  satisfies QueueIn(T), BlockingQueueIn(T), RejectingQueueIn(T), QueueOut(T)
+component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
+  satisfies QueueIn(T), BlockingQueueIn(T), RejectingQueueIn(T), QueueOut(T), PullQueueOut(T)
 
   -- sealed: the model, read by the tool as stated here.
   <placeholder: state held : the messages taken and not yet delivered, in order; empty at the start>
@@ -74,8 +87,12 @@ component Queue(T : Type, capacity : Capacity, full : Full)
           of `held`; full: block takes one room granted, and a send with none breaks `sends-only-with-room`;
           reject keeps m to reject; drop-newest loses m; drop-oldest loses the first held and adds m>
 
+  on take
+    then <placeholder: delivery: pull: one more message asked for>
+
   action deliver(m)
-    then <placeholder: the first held message, m, leaves the queue>
+    then <placeholder: the first held message, m, leaves the queue; under pull, only while a take is outstanding,
+          which it answers>
 
   action room
     then <placeholder: full: block, while the messages held and the room granted are fewer than the capacity:
@@ -88,7 +105,8 @@ component Queue(T : Type, capacity : Capacity, full : Full)
     <placeholder: full: block: every send uses room granted and not yet used>
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
-  asserts in-order-exactly-once :
-    <placeholder: every message taken is delivered once, in the order taken: no loss, no duplicate, no
-     reordering inside the queue (a broker's redelivery is not modelled here)>
+  -- declared simplification `in-order-exactly-once`, not a claim the tool can read (FIXTURE 2026-12-13: an
+  -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
+  --   every message taken is delivered once, in the order taken: no loss, no duplicate, no reordering inside the
+  --   queue (a broker's redelivery is not modelled here)
 end

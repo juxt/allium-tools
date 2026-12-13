@@ -1,0 +1,52 @@
+-- FIXTURE (allium-tools), 2026-12-13: push and pull delivery (decided 2026-12-13). A producer sends each order into a
+-- capacity-0 queue; the consumer takes the next order as its own event (`inbox.take`) and appends what it is handed.
+-- Under pull, the send happens only together with a take the consumer has made (CSP's rendezvous); the tests vary
+-- the consumer's manners and the delivery.
+
+entity Order
+type Msg = order(o : Order)
+
+-- A log nobody reads from: what the consumer appends to it is kept for the claims.
+component Ledger(T : Type) satisfies AppendLog(T)
+  on append(m)
+    then ()
+end
+
+contract Pipeline-promise(done : AppendLog(Msg))
+  guarantee each-at-most-once :
+    every o. emitted(done) |> filter(order(o)) |> reduce(0, (n, _) -> n + 1) <= 1
+end
+
+component Producer(out : QueueIn(Msg))
+  state sent(o : Order) : Boolean = false
+
+  action send(o)
+    when sent(o) = false
+    then out.send(order(o)),
+         sent(o) := true
+end
+
+component Consumer(inbox : PullQueueOut(Msg), done : AppendLog(Msg))
+  satisfies Pipeline-promise(done)
+  state asking : Boolean = false
+
+  action asks
+    when asking = false
+    then inbox.take,
+         asking := true
+
+  on inbox.deliver(order(o))
+    then done.append(order(o)),
+         asking := false
+end
+
+component Pipeline(q : PullQueueOut(Msg), done : AppendLog(Msg))
+  producer = Producer(out: q)
+  consumer = Consumer(inbox: q, done: done)
+end
+
+deploy
+  system = Pipeline(q: Queue(Msg, capacity: 0, full: block, delivery: pull), done: Ledger(Msg))
+end
+
+def small = scope(sizes: { Order: 2 }, depth: 8)
