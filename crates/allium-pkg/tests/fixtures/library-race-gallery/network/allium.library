@@ -1,0 +1,5 @@
+-- the manifest of library `network` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): `Link` is cuts and heals; `carries` and `Partitionable` removed; declared simplifications.
+-- Revised 2026-12-12 (evening) without a contract change: simplifications as `asserts` items; version kept at 2.
+library network
+version 2

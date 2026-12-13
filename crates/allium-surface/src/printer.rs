@@ -92,7 +92,16 @@ fn component(c: &Component, out: &mut String) {
         out.push_str(&format!(" satisfies {}", c.satisfies.iter().map(type_expr).collect::<Vec<_>>().join(", ")));
     }
     if !c.extends.is_empty() {
-        out.push_str(&format!(" extends {}", c.extends.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join(", ")));
+        let shown: Vec<String> = c
+            .extends
+            .iter()
+            .enumerate()
+            .map(|(i, n)| match c.extends_args.get(i) {
+                Some(args) if !args.is_empty() => format!("{}({})", n.text, args.iter().map(expr).collect::<Vec<_>>().join(", ")),
+                _ => n.text.clone(),
+            })
+            .collect();
+        out.push_str(&format!(" extends {}", shown.join(", ")));
     }
     out.push('\n');
     members(&c.members, out);
@@ -150,6 +159,7 @@ fn member_at(m: &Member, col: usize) -> String {
             match &t.definition {
                 Some(TypeDef::Alias(def)) => s.push_str(&format!(" = {}", type_expr(def))),
                 Some(TypeDef::Sum(alts)) => s.push_str(&format!(" = {}", alternatives(alts))),
+                Some(TypeDef::Placeholder(p)) => s.push_str(&format!(" = <placeholder: {}>", p.text)),
                 None => {}
             }
             s

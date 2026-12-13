@@ -1719,6 +1719,10 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             push(&mut out, format!("placeholder: {p}"));
         }
     }
+    // A placeholder where a type goes is an opaque type in every run.
+    for p in allium_surface::parser::placeholder_types(&c.flat) {
+        push(&mut out, format!("placeholder (an opaque type): {p}"));
+    }
     if !failing {
         for p in &c.basis.design_placeholders {
             push(&mut out, format!("placeholder: {p}"));

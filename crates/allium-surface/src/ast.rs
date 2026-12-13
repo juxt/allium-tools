@@ -196,6 +196,9 @@ pub struct Component {
     /// `extends VolatileStore` (provisional, 2026-12-11): one provider plus any number of
     /// knowledge blocks, extended additively.
     pub extends: Vec<Name>,
+    /// The arguments written after each name `extends` lists (`extends AppendLog(Entry, order)`,
+    /// 2026-12-12), one list per name, empty where none are written. Read; not yet used.
+    pub extends_args: Vec<Vec<Expr>>,
     pub members: Vec<Member>,
     pub span: Span,
 }
@@ -299,6 +302,9 @@ pub enum TypeDef {
     /// `a | b(x : X)`: a sum, each alternative with named, typed fields; a later field's type
     /// may refer to an earlier field (`debited(a : Account, m : Money(ccy(a)), t : Transfer)`).
     Sum(Vec<Alternative>),
+    /// `type Value(s : Slot) = <placeholder: ...>`: read as an open type (any set of values),
+    /// and listed in what every verdict rests on (2026-12-12, for the authority).
+    Placeholder(Placeholder),
 }
 
 /// `dimension Money(ccy : Currency) of Natural` (2026-12-11), or the earlier

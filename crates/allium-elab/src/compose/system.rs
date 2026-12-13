@@ -167,17 +167,28 @@ struct Piece {
 }
 
 impl Piece {
-    /// This piece followed by `next`, another component's part of the same step: `next` must not
-    /// read what this piece writes (the parts of a step are applied together).
+    /// This piece followed by `next`, another component's part of the same step, caused by this
+    /// one: `next` happens after it, so where `next` reads state this piece writes, it reads the
+    /// value this piece leaves (each such read is replaced by that value, in terms of the state
+    /// before the step).
     fn then(&self, next: &Piece, decl: &str, span: Span) -> Result<Piece, ElabError> {
-        let clash: Vec<&String> = next.reads.intersection(&self.writes).collect();
-        if !clash.is_empty() {
+        let clash: BTreeSet<String> = next.reads.intersection(&self.writes).cloned().collect();
+        if clash.is_empty() {
+            return Ok(self.join(next));
+        }
+        let changes: Vec<&Effect> = self.effects.iter().filter(|e| effect_head(e).is_some_and(|h| clash.contains(h))).collect();
+        if changes.iter().any(|e| !matches!(e, Effect::Assign { .. } | Effect::Becomes { .. } | Effect::Every { .. })) {
             return Err(err(span, decl, format!(
-                "one step here reads {} after an earlier part of the same step writes it; events chained in one step are applied together, so this is not yet supported",
+                "one step here reads {} after an earlier part of the same step changes it in a way not yet followed",
                 clash.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
             )));
         }
-        Ok(self.join(next))
+        let after = |e: &Expr| value_after(e, &changes, &clash);
+        let mut moved = next.clone();
+        moved.guards = next.guards.iter().map(after).collect();
+        moved.effects = next.effects.iter().map(|e| effect_after(e, &changes, &clash)).collect();
+        moved.appended = next.appended.iter().map(|(l, m)| (l.clone(), after(m))).collect();
+        Ok(self.join(&moved))
     }
 
     /// This piece followed by `next`, a later part of the same action: every part of one action
@@ -196,6 +207,98 @@ impl Piece {
         p.parts.extend(next.parts.iter().cloned());
         p.nothing |= next.nothing;
         p
+    }
+}
+
+/// What a pattern binds to parts of a value, and the (part, sub-pattern) pairs left to the step.
+type PartialMatch = (HashMap<String, Expr>, Vec<(Expr, Expr)>);
+
+/// Does `e` hold an output's content marked `$sent(...)` anywhere?
+fn has_sent(e: &Expr) -> bool {
+    head_name(e) == Some("$sent") || e.children().into_iter().any(has_sent)
+}
+
+/// The state an effect changes: the head of its target.
+fn effect_head(e: &Effect) -> Option<&str> {
+    match e {
+        Effect::Assign { target, .. } | Effect::Becomes { target, .. } => head_name(target),
+        Effect::Every { effect, .. } => effect_head(effect),
+        _ => None,
+    }
+}
+
+/// `e` read after `changes` (in order, each in terms of the state before them): every read of a
+/// state in `changed` is replaced by the value the changes leave it with.
+fn value_after(e: &Expr, changes: &[&Effect], changed: &BTreeSet<String>) -> Expr {
+    let read = |name: &str, args: Vec<Expr>, span: Span| -> Expr {
+        let mut v = if args.is_empty() { name_e(name, span) } else { apply_e(name, args.clone(), span) };
+        for c in changes {
+            let (binders, target, value) = match c {
+                Effect::Assign { target, value } | Effect::Becomes { target, value } => (Vec::new(), target, value),
+                Effect::Every { binders, effect } => match &**effect {
+                    Effect::Assign { target, value } | Effect::Becomes { target, value } => (binders.iter().map(|b| b.name.text.clone()).collect(), target, value),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if head_name(target) != Some(name) {
+                continue;
+            }
+            let keys: Vec<Expr> = call_args(target).iter().map(|a| a.value.clone()).collect();
+            // A key that is an `every` binder matches any argument; the rest must be equal.
+            let mut sub: HashMap<String, Expr> = HashMap::new();
+            let mut conds = Vec::new();
+            for (k, a) in keys.iter().zip(&args) {
+                match &k.kind {
+                    ExprKind::Name(n) if binders.contains(n) => {
+                        sub.insert(n.clone(), a.clone());
+                    }
+                    _ => conds.push(bin(BinaryOp::Eq, a.clone(), k.clone())),
+                }
+            }
+            let f = |n: &str| sub.get(n).cloned();
+            let new = map_names(value, &mut Vec::new(), &f);
+            v = match conj(conds) {
+                None => new,
+                Some(c) => ex(
+                    ExprKind::Match {
+                        scrutinee: Box::new(c),
+                        arms: vec![ExprArm { pattern: name_e("true", span), body: new }, ExprArm { pattern: name_e("false", span), body: v }],
+                    },
+                    span,
+                ),
+            };
+        }
+        v
+    };
+    fn walk(e: &Expr, changed: &BTreeSet<String>, read: &dyn Fn(&str, Vec<Expr>, Span) -> Expr) -> Expr {
+        match &e.kind {
+            ExprKind::Name(n) if changed.contains(n) => read(n, Vec::new(), e.span),
+            ExprKind::Apply { function, .. } if head_name(function) == Some("$sent") => e.clone(),
+            ExprKind::Apply { function, args } if head_name(function).is_some_and(|h| changed.contains(h)) => {
+                let args = args.iter().map(|a| walk(&a.value, changed, read)).collect();
+                read(head_name(function).unwrap(), args, e.span)
+            }
+            _ => e.map_children(&mut |c| walk(c, changed, read)),
+        }
+    }
+    walk(e, changed, &read)
+}
+
+/// An effect of a later part of a step, its reads taken after `changes` (its targets keep their
+/// heads; their arguments are reads).
+fn effect_after(e: &Effect, changes: &[&Effect], changed: &BTreeSet<String>) -> Effect {
+    let after = |x: &Expr| value_after(x, changes, changed);
+    let target_after = |t: &Expr| match &t.kind {
+        ExprKind::Apply { function, args } => ex(ExprKind::Apply { function: function.clone(), args: args.iter().map(|a| Arg { label: a.label.clone(), value: after(&a.value) }).collect() }, t.span),
+        _ => t.clone(),
+    };
+    match e {
+        Effect::Assign { target, value } => Effect::Assign { target: target_after(target), value: after(value) },
+        Effect::Becomes { target, value } => Effect::Becomes { target: target_after(target), value: after(value) },
+        Effect::Every { binders, effect } => Effect::Every { binders: binders.clone(), effect: Box::new(effect_after(effect, changes, changed)) },
+        Effect::Bare(x) => Effect::Bare(after(x)),
+        other => other.clone(),
     }
 }
 
@@ -354,6 +457,11 @@ struct Design<'a> {
     contracts: Vec<String>,
     /// Every input handler of the components, resolved to what it comes through.
     handlers: Vec<Handler>,
+    /// How many arms have had the names their patterns bind renamed apart (each gets its own
+    /// suffix, so that handlers chained into one step never share a name).
+    renamed_arms: usize,
+    /// Stores already reported as bound into several components (FR-08).
+    shared_reported: BTreeSet<String>,
 }
 
 /// An input handler of a component (`on x.y(patterns) then ...`), resolved: the component, the
@@ -449,6 +557,8 @@ impl<'a> Design<'a> {
             declared: HashMap::new(),
             contracts: Vec::new(),
             handlers: Vec::new(),
+            renamed_arms: 0,
+            shared_reported: BTreeSet::new(),
         }
     }
 
@@ -504,6 +614,7 @@ impl<'a> Design<'a> {
             params: None,
             satisfies: Vec::new(),
             extends: Vec::new(),
+            extends_args: Vec::new(),
             members: self.members,
             span: self.comp.span,
         })];
@@ -577,6 +688,23 @@ impl<'a> Design<'a> {
         let args = self.bind_args(comp, call, &self.system.clone(), "the deployment");
         let Some(args) = args else { return };
         self.contracts.extend(comp.satisfies.iter().map(|s| s.name.text.clone()));
+        // The providers it binds itself (`requests = Queue(Debit, capacity: 8, full: block)`, or a
+        // component of this spec with no header, `detector-a = AnyTimeSuspicion`), instantiated as a
+        // deployment's are, so the components it holds can be given them by name.
+        let mut siblings: BTreeMap<String, Bound> = BTreeMap::new();
+        for m in &comp.members {
+            let Member::Instance(i) = m else { continue };
+            let Some(head) = head_name(&i.call) else { continue };
+            let provider = match self.local.get(head) {
+                Some(c) => c.params.is_none() && !c.members.iter().any(|m| matches!(m, Member::Instance(_))),
+                None => self.component(head).is_some(),
+            };
+            if provider {
+                if let Some(b) = self.resolve(&i.call, &i.name.text, &i.name.text, &decl) {
+                    siblings.insert(i.name.text.clone(), b);
+                }
+            }
+        }
         // Each instance it holds.
         for m in &comp.members {
             match m {
@@ -585,6 +713,9 @@ impl<'a> Design<'a> {
                         self.error(i.span, &decl, format!("`{} = ...`: expected a component called with its parameters", i.name.text));
                         continue;
                     };
+                    if siblings.contains_key(&i.name.text) {
+                        continue;
+                    }
                     let Some(uc) = self.local.get(head).copied() else {
                         self.error(i.call.span, &decl, format!("`{head}` is not a component of this spec"));
                         continue;
@@ -597,11 +728,17 @@ impl<'a> Design<'a> {
                     let given = call_args(&i.call);
                     for p in uc.header() {
                         let Some(a) = given.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) else {
+                            // An order is stated in the header and inferred at the call (SYNTAX-NOW).
+                            if is_order(p) {
+                                bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{}.{}", i.name.text, p.name.text), i.call.span)));
+                                continue;
+                            }
                             self.error(i.call.span, &decl, format!("`{}` needs `{}`", head, p.name.text));
                             continue;
                         };
                         let b = match &a.value.kind {
                             ExprKind::Name(n) if args.contains_key(n) => args[n].clone(),
+                            ExprKind::Name(n) if siblings.contains_key(n) => siblings[n].clone(),
                             ExprKind::Placeholder(t) => Bound::Placeholder(t.clone()),
                             _ => Bound::Value(a.value.clone()),
                         };
@@ -647,6 +784,11 @@ impl<'a> Design<'a> {
         for (i, p) in header.iter().enumerate() {
             let a = if i < positional { Some(given[i]) } else { given.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())).copied() };
             let Some(a) = a else {
+                // An order is stated in the header and inferred at the call (SYNTAX-NOW).
+                if is_order(p) {
+                    out.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{path}.{}", p.name.text), call.span)));
+                    continue;
+                }
                 self.error(call.span, decl, format!("`{}` needs `{}`", c.name.text, p.name.text));
                 return None;
             };
@@ -721,7 +863,14 @@ impl<'a> Design<'a> {
                             BTreeMap::new()
                         };
                         let local = self.local.contains_key(&pc.name.text);
-                        let kind = if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") {
+                        // A component of this spec bound in the deployment that handles inputs
+                        // through its own parameters (`on requests.deliver(m)`) is run as a
+                        // component, as one the composition holds is (2026-12-12).
+                        let listens = local
+                            && pc.members.iter().any(|m| matches!(m, Member::Action(a) if a.on.as_ref().and_then(split_call).is_some_and(|(x, _, _)| pc.header().iter().any(|p| p.name.text == x))));
+                        let kind = if listens {
+                            Kind::User
+                        } else if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") {
                             Kind::Store
                         } else if pc.name.text == "Queue" && library.as_ref().is_some_and(|(l, _)| l == "queue") {
                             Kind::Queue
@@ -793,7 +942,10 @@ impl<'a> Design<'a> {
                 }
                 let Some(ty) = &p.ty else { continue };
                 let Some(events) = self.contract_events(ty) else { continue };
-                let ins = events.into_iter().filter(|(y, _)| !emitted.contains(&(p.name.text.clone(), y.clone()))).collect();
+                // A contract's `on` events are the provider's own inputs (another's outputs, PRIN-10):
+                // never delivered to a component that holds it.
+                let provider_inputs = self.contract_inputs(ty);
+                let ins = events.into_iter().filter(|(y, _)| !emitted.contains(&(p.name.text.clone(), y.clone())) && !provider_inputs.contains(y)).collect();
                 accepts.push((p.name.text.clone(), j.clone(), ty.name.text.clone(), ins));
             }
             // A queue tells its producer what its full policy makes it say (`room`, `rejected`):
@@ -831,6 +983,16 @@ impl<'a> Design<'a> {
                 }
                 let Some(on) = &a.on else { continue };
                 let decl = format!("`on {}` of `{cname}`", a.name.text);
+                // `on <placeholder: ...>(t)`: an event the surface cannot yet name. It never
+                // happens here, and every verdict rests on that (2026-12-12, for the authority).
+                if let ExprKind::Apply { function, .. } = &on.kind {
+                    if let ExprKind::Placeholder(t) = &function.kind {
+                        let why = format!("the input `on <placeholder: {t}>` of `{u}` ({cname}) never happens: its event is a placeholder");
+                        self.note(NoteKind::NotYetExpressible, a.span, why.clone());
+                        self.basis.design_placeholders.push(why);
+                        continue;
+                    }
+                }
                 let (x, y, pats) = match split_call(on) {
                     Some(t) => t,
                     None => {
@@ -945,6 +1107,19 @@ impl<'a> Design<'a> {
             }
         }
         Some(out)
+    }
+
+    /// The events a contract (or one it extends) declares with `on`: the provider's inputs.
+    fn contract_inputs(&self, ty: &TypeExpr) -> HashSet<String> {
+        let Some((k, _)) = self.lib.contracts.get(&ty.name.text).copied() else { return HashSet::new() };
+        let mut out: HashSet<String> = k.members.iter().filter_map(|m| match m {
+            Member::Action(a) if a.is_input() => Some(a.name.text.clone()),
+            _ => None,
+        }).collect();
+        for x in &k.extends {
+            out.extend(self.contract_inputs(&TypeExpr::named(x.clone())));
+        }
+        out
     }
 
     fn is_constructor(&self, n: &str) -> bool {
@@ -1176,6 +1351,16 @@ impl<'a> Design<'a> {
                 if let Some(st) = &s.store {
                     match inst.args.get(&st.text) {
                         Some(Bound::Inst(j)) if self.instances[j].kind == Kind::Store => {
+                            // One store bound into several components with no key telling their
+                            // state apart (FR-08): shared, or one each? Not guessed (2026-12-12).
+                            let others: Vec<String> = self.placed.get(j).into_iter().flatten().filter_map(|f| f.split_once('.').map(|(o, _)| o.to_string())).filter(|o| o != &u).collect::<BTreeSet<_>>().into_iter().collect();
+                            if !others.is_empty() && !self.shared_reported.contains(j) {
+                                self.shared_reported.insert(j.clone());
+                                self.error(st.span, &decl, format!(
+                                    "state shared between components {} and `{u}`: the store `{j}` is bound into each, with no key telling their state apart. Say whether it is shared or separate (bind a store to each, or key the state by the component)",
+                                    crate::system::and_list(&others.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>())
+                                ));
+                            }
                             self.placed.entry(j.clone()).or_default().push(flat.clone());
                             role.placed = Some(j.clone());
                         }
@@ -1264,6 +1449,10 @@ impl<'a> Design<'a> {
                     let Member::Claim(c) = m else { continue };
                     let name = if self.claims.contains_key(&c.name.text) { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
+                    if is_liveness(body) {
+                        self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` of `{}` is not checked: liveness (model loops not built)", k.name.text));
+                        continue;
+                    }
                     // The view of each log the claim names (decided 2026-12-12).
                     let mut promises = Vec::new();
                     let viewed = match self.views(body, &log_params, &mut promises) {
@@ -1297,6 +1486,10 @@ impl<'a> Design<'a> {
                 let Member::Claim(c) = m else { continue };
                 let Some(body) = &c.body else { continue };
                 let name = format!("{u}.{}", c.name.text);
+                if is_liveness(body) {
+                    self.note(NoteKind::NotElaborated, c.span, format!("guarantee `{name}` is not checked: liveness (model loops not built)"));
+                    continue;
+                }
                 let flat = self.rename(&u, body, &[]);
                 self.claims.insert(name.clone(), ClaimOwner::Component);
                 self.claim_texts.insert(name.clone(), printer::expr(body));
@@ -1373,12 +1566,14 @@ impl<'a> Design<'a> {
     /// Each pair of views linked, and the promises that link them, in words.
     fn durability_promises(&self, j: &str) -> Vec<(String, String, String)> {
         let i = &self.instances[j];
-        let me = i.comp.name.text.clone();
+        // The log names itself by its component's name, or by the extension bound in its place.
+        let names: Vec<String> = std::iter::once(i.comp.name.text.clone()).chain(i.ext.map(|x| x.name.text.clone())).collect();
+        let is_me = |n: &String| names.contains(n);
         let view = |e: &Expr| -> Option<String> {
             match &e.kind {
-                ExprKind::Name(n) if *n == me => Some("readers".into()),
+                ExprKind::Name(n) if is_me(n) => Some("readers".into()),
                 ExprKind::Apply { function, args } => match (head_name(function), args.as_slice()) {
-                    (Some(v @ ("emitted" | "acknowledged")), [a]) if matches!(&a.value.kind, ExprKind::Name(n) if *n == me) => Some(v.to_string()),
+                    (Some(v @ ("emitted" | "acknowledged")), [a]) if matches!(&a.value.kind, ExprKind::Name(n) if is_me(n)) => Some(v.to_string()),
                     _ => None,
                 },
                 _ => None,
@@ -1519,13 +1714,11 @@ impl<'a> Design<'a> {
         let role = StepRole::Provider(ProviderAction { binding: j.to_string(), provider: inst.comp.name.text.clone(), action: a.name.text.clone() });
         // The handlers: inputs `on x.y(...)` of components, x bound to `j`, y this action.
         let handlers: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == j && h.event == a.name.text).cloned().collect();
-        let comps: BTreeSet<&str> = handlers.iter().map(|h| h.comp.as_str()).collect();
+        let comps: Vec<String> = handlers.iter().map(|h| h.comp.clone()).collect::<BTreeSet<_>>().into_iter().collect();
         if comps.len() > 1 {
-            self.error(a.span, &decl, format!(
-                "{} all handle `{j}.{}`: more than one component taking part in one provider event is not yet supported",
-                crate::system::and_list(&comps.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()),
-                a.name.text
-            ));
+            // Every component that handles it takes part (I/O automata: an output reaches every
+            // component it is an input of), each through one of its handlers.
+            self.shared_event(j, a, &handlers, &comps, &role, &decl);
             return;
         }
         if handlers.is_empty() {
@@ -1635,6 +1828,108 @@ impl<'a> Design<'a> {
             p.params = b.params.iter().map(|x| Param { name: nm(&ren[&x.name.text], x.name.span), ty: None }).collect();
             p.parts.insert(j.to_string());
             p.parts.insert(u.clone());
+            let name = step_name(&shown, &p, several);
+            self.add_step(name, p, role.clone(), a.span);
+        }
+    }
+
+    /// A provider's event `a` that several components take part in: one step per path through
+    /// the provider's body and one handler's path in each component. Each handler's patterns
+    /// are matched against the event's parameters (a name stands for the parameter; anything
+    /// else is a condition that binds the names in it), with its names renamed apart.
+    fn shared_event(&mut self, j: &str, a: &Action, handlers: &[Handler], comps: &[String], role: &StepRole, decl: &str) {
+        let params: Vec<String> = a.params.iter().map(|p| p.name.text.clone()).collect();
+        let owner = match self.provider_body(j, a, &HashMap::new(), &params, decl) {
+            Ok(p) => p,
+            Err(e) => {
+                self.errors.push(e);
+                return;
+            }
+        };
+        let mut lists = vec![owner];
+        let shown = format!("{j}.{}", a.name.text);
+        for c in comps {
+            let mut takes_of_c = Vec::new();
+            let hs: Vec<&Handler> = handlers.iter().filter(|h| &h.comp == c).collect();
+            let many = hs.len() > 1;
+            for h in hs {
+                let b = &h.action;
+                let bdecl = format!("`on {}.{}` of `{c}`", h.via, h.event);
+                let pats: Vec<Expr> = b.on.as_ref().map(|e| call_args(e).iter().map(|x| x.value.clone()).collect()).unwrap_or_default();
+                if pats.len() != a.params.len() {
+                    self.error(b.span, &bdecl, format!("`{shown}` takes {} argument(s), found {}", a.params.len(), pats.len()));
+                    return;
+                }
+                self.renamed_arms += 1;
+                let k = self.renamed_arms;
+                let mut ren: HashMap<String, Expr> = HashMap::new();
+                let mut guards = Vec::new();
+                for (p, pat) in a.params.iter().zip(&pats) {
+                    match &pat.kind {
+                        ExprKind::Name(n) if !self.is_constructor(n) && !self.world_names.contains(n) => {
+                            ren.insert(n.clone(), name_e(&p.name.text, pat.span));
+                        }
+                        _ => {
+                            for n in pattern_names(pat) {
+                                ren.entry(n.clone()).or_insert_with(|| name_e(&format!("{n}'{k}"), pat.span));
+                            }
+                            let rf = |n: &str| ren.get(n).cloned();
+                            let renamed = map_names(pat, &mut Vec::new(), &rf);
+                            let param = name_e(&p.name.text, pat.span);
+                            guards.push(bin(BinaryOp::Eq, apply_e("some", vec![param], pat.span), apply_e("some", vec![renamed], pat.span)));
+                        }
+                    }
+                }
+                let rf = |n: &str| ren.get(n).cloned();
+                let renamed = Action {
+                    params: Vec::new(),
+                    guard: Vec::new(),
+                    effects: b.effects.as_ref().map(|es| es.iter().map(|e| map_effect(e, &mut Vec::new(), &rf)).collect()),
+                    on: None,
+                    with: None,
+                    ..b.clone()
+                };
+                let mut takes = match self.body(c, &renamed, &params, &bdecl) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.errors.push(e);
+                        return;
+                    }
+                };
+                let mut reads = BTreeSet::new();
+                for g in &guards {
+                    self.state_names(g, &mut reads);
+                }
+                let head = Piece { guards: guards.clone(), reads, ..Default::default() };
+                for t in takes.iter_mut() {
+                    if t.nothing {
+                        t.labels.insert(0, format!("{PART}{c} ignores it"));
+                        t.ignored.push(format!("`{c}` ignores `{shown}` where its handler takes a `()` arm"));
+                    } else {
+                        t.labels.insert(0, format!("{PART}{c}"));
+                    }
+                    if many {
+                        t.labels.insert(1, pats.iter().map(printer::expr).collect::<Vec<_>>().join(", "));
+                    }
+                    t.parts.insert(c.clone());
+                    t.nothing = false;
+                    *t = head.join(t);
+                }
+                takes_of_c.extend(takes);
+            }
+            lists.push(takes_of_c);
+        }
+        let combos = match product(lists, decl, a.span) {
+            Ok(c) => c,
+            Err(e) => {
+                self.errors.push(e);
+                return;
+            }
+        };
+        let several = combos.len() > 1;
+        for mut p in combos {
+            p.params = a.params.iter().map(|x| Param { name: x.name.clone(), ty: None }).collect();
+            p.parts.insert(j.to_string());
             let name = step_name(&shown, &p, several);
             self.add_step(name, p, role.clone(), a.span);
         }
@@ -1799,6 +2094,36 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// `v` against pattern `pat` as far as their shapes go: the names the pattern binds to parts
+    /// of `v`, and the pairs (part of `v`, sub-pattern) where `v`'s part is not built by a
+    /// constructor and so can be matched only when the step runs. None where the shapes differ.
+    fn match_partial(&self, v: &Expr, pat: &Expr) -> Option<PartialMatch> {
+        let ctor = |e: &Expr| head_name(e).is_some_and(|c| self.is_constructor(c) || c == "some") && (matches!(e.kind, ExprKind::Apply { .. }) || self.is_constructor(head_name(e).unwrap()));
+        match (&v.kind, &pat.kind) {
+            (_, ExprKind::Name(n)) if n == "_" => Some((HashMap::new(), Vec::new())),
+            (_, ExprKind::Name(n)) if !self.ctor_sum.contains_key(n) && n != "true" && n != "false" && n != "none" && !self.world_names.contains(n) => {
+                Some(([(n.clone(), v.clone())].into_iter().collect(), Vec::new()))
+            }
+            _ if !ctor(v) && !matches!(v.kind, ExprKind::Number(_)) => Some((HashMap::new(), vec![(v.clone(), pat.clone())])),
+            (ExprKind::Apply { function: f1, args: a1 }, ExprKind::Apply { function: f2, args: a2 }) => {
+                if head_name(f1) != head_name(f2) || a1.len() != a2.len() {
+                    return None;
+                }
+                let mut binds = HashMap::new();
+                let mut rest = Vec::new();
+                for (x, y) in a1.iter().zip(a2) {
+                    let (b, r) = self.match_partial(&x.value, &y.value)?;
+                    binds.extend(b);
+                    rest.extend(r);
+                }
+                Some((binds, rest))
+            }
+            (ExprKind::Name(a), ExprKind::Name(b)) => (a == b).then(|| (HashMap::new(), Vec::new())),
+            (ExprKind::Number(a), ExprKind::Number(b)) => (a == b).then(|| (HashMap::new(), Vec::new())),
+            _ => None,
+        }
+    }
+
     /// The truth value of a condition on constants alone (`true = true`, `2 < 2`), if it has one.
     fn truth_value(&self, e: &Expr) -> Option<bool> {
         match &e.kind {
@@ -1844,15 +2169,91 @@ impl<'a> Design<'a> {
                     }
                     self.exhaustive(m, decl)?;
                     let mut earlier: Vec<Expr> = Vec::new();
+                    // A scrutinee built by a constructor (`outcome(tx, committed)`, a message
+                    // passed in) is never taken by an arm for another constructor.
+                    let built = self.pat_head(&scrutinee).map(|(c, _)| c).filter(|c| self.is_constructor(c) || c == "some" || c == "none");
+                    let mut kept = false;
                     for arm in &m.arms {
-                        let cond = self.arm_condition(&scrutinee, &arm.pattern, &earlier, decl, m.span)?;
-                        earlier.push(arm.pattern.clone());
+                        let other = self.pat_head(&arm.pattern).map(|(c, _)| c);
+                        if built.is_some() && other.as_ref().is_some_and(|c| (self.is_constructor(c) || c == "some" || c == "none") && Some(c) != built.as_ref()) {
+                            earlier.push(arm.pattern.clone());
+                            continue;
+                        }
+                        // A built scrutinee is taken apart where its shape meets the pattern's:
+                        // the pattern's names stand for the parts they meet, and only the parts
+                        // that are not built (`tx` against `attempt(w, n)`) are left as a
+                        // condition. The first arm that takes it whatever its parts are is the
+                        // last arm considered.
+                        if built.is_some() {
+                            let Some((binds, residual)) = self.match_partial(&scrutinee, &arm.pattern) else {
+                                earlier.push(arm.pattern.clone());
+                                continue;
+                            };
+                            let f = |n: &str| binds.get(n).cloned();
+                            let effects: Vec<Effect> = arm.effects.iter().map(|x| map_effect(x, &mut params.to_vec(), &f)).collect();
+                            if residual.is_empty() && !kept {
+                                for inner in self.expand(inst, &effects, params, decl)? {
+                                    for p in &paths {
+                                        let mut q = p.join(&inner);
+                                        q.labels.insert(p.labels.len(), printer::expr(&arm.pattern));
+                                        next.push(q);
+                                    }
+                                }
+                                break;
+                            }
+                            kept = true;
+                            self.renamed_arms += 1;
+                            let k = self.renamed_arms;
+                            let mut guards = Vec::new();
+                            let mut bound = params.to_vec();
+                            let mut ren: HashMap<String, Expr> = HashMap::new();
+                            let mut wild = 0usize;
+                            for (v, p) in &residual {
+                                for b in pattern_names(p).into_iter().filter(|n| !self.is_constructor(n) && !self.world_names.contains(n)) {
+                                    ren.entry(b.clone()).or_insert_with(|| name_e(&format!("{b}'{k}"), p.span));
+                                }
+                                let rf = |n: &str| ren.get(n).cloned();
+                                let p2 = fresh_wildcards(&map_names(p, &mut Vec::new(), &rf), &format!("'{k}"), &mut wild);
+                                bound.extend(pattern_names(&p2));
+                                guards.push(bin(BinaryOp::Eq, v.clone(), p2));
+                            }
+                            let rf = |n: &str| ren.get(n).cloned();
+                            let effects: Vec<Effect> = effects.iter().map(|x| map_effect(x, &mut Vec::new(), &rf)).collect();
+                            earlier.push(arm.pattern.clone());
+                            let mut reads = BTreeSet::new();
+                            for g in &guards {
+                                self.state_names(g, &mut reads);
+                            }
+                            let head = Piece { guards, labels: vec![printer::expr(&arm.pattern)], reads, ..Default::default() };
+                            for inner in self.expand(inst, &effects, &bound, decl)? {
+                                for p in &paths {
+                                    next.push(p.join(&head).join(&inner));
+                                }
+                            }
+                            continue;
+                        }
+                        kept = true;
+                        // The names the pattern binds, renamed apart: the step may chain other
+                        // components' handlers, whose names must not meet these.
+                        let binders: Vec<String> = pattern_names(&arm.pattern).into_iter().filter(|n| !self.is_constructor(n) && !self.world_names.contains(n)).collect();
+                        self.renamed_arms += 1;
+                        let k = self.renamed_arms;
+                        let ren: HashMap<String, Expr> = binders.iter().map(|b| (b.clone(), name_e(&format!("{b}'{k}"), arm.pattern.span))).collect();
+                        let rf = |n: &str| ren.get(n).cloned();
+                        let mut wild = 0usize;
+                        // A bare `_` takes what no earlier arm took; inside a constructor each `_` is a
+                        // name of its own.
+                        let renamed = map_names(&arm.pattern, &mut Vec::new(), &rf);
+                        let pattern = if matches!(&arm.pattern.kind, ExprKind::Name(n) if n == "_") { renamed } else { fresh_wildcards(&renamed, &format!("'{k}"), &mut wild) };
+                        let arm_effects: Vec<Effect> = arm.effects.iter().map(|x| map_effect(x, &mut Vec::new(), &rf)).collect();
+                        let cond = self.arm_condition(&scrutinee, &pattern, &earlier, decl, m.span)?;
+                        earlier.push(pattern.clone());
                         let mut reads = BTreeSet::new();
                         self.state_names(&cond, &mut reads);
                         let head = Piece { guards: vec![cond], labels: vec![printer::expr(&arm.pattern)], reads, ..Default::default() };
                         let mut bound = params.to_vec();
-                        bound.extend(pattern_names(&arm.pattern));
-                        for inner in self.expand(inst, &arm.effects, &bound, decl)? {
+                        bound.extend(pattern_names(&pattern));
+                        for inner in self.expand(inst, &arm_effects, &bound, decl)? {
                             for p in &paths {
                                 next.push(p.join(&head).join(&inner));
                             }
@@ -1874,7 +2275,13 @@ impl<'a> Design<'a> {
                 }
                 Effect::Bare(x) if output_of(x).is_some() => {
                     let (target, action, args) = output_of(x).unwrap();
-                    let inputs = self.input(inst, &target, &action, &args, params, decl, x.span)?;
+                    // The arguments read the state before the action, as every part of it does: an
+                    // output's content is fixed when it is sent (`freeze_message`).
+                    let args: Vec<Expr> = args.iter().map(|a| {
+                        let r = self.rename(inst, a, params);
+                        self.freeze_message(&r)
+                    }).collect();
+                    let inputs = self.input(inst, &target, &action, &args, decl, x.span)?;
                     let mut next = Vec::new();
                     for p in &paths {
                         for i in &inputs {
@@ -1882,6 +2289,34 @@ impl<'a> Design<'a> {
                         }
                     }
                     paths = next;
+                }
+                Effect::Every { binders, effect } => {
+                    // `every s. x(s) := v`, or a `match` under `every` whose arms change state or
+                    // do nothing: read as one change of every value per target, its new value
+                    // chosen by the same match (a `()` arm keeps the old value).
+                    let Some(assigns) = every_as_assigns(effect) else {
+                        return Err(err(Span::default(), decl, format!("`{}`: under `every`, only changes of state (`x(s) := v`), or a `match` whose arms make them or do nothing, are read so far", printer::effect(e))));
+                    };
+                    let mut bound = params.to_vec();
+                    bound.extend(binders.iter().map(|b| b.name.text.clone()));
+                    for (target, value) in assigns {
+                        let r = self.rename_effect(inst, &Effect::Assign { target, value }, &bound);
+                        let Effect::Assign { target, value } = &r else { unreachable!() };
+                        let mut reads = BTreeSet::new();
+                        self.state_names(value, &mut reads);
+                        let Some(h) = head_name(target).map(str::to_string) else {
+                            return Err(err(Span::default(), decl, format!("`{}` is not a change of state", printer::effect(&r))));
+                        };
+                        if !self.states.contains_key(&h) || !h.starts_with(&format!("{inst}.")) {
+                            return Err(err(Span::default(), decl, format!("`{}` changes `{h}`, which is not state of `{inst}`: a component changes only its own state", printer::effect(&r))));
+                        }
+                        let every = Effect::Every { binders: binders.clone(), effect: Box::new(r.clone()) };
+                        for p in paths.iter_mut() {
+                            p.effects.push(every.clone());
+                            p.writes.insert(h.clone());
+                            p.reads.extend(reads.iter().cloned());
+                        }
+                    }
                 }
                 other => {
                     let r = self.rename_effect(inst, other, params);
@@ -1925,13 +2360,12 @@ impl<'a> Design<'a> {
     /// What an output causes: the receiving instance's action, with its parameters given; where
     /// its `when` does not hold, it ignores the input (PRIN-10). An append to a kept log adds the
     /// message to its contents either way: the append is the sender's event.
-    #[allow(clippy::too_many_arguments)]
-    fn input(&mut self, inst: &str, target: &str, action: &str, args: &[Expr], params: &[String], decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
+    fn input(&mut self, inst: &str, target: &str, action: &str, args: &[Expr], decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
         let Some(Bound::Inst(j)) = self.instances[inst].args.get(target).cloned() else {
             return Err(err(span, decl, format!("`{target}.{action}(...)`: `{target}` is not an instance `{inst}` is given")));
         };
-        // The arguments read the state before the action, as every part of it does.
-        let args: Vec<Expr> = args.iter().map(|a| self.rename(inst, a, params)).collect();
+        // The arguments, in flat terms, already fixed by the sender (see `expand`).
+        let args: Vec<Expr> = args.to_vec();
         let ji = self.instances[&j].clone();
         let mut appended = Vec::new();
         if action == "append" && self.logs.contains_key(&j) {
@@ -2042,6 +2476,21 @@ impl<'a> Design<'a> {
 
     /// The flat state an expression reads.
     fn state_names(&self, e: &Expr, out: &mut BTreeSet<String>) {
+        // What an output carries was read by its sender, before the step.
+        if head_name(e) == Some("$sent") && matches!(e.kind, ExprKind::Apply { .. }) {
+            return;
+        }
+        if has_sent(e) {
+            for c in e.children() {
+                self.state_names(c, out);
+            }
+            if let ExprKind::Name(n) = &e.kind {
+                if self.states.contains_key(n) {
+                    out.insert(n.clone());
+                }
+            }
+            return;
+        }
         for n in names_in(e) {
             if self.states.contains_key(&n) {
                 out.insert(n);
@@ -2204,7 +2653,8 @@ impl<'a> Design<'a> {
         let broken = || vec![assign(name_e(&format!("{q}.sent-without-room"), span), name_e("true", span))];
         match shape.capacity {
             Some(0) => {
-                // A rendezvous: the consumer takes it in the same event.
+                // A rendezvous: the consumer takes it in the same event (its content was fixed
+                // by the sender, `expand`).
                 let takes = self.delivered_now(q, m, decl, span)?;
                 for t in takes {
                     let mut p = piece(with_room.clone(), take_room(), "hands it over");
@@ -2255,14 +2705,53 @@ impl<'a> Design<'a> {
         Ok(out)
     }
 
+    /// `m` with each part that reads state (outside the constructors that build it) marked as
+    /// read when it is sent, `$sent(...)`: what the output causes reads it as the sender did, in
+    /// the state before the step, whatever an earlier part of the step changes.
+    fn freeze_message(&mut self, m: &Expr) -> Expr {
+        if let ExprKind::Apply { function, args } = &m.kind {
+            if head_name(function).is_some_and(|c| self.is_constructor(c) || c == "some") {
+                let args = args.iter().map(|a| Arg { label: a.label.clone(), value: self.freeze_message(&a.value) }).collect();
+                return ex(ExprKind::Apply { function: function.clone(), args }, m.span);
+            }
+        }
+        let mut reads = BTreeSet::new();
+        self.state_names(m, &mut reads);
+        if reads.is_empty() {
+            return m.clone();
+        }
+        apply_e("$sent", vec![m.clone()], m.span)
+    }
+
     /// A rendezvous: the consumer's handler of `q.deliver` for message `m`, as part of the
     /// producer's step. The message's shape must decide which handler takes it.
     fn delivered_now(&mut self, q: &str, m: &Expr, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
         let hs: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == q && h.event == "deliver").cloned().collect();
-        for h in &hs {
-            let pats: Vec<Expr> = call_args(h.action.on.as_ref().unwrap()).iter().map(|a| a.value.clone()).collect();
-            let [pat] = pats.as_slice() else { continue };
-            let Some(binds) = self.match_static(m, pat) else { continue };
+        if hs.is_empty() {
+            return Ok(vec![Piece::default()]);
+        }
+        // Every component that handles the queue's deliveries takes part (I/O automata: an
+        // output reaches every component it is an input of), each through its first handler
+        // whose pattern takes the message.
+        let comps: Vec<String> = hs.iter().map(|h| h.comp.clone()).fold(Vec::new(), |mut v, c| {
+            if !v.contains(&c) {
+                v.push(c);
+            }
+            v
+        });
+        let mut lists = Vec::new();
+        for c in comps {
+            let mut found = None;
+            for h in hs.iter().filter(|h| h.comp == c) {
+                let pats: Vec<Expr> = call_args(h.action.on.as_ref().unwrap()).iter().map(|a| a.value.clone()).collect();
+                let [pat] = pats.as_slice() else { continue };
+                let Some(binds) = self.match_static(m, pat) else { continue };
+                found = Some((h.clone(), binds));
+                break;
+            }
+            let Some((h, binds)) = found else {
+                return Err(err(span, decl, format!("a rendezvous on `{q}`: which handler of `{c}` takes `{}` is not decided by its shape; this is not yet supported", printer::expr(m))));
+            };
             let f = |n: &str| binds.get(n).cloned();
             let effects: Vec<Effect> = h.action.effect_list().iter().map(|e| map_effect(e, &mut Vec::new(), &f)).collect();
             let a = Action { params: Vec::new(), effects: Some(effects), on: None, with: None, guard: Vec::new(), ..h.action.clone() };
@@ -2277,12 +2766,14 @@ impl<'a> Design<'a> {
                     t.labels.insert(0, format!("{PART}{}", h.comp));
                 }
             }
-            return Ok(takes);
+            lists.push(takes);
         }
-        if hs.is_empty() {
-            return Ok(vec![Piece::default()]);
+        // A receiver ignoring the message does not make the sender's step one that does nothing.
+        let mut out = product(lists, decl, span)?;
+        for p in out.iter_mut() {
+            p.nothing = false;
         }
-        Err(err(span, decl, format!("a rendezvous on `{q}`: which handler takes `{}` is not decided by its shape; this is not yet supported", printer::expr(m))))
+        Ok(out)
     }
 
     /// A queue's own events: delivering its first message, granting room (block), rejecting
@@ -2339,11 +2830,44 @@ impl<'a> Design<'a> {
         for s in stores {
             let placed = self.placed.get(&s.name).cloned().unwrap_or_default();
             let decl = format!("`{}` ({})", s.name, s.comp.name.text);
+            // A store that lands writes (its sealed model holds `pending` and `landed`, and an
+            // action moves a pending write to `landed`): each write to a value placed there lands
+            // by its own step, in any order, and a restart keeps only what had landed; a read sees
+            // the latest write, landed or not. As the call-form composition reads it.
+            let lands = s.comp.members.iter().find_map(|m| match m {
+                Member::Action(a) if a.effect_list().iter().any(|x| matches!(x, Effect::Assign { target, .. } if head_name(target) == Some("landed"))) => Some(a.name.text.clone()),
+                _ => None,
+            });
+            if let Some(lands) = &lands {
+                for f in &placed {
+                    let st = self.declared[f].clone();
+                    let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
+                    let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
+                    let target = if args.is_empty() { name_e(f, st.span) } else { apply_e(f, args.clone(), st.span) };
+                    let landed = format!("{}.landed-{f}", s.name);
+                    let kept = if args.is_empty() { name_e(&landed, st.span) } else { apply_e(&landed, args.clone(), st.span) };
+                    self.states.insert(landed.clone(), StateRole { internal: true, start_from: Some(f.clone()), placed: Some(s.name.clone()), ..Default::default() });
+                    self.members.push(Member::State(State { ghost: false, store: None, name: nm(&landed, st.name.span), params: st.params.clone(), result: st.result.clone(), start: st.start.clone(), span: st.span }));
+                    let name = format!("{}.{lands}-{f}", s.name);
+                    let piece = Piece {
+                        params: ps.clone(),
+                        guards: vec![bin(BinaryOp::NotEq, target.clone(), kept.clone())],
+                        effects: vec![assign(kept, target)],
+                        parts: [s.name.clone()].into_iter().collect(),
+                        ..Default::default()
+                    };
+                    self.add_step(name, piece, StepRole::Lands { action: ProviderAction { binding: s.name.clone(), provider: s.comp.name.text.clone(), action: lands.clone() }, field: f.clone() }, st.span);
+                }
+                self.note(NoteKind::Assumed, s.comp.span, format!(
+                    "`{}` ({}) lands writes one at a time: each write to a value placed there lands by its own step `{}.{lands}`, in any order, and a restart keeps only what had landed; a read sees the latest write, landed or not (the sealed model's comment)",
+                    s.name, s.comp.name.text, s.name
+                ));
+            }
             for m in &s.comp.members {
                 let Member::Action(a) = m else { continue };
                 // Writes are what the components placing state there do; an input to a store
-                // is not one of its own steps.
-                if a.name.text == "write" || a.is_input() {
+                // is not one of its own steps. A landing is read above.
+                if a.name.text == "write" || a.is_input() || lands.as_deref() == Some(a.name.text.as_str()) {
                     continue;
                 }
                 if !a.guard.is_empty() || a.with.is_some() {
@@ -2375,6 +2899,19 @@ impl<'a> Design<'a> {
                             self.error(a.span, &decl, format!("the store action `{}`: `{}` is not read yet (a restart is `every s. held(s) := none`, a placeholder, or `nothing changes`)", a.name.text, printer::effect(other)));
                         }
                     }
+                }
+                // A restart of a store that lands writes keeps what had landed.
+                if lands.is_some() {
+                    for f in &placed {
+                        let st = self.declared[f].clone();
+                        let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
+                        let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
+                        let landed = format!("{}.landed-{f}", s.name);
+                        let (target, kept) = if args.is_empty() { (name_e(f, st.span), name_e(&landed, st.span)) } else { (apply_e(f, args.clone(), st.span), apply_e(&landed, args, st.span)) };
+                        let assign = Effect::Assign { target, value: kept };
+                        effects.push(if ps.is_empty() { assign } else { Effect::Every { binders: ps, effect: Box::new(assign) } });
+                    }
+                    what.push(format!("keeps only the landed writes of {}", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
                 }
                 let name = format!("{}.{}", s.name, a.name.text);
                 let piece = Piece {
@@ -2492,6 +3029,49 @@ fn split_call(e: &Expr) -> Option<(String, String, Vec<Expr>)> {
     Some((x.clone(), field.clone(), args))
 }
 
+/// The changes an effect under `every` makes, as (target, value) pairs: a change itself, or a
+/// `match` whose arms make changes or do nothing, read as one change per target whose value is
+/// chosen by the same match (an arm that does not change the target keeps its old value).
+fn every_as_assigns(e: &Effect) -> Option<Vec<(Expr, Expr)>> {
+    match e {
+        Effect::Assign { target, value } => Some(vec![(target.clone(), value.clone())]),
+        Effect::Match(m) => {
+            let mut arms: Vec<Vec<(Expr, Expr)>> = Vec::new();
+            for arm in &m.arms {
+                let mut here = Vec::new();
+                for x in &arm.effects {
+                    match x {
+                        Effect::Nothing(_) => {}
+                        other => here.extend(every_as_assigns(other)?),
+                    }
+                }
+                arms.push(here);
+            }
+            let mut targets: Vec<Expr> = Vec::new();
+            for (t, _) in arms.iter().flatten() {
+                if !targets.contains(t) {
+                    targets.push(t.clone());
+                }
+            }
+            let out = targets
+                .into_iter()
+                .map(|t| {
+                    let arms = m
+                        .arms
+                        .iter()
+                        .zip(&arms)
+                        .map(|(arm, here)| ExprArm { pattern: arm.pattern.clone(), body: here.iter().find(|(x, _)| *x == t).map(|(_, v)| v.clone()).unwrap_or_else(|| t.clone()) })
+                        .collect();
+                    let value = Expr { kind: ExprKind::Match { scrutinee: Box::new(m.scrutinee.clone()), arms }, span: m.span };
+                    (t, value)
+                })
+                .collect();
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 /// An output among effects: `requests.append(pay(p))`.
 fn output_of(e: &Expr) -> Option<(String, String, Vec<Expr>)> {
     split_call(e)
@@ -2530,6 +3110,34 @@ fn split_and(e: &Expr) -> Vec<Expr> {
 }
 
 /// The names a pattern binds: the names among a constructor's arguments, `_` aside.
+/// Does a claim say that something eventually happens? Such a claim fails only on an infinite
+/// run, which the explorer does not build yet (2026-12-12).
+fn is_liveness(e: &Expr) -> bool {
+    names_in(e).contains("eventually")
+}
+
+/// Is `p` a parameter of type `Order`, which a call need not give (SYNTAX-NOW: "stated in the
+/// header, inferred at the call")?
+fn is_order(p: &Param) -> bool {
+    p.ty.as_ref().is_some_and(|t| t.name.text == "Order" && t.args.is_empty())
+}
+
+/// A pattern with each `_` replaced by a name of its own (`_1'4`, ...), so that two wildcards in
+/// one step never stand for one value.
+fn fresh_wildcards(p: &Expr, suffix: &str, n: &mut usize) -> Expr {
+    match &p.kind {
+        ExprKind::Name(x) if x == "_" => {
+            *n += 1;
+            name_e(&format!("_{n}{suffix}"), p.span)
+        }
+        ExprKind::Apply { function, args } => ex(
+            ExprKind::Apply { function: function.clone(), args: args.iter().map(|a| Arg { label: a.label.clone(), value: fresh_wildcards(&a.value, suffix, n) }).collect() },
+            p.span,
+        ),
+        _ => p.clone(),
+    }
+}
+
 fn pattern_names(p: &Expr) -> Vec<String> {
     match &p.kind {
         ExprKind::Apply { args, .. } => args

@@ -2357,6 +2357,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             params: None,
             satisfies: Vec::new(),
             extends: Vec::new(),
+            extends_args: Vec::new(),
             members,
             span,
         })],

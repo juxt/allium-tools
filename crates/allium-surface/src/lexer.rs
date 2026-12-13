@@ -74,6 +74,7 @@ pub fn is_keyword(s: &str) -> bool {
 }
 
 const PLACEHOLDER_OPEN: &str = "<placeholder:";
+const BARE_PLACEHOLDER: &str = "<placeholder>";
 
 const SYMBOLS: &[&str] = &[
     "<>", "<=", ">=", "..", "->", ":=", "|>", "++", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
@@ -141,6 +142,12 @@ impl<'a> Lexer<'a> {
                     }
                     self.bump();
                 }
+            } else if self.rest().starts_with(BARE_PLACEHOLDER) {
+                // `<placeholder>`, with no text: a placeholder that says nothing (2026-12-12).
+                for _ in 0..BARE_PLACEHOLDER.len() {
+                    self.bump();
+                }
+                self.push(Tok::Placeholder(String::new()), start, line, column);
             } else if self.rest().starts_with(PLACEHOLDER_OPEN) {
                 self.placeholder(start, line, column);
             } else if c.is_ascii_alphabetic() || c == '_' {
@@ -197,7 +204,7 @@ impl<'a> Lexer<'a> {
         }
         let body_start = self.pos;
         // A `>` inside the text does not end it when it is part of the prose's own notation:
-        // an arrow (`->`), a comparison (`e > epoch`, `t >= n`), or the close of a `<` the text
+        // an arrow (`->`), a pipeline (`|>`), a comparison (`e > epoch`, `t >= n`), or the close of a `<` the text
         // opened (`a <> b`, `<x>`; a `<` before a space or `=` is a comparison and opens
         // nothing). Any other `>` ends the placeholder (2026-12-12).
         let mut open = 0usize;
@@ -218,7 +225,7 @@ impl<'a> Lexer<'a> {
             line,
             column,
             declaration: None,
-            message: "this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-`, or before `=` is read as part of the text)"
+            message: "this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-` or `|`, or before `=` is read as part of the text)"
                 .to_string(),
         });
         let text = normalise(&self.src[body_start..self.pos]);
@@ -228,12 +235,13 @@ impl<'a> Lexer<'a> {
 
 impl Lexer<'_> {
     /// Is the `>` at the current position part of a placeholder's prose rather than its end?
-    /// `->` (an arrow), `>=` (a comparison), and `>` with whitespace on both sides
-    /// (`e > epoch`) are prose.
+    /// `->` (an arrow), `|>` (a pipeline), `>=` (a comparison), and `>` with whitespace on both
+    /// sides (`e > epoch`) are prose.
     fn is_prose_gt(&self, body_start: usize) -> bool {
         let before = self.src[body_start..self.pos].chars().next_back();
         let after = self.rest()[1..].chars().next();
         before == Some('-')
+            || before == Some('|')
             || after == Some('=')
             || (before.is_some_and(char::is_whitespace) && after.is_some_and(char::is_whitespace))
     }

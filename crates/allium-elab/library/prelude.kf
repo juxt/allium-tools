@@ -265,6 +265,15 @@
       (fun ((t (List A)) (x A) (ih B)) (f ih x))
       l)))
 
+; The running value of `List.reduce` after each message of `l`, in order (the start value itself
+; is not included).
+(def List.scan (pi ((A (Type 0)) (B (Type 0))) (-> B (-> B A B) (List A) (List B)))
+  (fun ((A (Type 0)) (B (Type 0)) (init B) (f (-> B A B)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List B))
+      (List.nil B)
+      (fun ((t (List A)) (x A) (ih (List B))) (List.snoc B ih (List.reduce A B init f (List.snoc A t x))))
+      l)))
+
 ; Every two messages of `l` are equal.
 (def List.all-equal (pi ((A (Type 0))) (-> (List A) Prop))
   (fun ((A (Type 0)) (l (List A)))

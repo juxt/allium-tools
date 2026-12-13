@@ -209,7 +209,7 @@ impl Parser {
 
     /// `on event(...)`: an input handler (2026-12-12; `on` is a contextual word, provisional).
     fn at_input(&self) -> bool {
-        self.at_contextual("on")
+        self.at_contextual("on") || (matches!(self.tok(), Tok::Ident(s) if s == "on") && matches!(self.tok_at(1), Tok::Placeholder(_)))
     }
 
     /// `name = Component(...)`: an instance inside a composition (2026-12-12).
@@ -291,11 +291,12 @@ impl Parser {
         }
     }
 
-    /// `end` written against a `(` (`end(p)`, a state of the Kafka library, version 2) is a name:
-    /// the word that closes a container is never followed directly by `(`. Provisional
-    /// (2026-12-12), recorded for the authority.
+    /// `end` or `before` written against a `(` (`end(p)`, a state of the Kafka library, version
+    /// 2; `before(log, y)`, a definition in the race gallery) is a name: the word that closes a
+    /// container, and the infix `answer before frame passes bound`, are never followed directly
+    /// by `(`. Provisional (2026-12-12), recorded for the authority.
     fn end_is_name(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if s == "end")
+        matches!(self.tok(), Tok::Ident(s) if s == "end" || s == "before")
             && matches!(self.tok_at(1), Tok::Sym("("))
             && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
     }
@@ -505,6 +506,7 @@ impl Parser {
         };
         let mut satisfies = Vec::new();
         let mut extends = Vec::new();
+        let mut extends_args = Vec::new();
         if self.eat_kw("satisfies") {
             self.decl = Some(what.clone());
             loop {
@@ -521,14 +523,25 @@ impl Parser {
             }
         } else if self.eat_kw("extends") {
             self.decl = Some(what.clone());
-            match self.name_list(&format!("a component after `extends` in {what}")) {
-                Ok(ns) => extends = ns,
-                Err(Failed) => self.sync_member(),
+            loop {
+                match self.type_expr(&format!("a component after `extends` in {what}")) {
+                    Ok(t) => {
+                        extends.push(t.name);
+                        extends_args.push(t.args);
+                    }
+                    Err(Failed) => {
+                        self.sync_member();
+                        break;
+                    }
+                }
+                if !self.eat_sym(",") {
+                    break;
+                }
             }
         }
         let members = self.members(&what);
         self.close_container(&what);
-        Component { kind, name, params, satisfies, extends, members, span: self.span_from(start) }
+        Component { kind, name, params, satisfies, extends, extends_args, members, span: self.span_from(start) }
     }
 
     /// `proof NAME satisfies C(args)`, its blocks, `end` (2026-12-12; `proof` provisional).
@@ -937,7 +950,13 @@ impl Parser {
             return Ok(params);
         }
         loop {
-            let name = self.name(&format!("a parameter name in {}", self.decl_name()))?;
+            // `by : Holder` (2026-12-12): `by` names a parameter where a `:` follows it.
+            let name = if matches!(self.tok(), Tok::Ident(s) if s == "by") && matches!(self.tok_at(1), Tok::Sym(":")) {
+                let t = self.advance();
+                Name { text: "by".into(), span: t.span }
+            } else {
+                self.name(&format!("a parameter name in {}", self.decl_name()))?
+            };
             let ty = if self.eat_sym(":") {
                 Some(self.type_expr(&format!(
                     "a type after `{} :` in {}",
@@ -960,6 +979,9 @@ impl Parser {
     /// type (`Account`). A single capitalised name is another type; anything else is a sum.
     fn type_def(&mut self) -> PResult<TypeDef> {
         let d = self.decl_name();
+        if matches!(self.tok(), Tok::Placeholder(_)) {
+            return Ok(TypeDef::Placeholder(self.placeholder()));
+        }
         let alias = matches!(self.tok(), Tok::Ident(s) if s.starts_with(|c: char| c.is_ascii_uppercase()))
             && !matches!(self.tok_at(1), Tok::Sym("|"));
         if alias {
@@ -981,6 +1003,13 @@ impl Parser {
 
     fn type_expr(&mut self, what: &str) -> PResult<TypeExpr> {
         let start = self.span();
+        // A placeholder where a type goes (2026-12-12, for the authority): an opaque type, named
+        // by its text, that later stages read as an open type and list in what verdicts rest on.
+        if matches!(self.tok(), Tok::Placeholder(_)) {
+            let p = self.placeholder();
+            let maybe = self.eat_sym("?");
+            return Ok(TypeExpr { name: Name { text: placeholder_type_name(&p.text), span: p.span }, args: Vec::new(), maybe, to: None, span: self.span_from(start) });
+        }
         let mut name = self.name(what)?;
         // A qualified type: `source.Record`, a type of what `source` is bound to.
         while self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
@@ -1103,18 +1132,27 @@ impl Parser {
     fn input(&mut self) -> PResult<Action> {
         let start = self.advance().span; // `on`
         self.decl = Some("`on`".into());
-        let head = self.qualified_name("the event after `on` (`on source.hand(r)`, `on pay(p)`)")?;
+        // `on <placeholder: delivery from requests>(t)`: an event the surface cannot yet name, read
+        // as an input that never happens (2026-12-12, for the authority).
+        let (head, head_expr) = if matches!(self.tok(), Tok::Placeholder(_)) {
+            let p = self.placeholder();
+            let head = Name { text: format!("<placeholder: {}>", p.text), span: p.span };
+            (head, Expr { kind: ExprKind::Placeholder(p.text), span: p.span })
+        } else {
+            let head = self.qualified_name("the event after `on` (`on source.hand(r)`, `on pay(p)`)")?;
+            let head_expr = Expr { kind: ExprKind::Name(head.text.clone()), span: head.span };
+            // `source.hand` is field access on `source`, as everywhere else.
+            let head_expr = match head.text.split_once('.') {
+                Some((x, y)) => Expr {
+                    kind: ExprKind::Field { target: Box::new(Expr { kind: ExprKind::Name(x.to_string()), span: head.span }), field: y.to_string() },
+                    span: head.span,
+                },
+                None => head_expr,
+            };
+            (head, head_expr)
+        };
         self.decl = Some(format!("input `on {}`", head.text));
         let d = self.decl_name();
-        let head_expr = Expr { kind: ExprKind::Name(head.text.clone()), span: head.span };
-        // `source.hand` is field access on `source`, as everywhere else.
-        let head_expr = match head.text.split_once('.') {
-            Some((x, y)) => Expr {
-                kind: ExprKind::Field { target: Box::new(Expr { kind: ExprKind::Name(x.to_string()), span: head.span }), field: y.to_string() },
-                span: head.span,
-            },
-            None => head_expr,
-        };
         let mut args = Vec::new();
         if self.eat_sym("(") && !self.eat_sym(")") {
             loop {
@@ -1231,6 +1269,13 @@ impl Parser {
         }
     }
 
+    /// Is the token after this one on a later line, starting left of `column`?
+    fn next_line_left_of(&self, column: u32) -> bool {
+        let here = &self.toks[self.pos];
+        let next = &self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+        next.span.line > here.span.line && next.span.column < column
+    }
+
     /// `match e` and its arms. The arms start at one column, each on a line of its own; the
     /// match ends at the first token that is not on a new line at that column.
     fn match_effect(&mut self) -> PResult<Match> {
@@ -1250,7 +1295,10 @@ impl Parser {
             let pattern = self.pattern(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}"))?;
             self.expect_sym("->", &format!("`->` after the pattern `{}` in {d}", crate::printer::expr(&pattern)))?;
             let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
-            while self.eat_sym(",") {
+            // After a `,`, an effect on a new line left of the arms' column belongs to the list
+            // the match is in, not to this arm (layout, as for the arms themselves).
+            while self.at_sym(",") && !self.next_line_left_of(column) {
+                self.advance();
                 effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
             }
             arms.push(Arm { pattern, effects });
@@ -1335,14 +1383,6 @@ impl Parser {
         Ok(n)
     }
 
-    fn name_list(&mut self, what: &str) -> PResult<Vec<Name>> {
-        let mut names = vec![self.name(what)?];
-        while self.eat_sym(",") {
-            names.push(self.name(what)?);
-        }
-        Ok(names)
-    }
-
     // ── expressions ────────────────────────────────────────────────────────────────────────
 
     /// A whole expression. `what` describes it for the message when it cannot even start.
@@ -1398,7 +1438,7 @@ impl Parser {
         let mut last_non_assoc: Option<BinaryOp> = None;
         loop {
             // `answer before frame passes bound`: a bound in a frame (PRIN-8).
-            if self.at_kw("before") && BEFORE_LEVEL >= min {
+            if self.at_kw("before") && !self.end_is_name() && BEFORE_LEVEL >= min {
                 self.advance();
                 if !self.can_start_expr() {
                     return Err(self.expected(&format!("a frame after `before`{}", self.in_decl())));
@@ -1833,6 +1873,79 @@ impl Parser {
         let p = self.primary()?;
         self.postfix(p, false)
     }
+}
+
+/// The name a placeholder written where a type goes is known by: its text, as written.
+pub fn placeholder_type_name(text: &str) -> String {
+    format!("<placeholder: {text}>")
+}
+
+/// Is this type name a placeholder written where a type goes?
+pub fn is_placeholder_type(name: &str) -> bool {
+    name.starts_with("<placeholder: ")
+}
+
+/// Every placeholder written where a type goes, or as a type's definition, in `spec`: the
+/// type named and the placeholder's text, once each, in source order.
+pub fn placeholder_types(spec: &Spec) -> Vec<String> {
+    fn ty(t: &TypeExpr, out: &mut Vec<String>) {
+        if is_placeholder_type(&t.name.text) && !out.contains(&t.name.text) {
+            out.push(t.name.text.clone());
+        }
+        if let Some(to) = &t.to {
+            ty(to, out);
+        }
+    }
+    fn params(ps: &[Param], out: &mut Vec<String>) {
+        for p in ps {
+            if let Some(t) = &p.ty {
+                ty(t, out);
+            }
+        }
+    }
+    fn member(m: &Member, out: &mut Vec<String>) {
+        match m {
+            Member::Type(t) => {
+                params(&t.params, out);
+                match &t.definition {
+                    Some(TypeDef::Placeholder(p)) => {
+                        let x = format!("type `{}` = <placeholder: {}>", t.name.text, p.text);
+                        if !out.contains(&x) {
+                            out.push(x);
+                        }
+                    }
+                    Some(TypeDef::Sum(alts)) => alts.iter().for_each(|a| params(&a.payload, out)),
+                    Some(TypeDef::Alias(a)) => ty(a, out),
+                    None => {}
+                }
+            }
+            Member::Given(g) => {
+                params(g.params.as_deref().unwrap_or(&[]), out);
+                ty(&g.result, out);
+            }
+            Member::State(x) => {
+                params(x.params.as_deref().unwrap_or(&[]), out);
+                if let Some(t) = &x.result {
+                    ty(t, out);
+                }
+            }
+            Member::Action(a) => params(&a.params, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for item in &spec.items {
+        match item {
+            Item::Member(m) => member(m, &mut out),
+            Item::Component(c) => {
+                params(c.header(), &mut out);
+                c.satisfies.iter().for_each(|t| ty(t, &mut out));
+                c.members.iter().for_each(|m| member(m, &mut out));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn describe(tok: &Tok) -> String {

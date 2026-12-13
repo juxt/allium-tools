@@ -190,6 +190,11 @@ impl<'s> Elab<'s> {
         if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge") {
             return self.sequence_op(cx, e, x, args);
         }
+        // `$sent(v)`: the content of an output, read in the state before the step (the
+        // composition marks it so; never written in a spec). Its value is `v`.
+        if let ("$sent", [v]) = (x, args) {
+            return self.expr(cx, v);
+        }
         // A combinator over sequences, and a pure definition.
         if self.is_combinator(cx, x) {
             return self.combinator(cx, e, x, args);

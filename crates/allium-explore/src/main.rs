@@ -35,7 +35,8 @@ raised only where the spec's conditions admit no instance, numbers up to {number
 
 One cell of the design space:
   --cell B=ALT,...   only the cell with these alternatives, one for every binding with
-                     alternatives and every setting left open
+                     alternatives and every setting left open (commas inside an alternative's
+                     parentheses belong to it)
                      (`--cell ledger-db=VolatileStore,out=Outbox,ack-point=on-applied`)
 
 The scope as engine options (ask for a wider one explicitly):
@@ -99,6 +100,25 @@ Random runs (reported separately, never as a verdict within the scope):
     )
 }
 
+/// `a=x,b=F(p: q, r: s)` split at the commas outside parentheses.
+fn top_level_parts(v: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&v[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&v[start..]);
+    out
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
     eprintln!("       allium-explore --help");
@@ -145,7 +165,7 @@ fn main() -> ExitCode {
             "--cell" => {
                 let Some(v) = value() else { return usage() };
                 req.asked.push(format!("--cell {v}"));
-                for part in v.split(',') {
+                for part in top_level_parts(&v) {
                     let Some((k, alt)) = part.split_once('=') else {
                         eprintln!("--cell takes `binding=alternative` pairs separated by commas; found `{part}`");
                         return ExitCode::from(2);

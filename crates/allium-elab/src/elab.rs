@@ -408,6 +408,11 @@ impl<'s> Elab<'s> {
                 self.open_type(&t.name.text, t.span, &decl);
                 self.world.push(format!("type {} (open: any set of values)", t.name.text));
             }
+            Some(TypeDef::Placeholder(p)) => {
+                self.open_type(&t.name.text, t.span, &decl);
+                self.note(NoteKind::NotYetExpressible, p.span, format!("`type {} = <placeholder: {}>` is read as an open type (any set of values); every verdict rests on it", t.name.text, p.text));
+                self.world.push(format!("type {} (a placeholder; open)", t.name.text));
+            }
             Some(TypeDef::Sum(alts)) => self.sum_type(t, alts, &decl),
             Some(TypeDef::Alias(_)) => self.err(
                 t.span,
@@ -968,6 +973,17 @@ impl<'s> Elab<'s> {
                     format!("unknown type `{name}`: declare it (`type {name}`), or import it (PRIN-1: nothing is assumed)"),
                 );
                 return Err(());
+            }
+            None if t.args.is_empty() && allium_surface::parser::is_placeholder_type(name) => {
+                // A placeholder where a type goes: an opaque type (2026-12-12, for the authority).
+                let decl = cx.decl.clone();
+                self.open_type(name, t.span, &decl);
+                self.note(NoteKind::NotYetExpressible, t.span, format!("the type `{name}` is read as an open type (any set of values, compared only for equality); every verdict rests on it"));
+                self.world.push(format!("type {name} (a placeholder; open)"));
+                match self.types.get(name) {
+                    Some(k) => k.clone(),
+                    None => return Err(()),
+                }
             }
             None => {
                 // Undeclared: an open type, declared here and reported.

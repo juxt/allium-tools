@@ -50,7 +50,7 @@ type Leaf<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx) -> R<Ex> + 'e;
 type Branch<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx, &str, &[u32]) -> R<Ex> + 'e;
 
 /// The combinators over sequences (2026-12-11; names provisional).
-pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "take-while", "distinct-by", "reduce", "merge"];
+pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "take-while", "distinct-by", "reduce", "scan", "merge"];
 
 fn is_wildcard(p: &Expr) -> bool {
     matches!(&p.kind, ExprKind::Name(n) if n == "_")
@@ -175,11 +175,12 @@ impl<'s> Elab<'s> {
             "take-while" => "`s |> take-while(pattern)`",
             "distinct-by" => "`s |> distinct-by(pattern -> key)`",
             "reduce" => "`s |> reduce(start, step)`",
+            "scan" => "`s |> scan(start, step)`",
             _ => "`merge(log1, log2)`",
         };
         let want = match x {
             "all-equal" => 1,
-            "reduce" => 3,
+            "reduce" | "scan" => 3,
             _ => 2,
         };
         if args.len() != want {
@@ -243,6 +244,14 @@ impl<'s> Elab<'s> {
                 Ok((core::apps(core::cnst("List.distinct-by"), [a.clone(), b, dec, f, l]), list(&a)))
             }
             "reduce" => self.reduce(cx, args[0], args[1], l, a),
+            // `scan(start, step)` (2026-12-12, provisional): the running value after each message,
+            // in order, not the start value itself (for the authority: Haskell's and F#'s `scan`
+            // begin with it).
+            "scan" => {
+                let (t, b) = self.reduce(cx, args[0], args[1], l, a)?;
+                let (_, xs) = core::spine(&t);
+                Ok((core::apps(core::cnst("List.scan"), xs), list(&b)))
+            }
             _ => unreachable!(),
         }
     }
@@ -417,6 +426,14 @@ impl<'s> Elab<'s> {
     fn predicate(&mut self, cx: &mut Cx, pat: &Expr, a: &Ex) -> R<Ex> {
         let x = self.core.fresh_local("m", a.clone());
         let mark = cx.locals.len();
+        // `filter(acked(t) -> account(t) = a)` (2026-12-12): a match arm giving a truth value
+        // keeps the messages its pattern matches and its condition holds for.
+        if let ExprKind::ArmFn { pattern, body } = &pat.kind {
+            let body = (**body).clone();
+            let r = self.select_match(cx, core::local(x), a.clone(), pattern, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |this, cx| this.test(cx, &body));
+            cx.locals.truncate(mark);
+            return Ok(self.core.lam(x, r?));
+        }
         let r = self.select_match(cx, core::local(x), a.clone(), pat, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |_, _| Ok(core::cnst("Bool.true")));
         cx.locals.truncate(mark);
         Ok(self.core.lam(x, r?))

@@ -151,7 +151,7 @@ end
     assert_eq!(
         errors(src),
         [
-            "2:3: this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-`, or before `=` is read as part of the text)",
+            "2:3: this placeholder is never closed: expected `>` to end `<placeholder: ...` (a `>` written with a space on each side, after `-` or `|`, or before `=` is read as part of the text)",
             "4:1: expected `end` to close component `C`, found the end of the file",
         ]
     );

@@ -1,0 +1,153 @@
+-- new syntax, illustrative, not CLI-checkable yet (race gallery library, 2026-12-12; version 2, revised the same day
+-- under PRIN-10 and METHOD-6)
+--
+-- LIBRARY: sites, hosts that crash, and the link between two sites, which a partition can cut.
+--
+-- A partition is not a special fault construct. It is something a link may do (PRIN-2): stop carrying messages
+-- in one direction or both, and later carry them again. Channels (library `channel`) take a link as a parameter
+-- and follow its cuts and heals, so whatever cuts the link cuts every channel built over it. Which channels share a
+-- link is the deployment's choice, not this library's (PRIN-4: what fails together).
+--
+-- Changed in version 2 (PRIN-10). Version 1's `Link` had one action, `carries`, and a channel delivered only by
+-- taking part in it: the link could refuse to take part and so block the channel's delivery, a receiver blocking a
+-- sender. Now a link's events are its cuts and heals, which channels receive; a channel decides its own deliveries
+-- from what it has heard. `carries` and the separate `Partitionable` contract are gone: every link may be cut, and
+-- a `SoundLink` is one that never is, which it declares.
+--
+-- Faults fire on their own: `crashes`, `cuts` and `heals` are ordinary actions, enabled by their guards.
+--
+-- Revised 2026-12-12 (evening) to the consolidated forms: the declared simplifications are `asserts` items in each
+-- component's body; `()` is the effect that changes nothing. Every event in this library is an output (`action`):
+-- a host and a link receive nothing. No contract changed, so the library version stays 2.
+
+library network
+
+-- ── THE WORLD ────────────────────────────────────────────────────────────────────────────────────────────
+
+type Site                                          -- a place that runs processes: a host, a zone, a region
+type Direction = forwards | backwards              -- forwards is from the link's first site to its second
+
+-- ── A HOST: a site whose processes stop together ─────────────────────────────────────────────────────────
+
+-- What an observer sees of a host: it stops, and it starts again. What it was doing when it stopped is lost
+-- unless it was kept somewhere that survives (library `store`).
+contract Host(site : Site)
+  action crashes
+  action recovers
+
+  guarantee alternates :
+    <placeholder: crashes and recovers alternate, starting with crashes>
+end
+
+component CrashingHost(site : Site, may-crash : Boolean) satisfies Host(site)
+  -- sealed: the model
+  state up : Boolean = true
+
+  action crashes
+    when may-crash = true, up = true
+    then up := false
+
+  action recovers
+    when up = false
+    then up := true
+
+  -- ── WHERE THIS MODEL IS GENTLER THAN A REAL HOST (METHOD-6) ─────────────────────────────────────────────
+
+  -- A real host can be partly failed (a full disk, a hung thread, a slow NIC): up to its heartbeats and down to its
+  -- work. No event of this contract shows partial failure, so the claim is about what the host's processes do.
+  asserts crash-stop-whole :
+    <placeholder: between crashes and the next recovers no process on `site` takes any action, and between recovers
+     and the next crashes every process on `site` can take every action it has>
+
+  -- A real host can crash. With may-crash = false the model says it never does.
+  asserts never-crashes :
+    may-crash = false implies <placeholder: crashes never happens>
+end
+
+<placeholder: a way for a component that runs on a host to stop taking any action while the host is down. The
+ host cannot name the components it runs; each component would have to take the host as a parameter and guard
+ every action on it, which this library cannot require of components it does not know>
+
+-- ── A LINK BETWEEN TWO SITES ─────────────────────────────────────────────────────────────────────────────
+
+-- A link between two sites, which may be cut in a direction and may heal. Its events are its own; channels over it
+-- take part in them as receivers. Nothing here says when a cut ends; a design that needs it to end says so as an
+-- assumption. What a cut means for messages (nothing crosses while it lasts) is each channel's promise, since only a
+-- channel knows its messages.
+contract Link(first : Site, second : Site)
+  action cuts(d : Direction)
+  action heals(d : Direction)
+
+  guarantee alternates :
+    <placeholder: in each direction, cuts(d) and heals(d) alternate, starting with cuts(d)>
+end
+
+-- A link that never fails. The default when two parts run on one site, or when a design chooses to ignore the
+-- network between them. It has the actions of a link and never takes them.
+component SoundLink(first : Site, second : Site) satisfies Link(first, second)
+  -- True of two parts in one process; for two sites it is a choice to ignore the network, and every verdict resting
+  -- on it lists it (what version 1 said "the tool should report").
+  asserts never-cut :
+    <placeholder: cuts never happens, in either direction>
+
+  action cuts(d)
+    when <placeholder: never: an action that is never enabled>
+    then ()
+
+  action heals(d)
+    when <placeholder: never>
+    then ()
+end
+
+-- A link that a partition may cut, in one direction or both. `one-way` admits asymmetric partitions, where A
+-- hears B but B does not hear A; real networks produce them (a firewall rule, a half-failed NIC).
+component PartitionedLink(first : Site, second : Site, one-way : Boolean, may-heal : Boolean)
+  satisfies Link(first, second)
+
+  -- sealed: the model
+  state open(d : Direction) : Boolean = true
+
+  action cuts(d)
+    when open(d) = true,
+         one-way = true or open(opposite(d)) = true
+    then match one-way
+      true ->
+        open(d) := false
+      false ->
+        open(forwards)  := false,
+        open(backwards) := false
+
+  action heals(d)
+    when may-heal = true, open(d) = false
+    then match one-way
+      true ->
+        open(d) := true
+      false ->
+        open(forwards)  := true,
+        open(backwards) := true
+
+  -- ── WHERE THIS MODEL IS GENTLER THAN A REAL LINK (METHOD-6) ─────────────────────────────────────────────
+
+  -- A real link can be slow, or lose some packets and not others (a flapping link, a congested queue). Channels model
+  -- loss on their own account (`may-lose`), not tied to the link. The claim is about the link's own events and so is
+  -- weak: a link has no event for "slow".
+  asserts cut-or-open :
+    <placeholder: in each direction the link either carries everything sent over it, at once, or nothing, and changes
+     between the two only by cuts and heals>
+
+  -- With may-heal = false: once cut, never healed. Gentler for a design that needs a partition to last (a test of
+  -- split-brain), rougher for one that needs it to end.
+  asserts stays-cut :
+    may-heal = false implies <placeholder: no heals after a cuts in the same direction>
+end
+
+def opposite(d : Direction) : Direction =
+  match d
+    forwards  -> backwards
+    backwards -> forwards
+
+-- In production: a cut is not observable as an event. Nobody on either site sees `cuts`; they see messages not
+-- arriving, which looks the same as a slow link or a crashed peer. The model has the event; the monitor does not.
+-- So a channel following `cuts` is a modelling device: in the model the channel hears of the cut, in reality the
+-- channel's messages simply stop crossing. The two agree on what is delivered, which is all a channel publishes.
+<placeholder: marking that `cuts` and `heals` are visible to the explorer but to no production observer>

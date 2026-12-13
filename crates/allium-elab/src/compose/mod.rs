@@ -308,9 +308,44 @@ fn map_names(e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>
             frame: Box::new(map_names(frame, bound, f)),
             bound: Box::new(map_names(b, bound, f)),
         },
+        // A pattern is left as written; the names it binds are bound in the arm's body.
+        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
+            scrutinee: Box::new(map_names(scrutinee, bound, f)),
+            arms: arms
+                .iter()
+                .map(|a| {
+                    let mark = bound.len();
+                    bound.extend(pattern_leaves(&a.pattern));
+                    let body = map_names(&a.body, bound, f);
+                    bound.truncate(mark);
+                    ExprArm { pattern: a.pattern.clone(), body }
+                })
+                .collect(),
+        },
+        ExprKind::ArmFn { pattern, body } => {
+            let mark = bound.len();
+            bound.extend(pattern_leaves(pattern));
+            let body = map_names(body, bound, f);
+            bound.truncate(mark);
+            ExprKind::ArmFn { pattern: pattern.clone(), body: Box::new(body) }
+        }
+        ExprKind::Tuple(xs) => ExprKind::Tuple(xs.iter().map(|x| map_names(x, bound, f)).collect()),
+        ExprKind::Map(entries) => ExprKind::Map(entries.iter().map(|(k, v)| (map_names(k, bound, f), map_names(v, bound, f))).collect()),
+        ExprKind::Choice(xs) => ExprKind::Choice(xs.iter().map(|x| map_names(x, bound, f)).collect()),
         other => other.clone(),
     };
     ex(kind, span)
+}
+
+/// The plain names in a pattern, outside the heads of its applications: the names it may bind.
+fn pattern_leaves(p: &Expr) -> Vec<String> {
+    match &p.kind {
+        ExprKind::Name(n) => vec![n.clone()],
+        ExprKind::Apply { args, .. } => args.iter().flat_map(|a| pattern_leaves(&a.value)).collect(),
+        ExprKind::Tuple(xs) => xs.iter().flat_map(pattern_leaves).collect(),
+        ExprKind::Binary { left, right, .. } => pattern_leaves(left).into_iter().chain(pattern_leaves(right)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Rewrite the names inside a type's arguments, and the type's own name through `ty`.
@@ -771,6 +806,7 @@ impl<'a> Flattener<'a> {
             params: None,
             satisfies: Vec::new(),
             extends: Vec::new(),
+            extends_args: Vec::new(),
             members: self.members,
             span: self.comp.span,
         })];
@@ -960,6 +996,7 @@ impl<'a> Flattener<'a> {
                     definition: t.definition.as_ref().map(|d| match d {
                         TypeDef::Alias(a) => TypeDef::Alias(rename_ty(a)),
                         TypeDef::Sum(alts) => TypeDef::Sum(alts.iter().map(|a| Alternative { name: a.name.clone(), payload: rename_params(&a.payload) }).collect()),
+                        TypeDef::Placeholder(p) => TypeDef::Placeholder(p.clone()),
                     }),
                     span: t.span,
                 })),
