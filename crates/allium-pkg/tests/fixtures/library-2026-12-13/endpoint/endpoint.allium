@@ -1,0 +1,61 @@
+-- LIBRARY endpoint: a request-and-response endpoint, and an HTTP/1.1 client as a provider of one.
+
+library endpoint
+
+-- A call as a request event and a reply event, each carrying the send's identity.
+contract Endpoint(Request : Type)
+  on send(q : Request)
+  action arrives(q : Request)
+  on responds(q : Request)
+  action succeeded(q : Request)
+  action timed-out(q : Request)
+
+  guarantee success-was-received :
+    <placeholder: every succeeded(q) comes after an arrives with q's identity, and after a responds to it>
+
+  guarantee nothing-invented :
+    <placeholder: every arrives(q) comes after the send with q's identity>
+
+  guarantee answered-once :
+    <placeholder: for each identity, at most one of succeeded and timed-out, at most once>
+end
+
+-- An HTTP/1.1 client whose connection pool may re-send a request on its own.
+-- source: https://square.github.io/okhttp/5.x/okhttp/okhttp3/-ok-http-client/-builder/retry-on-connection-failure.html
+component Http-1-1(Request : Type) satisfies Endpoint(Request)
+  state request(n : Natural) : Request? = none
+  state next : Natural = 0
+  state arrived(n : Natural) : Boolean = false
+  state responded(n : Natural) : Boolean = false
+  state waiting(n : Natural) : Boolean = false
+
+  on send(q)
+    then request(next) := some(q),
+         waiting(next) := true,
+         next := next + 1
+
+  action arrives(q, n)
+    when request(n) = some(q), arrived(n) = false
+    then arrived(n) := true
+
+  action client-resends(n)
+    when arrived(n) = true, waiting(n) = true
+    then arrived(n) := false
+
+  on responds(q)
+    then <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
+          earlier event by identity, which a handler's parameters cannot bind>
+
+  action succeeded(q, n)
+    when request(n) = some(q), waiting(n) = true, responded(n) = true
+    then waiting(n) := false
+
+  action timed-out(q, n)
+    when request(n) = some(q), waiting(n) = true
+    then waiting(n) := false
+end
+
+-- A client configured never to re-send a request on its own.
+component NoResendHttp-1-1 extends Http-1-1
+  asserts never-resends : never(client-resends)
+end

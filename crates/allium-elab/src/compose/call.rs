@@ -1040,7 +1040,7 @@ impl<'a> Design<'a> {
     fn consumers(&mut self) {
         for p in self.record_logs.clone() {
             let span = self.comp.span;
-            self.f.members.push(Member::Given(Given { name: nm(&format!("{p}.me"), span), params: None, result: named(&format!("{p}.Consumer"), span), narrowed: Vec::new(), where_clause: None, span }));
+            self.f.members.push(Member::Given(Given { name: nm(&format!("{p}.me"), span), params: None, result: named(&format!("{p}.Consumer"), span), narrowed: Vec::new(), where_clause: None, fact: None, span }));
             self.note(NoteKind::Assumed, span, format!(
                 "`{p}.me` is `{}`'s own consumer of `{p}` (requiring a log gives the component its own consumer's view, 2026-12-11): `{p}.hand(r)` reads `{p}.hand({p}.me, r)`, and it restarts with `{}`",
                 self.comp.name.text, self.process
@@ -1094,6 +1094,7 @@ impl<'a> Design<'a> {
                     result: qualify_type(&g.result, &bounds),
                     narrowed: g.narrowed.iter().map(|x| qualify_fields(x, &bounds)).collect(),
                     where_clause: g.where_clause.as_ref().map(|w| qualify_fields(w, &bounds)),
+                    fact: g.fact.as_ref().map(|w| qualify_fields(w, &bounds)),
                     span: g.span,
                 })),
                 Member::Action(a) => {
@@ -1446,7 +1447,7 @@ impl<'a> Design<'a> {
                 t
             };
             self.logs.insert(name.clone(), log.clone());
-            let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&log.entry, span)], maybe: false, to: None, span };
+            let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&log.entry, span)], labelled: Vec::new(), maybe: false, to: None, span };
             let nil = name_e("$nil", span);
             let contents = Log::contents(&name);
             self.state(&contents, seq.clone(), nil.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
@@ -1502,7 +1503,7 @@ impl<'a> Design<'a> {
     fn distinct_relay(&mut self, o: &str, ob: &Outbox) {
         let span = self.comp.span;
         let entry = self.logs[&ob.log].entry.clone();
-        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, to: None, span };
+        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], labelled: Vec::new(), maybe: false, to: None, span };
         let distinct = format!("{}.distinct", ob.log);
         let first_sent = format!("{o}.first-sent");
         let contents = Log::contents(&ob.log);
@@ -1574,7 +1575,7 @@ impl<'a> Design<'a> {
     fn outbox(&mut self, o: &str, ob: &Outbox) {
         let span = self.comp.span;
         let entry = self.logs[&ob.log].entry.clone();
-        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], maybe: false, to: None, span };
+        let seq = TypeExpr { name: nm("$List", span), args: vec![name_e(&entry, span)], labelled: Vec::new(), maybe: false, to: None, span };
         let waiting = format!("{o}.waiting");
         let relayed = format!("{o}.relayed");
         let si = self.store_of(&ob.store).unwrap();
@@ -2237,7 +2238,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
     }
     let drop_index = |t: &TypeExpr| -> TypeExpr {
         if dropped.contains(&t.name.text) {
-            TypeExpr { name: t.name.clone(), args: vec![], maybe: t.maybe, to: t.to.clone(), span: t.span }
+            TypeExpr { name: t.name.clone(), args: vec![], labelled: Vec::new(), maybe: t.maybe, to: t.to.clone(), span: t.span }
         } else {
             t.clone()
         }

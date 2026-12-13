@@ -1,0 +1,8 @@
+-- the manifest of library `buffer` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): offers by identity; answers tied to their case; declared simplifications.
+-- version 3 (2026-12-12, evening): for log 3; `offer` an input.
+-- version 4 (2026-12-13): for log 4; restarts and overtaking takers modelled; `takes-in-order` moved to contract
+-- `InOrderTakes`; `SteadyBuffer` narrows with `never(a)`.
+library buffer
+version 4
+uses log 4

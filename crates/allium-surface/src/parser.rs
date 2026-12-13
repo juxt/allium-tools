@@ -171,7 +171,7 @@ impl Parser {
 
     fn at_member_start(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => MEMBER_KEYWORDS.contains(&s.as_str()) || self.at_input() || self.at_supply() || self.at_link() || self.at_instance(),
+            Tok::Ident(s) => (MEMBER_KEYWORDS.contains(&s.as_str()) && !self.end_is_name()) || self.at_input() || self.at_supply() || self.at_link() || self.at_instance(),
             Tok::Placeholder(_) => true,
             _ => false,
         }
@@ -291,15 +291,28 @@ impl Parser {
         }
     }
 
-    /// `end` or `before` written against a `(` (`end(p)`, a state of the Kafka library, version
-    /// 2; `before(log, y)`, a definition in the race gallery) is a name: the word that closes a
-    /// container, and the infix `answer before frame passes bound`, are never followed directly
-    /// by `(`. Provisional (2026-12-12), recorded for the authority. `within(frame, n)`, the bound
-    /// of a response (2026-12-13), likewise: the infix `P within W` is never written against `(`.
+    /// A reserved word read as a name where its reserved use cannot be meant (provisional,
+    /// recorded for the authority in allium-rnd frontier/increments/provisional-names.md):
+    /// * `end`, `before`, `within` or `given` written against a `(` (`end(p)`, a state of the Kafka
+    ///   library; `before(log, y)`, a definition; `within(frame, n)`, a response's bound;
+    ///   `given(r)`, a state of race gallery 11). The word that closes a container, the infixes
+    ///   `answer before frame passes bound` and `P within W`, and a `given` declaration (`given
+    ///   name ...`) are never followed directly by `(` (2026-12-12, `given` 2026-12-13).
+    /// * `by` followed by `,`, `)` or `:` (`propose(by, tx, d)`, `by : Holder`), or matched on
+    ///   (`match by`): the `by` of a proof (`promise by proof`, `guarantee g : ... by h`) always
+    ///   follows a name or a claim and is followed by a name (2026-12-13).
     fn end_is_name(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if s == "end" || s == "before" || s == "within")
-            && matches!(self.tok_at(1), Tok::Sym("("))
-            && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
+        match self.tok() {
+            Tok::Ident(s) if matches!(s.as_str(), "end" | "before" | "within" | "given") => {
+                matches!(self.tok_at(1), Tok::Sym("("))
+                    && self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start == self.toks[self.pos].span.end
+            }
+            Tok::Ident(s) if s == "by" => {
+                matches!(self.tok_at(1), Tok::Sym(",") | Tok::Sym(")") | Tok::Sym(":"))
+                    || (self.pos > 0 && matches!(&self.toks[self.pos - 1].tok, Tok::Ident(p) if p == "match"))
+            }
+            _ => false,
+        }
     }
 
     /// A name that is not a reserved word.
@@ -508,8 +521,22 @@ impl Parser {
         let mut satisfies = Vec::new();
         let mut extends = Vec::new();
         let mut extends_args = Vec::new();
+        // `extends B` may be followed by `satisfies C` (race gallery 03; 2026-12-13).
+        let (mut read_satisfies, mut read_extends) = (false, false);
+        while (!read_satisfies && self.at_kw("satisfies")) || (!read_extends && self.at_kw("extends")) {
+            read_satisfies |= self.at_kw("satisfies");
+            read_extends |= self.at_kw("extends");
+            self.header_clause(&what, &mut satisfies, &mut extends, &mut extends_args);
+        }
+        let members = self.members(&what);
+        self.close_container(&what);
+        Component { kind, name, params, satisfies, extends, extends_args, members, span: self.span_from(start) }
+    }
+
+    /// One `satisfies C, D` or `extends B(args)` clause of a component's header.
+    fn header_clause(&mut self, what: &str, satisfies: &mut Vec<TypeExpr>, extends: &mut Vec<Name>, extends_args: &mut Vec<Vec<Expr>>) {
         if self.eat_kw("satisfies") {
-            self.decl = Some(what.clone());
+            self.decl = Some(what.to_string());
             loop {
                 match self.type_expr(&format!("a contract after `satisfies` in {what}")) {
                     Ok(t) => satisfies.push(t),
@@ -523,7 +550,7 @@ impl Parser {
                 }
             }
         } else if self.eat_kw("extends") {
-            self.decl = Some(what.clone());
+            self.decl = Some(what.to_string());
             loop {
                 match self.type_expr(&format!("a component after `extends` in {what}")) {
                     Ok(t) => {
@@ -540,9 +567,6 @@ impl Parser {
                 }
             }
         }
-        let members = self.members(&what);
-        self.close_container(&what);
-        Component { kind, name, params, satisfies, extends, extends_args, members, span: self.span_from(start) }
     }
 
     /// `proof NAME satisfies C(args)`, its blocks, `end` (2026-12-12; `proof` provisional).
@@ -565,7 +589,12 @@ impl Parser {
             TypeExpr::named(Name { text: "?".into(), span: start })
         };
         let mut blocks = Vec::new();
+        let mut placeholders = Vec::new();
         while !self.at_container_boundary() {
+            if let Tok::Placeholder(_) = self.tok() {
+                placeholders.push(self.placeholder());
+                continue;
+            }
             if !self.at_supply() {
                 self.decl = Some(what.clone());
                 self.expected(&format!("a block supplying what the contract leaves open (`holds(s) do ... end`), or `end` closing {what}"));
@@ -579,7 +608,7 @@ impl Parser {
             }
         }
         self.close_container(&what);
-        Proof { name, satisfies, blocks, span: self.span_from(start) }
+        Proof { name, satisfies, blocks, placeholders, span: self.span_from(start) }
     }
 
     /// `name(params) do body end`.
@@ -824,6 +853,13 @@ impl Parser {
             "given" => {
                 let params = if self.at_sym("(") { Some(self.params()?) } else { None };
                 self.expect_sym(":", &format!("`:` before the result type of {}", self.decl_name()))?;
+                // `given decodes-big-endian : every r. ...`: a fact taken as given (2026-12-13). A
+                // result type never starts with a quantifier or `not`.
+                if matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "every" | "some" | "no" | "not")) {
+                    let fact = self.expr(&format!("a fact after `:` in {}", self.decl_name()))?;
+                    let result = TypeExpr::named(Name { text: "Prop".into(), span: fact.span });
+                    return Ok(Member::Given(Given { name, params, result, narrowed: Vec::new(), where_clause: None, fact: Some(fact), span: self.span_from(start) }));
+                }
                 let result = self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?;
                 // `|> filter(p)`: the result type narrowed by the combinators used on logs.
                 let mut narrowed = Vec::new();
@@ -834,11 +870,12 @@ impl Parser {
                     narrowed.push(self.expr_level(BinaryOp::Pipe.level() + 1)?);
                 }
                 let where_clause = self.where_clause()?;
-                Member::Given(Given { name, params, result, narrowed, where_clause, span: self.span_from(start) })
+                Member::Given(Given { name, params, result, narrowed, where_clause, fact: None, span: self.span_from(start) })
             }
             "state" => {
                 // `state ledger.balance(...)`: declared through the store that holds it.
-                let (store, name) = if self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
+                // A reserved word written against the dot is read by `name` (`scratch.given(r)`).
+                let (store, name) = if self.at_sym(".") && matches!(self.tok_at(1), Tok::Ident(_)) && self.field_dot() {
                     self.advance();
                     let field = self.name(&format!("a state name after `{}.`", name.text))?;
                     self.decl = Some(format!("state `{}`", field.text));
@@ -951,13 +988,8 @@ impl Parser {
             return Ok(params);
         }
         loop {
-            // `by : Holder` (2026-12-12): `by` names a parameter where a `:` follows it.
-            let name = if matches!(self.tok(), Tok::Ident(s) if s == "by") && matches!(self.tok_at(1), Tok::Sym(":")) {
-                let t = self.advance();
-                Name { text: "by".into(), span: t.span }
-            } else {
-                self.name(&format!("a parameter name in {}", self.decl_name()))?
-            };
+            // `by : Holder`, `answers(by, tx)`: see `end_is_name`.
+            let name = self.name(&format!("a parameter name in {}", self.decl_name()))?;
             let ty = if self.eat_sym(":") {
                 Some(self.type_expr(&format!(
                     "a type after `{} :` in {}",
@@ -1009,7 +1041,7 @@ impl Parser {
         if matches!(self.tok(), Tok::Placeholder(_)) {
             let p = self.placeholder();
             let maybe = self.eat_sym("?");
-            return Ok(TypeExpr { name: Name { text: placeholder_type_name(&p.text), span: p.span }, args: Vec::new(), maybe, to: None, span: self.span_from(start) });
+            return Ok(TypeExpr { name: Name { text: placeholder_type_name(&p.text), span: p.span }, args: Vec::new(), labelled: Vec::new(), maybe, to: None, span: self.span_from(start) });
         }
         let mut name = self.name(what)?;
         // A qualified type: `source.Record`, a type of what `source` is bound to.
@@ -1024,13 +1056,35 @@ impl Parser {
             name = Name { text: format!("{}.{}", name.text, part.text), span: self.span_from(name.span) };
         }
         let mut args = Vec::new();
+        let mut labelled = Vec::new();
         if self.eat_sym("(") {
             loop {
-                args.push(self.expr(&format!(
-                    "a type argument of `{}`{}",
-                    name.text,
-                    self.in_decl()
-                ))?);
+                // `capacity: 8`: a labelled argument (2026-12-13), after the positional ones.
+                if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(":")) {
+                    let label = self.name("a label")?;
+                    self.advance(); // `:`
+                    let value = self.expr(&format!("a value after `{}:` in the type `{}`{}", label.text, name.text, self.in_decl()))?;
+                    labelled.push((label, value));
+                } else if !labelled.is_empty() {
+                    return Err(self.expected(&format!(
+                        "a labelled argument (`label: value`) after `{}:` in the type `{}`: positional arguments come first{}",
+                        labelled.last().map(|(l, _)| l.text.clone()).unwrap_or_default(),
+                        name.text,
+                        self.in_decl()
+                    )));
+                } else {
+                    let arg = self.expr(&format!("a type argument of `{}`{}", name.text, self.in_decl()))?;
+                    // `Distribution(DeskName?)`: a maybe as an argument (2026-12-13).
+                    let arg = if self.at_sym("?") {
+                        let q = self.advance().span;
+                        let f = Expr { kind: ExprKind::Name(MAYBE_TYPE.into()), span: q };
+                        let span = Span { end: q.end, ..arg.span };
+                        Expr { kind: ExprKind::Apply { function: Box::new(f), args: vec![Arg { label: None, value: arg }] }, span }
+                    } else {
+                        arg
+                    };
+                    args.push(arg);
+                }
                 if self.eat_sym(",") {
                     continue;
                 }
@@ -1048,7 +1102,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(TypeExpr { name, args, maybe, to, span: self.span_from(start) })
+        Ok(TypeExpr { name, args, labelled, maybe, to, span: self.span_from(start) })
     }
 
     fn setting(&mut self, name: Name, start: Span) -> PResult<Setting> {
@@ -1367,8 +1421,9 @@ impl Parser {
         let column = first.column;
         let mut arms = Vec::new();
         loop {
-            let pattern = self.pattern(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}"))?;
-            self.expect_sym("->", &format!("`->` after the pattern `{}` in {d}", crate::printer::expr(&pattern)))?;
+            let patterns = self.arm_patterns(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}"))?;
+            let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
+            self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
             let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
             // After a `,`, an effect on a new line left of the arms' column belongs to the list
             // the match is in, not to this arm (layout, as for the arms themselves).
@@ -1376,7 +1431,7 @@ impl Parser {
                 self.advance();
                 effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
             }
-            arms.push(Arm { pattern, effects });
+            arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
             let next = self.span();
             let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
             let is_arm = on_new_line
@@ -1392,6 +1447,18 @@ impl Parser {
             }
         }
         Ok(Match { scrutinee, arms, span: self.span_from(start) })
+    }
+
+    /// The patterns of one arm: `reading | posting(_) ->` (2026-12-13, provisional) is read as one
+    /// arm per pattern, each with the same body, so every later stage sees ordinary arms. The
+    /// parser cannot tell a binder from a constructor, so a body using a name only one of the
+    /// patterns binds is reported where the names are resolved, in the copy that lacks it.
+    fn arm_patterns(&mut self, what: &str) -> PResult<Vec<Expr>> {
+        let mut patterns = vec![self.pattern(what)?];
+        while self.eat_sym("|") {
+            patterns.push(self.pattern(&format!("a pattern after `|` ({what})"))?);
+        }
+        Ok(patterns)
     }
 
     /// A pattern: a constructor alone (`none`, `true`) or applied to names (`some(t)`).
@@ -1861,10 +1928,11 @@ impl Parser {
         let column = first.column;
         let mut arms = Vec::new();
         loop {
-            let pattern = self.pattern(&format!("a pattern (`true ->`, `some(t) ->`, `_ ->`) in the match{d}"))?;
-            self.expect_sym("->", &format!("`->` after the pattern `{}`{d}", crate::printer::expr(&pattern)))?;
+            let patterns = self.arm_patterns(&format!("a pattern (`true ->`, `some(t) ->`, `_ ->`) in the match{d}"))?;
+            let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
+            self.expect_sym("->", &format!("`->` after the pattern `{shown}`{d}"))?;
             let body = self.expr(&format!("a value after `->`{d}"))?;
-            arms.push(ExprArm { pattern, body });
+            arms.extend(patterns.into_iter().map(|pattern| ExprArm { pattern, body: body.clone() }));
             let next = self.span();
             let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
             let is_arm = on_new_line
@@ -1977,6 +2045,9 @@ impl Parser {
 }
 
 /// The name a placeholder written where a type goes is known by: its text, as written.
+/// The internal name of a maybe written as a type argument: `T?` is `$Maybe(T)`.
+pub const MAYBE_TYPE: &str = "$Maybe";
+
 pub fn placeholder_type_name(text: &str) -> String {
     format!("<placeholder: {text}>")
 }

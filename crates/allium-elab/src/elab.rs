@@ -65,6 +65,9 @@ pub(crate) struct CtorInfo {
 pub(crate) struct DimInfo {
     pub name: String,
     pub kname: String,
+    /// Carried by `Integer` (`dimension Balance(ccy : Currency) of Integer`, 2026-12-13): a
+    /// signed whole number of minor units, with no non-negativity to keep.
+    pub int: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -490,18 +493,19 @@ impl<'s> Elab<'s> {
         // refinement: a natural number of minor units.
         let carrier = &d.carrier;
         let of_natural = d.of && carrier.name.text == "Natural" && carrier.args.is_empty() && d.where_clause.is_none();
-        if !of_natural && carrier.name.text != "decimal" {
+        let of_integer = d.of && carrier.name.text == "Integer" && carrier.args.is_empty() && d.where_clause.is_none();
+        if !of_natural && !of_integer && carrier.name.text != "decimal" {
             self.err(
                 carrier.span,
                 &decl,
                 format!(
-                    "the carrier `{}` is not yet supported; only `decimal(n)` is",
+                    "the carrier `{}` is not yet supported; only `Natural`, `Integer` and `decimal(n)` are",
                     allium_surface::printer::type_expr(carrier)
                 ),
             );
             return;
         }
-        let non_negative = of_natural || matches!(&d.where_clause, Some(Expr { kind: ExprKind::Binary { op: BinaryOp::Ge, right, .. }, .. })
+        let non_negative = of_natural || of_integer || matches!(&d.where_clause, Some(Expr { kind: ExprKind::Binary { op: BinaryOp::Ge, right, .. }, .. })
             if matches!(&right.kind, ExprKind::Number(n) if n == "0"));
         if !non_negative {
             self.err(
@@ -522,6 +526,7 @@ impl<'s> Elab<'s> {
         let of = format!("{k}.of");
         let pname = Name::new(&p.name.text);
         let pty_k = self.core.to_kernel(&pty);
+        let num = if of_integer { "Int" } else { "Nat" };
         let ind = InductiveDecl {
             params: vec![(pname.clone(), pty_k)],
             types: vec![InductiveType {
@@ -530,7 +535,7 @@ impl<'s> Elab<'s> {
                 ctors: vec![(
                     Name::new(&of),
                     Term::arrow(
-                        Term::constant("Nat", vec![]),
+                        Term::constant(num, vec![]),
                         Term::app(Term::constant(k.as_str(), vec![]), Term::var(0)),
                     ),
                 )],
@@ -539,8 +544,21 @@ impl<'s> Elab<'s> {
         if !self.add_decl(d.span, &decl, Decl::Inductive(ind)) {
             return;
         }
-        // value, add, sub: the operations the surface's `+`, `-` and comparisons use.
-        let src = format!(
+        // value, add, sub: the operations the surface's `+`, `-` and comparisons use. Over
+        // `Integer`, subtraction is total.
+        let src = if of_integer {
+            format!(
+                "(kernel-format 1)
+(def {k}.value (pi ((c {pt})) (-> ({k} c) Int))
+  (fun ((c {pt}) (m ({k} c))) ((const {k}.rec 1) c (fun ((_ ({k} c))) Int) (fun ((n Int)) n) m)))
+(def {k}.add (pi ((c {pt})) (-> ({k} c) ({k} c) ({k} c)))
+  (fun ((c {pt}) (x ({k} c)) (y ({k} c))) ({of} c (Int.add ({k}.value c x) ({k}.value c y)))))
+(def {k}.sub (pi ((c {pt})) (-> ({k} c) ({k} c) ({k} c)))
+  (fun ((c {pt}) (x ({k} c)) (y ({k} c))) ({of} c (Int.sub ({k}.value c x) ({k}.value c y)))))",
+                pt = allium_kernel::print_term(&self.core.to_kernel(&pty), &[]),
+            )
+        } else {
+            format!(
             "(kernel-format 1)
 (def {k}.value (pi ((c {pt})) (-> ({k} c) Nat))
   (fun ((c {pt}) (m ({k} c))) ((const {k}.rec 1) c (fun ((_ ({k} c))) Nat) (fun ((n Nat)) n) m)))
@@ -549,8 +567,9 @@ impl<'s> Elab<'s> {
 (def {k}.sub (pi ((c {pt}) (x ({k} c)) (y ({k} c))) (-> (Nat.le ({k}.value c y) ({k}.value c x)) ({k} c)))
   (fun ((c {pt}) (x ({k} c)) (y ({k} c)) (h (Nat.le ({k}.value c y) ({k}.value c x))))
     ({of} c (Nat.sub-covered ({k}.value c x) ({k}.value c y) h))))",
-            pt = allium_kernel::print_term(&self.core.to_kernel(&pty), &[]),
-        );
+                pt = allium_kernel::print_term(&self.core.to_kernel(&pty), &[]),
+            )
+        };
         if let Err(e) = self.core.env.add_source(&src) {
             self.errors.push(ElabError {
                 line: d.span.line,
@@ -565,11 +584,19 @@ impl<'s> Elab<'s> {
         self.dims.push(DimInfo {
             name: d.name.text.clone(),
             kname: k.clone(),
+            int: of_integer,
         });
         self.types
             .insert(d.name.text.clone(), TypeKind::Dim(self.dims.len() - 1));
         self.aliases.insert(d.name.text.clone(), k);
-        self.world.push(if of_natural {
+        self.world.push(if of_integer {
+            format!(
+                "dimension {}({} : {}) of Integer: a whole number of minor units, which may be negative",
+                d.name.text,
+                p.name.text,
+                allium_surface::printer::type_expr(p.ty.as_ref().unwrap()),
+            )
+        } else if of_natural {
             format!(
                 "dimension {}({} : {}) of Natural: a whole number of minor units, never negative",
                 d.name.text,
@@ -732,7 +759,17 @@ impl<'s> Elab<'s> {
             .members()
             .iter()
             .filter_map(|m| match m {
-                Member::Given(g) => Some(g),
+                Member::Given(g) if g.fact.is_none() => Some(g),
+                _ => None,
+            })
+            .collect();
+        // `given decodes-big-endian : every r. ...`: a fact taken as given, once every given it
+        // can mention is declared.
+        let facts: Vec<&'s Given> = self
+            .members()
+            .iter()
+            .filter_map(|m| match m {
+                Member::Given(g) if g.fact.is_some() => Some(g),
                 _ => None,
             })
             .collect();
@@ -800,6 +837,9 @@ impl<'s> Elab<'s> {
                 break;
             }
         }
+        for g in facts {
+            self.given_fact(g);
+        }
         for g in givens {
             if let Some(w) = &g.where_clause {
                 self.given_where(g, w, Refinement::Where);
@@ -831,6 +871,7 @@ impl<'s> Elab<'s> {
                     result: id.ty.clone().unwrap(),
                     narrowed: Vec::new(),
                     where_clause: None,
+                    fact: None,
                     span: en.span,
                 };
                 let ex = |k: ExprKind| Expr { kind: k, span };
@@ -889,6 +930,30 @@ impl<'s> Elab<'s> {
     /// A condition on a given's values, as a fact the proofs may use: `X.where` for a condition
     /// across values, `X.filter` for the conditions a filtered result type imposes on the value
     /// (2026-12-11), both checked on every instance the explorer builds.
+    /// A fact taken as given: an axiom named by the given, which every verdict resting on it
+    /// lists, and which `by` may name (2026-12-13, provisional).
+    fn given_fact(&mut self, g: &Given) {
+        let decl = format!("given `{}`", g.name.text);
+        if !self.claim_name(&g.name, &decl) {
+            return;
+        }
+        let Some(f) = &g.fact else { return };
+        if g.params.is_some() {
+            self.err(g.span, &decl, "a fact taken as given has no parameters: quantify inside it (`every r. ...`)");
+            return;
+        }
+        let mut cx = crate::expr::Cx::new(&decl);
+        let Ok(body) = self.prop_expr(&mut cx, f) else { return };
+        if !self.all_solved(&cx, &body, f.span) {
+            return;
+        }
+        let k = self.k(&g.name.text);
+        if self.add_axiom(f.span, &decl, &k, &body) {
+            self.aliases.insert(g.name.text.clone(), k);
+            self.world.push(format!("given {} : {} (a fact taken as given)", g.name.text, allium_surface::printer::expr(f)));
+        }
+    }
+
     fn given_where(&mut self, g: &Given, w: &Expr, kind: Refinement) {
         let decl = format!("given `{}`", g.name.text);
         if !self.givens.contains_key(&g.name.text) {
@@ -1101,15 +1166,21 @@ impl<'s> Elab<'s> {
     }
 }
 
-/// A type written as an argument (`Alphanumeric`, `List(Alphanumeric)`, `DeskName?` is not read).
+/// A type written as an argument (`Alphanumeric`, `List(Alphanumeric)`, `DeskName?`).
 fn type_of_expr(e: &allium_surface::ast::Expr) -> Option<TypeExpr> {
     use allium_surface::ast::ExprKind;
     match &e.kind {
         ExprKind::Name(n) => Some(TypeExpr::named(allium_surface::ast::Name { text: n.clone(), span: e.span })),
+        // `T?`, read by the parser as `$Maybe(T)` (2026-12-13).
+        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == allium_surface::parser::MAYBE_TYPE) && args.len() == 1 => {
+            let inner = type_of_expr(&args[0].value)?;
+            (!inner.maybe).then_some(TypeExpr { maybe: true, ..inner })
+        }
         ExprKind::Apply { function, args } => match &function.kind {
             ExprKind::Name(n) => Some(TypeExpr {
                 name: allium_surface::ast::Name { text: n.clone(), span: function.span },
                 args: args.iter().map(|a| a.value.clone()).collect(),
+                labelled: Vec::new(),
                 maybe: false,
                 to: None,
                 span: e.span,

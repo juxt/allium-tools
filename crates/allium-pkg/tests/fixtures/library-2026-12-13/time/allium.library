@@ -1,0 +1,9 @@
+-- the manifest of library `time` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): no clock or timer holds back another component's event.
+-- version 3 (2026-12-12, evening): timer requests are inputs; `keeps-up` the clock's own promise.
+-- version 4 (2026-12-13): `Wall` has `steps-back` and `jumps`; clock jumps, cancel races and timers on another
+-- clock modelled; `WallClock(max-step)` and `ClockTimer(may-fire-late, lateness)` parameters removed; contract
+-- `Cancellable`; `ClockTimer` satisfies `Timeout` only; `SlewedWallClock`, `BoundedClock`, `LoopTimeout`,
+-- `FaithfulTimer` narrow with `never(a)`.
+library time
+version 4

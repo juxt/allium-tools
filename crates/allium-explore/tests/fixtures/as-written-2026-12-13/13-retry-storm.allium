@@ -1,0 +1,540 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery, specimen 13; written cold 2026-12-12 in the consolidated
+-- forms of SYNTAX-NOW's evening addendum; friction/evening-08-13.md)
+--
+-- RETRY STORM AND METASTABLE FAILURE (catalogue class 13)
+--
+-- The failure. Timeouts and retries decouple a caller from a slow callee, up to a point. When the callee slows,
+-- each timeout produces a retry, the retries add load, the queue fills, more requests time out and more retries
+-- follow. The loop can persist after the original trigger has gone: the callee is healthy again, and useful work
+-- stays at zero.
+--
+-- The evidence. AWS, "Summary of the AWS service event in the Northern Virginia (US-EAST-1) region", 10 December
+-- 2021 (https://aws.amazon.com/message/12721/): a surge of connections overwhelmed the devices between two networks,
+-- a latent defect stopped clients backing off, and retries kept the congestion going until operators shed load.
+-- Huang et al., "Metastable failures in the wild", OSDI 2022: 22 metastable failures from 11 organisations; retries
+-- the commonest amplifier. Bronson et al., "Metastable failures in distributed systems", HotOS 2021, for the model.
+-- Catalogue: frontier/increments/race-gallery-specimens.md, section 13 (evidence shared with section 8).
+--
+-- The minimal run (catalogue: 2 callers, 1 queue of capacity 2, 1 slow callee).
+--   1. Each caller sends a request.
+--   2. The callee slows.
+--   3. Both callers time out and retry: four requests for two pieces of work, the queue full.
+--   4. New requests are rejected or wait and time out, producing more retries.
+--   5. The callee recovers, but the queue stays full of retries whose callers have already given up, so useful work
+--      stays near zero.
+--
+-- In banking terms: two payment-gateway instances call a card-authorisation service through one bounded queue. The
+-- authoriser stalls for a while (a GC pause, a slow database). Gateways retry. When the authoriser is back, it spends
+-- its time answering authorisations nobody is waiting for any more. Without idempotency the same storm also takes a
+-- payment twice (specimen 04); here the authoriser is idempotent by construction and the storm is only about load.
+--
+-- The sizes used, and why they are not the catalogue's. Everything is measured on one reference clock. Each gateway
+-- starts a new authorisation every 6 ticks; the authoriser takes at most 2 ticks per authorisation, so it can finish
+-- 3 in each 6-tick period and normal load is 2; a gateway's timeout is 6 ticks; the queue holds 6 and refuses when
+-- full. I worked the loop with a small simulation of the worst schedules I could think of (the authoriser at its
+-- slowest, timers exactly on time, ties broken both ways, every starting phase of the two gateways), not an
+-- exhaustive search. With the catalogue's capacity of 2 the loop does not persist in this model: a full queue of 2
+-- holds less than a timeout's worth of work, so some answers are still useful. The loop needs a queue that can hold
+-- more waiting time than the timeout, which is the real mechanism.
+--
+-- RESTATED 2026-12-13 (DECISIONS 2026-12-13): liveness as bounded responses on the reference clock; randomness in
+-- scope, so jittered backoff joins the design space, with a probabilistic claim on what jitter changes (two gateways
+-- that fail together retry together) beside the rate watch that says what the bank means. Friction:
+-- friction/probability-and-bounded.md (PB-*).
+
+import time refer Clock, ReferenceClock, Timer, ClockTimer
+import store refer RecordStore, Memory
+import log refer AppendLog
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)`, the effect `q.send(x)`, and refusal as the
+-- queue's own event; it names none of those events, and says nothing of how a consumer takes its next item. Written
+-- here as `<placeholder: delivery from q>(x)`, `<placeholder: rejection by q>(x)` and the effect
+-- `<placeholder: ask q for its next item>`.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type AuthKey
+entity Authorisation(key : AuthKey)                 -- a retry is a new message carrying the same authorisation
+
+type GatewayName = gateway-1 | gateway-2
+given nth(g : GatewayName, n : Natural) : Authorisation
+  <placeholder: distinct for distinct (g, n): each gateway's n-th authorisation is a new one. The uniqueness form
+   `where every …` was retired for `entity T(key : K)`; this is uniqueness of a function's results, which has no form>
+given gateway-of(x : Authorisation) : GatewayName
+  <placeholder: gateway-of(nth(g, n)) = g>
+
+-- The retry policy at the call: the design space. SYNTAX-NOW names the five policies; this is my type for them.
+type Retry = none                                   -- one attempt; on timeout or refusal, give up
+           | fixed(n : Natural)                     -- up to n more attempts, each sent at once
+           | backoff(n : Natural)                   -- up to n more attempts, the k-th sent 6 × k ticks after failing
+           | budget(n : Natural)                    -- a retry spends a token; a gateway holds at most n, and earns
+                                                    -- one back for each success
+           | breaker(n : Natural)                   -- no retries; after n failures in a row, stop sending (fail fast)
+                                                    -- for 6 ticks, then try again
+           | jittered(n : Natural)                  -- as backoff, the k-th delay drawn at random from 3k to 9k ticks
+                                                    -- in steps of k: the same mean as backoff (2026-12-13)
+
+-- What the gateways and the authoriser publish, in one log so that one claim can order them.
+type Activity = slowed-down | recovered
+              | sent(x : Authorisation) | completed(x : Authorisation) | gave-up(x : Authorisation)
+type Work     = took(x : Authorisation) | answered(x : Authorisation)
+type Answer   = authorised(x : Authorisation)
+
+-- A success earns a budget token back, up to the budget.
+def refill(r : Retry, t : Natural) : Natural =
+  match r
+    budget(n) ->
+      match t < n
+        true  -> t + 1
+        false -> t
+    none        -> t
+    fixed(_)    -> t
+    backoff(_)  -> t
+    breaker(_)  -> t
+    jittered(_) -> t
+
+def count-completed(log) = log |> filter(completed(_)) |> reduce(0, (n, _) -> n + 1)
+-- <placeholder: the type of `log`, a view of a log of Activity>
+
+def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+-- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
+
+-- ── THE CONFIGURATION CHECK ────────────────────────────────────────────────────────────────────────────
+
+-- Worst-case messages per authorisation: one plus the most retries the policy allows. The decision's rule: load
+-- times one plus maximum retries, against capacity. Here "capacity" has to be the authoriser's work per period, not
+-- the queue's size: 2 authorisations per 6 ticks, each at most 2 ticks of work, against 6 ticks.
+def worst-messages(r : Retry) : Natural =
+  match r
+    none       -> 1
+    fixed(n)   -> 1 + n
+    backoff(n) -> 1 + n
+    budget(n)  -> 1 + n
+    breaker(_) -> 1
+    jittered(n) -> 1 + n
+
+-- ── RANDOM DELAYS (2026-12-13) ─────────────────────────────────────────────────────────────────────────
+
+-- The delay before the k-th retry, as a distribution. Fixed policies are certain draws. `Natural` is not a finite
+-- type; each of these has finite support (PB-30). none and breaker never retry; their arm is never drawn (PB-13).
+def retry-delay(r : Retry, k : Natural) : Distribution(Natural) =
+  match r
+    jittered(_) -> do
+                     step <- uniform([3, 4, 5, 6, 7, 8, 9])
+                     step * k
+                   end
+    backoff(_)  -> uniform([6 * k])
+    fixed(_)    -> uniform([0])
+    budget(_)   -> uniform([0])
+    none        -> uniform([0])
+    breaker(_)  -> uniform([0])
+
+def retries-after-failure(r : Retry) : Boolean =
+  match r
+    none        -> false
+    breaker(_)  -> false
+    fixed(_)    -> true
+    backoff(_)  -> true
+    budget(_)   -> true
+    jittered(_) -> true
+
+-- Two gateways that failed in the same tick, each drawing its k-th delay: do their retries land in the same tick?
+def same-tick(r : Retry, k : Natural) : Distribution(Boolean) =
+  do
+    first  <- retry-delay(r, k)
+    second <- retry-delay(r, k)
+    first = second
+  end
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- What an operator can see: the gateways' and the authoriser's activity, in the order the log received it.
+contract AuthorisationService(order : Order, activity : AppendLog(Activity, order), clock : Clock)
+
+  -- Once the slowdown is over, useful work resumes: some authorisation completes within 24 ticks of the recovery.
+  -- Bounded 2026-12-13; `before` and `count-completed` are no longer needed for it. The escape, what operators do
+  -- when it does not (shed load, as AWS did), is no component's event here (PB-24). The bound 24 is mine (PB-17).
+  guarantee useful-work-resumes :
+    emitted(activity) |> contains(recovered) implies
+      emitted(activity) |> responds(recovered, completed(_) | <placeholder: load shed by operators>,
+                                    within(clock, 24))
+
+  -- The live forms: a rate and a gauge, on the monitor's clock.
+  watch messages-per-authorisation :
+    <placeholder: emitted(activity) |> filter(sent(_)) counted, against the same |> map(sent(x) -> x) |>
+     distinct-by(key) counted, over 5 minutes> < 1.5
+  watch queue-depth :
+    <placeholder: the request queue's depth, a gauge the queue publishes; not a log, and not a parameter of this
+     contract> < 4
+end
+
+-- The authoriser's own promises about its own outputs, bounded on the reference clock (2026-12-13). No escapes:
+-- these are what the gateways rely on, not obligations the authoriser could discharge by giving up (PB-31).
+contract Drains(order : Order, work : AppendLog(Work, order), activity : AppendLog(Activity, order), clock : Clock)
+
+  -- Everything it takes, it answers within 14 ticks: 2 of work, and a slowdown of at most 12.
+  guarantee drains :
+    every x. emitted(work) |> contains(took(x)) implies
+      emitted(work) |> responds(took(x), answered(x), within(clock, 14))
+
+  -- A slowdown ends within 12 ticks.
+  guarantee recovers :
+    emitted(activity) |> contains(slowed-down) implies
+      emitted(activity) |> responds(slowed-down, recovered, within(clock, 12))
+
+  -- While not slowed, it answers within 2 ticks and takes the next item as soon as it is free.
+  guarantee answers-promptly :
+    <placeholder: while not slowed, each authorisation it takes is answered within(clock, 2), and it asks the queue
+     for the next as soon as it has answered. `within(clock, 2)` now exists; "while not slowed" is a condition on the
+     authoriser's state, not on the log, and "as soon as" has no frame>
+end
+
+-- ── THE AUTHORISER (the callee) ────────────────────────────────────────────────────────────────────────
+
+component Authoriser(
+  requests : Queue(Authorisation, capacity: _, full: _),
+  to-1     : Queue(Answer, capacity: _, full: _),
+  to-2     : Queue(Answer, capacity: _, full: _),
+  order    : Order,
+  work     : AppendLog(Work, order),
+  activity : AppendLog(Activity, order),
+  scratch  : RecordStore,
+  clock    : Clock)
+  satisfies Drains(order, work, activity, clock)
+
+  state scratch.working  : Authorisation? = none
+  state scratch.asked    : Boolean = false            -- asked the queue for its next item, not yet delivered
+  state scratch.slowed   : Boolean = false
+  state scratch.was-slow : Boolean = false
+
+  -- Pulls one item at a time. A queue that pushed would hand it items it cannot refuse while it is busy, and its own
+  -- state would become the unbounded buffer.
+  action asks-for-next
+    when working = none, asked = false, slowed = false
+    then asked := true,
+         <placeholder: ask requests for its next item>
+
+  on <placeholder: delivery from requests>(x) then
+    asked := false,
+    working := some(x),
+    work.append(took(x))
+
+  -- Answers whether or not anyone is still waiting: it cannot know. That is the wasted work.
+  action answers(x)
+    when working = some(x), slowed = false
+    then working := none,
+         work.append(answered(x)),
+         match gateway-of(x)
+           gateway-1 -> to-1.send(authorised(x))
+           gateway-2 -> to-2.send(authorised(x))
+
+  -- The trigger.
+  action slows
+    when slowed = false, was-slow = false
+    then slowed := true,
+         was-slow := true,
+         activity.append(slowed-down)
+
+  action restores
+    when slowed = true
+    then slowed := false,
+         activity.append(recovered)
+
+  asserts slows-once :
+    <placeholder: slows happens at most once in a run. A real dependency can slow again at any time; one trigger is
+     enough to show a loop that outlasts it>
+end
+
+-- ── A GATEWAY (a caller) ───────────────────────────────────────────────────────────────────────────────
+
+component Gateway(
+  me       : GatewayName,
+  retry    : Retry,
+  clock    : Clock,
+  requests : Queue(Authorisation, capacity: _, full: _),
+  answers  : Queue(Answer, capacity: _, full: _),
+  timeout  : Timer(Authorisation, clock),
+  backoff  : Timer(Authorisation, clock),
+  pace     : Timer(GatewayName, clock),
+  cooldown : Timer(GatewayName, clock),
+  order    : Order,
+  activity : AppendLog(Activity, order),
+  scratch  : RecordStore)
+
+  state scratch.started : Boolean = false
+  state scratch.next    : Natural = 0
+  state scratch.waiting(x : Authorisation) : Boolean = false
+  state scratch.tries(x : Authorisation)   : Natural = 0
+  state scratch.failed(x : Authorisation)  : Boolean = false   -- a timeout or a refusal, not yet acted on
+  state scratch.tokens  : Natural =
+    match retry
+      budget(n)   -> n
+      none        -> 0
+      fixed(_)    -> 0
+      backoff(_)  -> 0
+      breaker(_)  -> 0
+      jittered(_) -> 0
+  state scratch.failures : Natural = 0                         -- failures in a row, for the breaker
+  state scratch.open     : Boolean = false                     -- the breaker is open: fail fast
+
+  action starts
+    when started = false
+    then started := true,
+         pace.set-for(me, 0)
+
+  -- Demand: a new authorisation every 6 ticks, whatever happened to the last. The load the bank's customers make.
+  on pace.fires(g) then
+    pace.set-for(me, 6),
+    next := next + 1,
+    match open
+      true ->
+        activity.append(gave-up(nth(me, next)))               -- fail fast: nothing sent
+      false ->
+        waiting(nth(me, next)) := true,
+        tries(nth(me, next)) := 1,
+        activity.append(sent(nth(me, next))),
+        requests.send(nth(me, next)),
+        timeout.set-for(nth(me, next), 6)
+
+  -- A timeout and a refusal are both failures of the latest message; both are acted on by `reacts`, so the retry
+  -- policy is written once.
+  on timeout.fires(x) then
+    match waiting(x)
+      true  -> failed(x) := true
+      false -> ()                                             -- answered already, or given up
+
+  on <placeholder: rejection by requests>(x) then
+    match gateway-of(x) = me and waiting(x)
+      true  -> failed(x) := true, timeout.cancel(x)
+      false -> ()                                             -- the other gateway's message, or one I gave up on
+
+  action reacts(x)
+    when failed(x) = true
+    then failed(x) := false,
+         match retry
+           none ->
+             waiting(x) := false,
+             activity.append(gave-up(x))
+           fixed(n) ->
+             match tries(x) <= n
+               true ->
+                 tries(x) := tries(x) + 1,
+                 activity.append(sent(x)),
+                 requests.send(x),
+                 timeout.set-for(x, 6)
+               false ->
+                 waiting(x) := false,
+                 activity.append(gave-up(x))
+           backoff(n) ->
+             match tries(x) <= n
+               true ->
+                 tries(x) := tries(x) + 1,
+                 backoff.set-for(x, 6 * tries(x))
+                 -- fixed delay: the gateways' retries stay in step. Jitter is `jittered`, below (2026-12-13).
+               false ->
+                 waiting(x) := false,
+                 activity.append(gave-up(x))
+           jittered(n) ->
+             match tries(x) <= n
+               true ->
+                 do
+                   delay <- retry-delay(retry, tries(x))
+                   tries(x) := tries(x) + 1,
+                   backoff.set-for(x, delay)
+                 end
+               false ->
+                 waiting(x) := false,
+                 activity.append(gave-up(x))
+           budget(n) ->
+             match tokens >= 1
+               true ->
+                 tokens := tokens - 1,
+                 tries(x) := tries(x) + 1,
+                 activity.append(sent(x)),
+                 requests.send(x),
+                 timeout.set-for(x, 6)
+               false ->
+                 waiting(x) := false,
+                 activity.append(gave-up(x))
+           breaker(n) ->
+             waiting(x) := false,
+             activity.append(gave-up(x)),
+             failures := failures + 1,
+             match failures + 1 >= n and open = false
+               true  -> open := true, cooldown.set-for(me, 6)
+               false -> ()
+
+  on backoff.fires(x) then
+    match waiting(x)
+      true ->
+        activity.append(sent(x)),
+        requests.send(x),
+        timeout.set-for(x, 6)
+      false ->
+        ()
+
+  on cooldown.fires(g) then
+    open := false,
+    failures := 0
+
+  -- A late answer (I gave up on x) is wasted work: handled, and ignored.
+  on <placeholder: delivery from answers>(m) then
+    match m
+      authorised(x) ->
+        match waiting(x)
+          true ->
+            waiting(x) := false,
+            timeout.cancel(x),
+            failures := 0,
+            tokens := refill(retry, tokens),
+            activity.append(completed(x))
+          false ->
+            ()
+end
+
+-- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────
+
+component CardAuthorisation(
+  retry    : Retry,
+  clock    : Clock,
+  memory   : RecordStore,
+  order    : Order,
+  work     : AppendLog(Work, order),
+  activity : AppendLog(Activity, order))
+  satisfies AuthorisationService(order, activity, clock)
+
+  requests = Queue(Authorisation, capacity: 6, full: reject)
+  to-1     = Queue(Answer, capacity: unbounded, full: block)
+  to-2     = Queue(Answer, capacity: unbounded, full: block)
+
+  timeout-1  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
+  backoff-1  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
+  pace-1     = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
+  cooldown-1 = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
+  timeout-2  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
+  backoff-2  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
+  pace-2     = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
+  cooldown-2 = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
+
+  authoriser = Authoriser(requests: requests, to-1: to-1, to-2: to-2, work: work, activity: activity,
+                          scratch: memory, clock: clock)
+  gateway-a  = Gateway(me: gateway-1, retry: retry, clock: clock, requests: requests, answers: to-1,
+                       timeout: timeout-1, backoff: backoff-1, pace: pace-1, cooldown: cooldown-1,
+                       activity: activity, scratch: memory)
+  gateway-b  = Gateway(me: gateway-2, retry: retry, clock: clock, requests: requests, answers: to-2,
+                       timeout: timeout-2, backoff: backoff-2, pace: pace-2, cooldown: cooldown-2,
+                       activity: activity, scratch: memory)
+
+  -- The amplification bound as checkable configuration: worst-case work offered per 6-tick period, in ticks of the
+  -- authoriser's time, against the period. A claim about two numbers, not about any run.
+  guarantee amplification-within-capacity :
+    2 * worst-messages(retry) * 2 <= 6
+
+  -- What jitter changes, as a probability (2026-12-13): two gateways that fail in the same tick send their k-th
+  -- retries in the same tick with probability at most 1 in 7. About the gateways' own draws, not about the queue:
+  -- a local stand-in for "retries do not arrive in bursts", which is a rate (PB-32).
+  guarantee retries-spread :
+    every k : Natural. k >= 1 and retries-after-failure(retry) implies
+      probability(same-tick(retry, k), true) <= 1 / 7
+end
+
+component SteadyMemory extends Memory
+  asserts never-restarts : <placeholder: process-restarts never happens>
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+deploy
+  reference = ReferenceClock
+  system = CardAuthorisation(
+    retry:    none | fixed(1) | backoff(1) | budget(1) | breaker(2) | jittered(1),
+    clock:    reference,
+    memory:   SteadyMemory,
+    work:     <placeholder: a log>,
+    activity: <placeholder: a log>)
+end
+
+def storm = scope(sizes: { Authorisation: 24 }, depth: 400)
+-- <placeholder: the loop repeats with fresh authorisations each period, so no state of it repeats exactly. The
+--  explorer can close it only by treating states that differ in which authorisations they hold, and not in their
+--  shape, as the same. With a fixed number of authorisations the run ends when they run out, before any loop>
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand and by a small simulation, not tool output) ────────────
+--
+-- Axis: `retry` (5). Every line rests on: the notional ReferenceClock, which promises nothing about ticking (the
+-- loops below tick); ClockTimer's assertions on-time (with lateness 0: every timer fires exactly when due),
+-- never-fires-after-cancel and reads-its-own-clock; Queue as SYNTAX-NOW describes it, read as first in, first out, its
+-- refusal its own event, and delivering when asked (the library is not written; the pull is a placeholder);
+-- `capacity: unbounded` on the answer queues (declared); the authoriser's promises drains (within 14 ticks),
+-- recovers (within 12) and answers-promptly (a placeholder) and its assertion slows-once; SteadyMemory.never-restarts; the
+-- placeholders on `nth` and `gateway-of`. View: `emitted(activity)`, `emitted(work)`; no durability
+-- promise used. Demand is the pace timers firing every 6 ticks: the load assumption, stated as configuration.
+--
+-- Only runs that keep every stated promise count (DECISIONS 2026-12-12): in each run below the authoriser keeps its
+-- bounds, answers within 2 ticks when not slowed and asks for the next item at once, the clock ticks, and every
+-- timer fires on time. Since 2026-12-13 every promise is bounded on the clock, so a failure is a finite run.
+--
+-- retries-spread, by policy (2026-12-13)
+--   none, breaker(2)               predicted: proved, vacuously (neither retries); the tool should say so.
+--   fixed(1), budget(1)            predicted: refuted by proof (both retries go at once: probability 1 at k = 1).
+--   backoff(1)                     predicted: refuted by proof (a certain delay of 6k: probability 1 at k = 1).
+--   jittered(1)                    predicted: proved for every k (step × k = step' × k exactly when step = step':
+--                                  7 equal pairs of 49, so 1/7); rests on: the gateways drawing independently, which
+--                                  `do` with two draws states and real SecureRandom instances are assumed to give.
+--
+-- retry = none
+--   amplification-within-capacity  predicted: proved for every size (2 × 1 × 2 = 4 <= 6); rests on: nothing but the
+--                                  numbers.
+--   useful-work-resumes            predicted: no violation within scope storm; rests on: the list above. Offered work
+--                                  is 4 ticks per 6; after the authoriser restores, the queue drains and the next
+--                                  authorisation completes.
+--
+-- retry = fixed(1)
+--   amplification-within-capacity  predicted: fails (2 × 2 × 2 = 8 > 6; no run, a configuration fact).
+--   useful-work-resumes            RESTATED. predicted: fails (run. Prefix: both gateways start, at
+--                                  phases 0 and 2; gateway-a sends a1, gateway-b sends b1; the authoriser slows before
+--                                  taking either; for 12 ticks it does nothing while each gateway's timer fires, it retries,
+--                                  and new authorisations arrive, until the queue holds 6 and refuses; the authoriser
+--                                  restores. Loop, 6 ticks long, from about tick 24: at its phase each gateway sends a
+--                                  retry of its previous authorisation and a new one; the queue holds 4 or 5 behind
+--                                  the one being answered; every authorisation the authoriser takes has waited at
+--                                  least 6 ticks, so its gateway has timed out on it (a first message) or given up on
+--                                  it (a retry); the authoriser answers 3 in each period, all late; no `completed`;
+--                                  the run ends 24 ticks after `recovered`, with none). rests on: the list above, and
+--                                  the placeholder escape. Every promise is kept in the run, and it outlasts the
+--                                  trigger: the metastable failure, a design flaw, not an artefact of an unfair
+--                                  model. It does not depend on how ties within a tick are broken. A trigger of 6
+--                                  ticks or more is enough. A finite run now, where 12-12 needed a loop.
+--
+-- retry = backoff(1)
+--   amplification-within-capacity  predicted: fails (8 > 6; no run).
+--   useful-work-resumes            predicted: no violation within scope storm; rests on: the list above, and a fixed
+--                                  delay in place of jitter. The retry waits 6 ticks after the timeout, which spreads
+--                                  it into the next period; the queue drains. With the base delay 3 in place of 6 the
+--                                  model settles at about half its normal completions and the promise still holds.
+--
+-- retry = budget(1)
+--   amplification-within-capacity  predicted: fails (8 > 6; no run).
+--   useful-work-resumes            predicted: no violation within scope storm; rests on: the list above. Each
+--                                  gateway spends its one token in the storm and earns none back, so retries stop, the offered work falls to 4 ticks per 6, and the queue
+--                                  drains.
+--
+-- retry = jittered(1)  (2026-12-13)
+--   amplification-within-capacity  predicted: fails (8 > 6; no run).
+--   useful-work-resumes            not worked by hand. With draws in the run, the explorer's question becomes the
+--                                  probability, minimised over schedules, that a completion follows `recovered`
+--                                  within 24 ticks (a Markov decision process); `probability` takes a distribution,
+--                                  so the claim cannot ask it (PB-11). backoff(1) already holds on every schedule
+--                                  I tried, so I expect jitter not to change this verdict, only how bursty the
+--                                  retries are, which retries-spread and the watch say.
+--
+-- retry = breaker(2)
+--   amplification-within-capacity  predicted: proved for every size (2 × 1 × 2 = 4 <= 6).
+--   useful-work-resumes            predicted: no violation within scope storm; rests on: the list above. Two
+--                                  failures in a row open the breaker; for 6 ticks nothing is sent and the queue
+--                                  drains.
+--
+-- The bound is sufficient here, not necessary: backoff(1) and budget(1) fail it and keep the promise. And the promise
+-- is weak: with fixed(2), not in the design space above, the simulation settles at about a quarter of normal
+-- completions after recovery (between a quarter and a half, by phase), and `useful-work-resumes` holds, because one
+-- completion within 24 ticks is enough for the bounded response, as one was enough for `eventually`.
+-- The promise the bank means ("throughput returns to normal") is a rate, and only the watch says it.

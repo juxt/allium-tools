@@ -1,0 +1,158 @@
+-- new syntax, illustrative, not CLI-checkable (probabilistic specimen P1; written cold 2026-12-13 from
+-- frontier/increments/bounded-response-and-probability.md and SYNTAX-NOW with all addenda;
+-- friction/probability-and-bounded.md, entries PB-*)
+--
+-- FINERACT'S OTP ALPHABET (frontier/probabilistic-properties.md, row 24)
+--
+-- The failure. Fineract's two-factor one-time passwords are drawn character by character from a string meant to
+-- hold 0-9 and A-Z. The string lists Q twice and leaves W out. It still has 36 characters, so nothing about its
+-- length looks wrong; Q comes up twice as often as any other character and W never does.
+--
+-- The source. fineract-security/src/main/java/org/apache/fineract/infrastructure/security/service/
+-- RandomOTPGenerator.java, lines 24-38:
+--   allowedCharacters = "0123456789ABCDEFGHIJKLMNOPQRSTUVQXYZ"
+--   builder.append(allowedCharacters.charAt((int) (secureRandom.nextDouble() * allowedCharacters.length())))
+-- The length comes from tenant configuration `otp-token-length`: seeded as 5 by the Liquibase changelog
+-- (fineract-provider/.../0002_initial_data.xml), defaulting to 1 in TwoFactorConfigurationServiceImpl when unset.
+-- The Lean result (OtpAlphabet.lean) works with 6.
+--
+-- The design space: the alphabet as written, and the alphabet as meant; the configured length, 5 or 6.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+-- The 36 characters an OTP is meant to use. Digits cannot begin a name, so they are d0 to d9; letters are their
+-- lower-case selves (PB-2).
+type Alphanumeric = d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7 | d8 | d9
+                  | a | b | c | d | e | f | g | h | i | j | k | l | m
+                  | n | o | p | q | r | s | t | u | v | w | x | y | z
+
+-- The Java string, character for character (PB-1). Position 33 is q where w should be.
+def fineract-alphabet : List(Alphanumeric) =
+  [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9,
+   a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, q, x, y, z]
+
+-- The fix: the string as meant.
+def intended-alphabet : List(Alphanumeric) =
+  [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9,
+   a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z]
+
+entity OtpRequest                                  -- one request for a token (a login or a payment step-up)
+
+type Token = List(Alphanumeric)                    -- <placeholder: a type alias; SYNTAX-NOW shows none (PB-3)>
+type Sms   = sms(r : OtpRequest, token : Token)
+
+-- One character: a uniform choice of position in the string, so a character listed twice is twice as likely.
+-- `uniform` stands for `(int) (secureRandom.nextDouble() * 36)`; see the verdicts for what that hides (PB-5).
+def otp-character(alphabet : List(Alphanumeric)) : Distribution(Alphanumeric) = uniform(alphabet)
+
+-- A token of n characters, drawn one after another. The length is configuration, so the draws cannot be written
+-- out as n lines of a `do` block; this recursion is the only way I found (PB-4).
+def otp-token(alphabet : List(Alphanumeric), n : Natural) : Distribution(Token) =
+  match n = 0
+    true  -> uniform([[]])                         -- the certain empty token: a list of one element (PB-4)
+    false -> do
+               first <- otp-character(alphabet)
+               rest  <- otp-token(alphabet, n - 1)
+               <placeholder: the list `first` followed by `rest`; no list constructor in SYNTAX-NOW>
+             end
+
+def power(base : Natural, n : Natural) : Natural =
+  match n = 0
+    true  -> 1
+    false -> base * power(base, n - 1)
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+-- A promise about the program's own random choice, through the distribution it draws from (the working form). The
+-- contract is parameterised by that distribution, which an outsider sees only as the long-run frequencies of what
+-- it is sent (PB-6).
+contract UniformCharacters(character : Distribution(Alphanumeric))
+  guarantee each-character-equally-likely :
+    every ch : Alphanumeric. probability(character, ch) = 1 / 36
+end
+
+-- The same intent at the level a fraudster cares about: no token is likelier than one in 36 to the power n.
+contract NoLikelyToken(token : Distribution(Token), length : Natural)
+  guarantee no-token-likelier-than-intended :
+    every tk : Token. probability(token, tk) <= 1 / power(36, length)
+end
+
+-- What production can show. The characters of the tokens are the secret itself; publishing them to a log a monitor
+-- reads would be the breach the promise guards against (PB-7). The watch reads per-character counts.
+contract MonitoredOtp(to-user : Queue(Sms, capacity: _, full: _))
+  watch characters-look-uniform :
+    <placeholder: Pearson's chi-squared statistic of the per-character counts of tokens sent on to-user, against
+     uniform over Alphanumeric, over 1 day. The counts are a gauge kept by the generator, not a log, and not a
+     parameter of this contract> < 66.6
+  -- 66.6 is the 0.999 quantile of chi-squared with 35 degrees of freedom: one false alarm in a thousand days.
+end
+
+-- ── THE GENERATOR ──────────────────────────────────────────────────────────────────────────────────────
+
+component RandomOtpGenerator(
+  alphabet : List(Alphanumeric),
+  length   : Natural,
+  requests : Queue(OtpRequest, capacity: _, full: _),
+  to-user  : Queue(Sms, capacity: _, full: _))
+  satisfies UniformCharacters(otp-character(alphabet)),
+            NoLikelyToken(otp-token(alphabet, length), length),
+            MonitoredOtp(to-user)
+
+  on requests.deliver(rq) then
+    do
+      tk <- otp-token(alphabet, length)
+      to-user.send(sms(rq, tk))
+    end
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+deploy
+  requests = SteadyQueue(OtpRequest, capacity: 8, full: reject, delivery: push)
+  to-user  = SteadyQueue(Sms, capacity: 8, full: reject, delivery: push)
+  otp      = RandomOtpGenerator(
+               alphabet: fineract-alphabet | intended-alphabet,
+               length:   5 | 6,
+               requests: requests,
+               to-user:  to-user)
+end
+
+def one-token = scope(sizes: { OtpRequest: 1 }, depth: 2)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand and by a small simulation; not tool output) ─────────────
+--
+-- Axes: alphabet (2) by length (2). Every line rests on: `uniform` standing for
+-- `(int) (secureRandom.nextDouble() * 36)`, which assumes an ideal SecureRandom and ignores the granularity of
+-- nextDouble (its 2^53 values do not divide by 36, so even the intended alphabet is uniform only to within about
+-- 1 in 2^53 per character); the transcription of the Java string as `fineract-alphabet`; the placeholder list
+-- constructor in `otp-token`. No provider fault touches a probability: SteadyQueue's never-loses and
+-- never-redelivers matter only to the watch. These are not repeated below.
+--
+-- alphabet = fineract-alphabet
+--   each-character-equally-likely
+--             predicted: refuted by proof (exact: q has probability 2/36, w has 0, the other 34 have 1/36 each;
+--             the claim fails at ch = q and at ch = w). The kind is not one of PRIN-11's four (PB-8).
+--   no-token-likelier-than-intended
+--             length 5: predicted: refuted by proof (the likeliest token is [q, q, q, q, q], probability
+--             (2/36)^5 = 32 / 60466176, 32 times the intended bound; 35^5 tokens are possible where 36^5 were meant;
+--             every token holding w has probability 0).
+--             length 6: predicted: refuted by proof ([q, q, q, q, q, q], (2/36)^6 = 64 / 2176782336, 64 times the
+--             intended bound). The Lean result (OtpAlphabet.lean) agrees.
+--             Exact values within scope one-token, computed as a product of six independent draws, not by listing
+--             36^6 tokens. Entropy per character 5.11 bits against 5.17 intended.
+--   characters-look-uniform
+--             predicted: monitored live; expected to alarm. The statistic's mean is 35 + n/18 for n characters
+--             (noncentrality n/18, from q's excess and w's absence). By simulation: about 45% of days alarm at 600
+--             characters a day (120 five-character tokens), 94% at 1,000, all at 1,500. A plainer test is faster:
+--             no w in 500 characters has probability (35/36)^500, about 7.6e-7, under the intended law. Rests on: the
+--             placeholder gauge; independence of successive tokens; the day's tokens being all the generator sent.
+--
+-- alphabet = intended-alphabet
+--   each-character-equally-likely      predicted: proved (exact computation over 36 positions); rests on: the
+--             list above. "For every size" means nothing here: there is no size, only a finite type (PB-8).
+--   no-token-likelier-than-intended    predicted: proved for every length (each token has (1/36)^n; induction on
+--             n through `otp-token` and `power`); rests on: the list above.
+--   characters-look-uniform            predicted: monitored live; false alarms on about one day in a thousand by
+--             construction.
+--
+-- The axis `length` changes the size of the refutation (32 or 64 times), not its kind.

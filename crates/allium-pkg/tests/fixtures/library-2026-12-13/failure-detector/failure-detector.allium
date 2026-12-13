@@ -1,0 +1,96 @@
+-- LIBRARY failure-detector: a failure detector that can be wrong.
+-- source: Chandra and Toueg, "Unreliable failure detectors for reliable distributed systems", JACM 43(2), 1996
+
+library failure-detector
+import network refer Site, Host, Link
+import channel refer Channel
+import time refer Timeout
+
+type Heartbeat = beat
+
+-- The watcher is told suspect or trust; nothing is promised about being right.
+contract FailureDetector(watcher : Site, watched : Site)
+  action suspects
+  action trusts
+end
+
+-- A crashed host is suspected, and stays suspected.
+contract Complete(watcher : Site, watched : Site, host : Host(watched))
+  guarantee crash-is-suspected :
+    <placeholder: after host.crashes, with no host.recovers, the watcher is told `suspects` before its timer fires
+     twice more, and is not told `trusts` again>
+end
+
+-- A live host is trusted again once the link stops dropping heartbeats.
+contract EventuallyAccurate(watcher : Site, watched : Site, host : Host(watched),
+                            link : Link(watched, watcher))
+  guarantee live-is-trusted :
+    <placeholder: after link.heals with no later cuts, with the watched host up, and given the heartbeat channel's
+     promise that what is sent is delivered, the watcher is told `trusts` before its timer fires twice more, and is not
+     told `suspects` again while the host stays up>
+end
+
+-- Heartbeats over a channel and a timeout at the watcher, whose watcher process may restart.
+component HeartbeatDetector(
+  watcher    : Site,
+  watched    : Site,
+  host       : Host(watched),
+  heartbeats : Channel(Heartbeat, watched, watcher, _, _, _, _),
+  timer      : Timeout(Heartbeat))
+  satisfies FailureDetector(watcher, watched), Complete(watcher, watched, host)
+  <placeholder: also satisfies EventuallyAccurate(watcher, watched, host, link) for the link under `heartbeats`;
+   the channel's link is not one of its published parameters, so this component cannot name it>
+
+  state up       : Boolean = true
+  state started  : Boolean = false
+  state heard    : Boolean = false
+  state suspect  : Boolean = false
+  state told     : Boolean = false
+
+  action starts-timer
+    when started = false
+    then started := true,
+         timer.set(beat)
+
+  action sends-beat
+    when up = true
+    then heartbeats.send(beat)
+
+  on host.crashes
+    then up := false
+
+  on host.recovers
+    then up := true
+
+  on heartbeats.deliver(b)
+    then heard := true,
+         suspect := false
+
+  on timer.fires(b)
+    then match heard
+      true ->
+        heard := false,
+        timer.set(beat)
+      false ->
+        suspect := true,
+        timer.set(beat)
+
+  action suspects
+    when suspect = true, told = false
+    then told := true
+
+  action trusts
+    when suspect = false, told = true
+    then told := false
+
+  action watcher-restarts
+    then started := false,
+         heard := false,
+         suspect := false,
+         told := false
+end
+
+-- A detector whose watcher process never restarts.
+component SteadyHeartbeatDetector extends HeartbeatDetector
+  asserts watcher-never-restarts : never(watcher-restarts)
+end

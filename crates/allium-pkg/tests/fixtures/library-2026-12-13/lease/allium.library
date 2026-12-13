@@ -1,0 +1,10 @@
+-- the manifest of library `lease` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): writes by identity; verdict tied to its case.
+-- version 3 (2026-12-12, evening): for log 3 and time 3; requests are inputs.
+-- version 4 (2026-12-13): for log 4 and time 4; restarts and check-before-apply modelled; the rough
+-- `TokenCheckingResource` and `LeaseServer` satisfy no contract, `ReliableTokenCheck` and `ReplicatedLeaseServer`
+-- narrow them with `never(a)`.
+library lease
+version 4
+uses time 4
+uses log 4

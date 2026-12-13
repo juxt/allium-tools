@@ -1,0 +1,212 @@
+-- LIBRARY kafka-3-7-1: Kafka 3.7.1 brokers and consumer groups as an ordered log, at their roughest.
+-- source: https://kafka.apache.org/37/documentation.html (broker and consumer configs; replication design)
+-- source: KIP-966 (eligible leader replicas; not on by default in 3.7.1), KIP-211 (committed offsets expire),
+--         KIP-320 (consumers detect log truncation)
+
+library kafka-3-7-1
+import log refer OrderedLog, DurableLog, AppendLog
+
+type Acks = all | leader-only | none
+type OffsetReset = earliest | latest
+type Cleanup = delete | compact | compact-and-delete
+type Group
+type Key
+
+def smaller(a : Offset, b : Offset) : Offset =
+  match a <= b
+    true -> a
+    false -> b
+
+-- A partitioned log with replication, retention, compaction, consumer groups and every loss Kafka 3.7.1 can show.
+component Kafka-3-7-1(
+  acks                    : Acks,
+  min-in-sync-replicas    : Natural,
+  replicas                : Natural,
+  unclean-leader-election : Boolean,
+  auto-commit             : Boolean,
+  offset-reset            : OffsetReset,
+  cleanup                 : Cleanup)
+  satisfies OrderedLog, AppendLog
+  <placeholder: AppendLog's `acknowledged(e)` is OrderedLog's `acknowledged(r, o)` without the offset: one event
+   satisfying two contracts' events of different shapes>
+
+  given group-of(c : Consumer) : Group
+  given key-of(r : Record) : Key
+
+  state at(p : Partition, o : Offset) : Record? = none
+  state log-start(p : Partition) : Offset = 0
+  state log-end(p : Partition) : Offset = 0
+  state high-water(p : Partition) : Offset = 0
+  state in-sync(p : Partition) : Natural = replicas
+  state owed(p : Partition, o : Offset) : Boolean = false
+  state turned-away(r : Record) : Boolean = false
+  state owner(g : Group, p : Partition) : Consumer? = none
+  state position(c : Consumer, p : Partition) : Offset = 0
+  state committed(g : Group, p : Partition) : Offset? = none
+
+  on append(r)
+    then match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
+      true ->
+        turned-away(r) := true
+      false ->
+        at(partition-of(r), log-end(partition-of(r))) := some(r),
+        log-end(partition-of(r)) := log-end(partition-of(r)) + 1,
+        owed(partition-of(r), log-end(partition-of(r))) := true
+
+  action acknowledged(r, o)
+    when owed(partition-of(r), o),
+         at(partition-of(r), o) = some(r),
+         match acks
+           all         -> o < high-water(partition-of(r)) and in-sync(partition-of(r)) >= min-in-sync-replicas
+           leader-only -> true
+           none        -> true
+    then owed(partition-of(r), o) := false
+
+  action refused(r)
+    when turned-away(r)
+    then turned-away(r) := false
+
+  action refused-after-append(r, o)
+    when owed(partition-of(r), o),
+         at(partition-of(r), o) = some(r),
+         acks = all,
+         in-sync(partition-of(r)) < min-in-sync-replicas
+    then owed(partition-of(r), o) := false
+
+  action high-water-advances(p)
+    when high-water(p) < log-end(p)
+    then high-water(p) := high-water(p) + 1
+
+  action follower-leaves(p)
+    when in-sync(p) > 1
+    then in-sync(p) := in-sync(p) - 1
+
+  action follower-rejoins(p)
+    when in-sync(p) < replicas
+    then in-sync(p) := in-sync(p) + 1
+
+  action leader-changes(p, keep)
+    when in-sync(p) >= 2, high-water(p) <= keep, keep <= log-end(p)
+    then log-end(p) := keep,
+         every o. match o >= keep
+           true -> at(p, o) := none
+           false -> (),
+         every o. match o >= keep
+           true -> owed(p, o) := false
+           false -> ()
+
+  action unclean-leader-election(p, keep)
+    when unclean-leader-election = true, in-sync(p) = 1, keep <= log-end(p)
+    then log-end(p) := keep,
+         high-water(p) := smaller(high-water(p), keep),
+         every o. match o >= keep
+           true -> at(p, o) := none
+           false -> (),
+         every o. match o >= keep
+           true -> owed(p, o) := false
+           false -> ()
+
+  action in-sync-replicas-lose-tail(p, keep)
+    when keep <= log-end(p)
+    then log-end(p) := keep,
+         high-water(p) := smaller(high-water(p), keep),
+         every o. match o >= keep
+           true -> at(p, o) := none
+           false -> (),
+         every o. match o >= keep
+           true -> owed(p, o) := false
+           false -> ()
+
+  action retention-deletes(p)
+    when cleanup <> compact, log-start(p) < high-water(p)
+    then at(p, log-start(p)) := none,
+         log-start(p) := log-start(p) + 1
+
+  action compacts(p, o, later, r, q)
+    when cleanup <> delete,
+         log-start(p) <= o, o < later, later < high-water(p),
+         at(p, o) = some(r), at(p, later) = some(q), key-of(r) = key-of(q)
+    then at(p, o) := none
+
+  action assigned(c, p, o)
+    when owner(group-of(c), p) = none,
+         match committed(group-of(c), p)
+           some(k) -> o = k
+           none    -> match offset-reset
+                        earliest -> o = log-start(p)
+                        latest   -> o = log-end(p)
+    then owner(group-of(c), p) := some(c),
+         position(c, p) := o
+
+  action rebalances(c, p, o)
+    when owner(group-of(c), p) <> none, owner(group-of(c), p) <> some(c),
+         match committed(group-of(c), p)
+           some(k) -> o = k
+           none    -> match offset-reset
+                        earliest -> o = log-start(p)
+                        latest   -> o = log-end(p)
+    then owner(group-of(c), p) := some(c),
+         position(c, p) := o
+
+  action hand(c, r, o)
+    when owner(group-of(c), partition-of(r)) = some(c),
+         position(c, partition-of(r)) <= o,
+         o < high-water(partition-of(r)),
+         at(partition-of(r), o) = some(r),
+         every k. position(c, partition-of(r)) <= k and k < o implies at(partition-of(r), k) = none
+    then position(c, partition-of(r)) := o + 1
+
+  on commit(c, p, o)
+    then match owner(group-of(c), p) = some(c)
+      true ->
+        committed(group-of(c), p) := some(o)
+      false ->
+        ()
+
+  action auto-commits(c, p)
+    when auto-commit = true, owner(group-of(c), p) = some(c)
+    then committed(group-of(c), p) := some(position(c, p))
+
+  action commit-expires(g, p)
+    when committed(g, p) <> none
+    then committed(g, p) := none
+
+  on replay(c, p)
+    then position(c, p) := log-start(p)
+
+  action resumes(c, p, o)
+    when owner(group-of(c), p) = some(c),
+         (match committed(group-of(c), p)
+            some(k) -> o = k
+            none    -> match offset-reset
+                         earliest -> o = log-start(p)
+                         latest   -> o = log-end(p))
+           or (o <= log-end(p) and log-end(p) < position(c, p))
+    then position(c, p) := o
+
+  action skips-to(c, p, o)
+    when owner(group-of(c), p) = some(c),
+         position(c, p) < log-start(p),
+         match offset-reset
+           earliest -> o = log-start(p)
+           latest   -> o = log-end(p)
+    then position(c, p) := o
+end
+
+-- Every in-sync replica keeps its unflushed tail through any failure: they never fail together.
+component SteadyKafka extends Kafka-3-7-1
+  asserts tails-survive : never(in-sync-replicas-lose-tail)
+end
+
+-- Every record is consumed before retention or compaction removes it, and group commits never expire.
+component KafkaWithinRetention extends Kafka-3-7-1
+  asserts retention-never-reached : never(retention-deletes)
+  asserts never-compacted : never(compacts)
+  asserts commits-kept : never(commit-expires)
+end
+
+-- Consumers keep their partitions and never restart or miss a poll deadline.
+component KafkaSteadyConsumers extends Kafka-3-7-1
+  asserts no-rebalance : never(rebalances)
+  asserts no-resume : never(resumes)
+end

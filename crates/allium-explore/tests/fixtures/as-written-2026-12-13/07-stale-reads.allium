@@ -1,0 +1,350 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery specimen 7, written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6: friction/revision-07-12.md; REWRITTEN the same evening to the
+-- consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"): friction/evening-01-07.md, entries E07-*)
+--
+-- THE FAILURE: stale reads. A read is served by a replica that has not yet applied a write the reader already made
+-- (read-your-writes) or already saw (monotonic reads). The customer's payment vanishes from the balance, or the
+-- balance goes back in time; the customer concludes the payment failed and pays again.
+--
+-- THE EVIDENCE: Kingsbury, "Jepsen: etcd and Consul", 2014 (stale reads around leader changes by default);
+-- "Jepsen: MongoDB stale reads", 2015; Jepsen, "MongoDB 3.6.4", 2018 (causal sessions failed read-your-writes and
+-- monotonic reads at default concerns). Catalogue: frontier/increments/race-gallery-specimens.md, class 3.
+--
+-- THE MINIMAL RUN (1 client, 1 primary, 1 replica, 4 events):
+--   1. the client pays 50 from an account of 100; the primary applies it (50) and acknowledges;
+--   2. the replica has not yet received the write;
+--   3. the client reads the balance, routed to the replica: 100;
+--   4. the client concludes the payment failed and pays again.
+-- Monotonic reads: two reads, the first from the primary (50), the second from the replica (100).
+--
+-- WHAT THE EVENING REWRITE CHANGED. Inputs are `on`, so the primary's `pay` and `read` no longer look like steps it
+-- takes of its own accord (R-1 resolved). Client, primary and replica talk through queues bound in the composition,
+-- so the client's parameters are queues, not components typed by name. The client's session record is read as what
+-- the client emitted, so the unnamed "lossless session log" provider no longer bears on any verdict. The replica now
+-- promises to answer every read, so the cost of the token fix is finally a verdict. Queue vocabulary as in race 1
+-- (E-1).
+
+import network refer Site, Link, SoundLink
+import channel refer Channel, UnreliableChannel
+import store refer RecordStore, TransactionalStore, Memory
+import log refer AppendLog
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Currency
+dimension Money(ccy : Currency) of Natural
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+entity Payment
+given from(p : Payment)   : Account
+given amount(p : Payment) : Money(ccy(from(p)))
+
+-- The primary's replication log position.
+dimension Applied of Natural
+-- <placeholder: I wanted Applied to be "an offset in the primary's replication log", indexed by that log, as Money is
+--  by currency, so a position from one primary cannot be compared with another's. I declared a bare Natural>
+
+-- What the client keeps of its session, in its own order: what it asked and what it was told.
+type SessionEvent = paid(p : Payment, at : Applied)
+                  | asked-balance(a : Account)
+                  | told-balance(a : Account, m : <placeholder: Money(ccy(a)): a field type depending on an earlier
+                                                    field of the same constructor>, as-of : Applied)
+
+-- What crosses each connection (PRIN-12).
+type ToPrimary  = pay(p : Payment) | read(a : Account)
+type ToReplica  = read-at(a : Account, token : Applied)
+type FromServer = applied(p : Payment, at : Applied)
+                | told(a : Account, m : <placeholder: Money(ccy(a)), as above>, as-of : Applied)
+type Change     = change(a : Account, m : <placeholder: Money(ccy(a)), as above>, at : Applied)
+
+-- Where a read goes. A design choice.
+type ReadFrom = primary-only | any-replica | replica-with-token
+
+def max(x : Applied, y : Applied) =
+  match x >= y
+    true  -> x
+    false -> y
+
+-- "The events of `log` before the event y itself", by message identity: not before the first entry equal to y.
+def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+-- <placeholder: the types of `log` and `y`. `y` is an event; `Event` is the decision's provisional name, but whether
+--  `e` in a `take-while` function is the event or its content is not said, since patterns match content (E07-1)>
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- Stated over what the client emitted into its own session record: what it was told, in the order it was told.
+-- Whether the record survives on the device does not matter to a claim about what the client was told.
+contract BalanceService(session-order : Order, session : AppendLog(SessionEvent, session-order))
+
+  -- Read-your-writes, by position. Every balance told is as of a position at or after every payment the session was
+  -- told had landed, before that reply. Comparing an event with a value is now a type error, so the noon form
+  -- (`y = told-balance(a, m, k)`) is gone; I need y as an event and its content as a value, and have no form that binds
+  -- both (E07-1).
+  guarantee read-your-writes :
+    every y, a, m, k. emitted(session) |> contains(e -> id(e) = id(y))
+                      and <placeholder: the content of y> = told-balance(a, m, k) implies
+      before(emitted(session), y) |> filter(paid(_, _)) |> map(paid(_, n) -> n) |> all(n -> n <= k)
+
+  -- Read-your-writes, by value, the way a customer would put it. Needs a sole-writer assumption an observer of one
+  -- session cannot know, and a signed subtraction Money does not have (unchanged).
+  guarantee shows-my-payments :
+    every a, m, k. emitted(session) |> contains(told-balance(a, m, k)) implies
+      m = <placeholder: opening-balance(a) minus the payments from a acknowledged before this reply>
+
+  -- Monotonic reads: a later balance is as of a position at or after every earlier one for the same account.
+  guarantee monotonic-reads :
+    every y, a, m, k. emitted(session) |> contains(e -> id(e) = id(y))
+                      and <placeholder: the content of y> = told-balance(a, m, k) implies
+      before(emitted(session), y) |> filter(told-balance(a, _, _)) |> map(told-balance(_, _, j) -> j)
+                                  |> all(j -> j <= k)
+end
+
+-- The replica's liveness promise about its own outputs: every read it is asked is eventually answered. Stated here
+-- because the token fix makes the replica wait, and without a promise that wait is free (R-9, the noon "unclaimed").
+contract ReplicaService(from-client : Queue(ToReplica), to-client : Queue(FromServer))
+  guarantee answers-every-read :
+    every a, t. emitted(from-client) |> contains(read-at(a, t)) implies
+      eventually(emitted(to-client) |> contains(told(a, _, _)))
+end
+
+-- ── THE PRIMARY ────────────────────────────────────────────────────────────────────────────────────────
+
+component Primary(
+  db          : RecordStore,
+  from-client : Queue(ToPrimary),
+  to-client   : Queue(FromServer),
+  repl        : Channel(Change, <placeholder: sites, orders, logs>))
+
+  state db.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
+  state db.head : Applied = 0
+  state db.pending(p : Payment) : Boolean = false
+  state db.reading(a : Account) : Boolean = false
+
+  on from-client.deliver(m) then
+    match m
+      pay(p)  -> pending(p) := true
+      read(a) -> reading(a) := true
+
+  -- The write, the replication send and the reply are one step: the reply carries where the write landed. A payment
+  -- the balance cannot cover stays pending for ever: no `declined` reply. Not needed for the run.
+  action apply(p)
+    when pending(p) and balance(from(p)) >= amount(p)
+    then balance(from(p)) := balance(from(p)) - amount(p),
+         head := head + 1,
+         pending(p) := false,
+         repl.send(change(from(p), balance(from(p)) - amount(p), head + 1)),
+         to-client.send(applied(p, head + 1))
+
+  action answer(a)
+    when reading(a)
+    then reading(a) := false,
+         to-client.send(told(a, balance(a), head))
+
+  asserts one-primary :
+    <placeholder: this primary never fails over; no second primary takes writes. The 2014 Jepsen runs (stale reads
+     around a leader change) are outside this model (R07-2). Written as an assertion of a design component, which
+     SYNTAX-NOW gives only to providers (E07-2)>
+end
+
+-- ── THE REPLICA ────────────────────────────────────────────────────────────────────────────────────────
+
+component Replica(
+  copy        : RecordStore,
+  repl        : Channel(Change, <placeholder: as in Primary>),
+  from-client : Queue(ToReplica),
+  to-client   : Queue(FromServer))
+  satisfies ReplicaService(from-client, to-client)
+
+  state copy.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
+  state copy.applied : Applied = 0
+  state copy.reading(a : Account) : Applied? = none         -- a pending read, and the token it must wait for
+
+  on repl.deliver(c) then
+    match c
+      change(a, m, n) -> balance(a) := m,
+                         applied := n
+
+  on from-client.deliver(r) then
+    match r
+      read-at(a, token) -> reading(a) := some(token)
+
+  -- The broken reply answers at once (token 0). The fixed reply waits until the replica has applied the token.
+  -- `reading(a) = some(t)` binds `t` in a guard; SYNTAX-NOW shows binding in patterns only (unchanged).
+  action answer(a)
+    when reading(a) = some(t) and applied >= t
+    then reading(a) := none,
+         to-client.send(told(a, balance(a), applied))
+end
+
+-- ── THE CLIENT ─────────────────────────────────────────────────────────────────────────────────────────
+
+component Client(
+  read-from     : ReadFrom,
+  to-primary    : Queue(ToPrimary),
+  from-primary  : Queue(FromServer),
+  to-replica    : Queue(ToReplica),
+  from-replica  : Queue(FromServer),
+  scratch       : RecordStore,
+  session-order : Order,
+  session       : AppendLog(SessionEvent, session-order))
+  satisfies BalanceService(session-order, session)
+
+  state scratch.token   : Applied = 0               -- the highest position this session has seen
+  state scratch.paying(p : Payment) : Boolean = false
+  state scratch.asking  : Boolean = false           -- one read at a time
+
+  action pays(p)
+    when paying(p) = false
+    then paying(p) := true,
+         to-primary.send(pay(p))
+
+  action asks(a)
+    when asking = false
+    then asking := true,
+         session.append(asked-balance(a)),
+         match read-from
+           primary-only       -> to-primary.send(read(a))
+           any-replica        -> to-replica.send(read-at(a, 0))
+           replica-with-token -> to-replica.send(read-at(a, token))
+
+  -- Replies from the two servers are the same messages on two queues, so two handlers with one body (R-2, R-3,
+  -- unchanged). A reply is still tied to its request only by `asking`: a reply to a read of a1 is taken as the answer
+  -- to a read of a2 if one is pending. At one account in scope this cannot happen. A reply nobody is waiting for is
+  -- ignored.
+  on from-primary.deliver(r) then
+    match r
+      applied(p, n) ->
+        match paying(p)
+          true  -> paying(p) := false,
+                   session.append(paid(p, n)),
+                   token := max(token, n)
+          false -> ()
+      told(a, m, n) ->
+        match asking
+          true  -> asking := false,
+                   session.append(told-balance(a, m, n)),
+                   token := max(token, n)
+          false -> ()
+
+  on from-replica.deliver(r) then
+    match r
+      applied(_, _) -> ()                           -- a replica never sends it; the type allows it (E07-3)
+      told(a, m, n) ->
+        match asking
+          true  -> asking := false,
+                   session.append(told-balance(a, m, n)),
+                   token := max(token, n)
+          false -> ()
+
+  on session.acknowledged(e) then ()
+end
+
+-- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────
+
+-- Capacity 0 on the four client connections: a request is handed over as it is made, a reply as it is sent, as at
+-- noon when the request was the callee's action. The servers take every input as it comes, so nobody waits for room.
+-- The replication link is a network channel, chosen at deployment, so a parameter (E-2).
+component Bank(read-from : ReadFrom, repl : Channel(Change, <placeholder>), db : RecordStore, copy : RecordStore,
+               scratch : RecordStore, session-order : Order, session : AppendLog(SessionEvent, session-order))
+  satisfies BalanceService(session-order, session)
+  to-primary   = Queue(ToPrimary, capacity: 0, full: block)
+  from-primary = Queue(FromServer, capacity: 0, full: block)
+  to-replica   = Queue(ToReplica, capacity: 0, full: block)
+  from-replica = Queue(FromServer, capacity: 0, full: block)
+  primary = Primary(db: db, from-client: to-primary, to-client: from-primary, repl: repl)
+  replica = Replica(copy: copy, repl: repl, from-client: to-replica, to-client: from-replica)
+  client  = Client(read-from: read-from, to-primary: to-primary, from-primary: from-primary,
+                   to-replica: to-replica, from-replica: from-replica, scratch: scratch,
+                   session-order: session-order, session: session)
+end
+
+-- The simplification the original verdicts needed without saying so: the client's process never restarts.
+component SteadyMemory extends Memory
+  asserts never-restarts : <placeholder: process-restarts never happens>
+end
+
+-- The replication link's delivery promise, for the cell that checks the cost of the token fix. The library channel
+-- has an `AtLeastOnce` contract with a fair-delivery guarantee; whether `UnreliableChannel` with every switch off
+-- satisfies it is not stated, so I narrow it here (E07-4).
+component DeliveringChannel extends UnreliableChannel
+  asserts delivers-every-send :
+    <placeholder: every message sent is eventually delivered (may-lose: false, and the link is never cut)>
+end
+
+-- Replication lag is not a switch on the channel: delivery is a separate event from the send. The replication link
+-- is WAL shipping, kept on the primary's disk until applied: capacity unbounded, declared, which the library channel
+-- does not yet take (L-5).
+deploy
+  primary-site = <placeholder: a Site>
+  replica-site = <placeholder: a Site>
+  repl = UnreliableChannel(Message: Change, from: primary-site, to: replica-site,
+                           link: SoundLink(first: primary-site, second: replica-site),
+                           sender-order: <placeholder>, receiver-order: <placeholder>,
+                           sent: <placeholder>, delivered: <placeholder>,
+                           may-lose: false, may-duplicate: false, may-reorder: false,
+                           capacity: unbounded)
+       | DeliveringChannel(<placeholder: the same arguments>)
+  system = Bank(read-from: primary-only | any-replica | replica-with-token,
+                repl: repl, db: TransactionalStore, copy: TransactionalStore,
+                scratch: Memory | SteadyMemory,
+                session-order: <placeholder>, session: <placeholder: where the client keeps its session record;
+                                                         read as emitted, so its keeping does not matter>)
+end
+
+def one-payment = scope(sizes: { Account: 1, Payment: 2 }, depth: 8)
+
+-- ── STALENESS BOUND (the catalogue's "if the design promises one") ───────────────────────────────────
+
+-- A replica promises to be at most N positions behind the primary, in the replication log's frame; visible from
+-- outside only through `as-of` compared with `paid` positions. Not written (unchanged).
+<placeholder: a staleness bound in the replication log's frame, stated from outside>
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ───────────────────────────────────────
+
+-- Axes: read-from (3) by scratch (Memory | SteadyMemory) by repl (UnreliableChannel | DeliveringChannel). Scope
+-- one-payment. Every line rests on: TransactionalStore's asserts (both stores), UnreliableChannel's asserts
+-- (never-corrupts, cut-delays-only, one-connection), SoundLink.never-cut, Primary.one-primary, the queues at
+-- capacity 0 and the replication link unbounded, and the placeholders in `Applied`, `told-balance`, `Change` and the
+-- content of y (E07-1). No longer listed: the session-log provider (claims read what the client emitted) and `max`
+-- (now a `def`). Event counts are unchanged: a send on a capacity-0 queue and its delivery are one event.
+--
+-- read-from = any-replica (any scratch, any repl)
+--   read-your-writes   predicted: fails (run, 4 events: client.pays(p1), delivered to the primary; primary.apply(p1),
+--                      the client appends paid(p1, 1); client.asks(a), read-at(a, 0) delivered to the replica;
+--                      replica.answer(a), the client appends told-balance(a, 100, 0); 0 < 1); rests on: the list
+--                      above.
+--   shows-my-payments  predicted: fails on the same run (100, not 50); rests on: the placeholder that is its whole
+--                      right-hand side.
+--   monotonic-reads    predicted: no violation within scope one-payment; rests on: one replica.
+--
+-- read-from = primary-only (any scratch, any repl)
+--   all three          predicted: no violation within scope one-payment; rests on: the list above, in particular
+--                      Primary.one-primary, now a named assertion rather than a sentence (R-5 narrowed; E07-2).
+--
+-- read-from = replica-with-token, scratch = Memory
+--   read-your-writes   predicted: fails (run, 5 events: client.pays(p1); primary.apply(p1), token 1;
+--                      scratch.process-restarts, the token and flags forgotten while the session record is kept;
+--                      client.asks(a), read-at(a, 0); replica.answer(a), told-balance(a, 100, 0)); rests on: the list
+--                      above. The token has to live as long as the session it protects.
+--   monotonic-reads    predicted: no violation within scope one-payment; rests on: one replica.
+--
+-- read-from = replica-with-token, scratch = SteadyMemory
+--   read-your-writes   predicted: no violation within scope one-payment; rests on: SteadyMemory.never-restarts.
+--   monotonic-reads    predicted: no violation within scope one-payment; rests on: SteadyMemory.never-restarts, one
+--                      replica.
+--
+-- ReplicaService.answers-every-read  NEW (the cost of the fix).
+--   read-from = replica-with-token, repl = UnreliableChannel
+--                      predicted: fails as a model verdict (run ending in a loop, 3 events then the loop:
+--                      client.pays(p1); primary.apply(p1), change(a, 50, 1) in flight; client.asks(a), read-at(a, 1);
+--                      then the loop: the change is never delivered, the replica's answer is never enabled); rests on:
+--                      the replica's own promise read as "keeps answering while it can", and no delivery promise from
+--                      the channel. The replica promised what it cannot keep without its input.
+--   read-from = replica-with-token, repl = DeliveringChannel
+--                      predicted: no violation within scope one-payment; rests on:
+--                      DeliveringChannel.delivers-every-send, the replica's promise read as above.
+--   read-from = any-replica or primary-only
+--                      predicted: no violation within scope one-payment (the replica answers at once, or is never
+--                      asked); rests on: the replica's promise read as above.

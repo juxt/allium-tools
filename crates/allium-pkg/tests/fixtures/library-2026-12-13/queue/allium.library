@@ -1,0 +1,7 @@
+-- the manifest of library `queue` (provisional format, 2026-12-12)
+-- version 1 (2026-12-12, evening): a queue with a stated capacity and full policy (PRIN-12).
+-- version 2 (2026-12-13): aligned with the tool's ends (`QueueIn`, `BlockingQueueIn`, `RejectingQueueIn`, `QueueOut`,
+-- `PullQueueOut`) and `delivery: push | pull`; loss and redelivery modelled; `KeepingQueue`, `OnceQueue`,
+-- `SteadyQueue` narrow them with `never(a)`; no eventual-delivery promise.
+library queue
+version 2

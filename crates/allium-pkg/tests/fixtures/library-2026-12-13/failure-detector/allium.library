@@ -1,0 +1,10 @@
+-- the manifest of library `failure-detector` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): uses `Link` from network 2.
+-- version 3 (2026-12-12, evening): inputs handled with `on`; `suspects` and `trusts` the detector's own outputs.
+-- version 4 (2026-12-13): for network 3, channel 4, time 4; the timer is set by the detector's own first step;
+-- watcher restarts modelled; `SteadyHeartbeatDetector` narrows with `never(a)`.
+library failure-detector
+version 4
+uses network 3
+uses channel 4
+uses time 4

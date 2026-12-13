@@ -1,0 +1,424 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery specimen 5, written cold 2026-12-12)
+-- Revised the same day under PRIN-10, PRIN-11 and METHOD-6 (friction/revision-01-06.md, entries V05-*), and
+-- REWRITTEN the same evening to the consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"). What the forms
+-- resolved and what friction remains: friction/evening-01-07.md (E05-*).
+-- Liveness RESTATED 2026-12-13 as a bounded response with an escape (DECISIONS 2026-12-13): close of business
+-- happens within 24 hours of the previous close on the core's clock, or the core raises `cob-stuck`. The core gains
+-- a clock and a timer. Friction: friction/probability-and-bounded.md (PB-*).
+--
+-- THE FAILURE: partial failure mid-saga. A cash withdrawal spans two systems with no shared transaction: the core
+-- banking system debits the account, then the ATM dispenses. If the dispenser jams, or the ATM restarts before it
+-- can send its reversal, the account stays debited and no cash came out. The compensation (a reversal) is missing,
+-- late, or, when two parties both send it, applied twice.
+--
+-- THE EVIDENCE: Reserve Bank of India, RBI/2019-20/67, 20 September 2019: an ATM debit where cash is not dispensed
+-- must be reversed within T+5 days, with Rs 100 a day paid to the customer after that. Garcia-Molina and Salem,
+-- "Sagas", SIGMOD 1987 (steps with compensations). Catalogue: frontier/increments/race-gallery-specimens.md, class 6.
+--
+-- THE MINIMAL RUN (ATM, core, 1 crash, 5 events):
+--   1. the customer asks for 100 at the ATM;
+--   2. the core debits the account (balance -100) and replies "approved";
+--   3. the dispenser jams (or the link times out before the reply arrives);
+--   4. the ATM restarts before its reversal is sent, so it is never sent;
+--   5. the account stays debited; nothing in the run reverses it.
+-- The second run, once reconciliation exists: the ATM's reversal is delayed on the link, the core's reconciliation
+-- reverses the same withdrawal, then the ATM's reversal arrives and is applied too: the customer is credited twice.
+--
+-- Markers: <placeholder: ...> where the surface cannot say what is needed. Providers this specimen needed and found
+-- in no library are written locally, each marked LOCAL PROVIDER. Queue vocabulary as in race 1 (E-1), plus
+-- `q.rejected(m)`, the queue's own event under `full: reject` (also borrowed; E-1).
+
+import network refer Site, PartitionedLink
+import channel refer Channel, UnreliableChannel
+import time refer Timeout, AnyTimeTimeout, Clock, ReferenceClock, Timer, FaithfulTimer
+import store refer RecordStore, TransactionalStore, Memory
+import log refer AppendLog
+import kafka-3-7-1 refer Kafka-3-7-1
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Currency
+dimension Money(ccy : Currency) of Natural
+
+entity Account
+given ccy(a : Account) : Currency
+
+-- One customer request at one ATM; a new attempt is a new one. Identity of its own, no business key in the model
+-- (the real one is the terminal's trace number, which no claim here needs).
+entity Withdrawal
+given account(w : Withdrawal) : Account
+given amount(w : Withdrawal)  : Money(ccy(account(w)))
+
+-- What the ATM writes in its electronic journal, in the machine.
+type JournalLine = dispensed(w : Withdrawal) | not-dispensed(w : Withdrawal)
+
+-- What crosses the link between the ATM and the core (ISO 8583 0100/0110 and 0420, by meaning). The journal reaches
+-- the core only as messages (`uploaded`).
+type ToCore   = authorise(w : Withdrawal) | reverse(w : Withdrawal) | uploaded(l : JournalLine)
+type ToAtm    = approved(w : Withdrawal) | refused(w : Withdrawal)
+
+-- The core's business date: a frame the core manufactures by closing days (PRIN-8), published as `closed(d)`. An
+-- observable bought for the deadline (V05-3), which now also carries the core's liveness promise.
+dimension BusinessDay of Natural
+
+type Posting = debit(w : Withdrawal, on : BusinessDay)
+             | reversal(w : Withdrawal, on : BusinessDay)
+             | closed(on : BusinessDay)
+             | cob-stuck(on : BusinessDay)                 -- the escape: close of business has not run; raised to
+                                                         -- operations (2026-12-13)
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- Every claim is over what the two writers EMITTED: the core's postings and the ATM's journal. A reversal the core
+-- made is money returned, whether or not Kafka keeps the record, so no durability promise is needed, and Kafka's
+-- losses no longer bear on any verdict (at noon the deadline rested on `KeptKafka`). The logs are in two orders; each
+-- claim reads both at one explorer state, a consistent cut (FM-08).
+contract WithdrawalService(
+  core-order    : Order,
+  atm-order     : Order,
+  postings      : AppendLog(Posting, core-order),
+  journal       : AppendLog(JournalLine, atm-order))
+
+  -- Never both: a withdrawal the ATM dispensed is not reversed.
+  guarantee not-both :
+    every w. emitted(journal) |> contains(dispensed(w)) implies not(emitted(postings) |> contains(reversal(w, _)))
+
+  -- Compensation is applied at most once. Each reversal is the core's own event, so each counts; no `distinct-by`.
+  guarantee reversed-at-most-once :
+    every w. emitted(postings) |> filter(reversal(w, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+
+  -- The deadline, in the core's business days: once day d + 5 has closed, a withdrawal debited on day d was
+  -- dispensed or was reversed before that close. `5` takes the unit of d (assumed, V05-6).
+  guarantee matched-or-reversed-by-t-plus-5 :
+    every w, d. emitted(postings) |> contains(debit(w, d)) implies
+      (emitted(postings) |> contains(closed(d + 5)) implies
+        (emitted(journal) |> contains(dispensed(w))
+         or (emitted(postings) |> take-while(not(closed(d + 5))) |> contains(reversal(w, _)))))
+
+  -- The penalty: Rs 100 per day after T+5. Nowhere to state a consequence of a broken promise (unchanged).
+  <placeholder: a compensation owed when matched-or-reversed-by-t-plus-5 is late, accruing per business day>
+end
+
+-- The core's promise about its own outputs, bounded (2026-12-13): once day d has closed, day d + 1 closes, or the core
+-- raises cob-stuck for it, within 24 hours on the core's clock. Without it a stalled core meets every deadline
+-- counted in business days. The business-day frame cannot bound its own advance, so the bound is in a clock frame
+-- (PB-20). Day 0 has no earlier close to start from and is not covered (PB-21).
+contract BusinessDays(core-order : Order, postings : AppendLog(Posting, core-order), clock : Clock)
+  guarantee days-close :
+    every d. emitted(postings) |> contains(closed(d)) implies
+      emitted(postings) |> responds(closed(d), closed(d + 1) | cob-stuck(d + 1), within(clock, 24 h))
+end
+
+-- ── LOCAL PROVIDER: a dispenser that may jam ─────────────────────────────────────────────────────────
+
+-- LOCAL PROVIDER. The ATM asks (its event) and the dispenser answers with its own event: cash presented, or a jam.
+-- The jam fires on its own whenever a dispense is pending and `may-jam` holds. A device inside the ATM, reached
+-- directly, not through a queue (E-17).
+contract Dispenser
+  on dispense(w : Withdrawal)                         -- the ATM's request
+  action presents(w : Withdrawal)                     -- the dispenser's event: cash leaves the machine
+  action jams(w : Withdrawal)                         -- the dispenser's event: it does not
+end
+
+component JammingDispenser(may-jam : Boolean) satisfies Dispenser
+  state asked(w : Withdrawal) : Boolean = false
+
+  on dispense(w)
+    then asked(w) := true
+
+  action presents(w)
+    when asked(w)
+    then asked(w) := false
+
+  action jams(w)
+    when may-jam = true and asked(w)
+    then asked(w) := false
+
+  asserts answers-once :
+    <placeholder: each dispense is answered by exactly one of presents and jams; a real dispenser can present part of
+     the notes and then jam (a partial dispense)>
+end
+
+-- ── THE ATM ────────────────────────────────────────────────────────────────────────────────────────────
+
+-- `memory` is Memory, whose `process-restarts` fires on its own and forgets `waiting` and `paying`. What the ATM must
+-- not forget, that it has already asked about a withdrawal, is on its disk.
+component Atm(
+  to-core     : Channel(ToCore, <placeholder: the sites, orders and logs the channel was built with>),
+  from-core   : Channel(ToAtm, <placeholder: as above>),
+  dispenser   : Dispenser,
+  timer       : Timeout(Withdrawal),
+  memory      : RecordStore,                          -- what the ATM holds while it waits: lost on restart
+  disk        : RecordStore,                          -- what it keeps across restarts
+  atm-order   : Order,
+  journal     : AppendLog(JournalLine, atm-order))
+
+  state memory.waiting(w : Withdrawal) : Boolean = false
+  state memory.paying(w : Withdrawal)  : Boolean = false
+  state disk.asked(w : Withdrawal)     : Boolean = false
+
+  action ask(w)
+    when asked(w) = false
+    then asked(w) := true,
+         waiting(w) := true,
+         to-core.send(authorise(w)),
+         timer.set(w)
+
+  -- A late approval, after the ATM gave up or restarted, is ignored: the decision PRIN-6 asks for, made visible.
+  on from-core.deliver(m) then
+    match m
+      approved(w) ->
+        match waiting(w)
+          true  -> waiting(w) := false,
+                   paying(w) := true,
+                   timer.cancel(w),
+                   dispenser.dispense(w)
+          false -> ()
+      refused(w) ->
+        match waiting(w)
+          true  -> waiting(w) := false,
+                   timer.cancel(w)
+          false -> ()
+
+  -- The dispenser's answers cannot be refused, so the ATM journals what the dispenser did even when it has forgotten
+  -- asking. Cash leaving and its journal line are one step here: a model choice. A real ATM can present cash and
+  -- crash before the line is written; the ATM is a component of the design, not a provider, so this cannot be
+  -- declared with `asserts` (V05-2, R-5: unchanged).
+  on dispenser.presents(w) then
+    paying(w) := false,
+    journal.append(dispensed(w)),
+    to-core.send(uploaded(dispensed(w)))
+
+  on dispenser.jams(w) then
+    paying(w) := false,
+    journal.append(not-dispensed(w)),
+    to-core.send(uploaded(not-dispensed(w))),
+    to-core.send(reverse(w))
+
+  -- Gave up waiting: ask for a reversal, in case the core did debit. A firing after a restart finds waiting(w) false
+  -- and is ignored, now by the ATM's own `match`, not a guard that read as refusal (V05-7 resolved).
+  on timer.fires(w) then
+    match waiting(w)
+      true  -> waiting(w) := false,
+               to-core.send(reverse(w))
+      false -> ()
+
+  -- The link's queue is full. Never in this scope (at most four messages in flight for one withdrawal). A real ATM
+  -- keeps a reversal it could not send on disk and sends it again (ISO 8583 store-and-forward); this one drops it.
+  on to-core.rejected(m) then ()
+
+  on journal.acknowledged(e) then ()
+end
+
+-- ── THE CORE BANKING SYSTEM ────────────────────────────────────────────────────────────────────────────
+
+-- Reconciliation is part of the core's close of business (as Fineract's COB): the core does not close a business day
+-- while a debit from an earlier day is neither reversed nor matched by an upload.
+component Core(
+  ledger          : RecordStore,
+  clock           : Clock,
+  cob-timer       : Timer(BusinessDay, clock),
+  to-core         : Channel(ToCore, <placeholder: as in Atm>),
+  from-core       : Channel(ToAtm, <placeholder: as in Atm>),
+  reconcile       : Boolean,                          -- a design choice: reverse unmatched debits at close of day
+  reversal-guard  : Boolean,                          -- a design choice: refuse a second reversal
+  core-order      : Order,
+  postings        : AppendLog(Posting, core-order))
+  satisfies BusinessDays(core-order, postings, clock)
+
+  state ledger.debited(w : Withdrawal)        : BusinessDay? = none     -- the day it was debited
+  state ledger.reversed(w : Withdrawal)       : Boolean = false
+  state ledger.seen-dispensed(w : Withdrawal) : Boolean = false        -- the ATM's upload says it dispensed
+  state ledger.today                          : BusinessDay = 0
+  -- the balance is elided: a withdrawal is always covered in this specimen (the failure is not about funds)
+
+  on to-core.deliver(m) then
+    match m
+      authorise(w) ->
+        match debited(w)
+          some(_) -> from-core.send(approved(w))
+          none    -> debited(w) := some(today),
+                     postings.append(debit(w, today)),
+                     from-core.send(approved(w))
+      reverse(w) ->
+        match debited(w) <> none and not(reversal-guard = true and reversed(w))
+          true  -> reversed(w) := true,
+                   postings.append(reversal(w, today))
+          false -> ()                                -- never debited, or already reversed under the guard
+      uploaded(l) ->
+        match l
+          dispensed(w)     -> seen-dispensed(w) := true
+          not-dispensed(_) -> ()
+
+  on from-core.rejected(m) then ()                    -- never in this scope; the ATM times out and reverses
+
+  on postings.acknowledged(e) then ()
+
+  -- The core's own step: reverse a debit from an earlier day that no upload matches. The body repeats the reverse
+  -- arm above, as no form shares an arm between a handler and an action (unchanged).
+  action reconcile-one(w)
+    when reconcile = true and debited(w) = some(d) and d < today
+         and not(reversed(w)) and not(seen-dispensed(w))
+    then reversed(w) := true,
+         postings.append(reversal(w, today))
+
+  -- The core's own step: close the business day. With reconciliation on, not while anything from an earlier day is
+  -- unmatched and unreversed.
+  action close-day
+    when reconcile = false
+         or (every w. debited(w) = none or debited(w) = some(today) or reversed(w) or seen-dispensed(w))
+    then postings.append(closed(today)),
+         today := today + 1,
+         cob-timer.set-for(today + 1, 24 h)
+
+  -- The escape (2026-12-13). The day the timer was set for is still open: raise it. An earlier day's timer, its day
+  -- since closed, is ignored.
+  on cob-timer.fires(d) then
+    match today = d
+      true  -> postings.append(cob-stuck(d))
+      false -> ()
+end
+
+-- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────
+
+-- The two links are network channels, chosen at deployment with their faults, so they are parameters here and
+-- bound with the deployment's providers, not as queues inside the composition (E-2).
+component CashNetwork(
+  core-order      : Order,
+  atm-order       : Order,
+  postings        : AppendLog(Posting, core-order),
+  journal         : AppendLog(JournalLine, atm-order),
+  to-core         : Channel(ToCore, <placeholder: as in Atm>),
+  from-core       : Channel(ToAtm, <placeholder: as in Atm>),
+  dispenser       : Dispenser,
+  timer           : Timeout(Withdrawal),
+  atm-memory      : RecordStore,
+  atm-disk        : RecordStore,
+  ledger          : RecordStore,
+  clock           : Clock,
+  cob-timer       : Timer(BusinessDay, clock),
+  reconcile       : Boolean,
+  reversal-guard  : Boolean)
+  satisfies WithdrawalService(core-order, atm-order, postings, journal)
+
+  atm  = Atm(to-core: to-core, from-core: from-core, dispenser: dispenser, timer: timer,
+             memory: atm-memory, disk: atm-disk, atm-order: atm-order, journal: journal)
+  core = Core(ledger: ledger, clock: clock, cob-timer: cob-timer, to-core: to-core, from-core: from-core,
+              reconcile: reconcile,
+              reversal-guard: reversal-guard, core-order: core-order, postings: postings)
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+-- Faults that fire on their own: the ATM's memory restarts; the dispenser jams; both channels lose, `to-core` also
+-- duplicates and reorders; the link cuts and heals; the timer fires; Kafka loses (no claim reads what it keeps).
+-- Capacity and full policy are written on the library channel, which does not yet take them (library lag, L-5).
+deploy
+  core-clock = ReferenceClock                       -- the core's own clock, the only one here (PB-20)
+  atm-site  = <placeholder: a Site value; nothing shows how a deployment makes one>
+  core-site = <placeholder: as above>
+  link      = PartitionedLink(first: atm-site, second: core-site, one-way: true, may-heal: true)
+  to-core   = UnreliableChannel(Message: ToCore, from: atm-site, to: core-site, link: link,
+                                sender-order: <placeholder>, receiver-order: <placeholder>,
+                                sent: <placeholder: a log>, delivered: <placeholder: a log>,
+                                may-lose: true, may-duplicate: true, may-reorder: true,
+                                capacity: 8, full: reject)
+  from-core = UnreliableChannel(Message: ToAtm, from: core-site, to: atm-site, link: link,
+                                sender-order: <placeholder>, receiver-order: <placeholder>,
+                                sent: <placeholder>, delivered: <placeholder>,
+                                may-lose: true, may-duplicate: false, may-reorder: false,
+                                capacity: 8, full: reject)
+  network = CashNetwork(
+    core-order:     <placeholder: the core's log order>,
+    atm-order:      <placeholder: the journal's order>,
+    postings:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
+                                unclean-leader-election: false, auto-commit: false),
+    journal:        <placeholder: the ATM's electronic journal, a file on its disk; no library provider is a local
+                     append-only file. Every claim reads it as emitted, so what the file keeps does not matter here>,
+    to-core:        to-core,
+    from-core:      from-core,
+    dispenser:      JammingDispenser(may-jam: true),
+    timer:          AnyTimeTimeout(Key: Withdrawal),
+    atm-memory:     Memory,
+    atm-disk:       TransactionalStore,
+    ledger:         TransactionalStore,
+    clock:          core-clock,
+    cob-timer:      PromptTimer(Key: BusinessDay, clock: core-clock),
+    reconcile:      false | true,
+    reversal-guard: false | true)
+end
+
+-- A timer that fires when due, not late (2026-12-13). The library's FaithfulTimer promises it is not early and not
+-- after a cancel; nothing in the library satisfies `Prompt` (fires within a lateness). The narrowing has no form
+-- but a placeholder, which the 2026-12-13 decision on `asserts` makes an error (PB-22).
+component PromptTimer extends FaithfulTimer
+  asserts on-time :
+    <placeholder: satisfies Prompt(Key, clock, 0): once the clock has advanced d since set-for(k, d), with no cancel,
+     fires(k) has happened>
+end
+
+def one-withdrawal = scope(sizes: { Withdrawal: 1, Account: 1 }, depth: 14)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ─────────────────────────────────────────
+
+-- Axes: reconcile (false | true), reversal-guard (false | true). Scope one-withdrawal. Every line rests on the
+-- placeholder logs and sites in the deployment, and on the bound providers' asserts (UnreliableChannel:
+-- never-corrupts, cut-delays-only, one-connection; PartitionedLink: cut-or-open; AnyTimeTimeout:
+-- never-fires-after-cancel; TransactionalStore for the ledger and the ATM's disk: every-action-commits,
+-- outcome-always-known, serialisable-actions, commits-survive-failover; JammingDispenser.answers-once), and on the
+-- model choice that cash presented and its journal line are one step (V05-2). Those are not repeated below. Kafka's
+-- asserts are no longer listed: no claim reads what Kafka keeps. The empty arms of noon are `()`; the ledger reports
+-- them as ignored inputs, not as placeholders.
+--
+-- reconcile = false, either guard
+--   matched-or-reversed-by-t-plus-5  predicted: fails (run, 9 events: ask w; the core takes authorise(w), posts
+--                                    debit(w, 0) and sends approved(w); the ATM's memory restarts; close-day six
+--                                    times, posting closed(0) to closed(5)); rests on: no further simplification. A
+--                                    second run with no restart: approved(w) lost, the timer fires, reverse(w) lost,
+--                                    six closes.
+--   not-both                         predicted: no violation within scope one-withdrawal; rests on: the ATM's disk
+--                                    keeping `asked` across a restart (TransactionalStore's asserts).
+--   reversed-at-most-once            guard false: predicted: fails (run, 5 events: ask w; the core takes authorise,
+--                                    debits, sends approved; the timer fires and the ATM sends reverse(w); the core
+--                                    takes reverse(w), posts reversal(w, 0); the channel delivers the same send
+--                                    again, a second reversal(w, 0)); rests on: no further simplification.
+--                                    guard true: predicted: no violation within scope one-withdrawal.
+--   BusinessDays.days-close          RESTATED 2026-12-13. predicted: no violation within scope one-withdrawal;
+--                                    rests on: PromptTimer.on-time (a placeholder), FaithfulTimer's assertions. The
+--                                    escape is reachable (the core lets 24 h pass without closing; the timer fires;
+--                                    cob-stuck(1)); the tool should show that run as information, not as a failure.
+--                                    The loop caveat of 12-12 is gone: the bound is 24 h on one clock, a finite
+--                                    horizon. Day 0 is not covered (PB-21).
+--   frame advance (core-clock)       NEW. predicted: stalls (model run ending in a loop: the clock never ticks);
+--                                    rests on: ReferenceClock, which promises nothing about ticking. Every bounded
+--                                    verdict in a clock frame rests on this one unbounded promise (PB-18).
+--
+-- reconcile = true
+--   matched-or-reversed-by-t-plus-5  predicted: no violation within scope one-withdrawal (the core cannot close day
+--                                    d + 1 until w is reversed or matched); rests on: no further simplification.
+--                                    CHANGED: at noon it rested on KeptKafka.appended-is-kept and on an unstated
+--                                    frame advance. The first is gone with the view; the second is now its own
+--                                    verdict, days-close, below.
+--   not-both                         predicted: fails (run, 6 events: ask w; the core debits and sends approved(w);
+--                                    close-day, closed(0); reconcile-one w, reversal(w, 1), since nothing was
+--                                    uploaded; approved(w) is delivered while the ATM still waits, and it asks the
+--                                    dispenser; the dispenser presents, the journal has dispensed(w)); rests on: no
+--                                    further simplification. A real ATM gives up within seconds, long before a
+--                                    business day closes; no frame relates the two, so the exclusion cannot be
+--                                    declared (V05-1, unchanged). A `watch` on the ATM's timeout would monitor it
+--                                    live; the model still shows the run as a design failure.
+--   reversed-at-most-once            guard false: predicted: fails (run, 6 events: ask w; debit and approved; the
+--                                    timer fires and the ATM sends reverse(w), delayed; close-day; reconcile-one w,
+--                                    reversal(w, 1); the ATM's reverse(w) arrives, reversal(w, 1) again); rests on:
+--                                    no further simplification. guard true: no violation within scope.
+--   BusinessDays.days-close          RESTATED 2026-12-13. predicted: no violation within scope one-withdrawal;
+--                                    rests on: PromptTimer.on-time. A day held open by an unreconciled debit raises
+--                                    cob-stuck after 24 h unless reconcile-one runs first; both runs are allowed.
+--                                    The measure E05-1 asked for ("withdrawals due for reversal") is no longer
+--                                    needed: the bound replaces the search for a loop. Nothing now says the core
+--                                    reconciles before it escalates; a core that always escalates keeps the promise
+--                                    (PB-23).
+--
+-- Roughest providers (METHOD-6): binding Kafka without asserts now flips nothing, because no claim reads its
+-- readers' view. The noon flip (Kafka cuts a reversal, the deadline fails) is gone; a regulator reading the published
+-- books rather than the core's own conduct would want it back (E05-2).

@@ -180,7 +180,10 @@ fn member_at(m: &Member, col: usize) -> String {
             if let Some(ps) = &g.params {
                 s.push_str(&params(ps));
             }
-            s.push_str(&format!(" : {}", type_expr(&g.result)));
+            match &g.fact {
+                Some(f) => s.push_str(&format!(" : {}", expr(f))),
+                None => s.push_str(&format!(" : {}", type_expr(&g.result))),
+            }
             for step in &g.narrowed {
                 s.push_str(&format!(" |> {}", expr_at(step, BinaryOp::Pipe.level() + 1, false)));
             }
@@ -361,14 +364,30 @@ fn params(ps: &[Param]) -> String {
 
 pub fn type_expr(t: &TypeExpr) -> String {
     let q = if t.maybe { "?" } else { "" };
-    let head = if t.args.is_empty() {
+    let args: Vec<String> = t
+        .args
+        .iter()
+        .map(type_arg)
+        .chain(t.labelled.iter().map(|(l, v)| format!("{}: {}", l.text, expr(v))))
+        .collect();
+    let head = if args.is_empty() {
         format!("{}{q}", t.name.text)
     } else {
-        format!("{}({}){q}", t.name.text, t.args.iter().map(expr).collect::<Vec<_>>().join(", "))
+        format!("{}({}){q}", t.name.text, args.join(", "))
     };
     match &t.to {
         Some(r) => format!("{head} -> {}", type_expr(r)),
         None => head,
+    }
+}
+
+/// A positional type argument; `$Maybe(T)` is shown as written, `T?`.
+fn type_arg(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == crate::parser::MAYBE_TYPE) && args.len() == 1 => {
+            format!("{}?", expr(&args[0].value))
+        }
+        _ => expr(e),
     }
 }
 

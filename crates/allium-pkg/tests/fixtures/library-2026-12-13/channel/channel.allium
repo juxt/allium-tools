@@ -1,0 +1,127 @@
+-- LIBRARY channel: a channel over a link that may lose, duplicate, reorder and corrupt, and the narrower promises.
+
+library channel
+import network refer Site, Link, Direction
+import log refer AppendLog
+
+-- Nothing invented: a delivered message carries the identity of a send.
+contract Channel(Message : Type, from : Site, to : Site,
+                 sender-order : Order, receiver-order : Order,
+                 sent : AppendLog(Message, sender-order),
+                 delivered : AppendLog(Message, receiver-order))
+  on send(m : Message)
+  action deliver(m : Message)
+
+  guarantee nothing-invented :
+    emitted(delivered) |> all(m -> emitted(sent) |> map(id) |> contains(id(m)))
+end
+
+-- Each send delivered at most once.
+contract AtMostOnce(Message : Type, sent : AppendLog(Message, _), delivered : AppendLog(Message, _))
+  guarantee no-duplicates :
+    (emitted(delivered) |> distinct-by(id)) = emitted(delivered)
+end
+
+-- Delivered in the order sent, gaps allowed.
+contract InOrder(Message : Type, sent : AppendLog(Message, _), delivered : AppendLog(Message, _))
+  guarantee in-order :
+    <placeholder: `emitted(delivered) |> map(id)`, with immediate repeats removed, is a subsequence of
+     `emitted(sent) |> map(id)`>
+end
+
+-- Delivered with the content it was sent with.
+contract Intact(Message : Type, sent : AppendLog(Message, _), delivered : AppendLog(Message, _))
+  guarantee same-content :
+    <placeholder: every m in emitted(delivered) equals the entry of emitted(sent) with m's identity>
+end
+
+-- Every send delivered at least once: the channel's own liveness promise.
+contract AtLeastOnce(Message : Type, sent : AppendLog(Message, _), delivered : AppendLog(Message, _))
+  guarantee every-sent-delivered :
+    emitted(sent) |> all(m -> eventually(emitted(delivered) |> map(id) |> contains(id(m))))
+  watch delivery-bound :
+    <placeholder: the same, bounded in a frame the importer chooses>
+end
+
+-- A datagram channel over a link: loses, duplicates, reorders and corrupts.
+component UnreliableChannel(
+  Message        : Type,
+  from           : Site,
+  to             : Site,
+  link           : Link(from, to),
+  sender-order   : Order,
+  receiver-order : Order,
+  sent           : AppendLog(Message, sender-order),
+  delivered      : AppendLog(Message, receiver-order))
+  satisfies Channel(Message, from, to, sender-order, receiver-order, sent, delivered)
+
+  state message(n : Natural) : Message? = none
+  state next : Natural = 0
+  state times(n : Natural) : Natural = 0
+  state copies(n : Natural) : Natural = 1
+  state ahead(n : Natural) : Boolean = false
+  state lost(n : Natural) : Boolean = false
+  state open : Boolean = true
+
+  on send(m)
+    then message(next) := some(m),
+         next := next + 1,
+         sent.append(m)
+
+  action deliver(m, n)
+    when open = true,
+         message(n) = some(m),
+         lost(n) = false,
+         times(n) < copies(n),
+         ahead(n) or (every k. k < n implies times(k) >= 1 or lost(k))
+    then times(n) := times(n) + 1,
+         delivered.append(m)
+
+  action lose(n)
+    when n < next, lost(n) = false, times(n) < copies(n)
+    then lost(n) := true
+
+  action duplicates(n)
+    when n < next, lost(n) = false
+    then copies(n) := copies(n) + 1
+
+  action overtakes(n)
+    when n < next, ahead(n) = false
+    then ahead(n) := true
+
+  action corrupts(n, x)
+    when message(n) <> none, times(n) = 0
+    then message(n) := some(x)
+
+  on link.cuts(d)
+    then match d
+      forwards ->
+        open := false
+      backwards ->
+        ()
+
+  on link.heals(d)
+    then match d
+      forwards ->
+        open := true
+      backwards ->
+        ()
+end
+
+-- One TCP connection that lasts the run: may lose what it holds when cut, never duplicates, reorders or corrupts.
+component OneConnection extends UnreliableChannel
+  <placeholder: satisfies AtMostOnce, InOrder and Intact over (sent, delivered), by the assertions below>
+  asserts no-duplicates : never(duplicates)
+  asserts in-order : never(overtakes)
+  asserts intact : never(corrupts)
+end
+
+-- A channel between two parts of one process: nothing lost, duplicated, reordered or corrupted.
+component SoundChannel extends UnreliableChannel
+  <placeholder: satisfies AtMostOnce, InOrder and Intact over (sent, delivered), and AtLeastOnce when every cut of
+   `link` heals, by the assertions below>
+  asserts never-loses : never(lose)
+  asserts no-duplicates : never(duplicates)
+  asserts in-order : never(overtakes)
+  asserts intact : never(corrupts)
+end

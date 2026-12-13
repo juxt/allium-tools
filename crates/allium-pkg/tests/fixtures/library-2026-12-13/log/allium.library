@@ -1,0 +1,6 @@
+-- the manifest of library `log` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): claims over events; `OrderedLog` split out of `DurableLog`; `AppendLog` takes its order.
+-- version 3 (2026-12-12, evening): inputs `on`, outputs `action`; three views; durability moved to `DurableAppendLog`.
+-- version 4 (2026-12-13): `OrderedLog.in-order` admits a replay that starts at the first offset kept; comments cut.
+library log
+version 4

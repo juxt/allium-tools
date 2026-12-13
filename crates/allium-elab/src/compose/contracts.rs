@@ -24,7 +24,7 @@ use crate::sequences::COMBINATORS;
 const BUILTIN: &[&str] = &["not", "true", "false", "some", "none", "_", "total", "initial", "p99", "id", "emitted", "acknowledged", "within"];
 
 fn is_builtin(n: &str) -> bool {
-    BUILTIN.contains(&n) || COMBINATORS.contains(&n)
+    BUILTIN.contains(&n) || COMBINATORS.contains(&n) || crate::probability::OPERATIONS.contains(&n)
 }
 
 /// What a member declares by name, and what kind of thing it is.
@@ -472,8 +472,11 @@ pub(super) fn satisfied<'a>(comp: &Component, lib: &Lib<'a>) -> Result<Vec<Satis
         }
         let mut binding: Vec<(String, Expr)> = Vec::new();
         for (p, a) in header.iter().zip(&s.args) {
+            // An argument computed from the parameters (`UniformCharacters(otp-character(alphabet))`,
+            // as the system form reads it): substituted into the contract's claims, whose
+            // elaboration checks its type (2026-12-13).
             let ExprKind::Name(arg) = &a.kind else {
-                errors.push(err(a.span, &decl, format!("`satisfies {}` binds `{}` to one of `{}`'s own parameters; found `{}`", k.name.text, p.name.text, comp.name.text, printer::expr(a))));
+                binding.push((p.name.text.clone(), a.clone()));
                 continue;
             };
             let Some(cp) = comp.header().iter().find(|q| &q.name.text == arg) else {

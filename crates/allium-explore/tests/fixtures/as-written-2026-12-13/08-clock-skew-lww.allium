@@ -1,0 +1,370 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery specimen 8, written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
+-- between components, log views; friction/revision-07-12.md, friction/evening-08-13.md)
+--
+-- THE FAILURE: clock-skew ordering. Writes are ordered by wall-clock timestamps taken on different machines; last
+-- write wins. A machine whose clock runs behind gives a later write an earlier timestamp, so the store keeps the
+-- earlier write and silently discards the later one, though both were acknowledged.
+--
+-- THE EVIDENCE: Kingsbury, "Jepsen: Cassandra", 2013, and "The trouble with timestamps", 2013 (last-write-wins
+-- on timestamps loses acknowledged writes under clock skew); Jepsen, "Scylla 4.2-rc3", 2020 (one second of skew
+-- caused lost updates). Catalogue: frontier/increments/race-gallery-specimens.md, class 10.
+--
+-- THE MINIMAL RUN (2 writers, 2 clocks, 1 store, 5 events):
+--   1. node A's clock reads 10:00:05; node B's reads 10:00:00 (B is 5 seconds slow);
+--   2. A writes "payee = X" stamped 10:00:05;
+--   3. one second later, B writes the correction "payee = Y" stamped 10:00:01;
+--   4. replicas merge by highest timestamp;
+--   5. the store keeps "payee = X"; the correction is lost, though acknowledged.
+--
+-- PRIN-8 READING OF THE RUN. "One second later" in step 3 is real time, which the language does not have. What
+-- makes Y a correction is that whoever issued it had seen X acknowledged: a happened-before edge from A's ack to
+-- B's write. Here that edge is an operator, who sees X confirmed and types the correction at a terminal served by B.
+--
+-- THE EVENING REVISION. Components now meet only through queues (PRIN-12). The operator talks to two terminals; each
+-- terminal talks to the store and reports back to the operator. Replies travel on a queue per terminal, so the store
+-- addresses each reply and no component hears another's (the broadcast-and-filter of the afternoon version is gone).
+-- Every input has an `on` handler, including a read of an empty register, which the afternoon store never answered.
+-- The claim names its view: `emitted(desk)`, what the operator wrote, so no durability promise is needed. Every queue
+-- is unbounded, a declared simplification: the faithful choices (a rendezvous between a person and a terminal, a
+-- small blocking queue to the store) would split every forwarding handler in two (see friction). The verdicts keep
+-- their kinds; each run is longer, because each hop is now a delivery.
+
+import network refer Site
+import time refer Clock, DriftingClock, ReferenceClock
+import store refer RecordStore, TransactionalStore, Memory
+import log refer AppendLog
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
+-- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+entity StandingOrder
+type Payee
+type Terminal = terminal-a | terminal-b
+
+-- How the store orders concurrent writes. A design choice.
+type Ordering = wall-timestamp | single-sequencer | hybrid-logical-clock
+
+-- What the operator does before a correction. A procedure is a design choice too, and the HLC fix depends on it.
+type Procedure = looks-first | asks-directly
+
+-- What the operator sees, in the operator's order.
+type DeskEvent = asked(s : StandingOrder, p : Payee)
+               | confirmed(s : StandingOrder, p : Payee)
+               | showed(s : StandingOrder, p : Payee)
+               | showed-nothing(s : StandingOrder)
+
+-- What travels on the queues.
+type ToTerminal = ask(s : StandingOrder, p : Payee) | look(s : StandingOrder)
+type ToStore    = put(t : Terminal, s : StandingOrder, p : Payee, k : Stamp) | read(t : Terminal, s : StandingOrder)
+type FromStore  = ack(s : StandingOrder, p : Payee, k : Stamp)
+                | shows(s : StandingOrder, p : Payee, k : Stamp)
+                | empty(s : StandingOrder)
+type Report     = confirmed-at(s : StandingOrder, p : Payee)
+                | showed-at(s : StandingOrder, p : Payee)
+                | showed-empty(s : StandingOrder)
+
+def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+-- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content); SYNTAX-NOW names neither>
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- From the operator's desk, one order. If a change was asked after an earlier change was confirmed, and it was
+-- itself confirmed, every later read shows it, or something asked after it. Stated over what the operator wrote.
+contract PayeeRegister(desk-order : Order, desk : AppendLog(DeskEvent, desk-order))
+
+  guarantee later-change-wins :
+    every s, p1, p2, p3, a2, c2, y.
+      emitted(desk) |> filter(asked(s, p2))     |> contains(a2) and
+      emitted(desk) |> filter(confirmed(s, p2)) |> contains(c2) and
+      emitted(desk) |> filter(showed(s, p3))    |> contains(y)  and
+      before(emitted(desk), a2) |> contains(confirmed(s, p1)) and
+      before(emitted(desk), y)  |> contains(c2)
+      implies
+        p3 = p2 or not(before(emitted(desk), a2) |> contains(asked(s, p3)))
+  -- Each event is now bound through a `filter` on its content, so `a2` is an event and `asked(s, p2)` a pattern, as
+  -- the decision on events asks. `contains(a2)` (this very entry) and `contains(confirmed(s, p1))` (an entry with
+  -- this content) still look alike. The last line still says "p3 was not asked before the correction" where I mean
+  -- "p3 was asked after it": there is no combinator for the entries after an event.
+end
+
+-- ── THE WRITERS (TERMINALS) ────────────────────────────────────────────────────────────────────────────
+
+-- A writer stamps each write and sends it to the store. The library says a reading from one clock cannot be compared
+-- with a reading from another. Last write wins compares exactly those. To write the broken design I gave both
+-- writers' stamps one shared type, which is the assumption the failure comes from.
+dimension Stamp of Natural
+-- <placeholder: a conversion from `clock.Ticks` to Stamp that says "I am treating this clock as if it agreed with
+--  every other": as-stamp below. The surface has no conversion between dimensions, and no way to make this one an
+--  assumption the verdicts list by name>
+
+def later(x : Stamp, y : Stamp) : Stamp =
+  match x >= y
+    true  -> x
+    false -> y
+
+component Writer(
+  me         : Terminal,
+  clock      : Clock,
+  ordering   : Ordering,
+  from-desk  : Queue(ToTerminal, capacity: _, full: _),
+  to-store   : Queue(ToStore, capacity: _, full: _),
+  from-store : Queue(FromStore, capacity: _, full: _),
+  to-desk    : Queue(Report, capacity: _, full: _),
+  scratch    : RecordStore)
+
+  state scratch.now      : Stamp = 0                -- the last reading this writer heard
+  state scratch.hlc-high : Stamp = 0                -- the highest stamp seen, from the clock or from the store
+
+  -- The clock is a provider, not a queue: every reading it publishes reaches the writer, which cannot ask for one.
+  on clock.reads(v) then
+    now := <placeholder: as-stamp(v)>
+
+  on <placeholder: delivery from from-desk>(m) then
+    match m
+      ask(s, p) ->
+        match ordering
+          wall-timestamp ->
+            to-store.send(put(me, s, p, now))
+          hybrid-logical-clock ->
+            hlc-high := later(now, hlc-high + 1),
+            to-store.send(put(me, s, p, later(now, hlc-high + 1)))
+          single-sequencer ->
+            to-store.send(put(me, s, p, 0))         -- the store assigns the stamp; 0 is ignored
+      look(s) ->
+        to-store.send(read(me, s))
+
+  -- Every reply on this queue is mine: the store addressed it. The high-water mark is kept under every ordering and
+  -- read only under HLC.
+  on <placeholder: delivery from from-store>(m) then
+    match m
+      ack(s, p, k) ->
+        hlc-high := later(hlc-high, k),
+        to-desk.send(confirmed-at(s, p))
+      shows(s, p, k) ->
+        hlc-high := later(hlc-high, k),
+        to-desk.send(showed-at(s, p))
+      empty(s) ->
+        to-desk.send(showed-empty(s))
+end
+
+-- ── THE STORE ──────────────────────────────────────────────────────────────────────────────────────────
+
+-- One register per standing order, keeping the value with the highest stamp. The replicas and their merge are
+-- folded into one place: the merge by highest stamp is the failure, the replication is not.
+def wins(o : Ordering, k : Stamp, current : Stamp) : Boolean =
+  match o
+    single-sequencer     -> true                    -- the sequencer's own stamp is always the newest
+    wall-timestamp       -> k > current
+    hybrid-logical-clock -> k > current
+-- A tie keeps the old value. Cassandra breaks ties by comparing the values; this store does not.
+
+def stamp-given(o : Ordering, k : Stamp, sequence : Stamp) : Stamp =
+  match o
+    single-sequencer     -> sequence + 1
+    wall-timestamp       -> k
+    hybrid-logical-clock -> k
+
+component LwwStore(
+  db    : RecordStore,
+  ordering : Ordering,
+  inbox : Queue(ToStore, capacity: _, full: _),
+  to-a  : Queue(FromStore, capacity: _, full: _),
+  to-b  : Queue(FromStore, capacity: _, full: _))
+
+  state db.value(s : StandingOrder) : Payee? = none
+  state db.stamp(s : StandingOrder) : Stamp = 0
+  state db.sequence : Stamp = 0
+
+  on <placeholder: delivery from inbox>(m) then
+    match m
+      put(t, s, p, k) ->
+        match wins(ordering, k, stamp(s))
+          true ->
+            value(s) := some(p),
+            stamp(s) := stamp-given(ordering, k, sequence),
+            sequence := sequence + 1,
+            match t
+              terminal-a -> to-a.send(ack(s, p, stamp-given(ordering, k, sequence)))
+              terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence)))
+          false ->                                  -- silently keeps the old value; still acknowledges
+            match t
+              terminal-a -> to-a.send(ack(s, p, stamp(s)))
+              terminal-b -> to-b.send(ack(s, p, stamp(s)))
+      read(t, s) ->
+        match value(s)
+          some(p) ->
+            match t
+              terminal-a -> to-a.send(shows(s, p, stamp(s)))
+              terminal-b -> to-b.send(shows(s, p, stamp(s)))
+          none ->
+            match t
+              terminal-a -> to-a.send(empty(s))
+              terminal-b -> to-b.send(empty(s))
+  -- Six sends, each inside `match t`: the reply goes back on the queue of the terminal that asked, and the only way
+  -- from a terminal to its queue is to spell out both.
+end
+
+-- ── THE OPERATOR ───────────────────────────────────────────────────────────────────────────────────────
+
+-- The happened-before edge, made a component.
+component Operator(
+  procedure  : Procedure,
+  to-a       : Queue(ToTerminal, capacity: _, full: _),
+  to-b       : Queue(ToTerminal, capacity: _, full: _),
+  reports    : Queue(Report, capacity: _, full: _),
+  scratch    : RecordStore,
+  desk-order : Order,
+  desk       : AppendLog(DeskEvent, desk-order))
+  satisfies PayeeRegister(desk-order, desk)
+
+  state scratch.seen-confirmed(s : StandingOrder) : Boolean = false
+  state scratch.looked(s : StandingOrder)         : Boolean = false   -- looked since the last confirmation
+
+  action asks-at(t, s, p)
+    when procedure = asks-directly or seen-confirmed(s) = false or looked(s) = true
+    then looked(s) := false,
+         desk.append(asked(s, p)),
+         match t
+           terminal-a -> to-a.send(ask(s, p))
+           terminal-b -> to-b.send(ask(s, p))
+
+  action looks-at(t, s)
+    then match t
+      terminal-a -> to-a.send(look(s))
+      terminal-b -> to-b.send(look(s))
+
+  -- Late reports are ordinary here: a confirmation of a change asked long ago is written down when it arrives.
+  on <placeholder: delivery from reports>(m) then
+    match m
+      confirmed-at(s, p) ->
+        seen-confirmed(s) := true,
+        looked(s) := false,
+        desk.append(confirmed(s, p))
+      showed-at(s, p) ->
+        looked(s) := true,
+        desk.append(showed(s, p))
+      showed-empty(s) ->
+        looked(s) := true,
+        desk.append(showed-nothing(s))
+end
+
+-- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────
+
+component PayeeSystem(ordering : Ordering, procedure : Procedure, clock-a : Clock, clock-b : Clock,
+                      db : RecordStore, writer-memory : RecordStore, desk-memory : RecordStore,
+                      desk-order : Order, desk : AppendLog(DeskEvent, desk-order))
+  satisfies PayeeRegister(desk-order, desk)
+
+  -- Every connection unbounded: a declared simplification (PRIN-12). A person at a terminal is really a rendezvous
+  -- (capacity 0), and a terminal's connection to the store a small blocking queue.
+  desk-to-a  = Queue(ToTerminal, capacity: unbounded, full: block)
+  desk-to-b  = Queue(ToTerminal, capacity: unbounded, full: block)
+  to-store   = Queue(ToStore,    capacity: unbounded, full: block)
+  store-to-a = Queue(FromStore,  capacity: unbounded, full: block)
+  store-to-b = Queue(FromStore,  capacity: unbounded, full: block)
+  to-desk    = Queue(Report,     capacity: unbounded, full: block)
+  -- `full: block` on an unbounded queue never applies; SYNTAX-NOW shows no form without it.
+
+  store    = LwwStore(db: db, ordering: ordering, inbox: to-store, to-a: store-to-a, to-b: store-to-b)
+  writer-a = Writer(me: terminal-a, clock: clock-a, ordering: ordering, from-desk: desk-to-a, to-store: to-store,
+                    from-store: store-to-a, to-desk: to-desk, scratch: writer-memory)
+  writer-b = Writer(me: terminal-b, clock: clock-b, ordering: ordering, from-desk: desk-to-b, to-store: to-store,
+                    from-store: store-to-b, to-desk: to-desk, scratch: writer-memory)
+  desk-op  = Operator(procedure: procedure, to-a: desk-to-a, to-b: desk-to-b, reports: to-desk,
+                      scratch: desk-memory, desk-order: desk-order, desk: desk)
+end
+-- `writer-memory` is one parameter bound into two writers. I mean each writer's own process memory; as written they
+-- may share one store, and one restart would wipe both. The six queues above are one instance per name; a store
+-- passed in as a parameter is not, and nothing on the page says which reading applies to which.
+
+component SteadyMemory extends Memory
+  asserts never-restarts : <placeholder: process-restarts never happens>
+end
+
+-- The operator's memory is a person's; a person who "restarts" and forgets a confirmation is not what this specimen
+-- is about. Declared as a simplification so the verdicts list it.
+deploy
+  reference = ReferenceClock
+  -- Nothing real fills the reference here (no GPS in the model); the library says the tool marks it as notional.
+  clock-a   = DriftingClock(reference: reference, ppm: 0, slack: 0)
+  clock-b   = DriftingClock(reference: reference, ppm: 0, slack: 0)
+            | DriftingClock(reference: reference, ppm: 0, slack: 5)
+  system = PayeeSystem(ordering: wall-timestamp | single-sequencer | hybrid-logical-clock,
+                       procedure: looks-first | asks-directly,
+                       clock-a: clock-a, clock-b: clock-b, db: TransactionalStore,
+                       writer-memory: Memory | SteadyMemory, desk-memory: SteadyMemory,
+                       desk-order: <placeholder>, desk: <placeholder>)
+end
+
+-- Depth raised from 14: every hop is now a delivery, and the longest run below has 23 events.
+def one-order = scope(sizes: { StandingOrder: 1, Payee: 2 }, depth: 24)
+
+-- ── THE MONITOR ────────────────────────────────────────────────────────────────────────────────────────
+
+-- The catalogue: "the promise then rests on that bound, which the monitor checks". The library says DriftBound is
+-- not visible in production. NTP's reported offset is the nearest real signal.
+<placeholder: a watch on the drift between clock-a and clock-b, from an observable such as an NTP offset report.
+ SYNTAX-NOW shows `watch` only inside a contract, whose parameters are what an outsider observes; neither clock is>
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ───────────────────────────────────────
+
+-- Axes: ordering (3), procedure (2), clock-b's slack (0 | 5), writer-memory (2). Scope one-order. Every line also
+-- rests on: the six queues' `capacity: unbounded` (declared); Queue as SYNTAX-NOW describes it, read as first in,
+-- first out and losing nothing (the library is not written; both are my reading); TransactionalStore for the
+-- register (never loses a write, never fails over); SteadyMemory.never-restarts for the operator; the notional
+-- ReferenceClock; DriftingClock's assumption keeps-up and its declared simplifications (discrete-ticks,
+-- never-stepped); the placeholder `as-stamp`; and `Stamp`, one dimension for two clocks, which is the broken
+-- design's assumption and is not a placeholder the tool can see. View: `emitted(desk)` only; no durability promise
+-- is used, because the claim is about what the operator wrote.
+--
+-- Counting: each component's action or handler is one event, with its sends; each queue delivery is one event.
+--
+-- ordering = wall-timestamp (any procedure, slack, writer-memory)
+--   later-change-wins  predicted: fails (run, 18 events: reference.ticks; clock-a.ticks; clock-a.reads(1), writer-a
+--                      hears, now 1; desk-op.asks-at(terminal-a, S, X); desk-to-a delivers ask; to-store delivers
+--                      put(a, S, X, 1), value X, stamp 1; store-to-a delivers ack; to-desk delivers, desk confirmed X;
+--                      desk-op.asks-at(terminal-b, S, Y); desk-to-b delivers, writer-b has heard no reading, puts
+--                      stamp 0; to-store delivers, 0 > 1 is false, X kept, ack(S, Y, 1); store-to-b delivers;
+--                      to-desk delivers, desk confirmed Y; desk-op.looks-at(terminal-a, S); desk-to-a delivers;
+--                      to-store delivers read; store-to-a delivers shows(S, X, 1); to-desk delivers, desk showed X);
+--                      rests on: the list above. Under looks-first the operator looks between confirmed X and asking
+--                      Y: 5 more events, 23 in all, same end. A tie gives the same loss.
+--                      Unchanged from the afternoon: the skew that matters is the age of a writer's reading when it
+--                      uses it, which the scheduler sets, not the clock (R08-1).
+--                      Visible now, still unclaimed: the very first write, stamped 0 by a writer that has heard no
+--                      reading, loses the tie with the empty register's 0 and is acknowledged without being kept. A
+--                      look then puts `showed-nothing(S)` in the desk log after `confirmed(S, X)`. The promise speaks
+--                      only of `showed`, so it passes; the evidence is on the page.
+--
+-- ordering = single-sequencer (any)
+--   later-change-wins  predicted: no violation within scope one-order; rests on: the list above. Stamps come from
+--                      one counter in the order puts arrive. Y's put is sent only after the operator saw X confirmed,
+--                      which the store sent after applying X, so Y arrives later whatever the queues do. The
+--                      sequencer never crashes or fails over (AUD-23): it is the register, a TransactionalStore.
+--
+-- ordering = hybrid-logical-clock, procedure = asks-directly (any slack, writer-memory)
+--   later-change-wins  predicted: fails (run, 15 events, no clock reading at all: asks-at(terminal-a, S, X); writer-a
+--                      stamps later(0, 0 + 1) = 1; store applies, acks; writer-a reports; desk confirmed X;
+--                      asks-at(terminal-b, S, Y); writer-b stamps 1; a tie, X kept; ack; report; desk confirmed Y;
+--                      look at terminal-a, four deliveries, desk showed X); rests on: the list above. R08-2: the HLC
+--                      orders only what is linked through messages it sees, and the operator's memory is not one.
+--
+-- ordering = hybrid-logical-clock, procedure = looks-first, writer-memory = Memory
+--   later-change-wins  predicted: fails (run, 21 events: asks-at(terminal-a, S, X) and its four deliveries, desk
+--                      confirmed X; looks-at(terminal-b, S), its delivery and the read; store-to-b delivers shows(S,
+--                      X, 1), writer-b's hlc-high 1; desk showed X; writer-memory process-restarts, hlc-high 0;
+--                      asks-at(terminal-b, S, Y), writer-b stamps 1, a tie, X kept; ack, report, desk confirmed Y;
+--                      look and its four deliveries, desk showed X); rests on: the list above. An HLC whose high-water
+--                      mark does not survive a restart is no HLC.
+--
+-- ordering = hybrid-logical-clock, procedure = looks-first, writer-memory = SteadyMemory
+--   later-change-wins  predicted: no violation within scope one-order; rests on: the list above,
+--                      SteadyMemory.never-restarts for the writers, and the operator's procedure (looks-first is a
+--                      control a person must follow; AUD-23). The queues keep this cell: writer-b updates hlc-high
+--                      before it reports `showed-at`, so the operator cannot ask Y before writer-b has seen X's stamp.
+--
+-- The slack axis changes no verdict in any cell. The tool should say so. The catalogue's failure needs B's clock to
+-- be behind; this model gets the same loss from B's reading being old, and no frame exists in which to say that the
+-- gap between reading a clock and using the reading is short next to the drift.

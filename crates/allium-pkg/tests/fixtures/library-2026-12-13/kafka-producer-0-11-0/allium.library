@@ -1,0 +1,11 @@
+-- the manifest of library `kafka-producer-0-11-0` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): own model with replies, sessions and restarts; sends by identity.
+-- version 3 (2026-12-12, evening): for channel 3 and log 3; `send` an input.
+-- version 4 (2026-12-13): for channel 4, network 3 and log 4; late writes after a reported failure modelled
+-- for every setting; a refused idempotent configuration fails every send; a forgotten producer id modelled;
+-- narrowings as `never(a)` extensions.
+library kafka-producer-0-11-0
+version 4
+uses channel 4
+uses network 3
+uses log 4

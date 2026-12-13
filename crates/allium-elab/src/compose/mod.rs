@@ -448,7 +448,7 @@ fn pattern_leaves(p: &Expr) -> Vec<String> {
 
 /// Rewrite the names inside a type's arguments, and the type's own name through `ty`.
 fn map_type(t: &TypeExpr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), labelled: t.labelled.iter().map(|(l, a)| (l.clone(), map_names(a, bound, f))).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
 }
 
 fn map_effect(e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Effect {
@@ -1062,7 +1062,7 @@ impl<'a> Flattener<'a> {
                     }
                     self.members.push(Member::Setting(Setting {
                         name: nm(&q(&s.name.text), s.name.span),
-                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], maybe: false, to: None, span: s.ty.span },
+                        ty: TypeExpr { name: nm(&q(&s.ty.name.text), s.ty.name.span), args: vec![], labelled: Vec::new(), maybe: false, to: None, span: s.ty.span },
                         alternatives: s.alternatives.clone(),
                         span: s.span,
                     }));
@@ -1106,6 +1106,7 @@ impl<'a> Flattener<'a> {
                         result: rename_ty(&g.result),
                         narrowed: g.narrowed.iter().map(|x| map_names(x, &mut bound, &rename)).collect(),
                         where_clause: g.where_clause.as_ref().map(|w| map_names(w, &mut bound, &rename)),
+                        fact: g.fact.as_ref().map(|w| map_names(w, &mut bound, &rename)),
                         span: g.span,
                     }))
                 }
@@ -1216,6 +1217,7 @@ impl<'a> Flattener<'a> {
                     result: qualify_type(&g.result, &boundaries),
                     narrowed: g.narrowed.iter().map(|x| qualify_fields(x, &boundaries)).collect(),
                     where_clause: g.where_clause.as_ref().map(|w| qualify_fields(w, &boundaries)),
+                    fact: g.fact.as_ref().map(|w| qualify_fields(w, &boundaries)),
                     span: g.span,
                 })),
                 Member::Action(a) => self.component_action(a),
@@ -1940,7 +1942,7 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn qualify_type(t: &TypeExpr, b: &HashSet<String>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
+    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| qualify_fields(a, b)).collect(), labelled: t.labelled.iter().map(|(l, a)| (l.clone(), qualify_fields(a, b))).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
 }
 
 fn qualify_param(p: &Param, b: &HashSet<String>) -> Param {

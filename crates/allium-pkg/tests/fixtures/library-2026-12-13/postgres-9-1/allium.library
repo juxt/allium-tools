@@ -1,0 +1,9 @@
+-- the manifest of library `postgres-9-1` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): for isolation 2; declared simplifications.
+-- version 3 (2026-12-12, evening): for isolation 3 and log 3.
+-- version 4 (2026-12-13): for isolation 4 and log 4; commit loss and unanswered commits modelled;
+-- `DurablePostgres-9-1`, `AnsweringPostgres-9-1` narrow them with `never(a)`.
+library postgres-9-1
+version 4
+uses isolation 4
+uses log 4

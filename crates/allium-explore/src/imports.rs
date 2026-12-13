@@ -89,7 +89,8 @@ struct Resolver<'a> {
     errors: Vec<String>,
 }
 
-/// The top-level names a file declares itself (components and contracts).
+/// The components and contracts a file declares itself: what a deployment, a header or
+/// `satisfies` names, and so what must be imported where it is used.
 fn declared(spec: &Spec) -> Vec<String> {
     spec.items
         .iter()
@@ -98,6 +99,31 @@ fn declared(spec: &Spec) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Every top-level name a file declares itself, which an import may take: its components and
+/// contracts, and the declarations of the world outside any component (types with their
+/// constructors, dimensions, entities, givens and definitions; `import network refer Site`,
+/// `import lease refer Grant, grant`; 2026-12-13).
+fn exports(spec: &Spec) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in &spec.items {
+        match i {
+            Item::Component(c) => out.push(c.name.text.clone()),
+            Item::Member(Member::Type(t)) => {
+                out.push(t.name.text.clone());
+                if let Some(allium_surface::ast::TypeDef::Sum(alts)) = &t.definition {
+                    out.extend(alts.iter().map(|a| a.name.text.clone()));
+                }
+            }
+            Item::Member(Member::Dimension(d)) => out.push(d.name.text.clone()),
+            Item::Member(Member::Entity(e)) => out.push(e.name.text.clone()),
+            Item::Member(Member::Given(g)) => out.push(g.name.text.clone()),
+            Item::Member(Member::Definition(d)) => out.push(d.name.text.clone()),
+            _ => {}
+        }
+    }
+    out
 }
 
 impl Resolver<'_> {
@@ -135,7 +161,7 @@ impl Resolver<'_> {
         if let Unit::Library(lib) = &unit {
             self.library_line(spec, lib);
         }
-        let own = declared(spec);
+        let own = exports(spec);
         // local name → (library, the library's name for it, where it was imported)
         let mut bound: HashMap<String, (String, String, Span)> = HashMap::new();
         // Names of imports already reported as errors: not reported again where they are used.
@@ -172,7 +198,7 @@ impl Resolver<'_> {
                 reported.extend(imp.names.iter().map(|r| r.local_name().text.clone()));
                 continue;
             };
-            let exports = declared(&lspec);
+            let exports = exports(&lspec);
             for r in &imp.names {
                 let name = &r.name.text;
                 let local = r.local_name();

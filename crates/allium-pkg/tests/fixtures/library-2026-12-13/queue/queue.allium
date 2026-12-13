@@ -1,0 +1,141 @@
+-- LIBRARY queue: the connection between two components (PRIN-12), with capacity, full policy and delivery.
+
+library queue
+
+type Full = block | reject | drop-newest | drop-oldest
+type Delivery = push | pull
+type Capacity = <placeholder: a natural number (0 a rendezvous) or `unbounded`, written `capacity: 8` at the call>
+
+-- The producer's end of a queue that never refuses: unbounded, or one that drops when full.
+contract QueueIn(T : Type)
+  action send(m : T)
+end
+
+-- The producer's end of a queue that blocks when full.
+contract BlockingQueueIn(T : Type)
+  action send(m : T)
+  action room
+end
+
+-- The producer's end of a queue that rejects when full.
+contract RejectingQueueIn(T : Type)
+  action send(m : T)
+  action rejected(m : T)
+end
+
+-- The consumer's end under push delivery.
+contract QueueOut(T : Type)
+  action deliver(m : T)
+end
+
+-- The consumer's end under pull delivery.
+contract PullQueueOut(T : Type)
+  action take
+  action deliver(m : T)
+end
+
+-- A queue that can lose what it holds and deliver a message again.
+component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
+  satisfies QueueIn(T), BlockingQueueIn(T), RejectingQueueIn(T), QueueOut(T), PullQueueOut(T)
+
+  state held(n : Natural) : T? = none
+  state delivered(n : Natural) : T? = none
+  state refusing(n : Natural) : T? = none
+  state next : Natural = 0
+  state count : Natural = 0
+  state granted : Natural = 0
+  state asked : Natural = 0
+  state overrun : Boolean = false
+
+  def has-room : Boolean =
+    <placeholder: count + granted < capacity, with capacity 0 read as one message in hand-over; true when capacity
+     is unbounded>
+
+  on send(m)
+    then match full
+      block ->
+        match granted >= 1
+          true ->
+            held(next) := some(m), next := next + 1, count := count + 1, granted := granted - 1
+          false ->
+            held(next) := some(m), next := next + 1, count := count + 1, overrun := true
+      reject ->
+        match has-room
+          true ->
+            held(next) := some(m), next := next + 1, count := count + 1
+          false ->
+            refusing(next) := some(m), next := next + 1
+      drop-newest ->
+        match has-room
+          true ->
+            held(next) := some(m), next := next + 1, count := count + 1
+          false ->
+            next := next + 1
+      drop-oldest ->
+        match has-room
+          true ->
+            held(next) := some(m), next := next + 1, count := count + 1
+          false ->
+            held(next) := some(m), next := next + 1,
+            every k. match held(k) <> none and (every j. j < k implies held(j) = none)
+              true -> held(k) := none
+              false -> ()
+
+  on take
+    then match delivery
+      pull ->
+        asked := asked + 1
+      push ->
+        ()
+
+  action deliver(m, n)
+    when held(n) = some(m), count >= 1,
+         every k. k < n implies held(k) = none,
+         delivery = push or asked >= 1
+    then held(n) := none,
+         delivered(n) := some(m),
+         count := count - 1,
+         match delivery
+           pull ->
+             asked := asked - 1
+           push ->
+             ()
+
+  action room
+    when full = block, has-room
+    then granted := granted + 1
+
+  action rejected(m, n)
+    when refusing(n) = some(m)
+    then refusing(n) := none
+
+  action lose(m, n)
+    when held(n) = some(m), count >= 1
+    then held(n) := none,
+         count := count - 1
+
+  action redelivers(m, n)
+    when delivered(n) = some(m)
+    then delivered(n) := none,
+         held(n) := some(m),
+         count := count + 1
+
+  guarantee sends-only-with-room :
+    full = block implies overrun = false
+end
+
+-- A queue that never loses a message it holds.
+component KeepingQueue extends Queue
+  asserts never-loses : never(lose)
+end
+
+-- A queue that never delivers a message twice.
+component OnceQueue extends Queue
+  asserts never-redelivers : never(redelivers)
+end
+
+-- A queue that neither loses nor delivers twice: an in-process queue whose process never restarts.
+component SteadyQueue extends Queue
+  asserts never-loses : never(lose)
+  asserts never-redelivers : never(redelivers)
+end

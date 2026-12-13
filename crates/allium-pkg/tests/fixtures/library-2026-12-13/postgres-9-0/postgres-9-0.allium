@@ -1,0 +1,48 @@
+-- LIBRARY postgres-9-0: PostgreSQL 9.0 as a transactional store (library `isolation`), at its roughest.
+-- source: https://www.postgresql.org/docs/9.0/transaction-iso.html ; https://www.postgresql.org/docs/9.0/runtime-config-wal.html
+
+library postgres-9-0
+import isolation refer Event, Transactions, ReadCommitted, SnapshotIsolation,
+                       ReadCommittedStore, SnapshotStore
+import log refer AppendLog
+
+type Level = read-uncommitted | read-committed | repeatable-read | serializable
+type Role  = primary | hot-standby
+
+-- A 9.0 server, by its configured default level and role; may lose recent commits and leave a commit unanswered.
+component Postgres-9-0(default-level : Level, role : Role, order : Order, history : AppendLog(Event, order))
+  satisfies Transactions(order, history)
+  <placeholder: also satisfies, by the level each transaction runs at:
+     read-uncommitted, read-committed   ReadCommitted(order, history)
+     repeatable-read, serializable      SnapshotIsolation(order, history)
+   A contract satisfied for some transactions in a history and not others; and a level that a client can change
+   per transaction, so the component's parameter is only the default>
+
+  <placeholder: begin(t) carrying the level t runs at, chosen by the client; `Transactions.begin` has no such
+   field, and adding one is a change to the contract, not an extension>
+
+  <placeholder: ReadCommittedStore or SnapshotStore chosen by `default-level`: a composition
+   whose parts depend on a parameter's value>
+
+  <placeholder: action update(t, s, f) where f computes the new value from the newest committed one (EvalPlanQual):
+   a function supplied by the user, which the surface cannot pass>
+
+  action loses-recent-commits
+    then <placeholder: the writes of the last committed transactions are undone in the part chosen by `default-level`,
+          whole transactions at a time, newest first; their ended(t, committed) stays in `history`>
+
+  action commit-unanswered(t)
+    when <placeholder: commit(t) has been received and t has not ended, in the part chosen by `default-level`>
+    then <placeholder: t ends committed or aborted in the part chosen by `default-level`, recorded in `history`, and
+          no ends(t, _) reply is sent>
+end
+
+-- A server that never loses a commit it has answered (no async failover, `fsync` and `synchronous_commit` on).
+component DurablePostgres-9-0 extends Postgres-9-0
+  asserts commits-are-durable : never(loses-recent-commits)
+end
+
+-- A server whose clients never lose their connection while a commit is in flight.
+component AnsweringPostgres-9-0 extends Postgres-9-0
+  asserts outcome-always-known : never(commit-unanswered)
+end

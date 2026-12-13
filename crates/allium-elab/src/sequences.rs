@@ -511,6 +511,15 @@ impl<'s> Elab<'s> {
                 None => ty.clone(),
             };
             let t = self.coerce(cx, t, &ty, &pty, src.span, &src)?;
+            // A truth-value parameter: its argument computed where it is written, for a `match`
+            // on the parameter in the body. Where it does not compute, the match says so.
+            if p.ty.as_ref().is_some_and(|te| te.name.text == "Boolean" && !te.maybe) {
+                let n = self.errors.len();
+                if let Ok(b) = self.test(&mut cx.clone(), &src) {
+                    dcx.truths.push((p.name.text.clone(), b));
+                }
+                self.errors.truncate(n);
+            }
             let x = self.core.fresh_local(&p.name.text, pty);
             dcx.locals.push((p.name.text.clone(), x));
             map.insert(x, t);
@@ -934,6 +943,7 @@ impl<'s> Elab<'s> {
         let b = |n: &str| core::cnst(n);
         match &e.kind {
             ExprKind::Name(n) if (n == "true" || n == "false") && self.is_unbound(cx, n) => Ok(b(if n == "true" { "Bool.true" } else { "Bool.false" })),
+            ExprKind::Name(n) if cx.truths.iter().any(|(t, _)| t == n) => Ok(cx.truths.iter().rev().find(|(t, _)| t == n).unwrap().1.clone()),
             ExprKind::Not(x) => Ok(core::app(b("Bool.not"), self.test(cx, x)?)),
             // `s |> contains(p)` and `s |> all(p)`, computed (2026-12-13: the condition that
             // starts an obligation is read in a step).

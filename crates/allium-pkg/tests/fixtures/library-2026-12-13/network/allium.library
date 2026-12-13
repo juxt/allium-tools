@@ -1,0 +1,6 @@
+-- the manifest of library `network` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): `Link` is cuts and heals; `carries` and `Partitionable` removed.
+-- version 3 (2026-12-13): switches `may-crash`, `one-way`, `may-heal` removed (rough by default); `SteadyHost`,
+-- `SoundLink`, `LastingPartition` narrow with `never(a)`.
+library network
+version 3

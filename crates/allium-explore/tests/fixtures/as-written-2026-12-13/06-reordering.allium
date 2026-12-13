@@ -1,0 +1,249 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery specimen 6, written cold 2026-12-12)
+-- Revised the same day under PRIN-10, PRIN-11 and METHOD-6 (friction/revision-01-06.md, entries V06-*), and
+-- REWRITTEN the same evening to the consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"). What the forms
+-- resolved and what friction remains: friction/evening-01-07.md (E06-*). Queue vocabulary as in races 1 and 5 (E-1).
+--
+-- THE FAILURE: reordering. Two instructions with a causal order (open an order, then cancel it) travel by a path
+-- that reorders them on retry, or by two paths. The consumer applies the cancel first, rejects it (no such order),
+-- then opens the order, which now executes though the client cancelled it.
+--
+-- THE EVIDENCE: Lloyd, Freedman, Kaminsky and Andersen, "Don't settle for eventual" (COPS), SOSP 2011. Kafka
+-- producer: with max.in.flight.requests.per.connection above 1 and idempotence off, a failed batch retried behind a
+-- later one is written out of order; the 3.1 to 3.4 documentation stated the condition backwards (KAFKA-16300).
+-- Catalogue: frontier/increments/race-gallery-specimens.md, class 4.
+--
+-- THE MINIMAL RUN (1 producer, 1 channel, 1 consumer, 5 events):
+--   1. the gateway sends "open O for 100" (batch 1);
+--   2. the gateway sends "cancel O" (batch 2);
+--   3. batch 1 fails transiently; batch 2 is written;
+--   4. the retry of batch 1 is written;
+--   5. the matching engine reads cancel then open: rejects the cancel, opens O, which executes.
+-- The two-partition variant: open keyed by order, cancel keyed by account; two partitions, either order.
+
+import network refer Site, SoundLink
+import kafka-producer-0-10-2 refer KafkaProducer-0-10-2
+import kafka-producer-0-11-0 refer KafkaProducer-0-11-0
+import channel refer Channel
+import log refer AppendLog
+import store refer RecordStore, TransactionalStore
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+-- The client's order. `Order` is the language's word for the sequence a log is in, so the domain name gives way
+-- (unchanged). It has identity and needs no business key here: nothing claims about a client resending one.
+entity ClientOrder
+dimension Lots of Natural
+entity TradingAccount
+given owner(o : ClientOrder) : TradingAccount
+given size(o : ClientOrder)  : Lots
+
+type Instruction = open(o : ClientOrder, q : Lots) | cancel(o : ClientOrder)
+
+-- What the matching engine publishes. `unknown-order` says why a cancel was rejected.
+type Outcome = opened(o : ClientOrder) | cancelled(o : ClientOrder) | unknown-order(o : ClientOrder)
+             | executed(o : ClientOrder)
+
+-- How the gateway chooses a partition. A design choice, so a parameter.
+type Keying = by-order | by-kind                    -- by-kind: open keyed by order, cancel keyed by account
+
+type Partition = partition-0 | partition-1
+given partition-of-order(o : ClientOrder) : Partition
+given partition-of-account(a : TradingAccount) : Partition
+
+def cancel-partition(k : Keying, o : ClientOrder) =
+  match k
+    by-order -> partition-of-order(o)
+    by-kind  -> partition-of-account(owner(o))
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- Outside, a client sees what the gateway sent (in its own order) and what the engine published (in the engine's
+-- order). Both are read as EMITTED: what the gateway did and what the engine did. Neither log's keeping is at issue
+-- in this race, and a claim over readers would rest on a durability promise for logs the deployment cannot yet name.
+contract OrderEntry(
+  gateway-order : Order,
+  engine-order  : Order,
+  sent          : AppendLog(Instruction, gateway-order),
+  outcomes      : AppendLog(Outcome, engine-order))
+
+  -- If the gateway sent open(o) before cancel(o), the engine never rejects the cancel as unknown. Read at one
+  -- explorer state, a consistent cut; a monitor reading the two logs at different lags reports it late, never
+  -- falsely (FM-08).
+  guarantee cause-before-effect :
+    every o. (emitted(sent) |> take-while(not(cancel(o))) |> contains(open(o, _))) implies
+      not(emitted(outcomes) |> contains(unknown-order(o)))
+
+  -- Once the engine has received a cancel for o, accepted or rejected, o does not execute after it.
+  guarantee cancel-stops-execution :
+    every o. emitted(outcomes) |> contains(executed(o)) implies
+      not(emitted(outcomes) |> take-while(not(executed(o))) |> contains(cancelled(o) | unknown-order(o)))
+end
+
+-- ── THE GATEWAY ────────────────────────────────────────────────────────────────────────────────────────
+
+-- Two partitions are two connections, each a Kafka producer to one partition (as the library models it). The
+-- producer is the queue between gateway and engine (PRIN-12): its buffer is the capacity, and when the buffer is full
+-- `send()` blocks for `max.block.ms` and then throws. That policy is "block, then reject", which is not one of the
+-- four; I bound `reject` (E-18).
+component Gateway(
+  keying        : Keying,
+  gateway-order : Order,
+  sent          : AppendLog(Instruction, gateway-order),
+  p0            : Channel(Instruction, <placeholder: sites, orders and logs>),
+  p1            : Channel(Instruction, <placeholder: as above>))
+
+  -- `sent` duplicates what each producer records as its own sends (R06-4, unchanged): the contract needs one log in
+  -- the gateway's order across both partitions, which neither producer's log is.
+  action send-open(o)
+    when not(emitted(sent) |> contains(open(o, _)))
+    then sent.append(open(o, size(o))),
+         match partition-of-order(o)
+           partition-0 -> p0.send(open(o, size(o)))
+           partition-1 -> p1.send(open(o, size(o)))
+
+  action send-cancel(o)
+    when emitted(sent) |> contains(open(o, _)) and not(emitted(sent) |> contains(cancel(o)))
+    then sent.append(cancel(o)),
+         match cancel-partition(keying, o)
+           partition-0 -> p0.send(cancel(o))
+           partition-1 -> p1.send(cancel(o))
+
+  -- A buffer full is never reached in this scope (two messages). A real gateway would tell its client the order was
+  -- not accepted; this one has no client to tell (E06-1).
+  on p0.rejected(i) then ()
+  on p1.rejected(i) then ()
+
+  -- The producers' callbacks (`acknowledged`, `failed`, library kafka-producer-*) are not inputs here: the parameters
+  -- are typed `Channel`, which has neither, so the rule "every input is handled" never sees them (E-14).
+
+  on sent.acknowledged(e) then ()
+end
+
+-- ── THE MATCHING ENGINE ────────────────────────────────────────────────────────────────────────────────
+
+component Engine(
+  book          : RecordStore,
+  p0            : Channel(Instruction, <placeholder>),
+  p1            : Channel(Instruction, <placeholder>),
+  engine-order  : Order,
+  outcomes      : AppendLog(Outcome, engine-order))
+
+  type Status = absent | resting | gone              -- gone: cancelled or executed
+  state book.status(o : ClientOrder) : Status = absent
+
+  -- The same body for both partitions, written out twice: a handler names one input, and a `def` is pure, so it
+  -- cannot carry assignments or appends (V06-2, unchanged). A duplicate open, a late cancel: ignored, visibly.
+  on p0.deliver(i) then
+    match i
+      open(o, _) ->
+        match status(o)
+          absent  -> status(o) := resting,
+                     outcomes.append(opened(o))
+          resting -> ()
+          gone    -> ()
+      cancel(o) ->
+        match status(o)
+          absent  -> outcomes.append(unknown-order(o))          -- the business decision: reject, do not remember
+          resting -> status(o) := gone,
+                     outcomes.append(cancelled(o))
+          gone    -> ()
+
+  on p1.deliver(i) then
+    match i
+      open(o, _) ->
+        match status(o)
+          absent  -> status(o) := resting,
+                     outcomes.append(opened(o))
+          resting -> ()
+          gone    -> ()
+      cancel(o) ->
+        match status(o)
+          absent  -> outcomes.append(unknown-order(o))
+          resting -> status(o) := gone,
+                     outcomes.append(cancelled(o))
+          gone    -> ()
+
+  on outcomes.acknowledged(e) then ()
+
+  -- The market crosses a resting order. Abstracted: any resting order may execute. No liveness promise: the engine
+  -- may never execute, which no claim here minds.
+  action execute(o)
+    when status(o) = resting
+    then status(o) := gone,
+         outcomes.append(executed(o))
+end
+
+-- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────
+
+component OrderEntrySystem(keying : Keying, p0 : Channel(Instruction, _), p1 : Channel(Instruction, _),
+                           book : RecordStore, <placeholder: orders and logs>)
+  satisfies OrderEntry(gateway-order, engine-order, sent, outcomes)
+  gateway = Gateway(keying: keying, gateway-order: gateway-order, sent: sent, p0: p0, p1: p1)
+  engine  = Engine(book: book, p0: p0, p1: p1, engine-order: engine-order, outcomes: outcomes)
+end
+
+-- ── SIMPLIFICATIONS (METHOD-6) ─────────────────────────────────────────────────────────────────────────
+
+-- The idempotent producer keeps order and drops duplicates only within one producer session; the library's model has
+-- no session, so the restart cannot fire whatever this design says. Declared so every verdict resting on it lists
+-- it (R06-2, AUD-05).
+component OneSessionProducer extends KafkaProducer-0-11-0
+  asserts one-session :
+    <placeholder: the gateway's producing process never restarts, so every send is in one producer session>
+end
+
+-- The design space: the old producer with five in flight and retries (broken), the idempotent producer (fixes one
+-- path), and the keying (by-kind breaks even the idempotent producer, because two partitions are two paths). The
+-- retries are the producer's own, a stated policy at the producer: `retries: 3` is `fixed(3)` (E-21).
+deploy
+  gw-site     = <placeholder: a Site>
+  broker-site = <placeholder: a Site>
+  link        = SoundLink(first: gw-site, second: broker-site)       -- asserts never-cut (library `network`)
+  producer    = KafkaProducer-0-10-2(acks: all, retries: 3, max-in-flight: 5,
+                                     capacity: <placeholder: buffer.memory, counted in messages>, full: reject,
+                                     <placeholder: the rest>)
+              | OneSessionProducer(acks: all, retries: 3, max-in-flight: 5, idempotence: true,
+                                   capacity: <placeholder: as above>, full: reject, <placeholder: the rest>)
+  -- I want p0 and p1 to be two instances of the same chosen producer kind, each with its own partition log.
+  -- `producer` above is one value (unchanged).
+  system = OrderEntrySystem(
+    keying: by-order | by-kind,
+    p0:     <placeholder: producer, instance for partition 0>,
+    p1:     <placeholder: producer, instance for partition 1>,
+    book:   TransactionalStore)                                      -- its restart changes nothing
+end
+
+def one-order = scope(sizes: { ClientOrder: 1, TradingAccount: 1 }, depth: 8)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ─────────────────────────────────────────
+
+-- Axes: producer (0-10-2 with in-flight 5 | 0-11-0 idempotent, one session), keying (by-order | by-kind). Scope
+-- one-order. Faults that fire on their own: the 0.10.2 wire duplicates and reorders (retries 3, in-flight 5); nothing
+-- else in the bound providers can fire (acks all: no loss; the link is sound; the buffer never fills at this scope).
+-- Every line rests on the deployment's placeholders (the two producer instances, their capacity, sites, orders,
+-- logs) and the bound providers' asserts (UnreliableChannel inside each producer: never-corrupts, cut-delays-only,
+-- one-connection; SoundLink: never-cut; TransactionalStore for the book: every-action-commits, outcome-always-known,
+-- serialisable-actions, commits-survive-failover). Those are not repeated below. The engine's empty arms of noon are
+-- `()` and no longer listed. No verdict changed: the claims were already about what the gateway and the engine did.
+--
+-- producer = 0-10-2, keying = by-order
+--   cause-before-effect     predicted: fails (run, 3 events: send-open O and send-cancel O, both on partition 0;
+--                           the wire delivers cancel(O) first and the engine emits unknown-order(O)); rests on: no
+--                           further simplification.
+--   cancel-stops-execution  predicted: fails (run, 5 events: as above, then the wire delivers open(O, 100), opened(O),
+--                           and execute(O), executed(O) after unknown-order(O)); rests on: no further simplification.
+--
+-- producer = 0-11-0 idempotent, keying = by-order
+--   cause-before-effect     predicted: no violation within scope one-order; rests on: OneSessionProducer.one-session.
+--   cancel-stops-execution  predicted: no violation within scope one-order; rests on: OneSessionProducer.one-session.
+--
+-- producer = either, keying = by-kind
+--   cause-before-effect     predicted: fails (run, 3 events, in a world where the order's and the account's keys hash
+--                           to different partitions: send-open O on partition 0; send-cancel O on partition 1; p1
+--                           delivers cancel(O) first: unknown-order(O)); rests on: no further simplification.
+--   cancel-stops-execution  predicted: fails (run, 5 events: as above, then p0 delivers the open and O executes);
+--                           rests on: no further simplification.
+--
+-- Roughest providers (METHOD-6): OneSessionProducer.one-session is load-bearing, but dropping it adds no run, because
+-- the library model has no session to restart. Only a rerun at the contract (anything `Channel` allows) reorders the
+-- open behind the cancel and flips both verdicts in the idempotent cell (V06-1, unchanged).

@@ -76,6 +76,9 @@ pub struct Proof {
     pub name: Name,
     pub satisfies: TypeExpr,
     pub blocks: Vec<Supply>,
+    /// Placeholders among the blocks (`<placeholder: in the cells where ...>`), read as stated
+    /// and listed (2026-12-13).
+    pub placeholders: Vec<Placeholder>,
     pub span: Span,
 }
 
@@ -252,7 +255,12 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
     pub name: Name,
+    /// The positional arguments: `Debit` in `Queue(Debit, capacity: 8)`. A maybe written as an
+    /// argument, `Distribution(DeskName?)`, is `$Maybe(DeskName)` (2026-12-13).
     pub args: Vec<Expr>,
+    /// The labelled arguments, after the positional ones: `capacity: 8, full: block` in
+    /// `Queue(Debit, capacity: 8, full: block)`; `_` leaves one open (2026-12-13, provisional).
+    pub labelled: Vec<(Name, Expr)>,
     /// `T?`: a maybe, `some(x)` or `none` (provisional, 2026-12-11).
     pub maybe: bool,
     /// `A -> B`: a function type, this the result `B` (2026-12-12; read in a library contract's
@@ -265,7 +273,7 @@ impl TypeExpr {
     /// The type `name` with no arguments.
     pub fn named(name: Name) -> TypeExpr {
         let span = name.span;
-        TypeExpr { name, args: Vec::new(), maybe: false, to: None, span }
+        TypeExpr { name, args: Vec::new(), labelled: Vec::new(), maybe: false, to: None, span }
     }
 }
 
@@ -344,6 +352,9 @@ pub struct Given {
     pub narrowed: Vec<Expr>,
     /// A condition across values (`where every u. key(u) = key(t) implies u = t`).
     pub where_clause: Option<Expr>,
+    /// `given decodes-big-endian : every r. ...`: a fact taken as given, in place of a result
+    /// type (2026-12-13, provisional); `result` is then `Prop`.
+    pub fact: Option<Expr>,
     pub span: Span,
 }
 

@@ -1,0 +1,272 @@
+-- new syntax, illustrative, not CLI-checkable (probabilistic specimen P2; written cold 2026-12-13 from
+-- frontier/increments/bounded-response-and-probability.md and SYNTAX-NOW with all addenda;
+-- friction/probability-and-bounded.md, entries PB-*)
+--
+-- A FAIR CHOICE AMONG WAITING PARTIES
+--
+-- The setting. Three payment desks post to one nostro account. Postings to the account are serialised by a lock:
+-- one desk at a time holds it, posts, and releases it. When the lock is free and more than one desk waits, the lock
+-- chooses whom to serve next. The design space is how it chooses:
+--   oldest-first     the desk that has waited longest (a queue, as Java's ReentrantLock in fair mode);
+--   random-probe     draw a desk at random; if it is not waiting, take the next waiting desk after it, going round
+--                    (a common pattern for "random among the live ones": draw a slot, then probe forward);
+--   uniform-waiting  draw at random among the desks that are waiting.
+--
+-- Three kinds of fairness, each stated as its own promise (DECISIONS 2026-12-13: a fairness promise names its kind):
+--   qualitative      a desk that keeps waiting is served (no bound);
+--   bounded          a desk is served, or told it has waited too long, before the lock grants three times to others;
+--   probabilistic    whenever the lock chooses, each waiting desk is equally likely to be chosen.
+-- The point of the specimen: all three designs keep the bounded promise (two of them only through its escape), the
+-- random ones keep the qualitative promise only with probability 1, and only uniform-waiting keeps the
+-- probabilistic promise. random-probe looks random and is not fair in the probabilistic sense: the desk after an
+-- idle one is chosen twice as often.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type DeskName = desk-1 | desk-2 | desk-3
+
+-- Going round, for random-probe.
+def after(dn : DeskName) : DeskName =
+  match dn
+    desk-1 -> desk-2
+    desk-2 -> desk-3
+    desk-3 -> desk-1
+
+-- Every desk, written out by hand (PB-9).
+def all-desks : List(DeskName) = [desk-1, desk-2, desk-3]
+
+def first(xs) = xs |> reduce(none, (found, x) -> match found
+                                                 none     -> some(x)
+                                                 some(_)  -> found)
+-- <placeholder: the type of `xs`, a list; the combinators are documented over logs>
+
+def count(xs) = xs |> reduce(0, (n, _) -> n + 1)
+
+type Pick = oldest-first | random-probe | uniform-waiting
+
+type Answer    = go | waited-too-long
+type LockEvent = asked(dn : DeskName) | granted(dn : DeskName) | released(dn : DeskName)
+               | timed-out(dn : DeskName)
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+-- The lock publishes what it was asked, whom it granted, what was released and whom it sent away. `asked` is bought
+-- for the promises: without it nothing outside shows when a desk began to wait (PB-12).
+contract FairLock(order : Order, events : AppendLog(LockEvent, order))
+
+  -- Bounded, in the lock's own frame: its grants. The escape, `timed-out`, is the lock's own event; the desk must
+  -- handle it (PRIN-6: what a desk does when sent away is a business decision, here "ask again").
+  guarantee served-within-four-grants :
+    every dn : DeskName, ev. emitted(events) |> filter(asked(dn)) |> contains(ev) implies
+      emitted(events) |> responds(ev, granted(dn) | timed-out(dn),
+                                  within(emitted(events) |> filter(granted(_)), 4))
+
+  -- Qualitative (strong fairness: a desk that waits is served). Its kind has no form now that `eventually` is
+  -- withdrawn (PB-10).
+  guarantee served-at-last :
+    <placeholder: qualitative fairness, strong: every asked(dn) is followed by granted(dn) or timed-out(dn), with no
+     bound; and whether "holds" means on every run or with probability 1>
+
+  -- Probabilistic, from outside (PRIN-9): at each grant, each desk waiting at that point was equally likely to get
+  -- it. Stated over the log, it needs the probability of the next event given the history so far (PB-11).
+  guarantee equal-chance-seen-from-outside :
+    <placeholder: for every prefix of emitted(events) ending where the lock is free and k desks wait, the next
+     granted(_) names each of them with probability 1 / k>
+end
+
+-- ── THE LOCK ───────────────────────────────────────────────────────────────────────────────────────────
+
+component Lock(
+  pick     : Pick,
+  requests : Queue(DeskName, capacity: _, full: _),
+  releases : Queue(DeskName, capacity: _, full: _),
+  to-1     : Queue(Answer, capacity: _, full: _),
+  to-2     : Queue(Answer, capacity: _, full: _),
+  to-3     : Queue(Answer, capacity: _, full: _),
+  order    : Order,
+  events   : AppendLog(LockEvent, order),
+  scratch  : RecordStore)
+  satisfies FairLock(order, events)
+
+  state scratch.holder               : DeskName? = none
+  state scratch.waiting(dn : DeskName) : Boolean  = false
+  state scratch.since(dn : DeskName)   : Natural  = 0       -- arrival stamp, for oldest-first
+  state scratch.passed(dn : DeskName)  : Natural  = 0       -- grants to others since dn asked
+  state scratch.arrivals             : Natural  = 0
+
+  def waiting-desks : List(DeskName) = all-desks |> filter(dn -> waiting(dn))
+
+  def oldest : DeskName? =
+    waiting-desks |> reduce(none, (best, dn) -> match best
+                                                  none     -> some(dn)
+                                                  some(bd) -> match since(dn) < since(bd)
+                                                                true  -> some(dn)
+                                                                false -> best)
+
+  -- The choice, as a distribution over "who next". `none` only when nobody waits, which the guard on `grants` rules
+  -- out; the type still has to say what happens then (PB-13).
+  def next-holder : Distribution(DeskName?) =
+    match pick
+      oldest-first ->
+        uniform([oldest])
+      random-probe ->
+        do
+          start <- uniform(all-desks)
+          first([start, after(start), after(after(start))] |> filter(dn -> waiting(dn)))
+        end
+      uniform-waiting ->
+        match count(waiting-desks) = 0
+          true  -> uniform([none])
+          false -> uniform(waiting-desks |> map(dn -> some(dn)))
+
+  -- Probabilistic, as the working form states it: about the lock's own choice, in every state where it chooses.
+  -- Private, a step towards equal-chance-seen-from-outside, which I cannot write (PB-11).
+  guarantee equal-chance :
+    every dn : DeskName. holder = none and waiting(dn) implies
+      probability(next-holder, some(dn)) = 1 / count(waiting-desks)
+
+  def tell(dn : DeskName, ans : Answer) =
+    match dn
+      desk-1 -> to-1.send(ans)
+      desk-2 -> to-2.send(ans)
+      desk-3 -> to-3.send(ans)
+  -- <placeholder: a `def` whose body is an effect, to be used in `then`; SYNTAX-NOW's defs are pure (PB-14)>
+
+  on requests.deliver(dn) then
+    waiting(dn) := true,
+    since(dn) := arrivals,
+    arrivals := arrivals + 1,
+    passed(dn) := 0,
+    events.append(asked(dn))
+
+  on releases.deliver(dn) then
+    holder := none,
+    events.append(released(dn))
+
+  -- Grant only while nobody has been passed over three times: the escape is taken first.
+  action grants
+    when holder = none, count(waiting-desks) >= 1, every dn : DeskName. passed(dn) < 3 or not(waiting(dn))
+    then do
+           choice <- next-holder
+           match choice
+             some(dn) ->
+               holder := some(dn),
+               waiting(dn) := false,
+               events.append(granted(dn)),
+               tell(dn, go),
+               every other : DeskName. match waiting(other) and other <> dn
+                                         true  -> passed(other) := passed(other) + 1
+                                         false -> ()
+             none ->
+               ()
+         end
+
+  -- The escape: passed over three times, sent away.
+  action sends-away(dn)
+    when waiting(dn), passed(dn) >= 3
+    then waiting(dn) := false,
+         events.append(timed-out(dn)),
+         tell(dn, waited-too-long)
+end
+
+-- ── A DESK ─────────────────────────────────────────────────────────────────────────────────────────────
+
+-- A desk asks, posts while it holds the lock, and releases. Sent away, it asks again: its handling of the escape.
+component Desk(
+  me       : DeskName,
+  requests : Queue(DeskName, capacity: _, full: _),
+  releases : Queue(DeskName, capacity: _, full: _),
+  answers  : Queue(Answer, capacity: _, full: _),
+  scratch  : RecordStore)
+
+  state scratch.asking  : Boolean = false
+  state scratch.holding : Boolean = false
+
+  action asks
+    when asking = false, holding = false
+    then asking := true,
+         requests.send(me)
+
+  on answers.deliver(ans) then
+    match ans
+      go              -> asking := false, holding := true
+      waited-too-long -> asking := false
+
+  action releases-lock
+    when holding = true
+    then holding := false,
+         releases.send(me)
+end
+
+-- ── THE SYSTEM AND THE DEPLOYMENT ──────────────────────────────────────────────────────────────────────
+
+component NostroPosting(pick : Pick, memory : RecordStore, order : Order, events : AppendLog(LockEvent, order))
+  satisfies FairLock(order, events)
+
+  requests = SteadyQueue(DeskName, capacity: 3, full: block, delivery: push)
+  releases = SteadyQueue(DeskName, capacity: 3, full: block, delivery: push)
+  to-1     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
+  to-2     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
+  to-3     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
+
+  lock   = Lock(pick: pick, requests: requests, releases: releases, to-1: to-1, to-2: to-2, to-3: to-3,
+                order: order, events: events, scratch: memory)
+  desk-a = Desk(me: desk-1, requests: requests, releases: releases, answers: to-1, scratch: memory)
+  desk-b = Desk(me: desk-2, requests: requests, releases: releases, answers: to-2, scratch: memory)
+  desk-c = Desk(me: desk-3, requests: requests, releases: releases, answers: to-3, scratch: memory)
+end
+
+component SteadyMemory extends Memory
+  asserts never-restarts : never(process-restarts)
+end
+
+deploy
+  system = NostroPosting(pick: oldest-first | random-probe | uniform-waiting,
+                         memory: SteadyMemory,
+                         events: <placeholder: a log>)
+end
+
+def contention = scope(sizes: { }, depth: 24)          -- three desks by their type; only the depth varies
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ────────────────────────────────────────
+--
+-- Axis: pick (3). Every line rests on: SteadyQueue (never-loses, never-redelivers) for all five queues;
+-- SteadyMemory.never-restarts; one RecordStore shared by the lock and the desks (a simplification I did not mean;
+-- each needs its own); the placeholder log; the effect-valued `tell`. Views: emitted(events) only.
+--
+-- pick = oldest-first
+--   served-within-four-grants  predicted: no violation within scope contention; rests on: the list above. A desk
+--                              waits behind at most the two others, so passed(dn) never exceeds 2 and the escape is
+--                              unreachable. The tool should say so: an escape that cannot happen is information.
+--   equal-chance               predicted: fails (state reached in 4 events: desk-a asks; desk-b asks; requests
+--                              delivers both; then, with the lock free and both waiting, probability(next-holder,
+--                              some(desk-2)) = 0, claimed 1/2); rests on: the list above. Kind: a reachable state
+--                              plus an exact probability, not a run that breaks a promise (PB-8).
+--   served-at-last             placeholder; worked by hand: holds on every run (follows from the bounded verdict).
+--
+-- pick = random-probe
+--   served-within-four-grants  predicted: no violation within scope contention; rests on: the list above. Only
+--                              through the escape: a run of about 18 events in which desk-3 asks and desk-1 is
+--                              granted three times while desk-3 waits (each time with probability 1/3); then
+--                              sends-away(desk-3).
+--   equal-chance               predicted: fails (state reached in 4 events: desk-a asks; desk-b asks; both delivered;
+--                              lock free, desk-3 idle. The probe starting at desk-3 goes round to desk-1, so desk-1
+--                              has probability 2/3 and desk-2 1/3, claimed 1/2 each); rests on: the list above. With
+--                              all three waiting the probe is uniform: the bias shows only beside an idle desk.
+--   served-at-last             worked by hand: holds with probability 1, fails on some runs (desk-2 never chosen has
+--                              probability 0 but is a run). Which of the two the kind means is not written (PB-10).
+--
+-- pick = uniform-waiting
+--   served-within-four-grants  as random-probe: holds only through the escape.
+--   equal-chance               predicted: proved for every size (next-holder is uniform over waiting-desks by
+--                              definition; `count` is its length); rests on: the list above.
+--   served-at-last             as random-probe.
+--
+-- What tells the random designs apart, and what does not. The chance a desk is sent away, maximised over
+-- schedules (the explorer's Markov decision process: the scheduler chooses who asks when, the lock draws), is
+-- (2/3)^3 = 8/27 under both random designs and 0 under oldest-first: a desk is chosen with probability at least 1/3
+-- at each grant under either. Only equal-chance distinguishes them. That number has no surface form: `probability`
+-- takes a distribution, not "a run reaches timed-out(dn)" (PB-11). The bank's operational question, how often a
+-- desk is sent away, is a rate over the log, a `watch`:
+--   <placeholder: watch sent-away-rate : timed-out(_) counted against asked(_) counted, over 1 h> < 0.05
+-- not added to the contract, since I could not say what the bound should be (PB-15).

@@ -1,0 +1,137 @@
+-- LIBRARY lease: a lease service, its fencing-token variant, and a resource that checks fencing tokens.
+-- source: Kleppmann, "How to do distributed locking", 2016; Burrows, "The Chubby lock service", OSDI 2006 (sequencers)
+
+library lease
+import time refer Clock
+import log refer AppendLog
+
+type Holder
+
+-- Grants for a duration on the server's clock that do not overlap on that clock.
+contract Leases(clock : Clock)
+  on asks(h : Holder)
+  action granted(h : Holder, ttl : clock.Ticks)
+  action refused(h : Holder)
+  on releases(h : Holder)
+
+  guarantee no-overlap-on-the-servers-clock :
+    <placeholder: on `clock`, the stretch from each granted(h, ttl) to its expiry (ttl ticks later) or to
+     releases(h), whichever is first, does not overlap the stretch of any grant to a different holder>
+end
+
+-- Leases whose every grant carries a token larger than every token granted before.
+contract FencedLeases(clock : Clock, order : Order, grants : AppendLog(Grant, order))
+  on asks(h : Holder)
+  action granted-with-token(h : Holder, ttl : clock.Ticks, k : Natural)
+  action refused(h : Holder)
+  on releases(h : Holder)
+
+  guarantee no-overlap-on-the-servers-clock :
+    <placeholder: as in Leases, for granted-with-token>
+  guarantee tokens-increase :
+    emitted(grants) |> map(grant(_, _, k) -> k) |> <placeholder: strictly increasing>
+end
+
+type Grant = grant(h : Holder, ttl : Natural, k : Natural)
+
+type Verdict = applied | stale
+
+-- A resource that refuses writes whose token is below the largest it has applied.
+contract FencedResource(Item : Type, order : Order, applied-log : AppendLog(Applied(Item), order))
+  on write(k : Natural, x : Item)
+  action answers(k : Natural, x : Item, v : Verdict)
+
+  guarantee tokens-never-go-back :
+    emitted(applied-log) |> map(done(k, _) -> k) |> <placeholder: non-decreasing>
+end
+
+type Applied(Item : Type) = done(k : Natural, x : Item)
+
+-- A token-checking resource that keeps its check in memory and may check before it applies.
+component TokenCheckingResource(Item : Type, order : Order, applied-log : AppendLog(Applied(Item), order))
+  <placeholder: satisfies FencedResource(Item, order, applied-log) only as `ReliableTokenCheck` below>
+
+  state highest : Natural = 0
+  state asking(x : Item) : Natural? = none
+  state passed(x : Item) : Boolean = false
+
+  on write(k, x)
+    then asking(x) := some(k)
+
+  action checks-early(k, x)
+    when asking(x) = some(k), k >= highest
+    then passed(x) := true
+
+  action answers(k, x, v)
+    when asking(x) = some(k),
+         (v = applied) = (k >= highest or passed(x))
+    then asking(x) := none,
+         passed(x) := false,
+         match v
+           applied ->
+             highest := k,
+             applied-log.append(done(k, x))
+           stale ->
+             ()
+
+  action restarts
+    then highest := 0
+end
+
+-- A resource that keeps its highest token durably and checks and applies in one step.
+component ReliableTokenCheck extends TokenCheckingResource
+  <placeholder: satisfies FencedResource(Item, order, applied-log), by the assertions below>
+  asserts remembers-highest : never(restarts)
+  asserts check-and-apply-one : never(checks-early)
+end
+
+-- One lease from one server process that may restart and forget.
+component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : AppendLog(Grant, order),
+                      ttl : clock.Ticks)
+  <placeholder: satisfies Leases(clock), or FencedLeases(clock, order, grants) when fenced = true with
+   `granted-with-token` in place of `granted`, only as `ReplicatedLeaseServer` below>
+
+  state holder  : Holder? = none
+  state expires : clock.Ticks = 0
+  state now     : clock.Ticks = 0
+  state token   : Natural = 0
+  state asking(h : Holder) : Boolean = false
+
+  on clock.reads(v)
+    then now := v
+
+  on asks(h)
+    then asking(h) := true
+
+  action granted(h, t)
+    when asking(h) = true, t = ttl,
+         holder = none or now >= expires
+    then holder := some(h),
+         expires := now + ttl,
+         token := token + 1,
+         asking(h) := false,
+         grants.append(grant(h, ttl, token + 1))
+
+  action refused(h)
+    when asking(h) = true, holder <> none, now < expires
+    then asking(h) := false
+
+  on releases(h)
+    then match holder = some(h)
+      true ->
+        holder := none
+      false ->
+        ()
+
+  action restarts
+    then holder := none,
+         expires := 0,
+         token := 0
+end
+
+-- A lease service whose state survives (a replicated consensus group).
+component ReplicatedLeaseServer extends LeaseServer
+  <placeholder: satisfies Leases(clock), or FencedLeases(clock, order, grants) when fenced = true, by the assertion
+   below>
+  asserts never-forgets : never(restarts)
+end

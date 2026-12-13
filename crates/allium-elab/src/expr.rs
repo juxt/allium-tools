@@ -18,6 +18,7 @@ use allium_surface::ast::*;
 use allium_surface::printer;
 
 /// What an expression is elaborated in.
+#[derive(Clone)]
 pub struct Cx {
     /// The declaration, for messages: "action `apply`".
     pub decl: String,
@@ -33,6 +34,9 @@ pub struct Cx {
     pub hidden: Vec<u32>,
     /// The guarantee being elaborated, if any (a frame bound becomes a marker named after it).
     pub claim: Option<String>,
+    /// In a definition's body: each truth-value parameter with its argument computed as a `Bool`
+    /// in the caller (`flip(n = 0)`), so that `match b` decides it (2026-12-13).
+    pub truths: Vec<(String, Ex)>,
 }
 
 impl Cx {
@@ -46,6 +50,7 @@ impl Cx {
             patterns: false,
             hidden: Vec::new(),
             claim: None,
+            truths: Vec::new(),
         }
     }
 
@@ -422,6 +427,9 @@ impl<'s> Elab<'s> {
         let Some((d, ix)) = self.dim_of(&st.result) else {
             return Err(self.e(cx, args[0].span, format!("`total` adds up values of a dimension, such as money; `{f}` is not one")));
         };
+        if self.dims[d].int {
+            return Err(self.e(cx, args[0].span, format!("`total` of `{f}`, whose dimension is carried by `Integer`, is not yet supported (only `Natural` carriers)")));
+        }
         let ixty = self.core.infer(&ix).map_err(|m| self.e(cx, e.span, m))?;
         let (c, cty) = self.expr(cx, args[1])?;
         let c = self.coerce(cx, c, &cty, &ixty, args[1].span, args[1])?;
@@ -638,8 +646,9 @@ impl<'s> Elab<'s> {
         if self.core.unify(actual, expected) {
             return Ok(v);
         }
-        // A whole number or an amount, where a signed whole number is needed (provisional).
-        if self.numeric_kind(expected) == Some(true) {
+        // A whole number or an amount, where a signed whole number is needed (provisional). Not
+        // where an amount carried by `Integer` is needed: that is a dimension, read below.
+        if self.numeric_kind(expected) == Some(true) && self.dim_of(expected).is_none() {
             if let Some(i) = self.as_int(&v, actual) {
                 return Ok(i);
             }
@@ -679,6 +688,7 @@ impl<'s> Elab<'s> {
         if let (ExprKind::Number(_), Some((d, ix))) = (&src.kind, self.dim_of(expected)) {
             if self.is_number(actual) {
                 let k = self.dims[d].kname.clone();
+                let v = if self.dims[d].int { core::app(core::cnst("Int.of-nat"), v) } else { v };
                 return Ok(core::apps(core::cnst(&format!("{k}.of")), [ix, v]));
             }
         }
@@ -796,6 +806,17 @@ impl<'s> Elab<'s> {
                 Ok((core::apps(core::cnst(k), [x, y]), core::prop()))
             }
             BinaryOp::Add | BinaryOp::Sub if self.either_int(cx, l, r)? => {
+                // Over a dimension carried by `Integer` (2026-12-13): both sides of one dimension
+                // at one index, the result of it too.
+                if let Some((d, ix, ty)) = self.int_dimension_of(cx, l, r)? {
+                    let (a, aty) = self.expr(cx, l)?;
+                    let (b, bty) = self.expr(cx, r)?;
+                    let a = self.coerce(cx, a, &aty, &ty, l.span, l)?;
+                    let b = self.coerce(cx, b, &bty, &ty, r.span, r)?;
+                    let k = self.dims[d].kname.clone();
+                    let f = if op == BinaryOp::Add { "add" } else { "sub" };
+                    return Ok((core::apps(core::cnst(&format!("{k}.{f}")), [ix, a, b]), ty));
+                }
                 let (_, a, b) = self.comparable(cx, e, l, r)?;
                 let k = if op == BinaryOp::Add { "Int.add" } else { "Int.sub" };
                 Ok((core::apps(core::cnst(k), [a, b]), core::cnst("Int")))
@@ -864,6 +885,17 @@ impl<'s> Elab<'s> {
                         aty,
                     ),
                 })
+            }
+            // `base * power(base, n - 1)`: a product of whole numbers (2026-12-13); the kernel
+            // computes `Nat.mul` natively. A dimension has no product (money times money).
+            BinaryOp::Mul if !self.either_int(cx, l, r)? => {
+                let (a, aty) = self.expr(cx, l)?;
+                let (b, bty) = self.expr(cx, r)?;
+                if self.dim_of(&aty).is_some() || self.dim_of(&bty).is_some() {
+                    return Err(self.e(cx, e.span, format!("`{}` multiplies values of a dimension, which have no product", printer::expr(e))));
+                }
+                let (x, y) = self.numeric_pair(cx, e, "multiply", (a, aty.clone(), l), (b, bty, r))?;
+                Ok((core::apps(core::cnst("Nat.mul"), [x.0, y.0]), aty))
             }
             BinaryOp::Within | BinaryOp::Over => Err(self.e(
                 cx,
@@ -947,7 +979,7 @@ impl<'s> Elab<'s> {
         match core::const_name(&w) {
             Some("Int") => Some(true),
             Some("Nat") => Some(false),
-            _ => self.dim_of(ty).map(|_| false),
+            _ => self.dim_of(ty).map(|(d, _)| self.dims[d].int),
         }
     }
 
@@ -961,7 +993,8 @@ impl<'s> Elab<'s> {
             _ => {
                 let (d, ix) = self.dim_of(ty)?;
                 let k = self.dims[d].kname.clone();
-                Some(core::app(core::cnst("Int.of-nat"), core::apps(core::cnst(&format!("{k}.value")), [ix, v.clone()])))
+                let value = core::apps(core::cnst(&format!("{k}.value")), [ix, v.clone()]);
+                Some(if self.dims[d].int { value } else { core::app(core::cnst("Int.of-nat"), value) })
             }
         }
     }
@@ -979,6 +1012,24 @@ impl<'s> Elab<'s> {
         let r = probe(self, l) || probe(self, r);
         self.errors.truncate(n);
         Ok(r)
+    }
+
+    /// The dimension carried by `Integer` of either operand, its index and its type, if either is
+    /// one (the left one's where both are).
+    fn int_dimension_of(&mut self, cx: &mut Cx, l: &Expr, r: &Expr) -> R<Option<(usize, Ex, Ex)>> {
+        for x in [l, r] {
+            let n = self.errors.len();
+            let ty = self.expr(cx, x).map(|(_, ty)| ty);
+            self.errors.truncate(n);
+            if let Ok(ty) = ty {
+                if let Some((d, ix)) = self.dim_of(&ty) {
+                    if self.dims[d].int {
+                        return Ok(Some((d, ix, ty)));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Two operands made comparable: both signed (`true`) where either is, else both whole

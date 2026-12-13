@@ -1,0 +1,9 @@
+-- the manifest of library `store` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): declared simplifications per store; the outbox relays by identity.
+-- version 3 (2026-12-12, evening): for log 3; writes are inputs; outbox promises only `emitted(log)`.
+-- version 4 (2026-12-13): for log 4; rough by default: eviction, failover write loss, torn, failed and lost disk
+-- writes, out-of-order relay modelled; `RecordStore.reads-see-writes` and `Durable.keeps-landed-writes` withdrawn;
+-- simplifications as `never(a)` extensions `KeepingCache`, `SteadyMemory`, `SoundDiskStore`, `OneRelayOutbox`.
+library store
+version 4
+uses log 4

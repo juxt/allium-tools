@@ -1,0 +1,9 @@
+-- the manifest of library `channel` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): messages by identity; follows the link's cuts and heals.
+-- version 3 (2026-12-12, evening): for log 3; guarantees over `emitted` views; `AtLeastOnce` a liveness promise.
+-- version 4 (2026-12-13): for network 3 and log 4; switches removed; loss, duplication, overtaking and corruption
+-- modelled; contract `Intact`; `OneConnection`, `SoundChannel` narrow with `never(a)`.
+library channel
+version 4
+uses network 3
+uses log 4

@@ -1,0 +1,361 @@
+-- new syntax; DRAFT specimen (2026-12-12), written cold by spec-author from SYNTAX-NOW.md. Not read by the tool.
+-- Revised the same day under PRIN-10, PRIN-11 and METHOD-6 (friction/revision-01-06.md, entries V04-*), and
+-- REWRITTEN the same evening to the consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"). What the forms
+-- resolved and what friction remains: friction/evening-01-07.md (E04-*).
+--
+-- THIS SPECIMEN HAS A TOOL FIXTURE (results/04-ledger.txt, run on the noon revision). The rewrite changes the form
+-- only. Two consequences of the forms change the state space without changing any predicted verdict, and are noted
+-- where they arise: the timer may now fire while the desk is not waiting (the desk ignores it), and the server now
+-- handles Kafka's acknowledgements of its postings (it ignores them), so Kafka's model takes part in runs (E04-1).
+--
+-- RACE 4 (catalogue class 7): TIMEOUT, LATE REPLY, RETRY, DUPLICATE EFFECT.
+--
+-- The failure. A payment desk sends "pay 80" to the payment server and starts a timer. The server debits and
+-- replies, but the reply is slow. The timer fires; the desk cannot tell "not processed" from "processed, reply
+-- late", so it sends again. The server debits again.
+--
+-- Evidence (frontier/increments/race-gallery-specimens.md, class 7). Santander UK, 25 December 2021: about 75,000
+-- payments, 130 million pounds, sent twice (cause public only as a "scheduling issue": evidence of the effect, not
+-- the mechanism). Stripe, "Designing robust and predictable APIs with idempotency", 2017. Achronic: the REST layer
+-- times out after 30 seconds "though the event may still be processed successfully"; the Warden keeps pending and
+-- resolved keys in memory for five minutes of stream time, and after that, or after a crash, a reused key is new.
+--
+-- Minimal run (desk, server, desk's timer, 6 events).
+--   1. Desk sends pay(p), starts timer.     2. Server debits 80, replies.     3. The reply is delayed.
+--   4. Timer fires; desk sends pay(p) again. 5. Server debits 80 again.       6. Both replies arrive; down 160.
+--
+-- The design space: no dedup; a dedup record kept with the balances; a dedup record kept in a cache beside them
+-- (the Warden); and how long the record is kept, in the server's own frame (requests it has taken).
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Currency
+dimension Money(ccy : Currency) of Natural
+
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+type IdempotencyKey
+
+-- Business identity: two payments are the same exactly when their keys are equal (replaces `given key(p) where every
+-- q. key(q) = key(p) implies q = p`). A retry is a new message carrying the same payment: a new identity on the wire,
+-- the same key. A network duplicate repeats the message identity. The server sees content only, so it keys on `key`.
+entity Payment(key : IdempotencyKey)
+given from(p : Payment)   : Account
+given amount(p : Payment) : Money(ccy(from(p)))
+
+type Answer  = paid | declined
+type Request = pay(p : Payment)
+type Reply   = answered(p : Payment, a : Answer)
+type Posting = debited(p : Payment, a : Account, m : Money(ccy(a)))
+
+-- Whether and how the server deduplicates. A design choice with a field: how long the record is kept, counted in
+-- requests the server has taken (its own frame; PRIN-8).
+type Dedup = off | keep-for(n : Natural)
+
+-- The desk's retry policy, stated (DECISIONS 2026-12-12, "decoupling is explicit"). `fixed(n)`: up to n retries after
+-- the first send. Written as a local type with the decision's constructor names; the desk interprets it (E-21).
+type Retry = none | fixed(n : Natural)
+
+-- ── PROVIDERS WRITTEN LOCALLY ──────────────────────────────────────────────────────────────────────────
+
+-- The connection between desk and server (PRIN-12): a network link, so a queue that also loses, delays, reorders
+-- and (when on) duplicates. `send` is the sender's event; `deliver` the channel's, which the receiver handles with
+-- `on`; `duplicate` and `lose` the channel's own faults, which fire on their own whenever their guards hold. It no
+-- longer claims `AppendLog(T)` (R04-5): claims read what was sent as `emitted(requests)` (E-7).
+contract Channel(T : Type)
+  on send(m : T)
+  action deliver(m : T)
+  guarantee delivers-only-what-was-sent :
+    <placeholder: every m delivered carries the identity of some send>
+end
+
+component LossyChannel(T : Type, duplicates : Boolean) satisfies Channel(T)
+  state in-flight(m : T) : Natural = 0
+
+  on send(m)
+    then in-flight(m) := in-flight(m) + 1
+
+  action deliver(m)                                -- any message in flight, at any time: delay and reordering
+    when in-flight(m) > 0
+    then in-flight(m) := in-flight(m) - 1
+
+  action duplicate(m)                              -- the network delivers one send twice
+    when duplicates = true and in-flight(m) > 0
+    then in-flight(m) := in-flight(m) + 1
+
+  action lose(m)
+    when in-flight(m) > 0
+    then in-flight(m) := in-flight(m) - 1
+
+  -- Capacity unbounded: a declared simplification under PRIN-12. A real link buffers finitely and then drops, which
+  -- here is `lose`, so the simplification is gentler only in never refusing a send. No full policy is stated: an
+  -- unbounded queue is never full (E-18).
+  asserts holds-any-number :
+    <placeholder: any number of messages may be in flight at once>
+end
+
+-- A timer: once started, it may fire at any point until cancelled. The `time` library's `AnyTimeTimeout` is the
+-- same model under another name (C6, V04-5); kept local. A provider inside the desk's process, so not a queue (E-17).
+contract Timer(K : Type)
+  on start(k : K)
+  on cancel(k : K)
+  action fires(k : K)
+  guarantee fires-only-when-started :
+    <placeholder: fires(k) only after start(k) with no cancel(k) or fires(k) since>
+end
+
+component Countdown(K : Type) satisfies Timer(K)
+  state armed(k : K) : Boolean = false
+
+  on start(k)
+    then armed(k) := true
+
+  on cancel(k)
+    then armed(k) := false
+
+  action fires(k)
+    when armed(k)
+    then armed(k) := false
+end
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+contract PaymentService(
+  requests : Channel(Request),
+  replies  : Channel(Reply),
+  postings : AppendLog(Posting))
+
+  -- At most one debit per payment, however often it is asked for, over what the server EMITTED. A debit Kafka later
+  -- loses still counts, so a lost first debit can no longer hide a second (V04-3 resolved by the view).
+  guarantee debited-at-most-once :
+    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+
+  -- Every answer the server sent for one payment is the same answer.
+  guarantee same-key-same-answer :
+    every p. emitted(replies) |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
+end
+
+-- The assumption the dedup record rests on, which I still cannot state (F4-04, V04-1): no copy of pay(p) reaches the
+-- server after the server has taken n more requests since it recorded p. The decoupling decision says relative speed
+-- becomes checkable configuration ("a dedup retention longer than the channel's maximum redelivery"); this channel
+-- has no maximum redelivery to compare with, and the desk's restarts add copies from a third frame. Not bound.
+
+-- ── THE PAYMENT DESK (the client) ──────────────────────────────────────────────────────────────────────
+
+type Step = idle | waiting | answered-with(a : Answer) | gave-up
+
+component PaymentDesk(
+  requests : Channel(Request),
+  replies  : Channel(Reply),
+  timer    : Timer(Payment),
+  scratch  : RecordStore,
+  retry    : Retry)
+
+  state scratch.step(p : Payment)  : Step    = idle
+  state scratch.tries(p : Payment) : Natural = 0
+
+  -- A call is a request event and, later, a reply event. The desk's scratch is Memory, whose restart fires on its
+  -- own: a desk that restarts forgets it sent p and may send it again, with its tries counted from zero.
+  action send(p)
+    when step(p) = idle
+    then requests.send(pay(p)),
+         timer.start(p),
+         step(p) := waiting,
+         tries(p) := 1
+
+  -- A late or repeated reply after the desk has moved on is ignored, and the ledger says so (F4-05 resolved by `()`).
+  on replies.deliver(m) then
+    match m
+      answered(p, a) ->
+        match step(p)
+          waiting -> step(p) := answered-with(a),
+                     timer.cancel(p)
+          _       -> ()
+
+  -- The timeout stops the waiting, not the request. A firing the desk is not waiting for (after a restart) is ignored;
+  -- at noon the guard kept the timer from firing at all then (E04-1).
+  on timer.fires(p) then
+    match step(p)
+      waiting ->
+        match retry
+          none     -> step(p) := gave-up
+          fixed(n) ->
+            match tries(p) <= n
+              true  -> requests.send(pay(p)),
+                       timer.start(p),
+                       tries(p) := tries(p) + 1
+              false -> step(p) := gave-up
+      _ -> ()
+end
+
+-- ── THE PAYMENT SERVER ─────────────────────────────────────────────────────────────────────────────────
+
+component PaymentServer(
+  requests : Channel(Request),
+  replies  : Channel(Reply),
+  ledger   : RecordStore,                   -- balances
+  answers  : RecordStore,                   -- the dedup record: the same store as ledger, or a cache beside it
+  postings : AppendLog(Posting),
+  dedup    : Dedup)
+  satisfies PaymentService(requests, replies, postings)
+
+  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
+  state answers.answer(k : IdempotencyKey) : Answer? = none
+  state answers.recorded-at(k : IdempotencyKey) : Natural? = none
+  state ledger.taken : Natural = 0                       -- requests taken: the server's own frame for the record's age
+
+  -- One handler, run to completion: check the record, debit, record, reply. The processing branch is still written
+  -- twice (F4-06). The record's age counts from after this request: every assignment reads the state before.
+  on requests.deliver(m) then
+    match m
+      pay(p) ->
+        taken := taken + 1,
+        match dedup
+          off ->
+            match balance(from(p)) >= amount(p)
+              true ->
+                balance(from(p)) := balance(from(p)) - amount(p),
+                postings.append(debited(p, from(p), amount(p))),
+                replies.send(answered(p, paid))
+              false ->
+                replies.send(answered(p, declined))
+          keep-for(_) ->
+            match answer(key(p))
+              some(a) ->
+                replies.send(answered(p, a))
+              none ->
+                match balance(from(p)) >= amount(p)
+                  true ->
+                    balance(from(p)) := balance(from(p)) - amount(p),
+                    answer(key(p)) := some(paid),
+                    recorded-at(key(p)) := some(taken + 1),
+                    postings.append(debited(p, from(p), amount(p))),
+                    replies.send(answered(p, paid))
+                  false ->
+                    answer(key(p)) := some(declined),
+                    recorded-at(key(p)) := some(taken + 1),
+                    replies.send(answered(p, declined))
+
+  -- The server appends and does not wait for Kafka; the acknowledgement is an input it must handle, and ignores.
+  on postings.acknowledged(e) then ()
+
+  -- The record expires once the server has taken n more requests.
+  action forget(k)
+    when dedup = keep-for(n) and recorded-at(k) = some(t) and taken >= t + n
+    then answer(k) := none,
+         recorded-at(k) := none
+end
+
+-- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────
+
+-- The system promise is the server's, seen through a desk that retries (R04-4, unchanged: whether `paid-once` is
+-- derived from `debited-at-most-once` is not said). `Bank` now takes the channels as channels (F4-07 resolved).
+contract Bank(postings : AppendLog(Posting), requests : Channel(Request), replies : Channel(Reply))
+  guarantee paid-once :
+    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+
+  -- Progress (goal 19): every payment asked for is eventually answered. No component can make this promise
+  -- (PRIN-10): the server answers at once, the desk does not control delivery, and the channel promises none. So it
+  -- is the composition's, and its model verdict is a run ending in a loop (E04-2).
+  guarantee answered :
+    every p. emitted(requests) |> contains(pay(p)) implies
+      eventually(emitted(replies) |> contains(answered(p, _)))
+end
+
+component PaymentSystem(
+  requests     : Channel(Request),
+  replies      : Channel(Reply),
+  timer        : Timer(Payment),
+  desk-scratch : RecordStore,
+  ledger       : RecordStore,
+  answers      : RecordStore,
+  postings     : AppendLog(Posting),
+  dedup        : Dedup,
+  retry        : Retry)
+  satisfies Bank(postings, requests, replies)
+
+  desk   = PaymentDesk(requests: requests, replies: replies, timer: timer, scratch: desk-scratch, retry: retry)
+  server = PaymentServer(requests: requests, replies: replies, ledger: ledger, answers: answers,
+                         postings: postings, dedup: dedup)
+end
+
+-- ── THE DEPLOYMENT: DEDUP AND ITS LIFETIME ARE THE DESIGN SPACE ──────────────────────────────────────────
+
+-- No simplification is bound. Every provider fault fires on its own: the channel loses and (when on) duplicates,
+-- the timer fires, the desk's Memory restarts, the cache restarts, Kafka refuses, cuts and loses tails.
+deploy
+  ledger-db = TransactionalStore
+  dedup-db  = ledger-db | VolatileStore                 -- with the balances, or a cache beside them (the Warden)
+  system = PaymentSystem(
+    requests:     LossyChannel(Request, duplicates: false | true),
+    replies:      LossyChannel(Reply, duplicates: false),
+    timer:        Countdown(Payment),
+    desk-scratch: Memory,
+    ledger:       ledger-db,
+    answers:      dedup-db,                              -- F4-08: one store or two (not load-bearing here)
+    postings:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
+                              unclean-leader-election: false, auto-commit: false),
+    dedup:        off | keep-for(1) | keep-for(8),
+    retry:        fixed(1))                              -- was max-tries: 2 (two sends in all)
+end
+
+-- Payment and IdempotencyKey are sized together, as at noon: with business identity on the entity, one key per
+-- payment is what the scope must give, and a size for each says it twice (E04-3).
+def one-payment  = scope(sizes: { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth: 10)
+def two-payments = scope(sizes: { Payment: 2, Account: 1, IdempotencyKey: 2 }, depth: 16)
+-- Deep enough for `forget` to fire at keep-for(8) (R04-1, H-08): nine requests taken after the record.
+def deep         = scope(sizes: { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth: 32)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
+
+-- Every line rests on LossyChannel.holds-any-number (both channels); lines with dedup-db = ledger-db also on
+-- TransactionalStore's asserts (every-action-commits, outcome-always-known, serialisable-actions,
+-- commits-survive-failover), and lines with VolatileStore on its asserts (never-evicts, always-answers, one-copy).
+-- No line rests on Kafka's model: every claim is over `emitted`. Kafka now takes part (the server handles its
+-- acknowledgements), so it is run, unlike at noon, and its faults fire without reaching any claim. The `hear`
+-- placeholder of noon is gone (`()`). Shortest runs are as at noon: the new runs (a timer firing unheeded, Kafka's
+-- steps) never shorten one, by hand. In the runs, "handle p" is requests.deliver(pay(p)) with the server's handler,
+-- and "time-out p" is timer.fires(p) with the desk's: a handler has no name of its own to print (E-20).
+--
+-- dedup = off, any store, either duplicates
+--   Bank.paid-once, PaymentService.debited-at-most-once
+--                        predicted: fails (run, 4 events: send p; handle p, debit; time-out p, send pay(p) again;
+--                        handle p, debit again. The reply need never arrive); rests on: no simplification beyond the
+--                        list above.
+--   PaymentService.same-key-same-answer
+--                        predicted: fails (run: the same 4 events, with the balance covering one payment only:
+--                        [paid, declined]); rests on: as above.
+-- dedup = keep-for(1), dedup-db = ledger-db, scope one-payment
+--   paid-once            predicted: fails (run, 8 events: send p; handle p, debit, recorded at 1; time-out p, resend;
+--                        handle p, replay, taken 2; forget key(p); the desk's Memory restarts; send p; handle p, debit
+--                        again); rests on: as above. With duplicates true, 7 events and no restart.
+-- dedup = keep-for(1), dedup-db = ledger-db, scope two-payments
+--   paid-once            predicted: fails (run, 7 events: send p1; handle p1, recorded at 1; send p2; handle p2,
+--                        taken 2; forget key(p1); time-out p1, resend; handle p1, debit again). Another payment's
+--                        traffic aged p1's record: the lifetime is a load assumption in disguise.
+-- dedup = keep-for(8), dedup-db = ledger-db, scope one-payment or two-payments
+--   paid-once, same-key-same-answer
+--                        predicted: no violation within scope one-payment (and two-payments); rests on: the scope:
+--                        `forget` is never enabled at these depths (R04-1, H-08, FM-11), and the list above.
+-- dedup = keep-for(8), dedup-db = ledger-db, scope deep
+--   paid-once            predicted: fails (run, 25 events, duplicates false: the desk sends p and times out once,
+--                        then restarts and does the same four times, ten copies in all; the server handles nine,
+--                        debiting once and replaying eight; forget key(p); the tenth copy is handled and debited
+--                        again. With duplicates true, 21 events and no restart); rests on: as above.
+-- dedup-db = VolatileStore, any keep-for
+--   paid-once            predicted: fails (run, 5 events: send p; handle p, record in the cache; the cache restarts,
+--                        on its own; time-out p, resend; handle p, debit again); rests on: as above.
+--
+-- Bank.answered  NEW, every cell
+--                        predicted: fails as a model verdict (run ending in a loop, 5 events: send p; requests loses
+--                        pay(p); time-out p, resend; requests loses it; time-out p, gave-up; then the loop: no step of
+--                        the desk or server for p is enabled again); rests on: LossyChannel making no delivery
+--                        promise, which is what the channel is. Shorter with Memory: send p; lose; the desk restarts;
+--                        and send, lose, restart for ever: a loop with every promise kept, since none is stated.
+--                        Monitored live this would be a bound in a named frame, which I did not write.
+--
+-- Not checked by any claim here (R04-3, AUD-20, unchanged): the debit and its posting are one action but two
+-- providers. Kafka may turn the posting away or lose it while the ledger keeps the debit. Over `emitted` the posting
+-- was still made, so no claim here can see the books and the published ledger come apart; a claim over readers would.

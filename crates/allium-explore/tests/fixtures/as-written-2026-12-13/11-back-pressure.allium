@@ -1,0 +1,453 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery, specimen 11; written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
+-- with a capacity and a full policy, retries as a stated policy, log views, liveness as a component's own promise;
+-- friction/revision-07-12.md, friction/evening-08-13.md)
+--
+-- BACK-PRESSURE: INPUT ACCEPTED WITHOUT LIMIT (catalogue class 8)
+--
+-- The failure. A component accepts work faster than it finishes it and buffers the excess without limit. Latency
+-- grows, memory runs out, the component fails, and its callers retry, which adds load. The failure can outlast its
+-- trigger (a metastable state; that loop is specimen 13).
+--
+-- The evidence. AWS, "Summary of the AWS service event in the Northern Virginia (US-EAST-1) region", 10 December
+-- 2021 (a connection surge, clients that did not back off, retries sustaining the congestion). Huang et al.,
+-- "Metastable failures in the wild", OSDI 2022 (retries the commonest amplifier). Achronic, on disk 2026-12-12:
+--   docs/FAQ.md:29-31   the pipeline's queues block end to end; "Nothing crashes, no events are dropped".
+--   docs/clerk.md:44    "If a remote Clerk's receive buffer is full, the send blocks, propagating back pressure".
+--   FederationClient.kt:80-85, the PeerConnection comment: "The caller's send() blocks only when this specific
+--                       peer's queue is full".
+--   FederationClient.kt:166-176, the code: `outboundQueue.offer(record)`; when the queue (capacity 8192) is full
+--                       the record is dropped and `dropCount` incremented, logged every 1000 drops.
+--   docs/FAQ.md:177-181 "When the queue fills, records are dropped rather than blocking the local pipeline, and
+--                       the fast instance reaches consensus from other peers' records."
+--   FederationClient.kt:203-217, the writer thread: on a lost connection it reconnects in a loop, so a partitioned
+--                       or dead peer stops draining its queue, which then fills and drops.
+--   Clerk.kt:597-619    a periodic sweep re-sends an instance's own copy for events it still awaits copies of; it
+--                       goes through the same `send`, so it is dropped too while the queue is full.
+-- So the docs and the comment say block; the FAQ and the code say drop. The two keep different promises.
+--
+-- The minimal run (catalogue, producer, queue, consumer, 6 events; offers 2 per tick, takes 1, memory holds 3).
+--   1. Tick 1: queue 1.   2. Tick 2: queue 2.   3. Tick 3: queue 3; latency 3 ticks, past the client timeout of 2.
+--   4. Clients time out and retry; the producer now offers 4 per tick.
+--   5. Tick 4: the queue would hold 6; the process exhausts memory and crashes, losing the 3 buffered items.
+--   6. It restarts into the same retry load and crashes again.
+--
+-- Two systems below: (A) the catalogue's intake with retrying clients, exploring the four full policies and an
+-- unbounded queue in finite memory; (B) Achronic's federation queue, as the code has it and as the docs claim.
+--
+-- The evening revision. The queue is now the library connection PRIN-12 asks for, `Queue(T, capacity, full)`, and
+-- refusing and dropping are its own events (R-8 resolved by decision; the library is not yet written). A producer on
+-- a blocking queue sends only while it holds room. Retries are a stated policy, `retry : Retry`. The worker replies
+-- to each client on that client's queue. The intake's promise is now the worker's own liveness promise, over the
+-- clients' log of what they sent: every request sent eventually has an outcome. In (B) the two contradictory
+-- designs are one binding of the queue's full policy each, so "fixing a parameter by extension" (11-6) is no longer
+-- needed: a composition binds the queue.
+
+import buffer refer FullPolicy, block, reject, drop-newest, drop-oldest   -- the policy names; Queue is not written
+import time refer Timeout, AnyTimeTimeout
+import network refer Site, PartitionedLink
+import channel refer UnreliableChannel
+import kafka-3-7-1 refer Kafka-3-7-1
+import store refer RecordStore, Memory
+import log refer AppendLog
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)`, the effect `q.send(x)`, room granted by a
+-- blocking queue, and refusal and dropping as the queue's own events; it names none of those events. Written here as
+-- `<placeholder: delivery from q>(x)`, `<placeholder: rejection by q>(x)`, `<placeholder: drop by q>(x)` and
+-- `<placeholder: room granted by q to this producer>`.
+
+-- ══ (A) AN INTAKE WITH RETRYING CLIENTS ══════════════════════════════════════════════════════════════════
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type RequestKey
+entity Request(key : RequestKey)                   -- a retry is a new message carrying the same request
+type Outcome = processed(x : Request) | turned-away(x : Request) | discarded(x : Request)
+
+type Caller = client-1 | client-2
+given x1 : Request
+given x2 : Request |> filter(x -> x <> x1)
+def client-of(x : Request) : Caller =
+  match x = x1
+    true  -> client-1
+    false -> client-2
+
+-- The design space: the four full policies on a bounded queue, and a queue with no bound living in finite memory.
+type QueueDesign = bounded(policy : FullPolicy) | in-memory
+
+-- The retry policies this specimen explores. Specimen 13 explores all five that SYNTAX-NOW names.
+type Retry = none | fixed(n : Natural)
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- What a client and an operator can see: what the clients sent, and the intake's outcomes.
+contract Intake(order : Order, sent : AppendLog(Request, order), outcomes : AppendLog(Outcome, order))
+
+  -- Every request sent eventually has a recorded outcome. Per request, not per message: three sends of x1 are
+  -- settled by one outcome for x1, because a pattern on an entity compares business identity.
+  guarantee every-request-settled :
+    emitted(sent) |> all(x -> eventually(emitted(outcomes) |> contains(processed(x) | turned-away(x) | discarded(x))))
+
+  -- Per message: nothing the queue accepted is lost without a recorded decision.
+  guarantee accepted-reaches-an-outcome :
+    <placeholder: every message the queue took in appears in `outcomes`. "Took in" is an event of the queue, not an
+     entry in a published log, and `outcomes` does not carry the message's identity, so the two cannot be matched
+     by `id`. R-10 stands>
+end
+
+-- ── A QUEUE WITH NO BOUND, IN FINITE MEMORY ────────────────────────────────────────────────────────────
+
+-- Written here. `Queue(…, capacity: unbounded)` is a declared simplification: it never fills. This is the real thing
+-- it simplifies: no bound in configuration, a bound in memory, and a crash that takes everything held with no record
+-- of what it was. Its inputs and outputs must be the Queue's, whose names are not written.
+component InMemoryQueue(Item : Type, memory : Natural)
+  satisfies <placeholder: the Queue contract with capacity unbounded, whose promise never to fill this breaks>
+
+  -- sealed: the model
+  state held(n : Natural) : Item? = none
+  state head : Natural = 0
+  state tail : Natural = 0
+  state up : Boolean = true
+
+  on <placeholder: a producer's send to this queue>(x) then
+    match up
+      false ->
+        ()                                          -- sent to a dead process: lost on arrival, its own choice
+      true ->
+        match tail - head < memory
+          true ->
+            held(tail) := some(x),
+            tail := tail + 1
+          false ->                                  -- memory runs out: the process dies holding everything
+            up := false,
+            head := tail,
+            <placeholder: every held(n) := none: an assignment over all keys>
+
+  action <placeholder: this queue's delivery to its consumer>(x)
+    when up = true, held(head) = some(x)
+    then held(head) := none,
+         head := head + 1
+
+  action restarts
+    when up = false
+    then up := true
+end
+
+-- ── THE WORKER ─────────────────────────────────────────────────────────────────────────────────────────
+
+-- Takes each request from the queue, publishes what became of every request, and answers the client on its queue.
+-- It hears the queue's refusals and drops as well as the producer does: an output reaches every component that
+-- takes it as input.
+component Worker(
+  requests : Queue(Request, capacity: _, full: _),
+  to-1     : Queue(Request, capacity: _, full: _),
+  to-2     : Queue(Request, capacity: _, full: _),
+  order    : Order,
+  sent     : AppendLog(Request, order),            -- the clients' log, here only for the contract
+  outcomes : AppendLog(Outcome, order))
+  satisfies Intake(order, sent, outcomes)
+
+  on <placeholder: delivery from requests>(x) then
+    outcomes.append(processed(x)),
+    match client-of(x)
+      client-1 -> to-1.send(x)
+      client-2 -> to-2.send(x)
+
+  on <placeholder: rejection by requests>(x) then
+    outcomes.append(turned-away(x))
+
+  on <placeholder: drop by requests>(x) then
+    outcomes.append(discarded(x))
+end
+
+-- ── A RETRYING CLIENT ──────────────────────────────────────────────────────────────────────────────────
+
+-- Sends its request, then waits for the processed reply, a refusal, or its timer. On the timer it retries as its
+-- policy says. On a blocking queue it sends only while it holds room, so a retry is owed until room comes; the client
+-- must know the queue's policy to know whether to wait.
+component RetryingClient(
+  x        : Request,
+  full     : FullPolicy,
+  retry    : Retry,
+  requests : Queue(Request, capacity: _, full: _),
+  replies  : Queue(Request, capacity: _, full: _),
+  timer    : Timeout(Request),
+  order    : Order,
+  sent     : AppendLog(Request, order),
+  scratch  : RecordStore)
+
+  state scratch.tries : Natural = 0                -- messages sent for x
+  state scratch.owed  : Boolean = true             -- a message to send: the first, or a retry
+  state scratch.room  : Boolean = false            -- room held on a blocking queue
+  state scratch.done  : Boolean = false
+
+  on <placeholder: room granted by requests to this producer> then
+    room := true
+
+  action sends
+    when owed = true, done = false, full <> block or room = true
+    then owed := false,
+         room := false,
+         tries := tries + 1,
+         sent.append(x),
+         requests.send(x),
+         timer.set(x)
+
+  on timer.fires(k) then
+    match done = false and owed = false
+      false ->
+        ()                                         -- a firing after the outcome, or while a send is still owed
+      true ->
+        match retry
+          none ->
+            done := true                           -- gives up; nothing is recorded in `outcomes`
+          fixed(n) ->
+            match tries <= n
+              true  -> owed := true
+              false -> done := true
+
+  on <placeholder: rejection by requests>(y) then
+    match y = x and done = false
+      true  -> done := true, timer.cancel(x)       -- turned away: an answer
+      false -> ()                                  -- another client's message, or after I gave up
+
+  -- A late reply (I gave up, then the worker reached one of my messages) is ignored: useless work, not an error.
+  on <placeholder: delivery from replies>(y) then
+    match done
+      false -> done := true, timer.cancel(x)
+      true  -> ()
+end
+
+-- ── THE INTAKE ─────────────────────────────────────────────────────────────────────────────────────────
+
+component OverloadedIntake(
+  design        : QueueDesign,
+  retry         : Retry,
+  client-memory : RecordStore,
+  order         : Order,
+  sent          : AppendLog(Request, order),
+  outcomes      : AppendLog(Outcome, order))
+  satisfies Intake(order, sent, outcomes)
+
+  requests = match design
+               bounded(p) -> Queue(Request, capacity: 3, full: p)
+               in-memory  -> InMemoryQueue(Item: Request, memory: 3)    -- the catalogue's "memory holds 3"
+  reply-1  = Queue(Request, capacity: unbounded, full: block)
+  reply-2  = Queue(Request, capacity: unbounded, full: block)
+  timer-1  = AnyTimeTimeout(Request)
+  timer-2  = AnyTimeTimeout(Request)
+
+  worker   = Worker(requests: requests, to-1: reply-1, to-2: reply-2, sent: sent, outcomes: outcomes)
+  caller-1 = RetryingClient(x: x1, full: <placeholder: the policy of `requests`; for in-memory anything but block, since a
+                                                   queue with no bound grants no room, as I read it>,
+                            retry: retry, requests: requests, replies: reply-1, timer: timer-1, sent: sent,
+                            scratch: client-memory)
+  caller-2 = RetryingClient(x: x2, full: <placeholder: as for caller-1>,
+                            retry: retry, requests: requests, replies: reply-2, timer: timer-2, sent: sent,
+                            scratch: client-memory)
+end
+-- The client's `full` is the queue's policy, which the composition chose a line above inside a `match` on `design`;
+-- there is no way to read it back out of `requests`.
+
+component SteadyMemory extends Memory
+  asserts never-restarts : <placeholder: process-restarts never happens>
+end
+
+-- ══ (B) ACHRONIC'S FEDERATION QUEUE ══════════════════════════════════════════════════════════════════════
+
+entity ClerkRecord
+
+-- The Clerk's side: it hands each record to the peer connection once and records that it did. On a blocking queue
+-- it can hand only while it holds room; that wait is the pipeline stall the FAQ says never happens.
+component ClerkSide(
+  full     : FullPolicy,
+  outbound : Queue(ClerkRecord, capacity: _, full: _),
+  order    : Order,
+  handed   : AppendLog(ClerkRecord, order),
+  scratch  : RecordStore)
+
+  state scratch.given(r : ClerkRecord) : Boolean = false
+  state scratch.room : Boolean = false
+
+  on <placeholder: room granted by outbound to this producer> then
+    room := true
+
+  action hands(r)
+    when given(r) = false, full <> block or room = true
+    then given(r) := true,
+         room := false,
+         handed.append(r),
+         outbound.send(r)
+end
+
+-- The writer thread: takes from the outbound queue and puts each record on the wire. The drop counter: Achronic's
+-- `dropCount`, a counter, not a record of which.
+component WriterThread(
+  outbound : Queue(ClerkRecord, capacity: _, full: _),
+  wire     : <placeholder: Channel(ClerkRecord, …), its sites, orders and logs>)
+
+  on <placeholder: delivery from outbound>(r) then
+    wire.send(r)
+end
+
+component DropCounter(outbound : Queue(ClerkRecord, capacity: _, full: _), scratch : RecordStore)
+  state scratch.drops : Natural = 0
+
+  on <placeholder: drop by outbound>(r) then
+    drops := drops + 1
+end
+
+-- What FAQ.md:179-181 promises: a slow or unreachable peer never stalls the local pipeline.
+contract SlowPeerIsolated
+  guarantee clerk-never-waits :
+    <placeholder: the Clerk always holds room on the outbound queue, or needs none. A promise about whether another
+     component's action is enabled; there is no log of that>
+end
+
+-- What docs/clerk.md:44 and the PeerConnection comment promise (block), and docs/FAQ.md:31 for the pipeline: every
+-- record handed to the link eventually reaches the peer. Over what the Clerk emitted and what the channel delivered.
+contract NothingDropped(handed : AppendLog(ClerkRecord, _), delivered : AppendLog(ClerkRecord, _))
+  guarantee every-record-reaches-peer :
+    emitted(handed) |> all(r -> eventually(emitted(delivered) |> contains(r)))
+end
+
+-- The connection to one peer, with its full policy as a parameter.
+component FederatedPair(
+  policy    : FullPolicy,
+  capacity  : Natural,
+  wire      : <placeholder: as in WriterThread>,
+  order     : Order,
+  handed    : AppendLog(ClerkRecord, order),
+  delivered : AppendLog(ClerkRecord, _))
+  satisfies <placeholder: NothingDropped(handed, delivered) when policy = block; SlowPeerIsolated when policy is not
+             block>
+
+  outbound = Queue(ClerkRecord, capacity: capacity, full: policy)
+  clerk    = ClerkSide(full: policy, outbound: outbound, handed: handed, scratch: Memory)
+  writer   = WriterThread(outbound: outbound, wire: wire)
+  counter  = DropCounter(outbound: outbound, scratch: Memory)
+end
+
+-- The code as written, and the code as the docs describe it. The docs' version is knowledge asserted about the
+-- code's; the tool checks it against what the component does.
+component FederationAsCoded(wire : <placeholder: as in WriterThread>, order : Order,
+                            handed : AppendLog(ClerkRecord, order), delivered : AppendLog(ClerkRecord, _))
+  pair = FederatedPair(policy: drop-newest, capacity: 8192, wire: wire, handed: handed, delivered: delivered)
+end
+
+component FederationAsDocumented extends FederationAsCoded
+  asserts send-blocks-when-full :
+    <placeholder: when the outbound queue holds 8192 records, the Clerk holds no room until the writer has taken one>
+  asserts nothing-dropped :
+    <placeholder: NothingDropped's every-record-reaches-peer>
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+deploy
+  log = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                    auto-commit: false)
+
+  intake = OverloadedIntake(
+    design:        in-memory | bounded(block) | bounded(reject) | bounded(drop-newest) | bounded(drop-oldest),
+    retry:         none | fixed(2),
+    client-memory: Memory | SteadyMemory,
+    sent:          log,
+    outcomes:      log)
+
+  here = <placeholder: a Site>
+  peer = <placeholder: a Site>
+  federation = FederatedPair(
+    policy:    drop-newest | block,                 -- the code, and what the docs say
+    capacity:  8192,                                -- <placeholder: explored at 2 as a stand-in for 8192; no way to
+                                                    --  say "this value, shrunk for exploration">
+    wire:      UnreliableChannel(Message: ClerkRecord, from: here, to: peer,
+                                 link: PartitionedLink(first: here, second: peer, one-way: false, may-heal: true),
+                                 sender-order: <placeholder>, receiver-order: <placeholder>,
+                                 sent: <placeholder>, delivered: <placeholder>,
+                                 may-lose: false, may-duplicate: false, may-reorder: false),
+    handed:    log,
+    delivered: <placeholder: the wire's `delivered` log, the same log as the channel's parameter above>)
+  <placeholder: also deploy FederationAsDocumented, so its assertions are checked against FederationAsCoded>
+end
+
+def small = scope(sizes: { Request: 2, ClerkRecord: 3 }, depth: 14)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
+--
+-- (A) Axes: `design` (5) by `retry` (2) by `client-memory` (2). Capacity and memory 3. Every line rests on: Queue as
+-- SYNTAX-NOW describes it, read by me as first in, first out, granting room and delivering eventually, its refusals
+-- and drops its own events (the library is not written); the reply queues' `capacity: unbounded` (declared); the
+-- local InMemoryQueue and its placeholder wipe; AnyTimeTimeout, which fires whenever it likes and promises nothing
+-- about when. Views: `emitted(sent)` and `emitted(outcomes)`; no durability promise is used. `accepted-reaches-an-
+-- outcome` is a placeholder and gets no verdict.
+--
+-- Counting: each action or handler is one event, with its sends; each queue delivery, refusal or drop is one event.
+--
+-- design = in-memory
+--   retry none, client-memory = SteadyMemory
+--     every-request-settled  predicted: no violation within scope small; rests on: the list above,
+--                            SteadyMemory.never-restarts, and an artefact of the scope: two clients sending once
+--                            each cannot overfill a memory of three (C13).
+--   retry none, client-memory = Memory
+--     every-request-settled  predicted: fails (model run ending in a loop, 6 events: caller-1.sends(x1); caller-1's
+--                            memory process-restarts, so it owes x1 again; caller-1.sends(x1); restarts; sends, three
+--                            messages for x1 held; caller-2.sends(x2), memory runs out, the queue dies holding
+--                            everything; then a loop in which caller-1 does not send again); rests on: the list
+--                            above. The loop keeps every stated promise: caller-1 promised nothing about sending, and
+--                            the queue's crash recorded nothing. A client that restarts and resends is a retry,
+--                            whatever its retry setting says.
+--   retry fixed(2) (either client-memory)
+--     every-request-settled  predicted: fails (model run ending in a loop, 7 events: caller-1.sends(x1); timer-1
+--                            fires, a retry owed; caller-1.sends; fires; sends, three messages held; caller-2.sends(x2),
+--                            the queue dies; timer-1 fires, tries 3 > 2, caller-1 gives up; then a loop with no outcome
+--                            for x1); rests on: the list above. One client, not load: the timer fires whenever it likes.
+--
+-- design = bounded(block) (any retry, client-memory)
+--   every-request-settled    predicted: no violation within scope small; rests on: the list above, in particular
+--                            room being granted and messages delivered eventually. A client owes at most one message
+--                            (a Boolean), so retries while waiting for room do not pile up: the afternoon finding that
+--                            block moves the unbounded buffer to the callers holds only for callers that count what
+--                            they owe.
+--
+-- design = bounded(reject) (any)
+--   every-request-settled    predicted: no violation within scope small; rests on: the list above. A refusal is the
+--                            queue's own event; the worker hears it and records `turned-away`.
+--
+-- design = bounded(drop-newest) or bounded(drop-oldest) (any)
+--   every-request-settled    predicted: no violation within scope small; rests on: the list above, in particular
+--                            the drop being the queue's own event, which SYNTAX-NOW now says it is. Whether a recorded
+--                            discard is acceptable is a business decision the promise does not make (PRIN-6).
+--
+-- (B) Axes: `policy` (2), capacity explored at 2. Every line rests on: capacity 2 standing for 8192; Queue as above;
+-- UnreliableChannel with every switch off and its declared cut-delays-only (a real TCP connection that times out in a
+-- partition loses what it held); PartitionedLink with healing allowed but not promised; the drop counter in process
+-- memory (restarts reset it to 0, which no promise reads). Views: `emitted(handed)`, `emitted(delivered)`.
+--
+-- policy = drop-newest (the code)
+--   SlowPeerIsolated         predicted: no violation within scope small; rests on: the list above. The Clerk never
+--                            needs room. The placeholder claim is read as "ClerkSide.hands is never disabled by room".
+--   NothingDropped           predicted: fails (model run ending in a loop, 8 events: clerk.hands(r1); hands(r2), the
+--                            queue holds 2; hands(r3); the queue drops r3, its own event, and the counter counts it;
+--                            outbound delivers r1, the writer sends it; delivers r2; the wire delivers r1; delivers
+--                            r2; then a loop in which r3 never arrives); rests on: the list above. No cut is needed: a
+--                            writer that has not yet taken is as good as a peer that is down.
+-- policy = block (the docs)
+--   NothingDropped           predicted: fails (model run ending in a loop, 4 events: room granted; hands(r1);
+--                            the link cuts; outbound delivers r1, the writer sends it; then a loop with the link cut for ever); rests on: the
+--                            list above, in particular that PartitionedLink promises no heal. With a heal promised as
+--                            the link's own liveness promise: no violation within scope small. The library states
+--                            none; a design can add one only as `extends … asserts`, which METHOD-6 then lists as a
+--                            simplification, though "the network comes back" is what every design assumes.
+--   SlowPeerIsolated         predicted: fails (run, 4 events: room granted; clerk.hands(r1); room granted; hands(r2);
+--                            the queue holds 2 and grants no more room, so the Clerk cannot hand r3); rests on: the
+--                            list above, and the placeholder claim read as a state property.
+-- FederationAsDocumented
+--   send-blocks-when-full contradicts FederationAsCoded (drop-newest never withholds room). Reported against
+--   docs/clerk.md:44 and the PeerConnection comment. Kind: not one of the four; a contradiction between an assertion
+--   and the model it narrows (R-12).
+--
+-- What the docs rely on and I did not model: that a record dropped on the way to a slow peer still reaches consensus
+-- there, from a third instance's copy, from the re-send sweep (Clerk.kt:597-619, only for events the sender has not
+-- itself confirmed) or from a later record's watermark (Clerk.kt:132). Whether consensus still progresses is the
+-- real question. It is now a liveness promise I could write as `eventually(…)` over a consensus log; the Clerk's
+-- consensus is not modelled, so it has no verdict.

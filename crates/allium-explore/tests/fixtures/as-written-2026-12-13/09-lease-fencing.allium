@@ -1,0 +1,434 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery, specimen 9; written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
+-- between components, log views; friction/revision-07-12.md, friction/evening-08-13.md)
+--
+-- LEASE EXPIRY WITHOUT FENCING TOKENS (catalogue class 11)
+--
+-- The failure. Two batch runners guard the nightly interest run with a lock that has a lease. A runner pauses
+-- (garbage collection, a stalled VM) past its lease and resumes believing it still holds the lock; the other
+-- runner has taken the lock meanwhile. Both write. Interest is posted twice for one business date.
+--
+-- The evidence. Kleppmann, "How to do distributed locking", 8 February 2016 (the pause run, and the fencing token
+-- checked by the storage service as the fix; Redlock cannot provide one). Jepsen, "etcd 3.4.3", 30 January 2020:
+-- etcd's locks "did not, and can not, guarantee mutual exclusion" in an asynchronous network.
+--
+-- The minimal run (catalogue, 7 events).
+--   1. Runner 1 acquires the lock with a 10-second lease.
+--   2. Runner 1 pauses for 15 seconds.
+--   3. The lease expires.
+--   4. Runner 2 acquires the lock and posts "interest for 31 March".
+--   5. Runner 1 resumes, still believing it holds the lock.
+--   6. Runner 1 posts its own interest for 31 March.
+--   7. Interest is posted twice.
+--
+-- What writing this cold found. The catalogue's fix claim is "the store accepts writes only from the latest grant".
+-- A store that checks tokens refuses a token lower than the highest it has *applied*, and knows nothing of grants it
+-- has not yet seen a write from. So the token check catches the catalogue's run (runner 2 writes first) and misses
+-- the same run with the two writes landing in the other order. The business promise (interest once per date) needs
+-- the store to refuse a second posting for a date; the token is load-bearing only for the lock's own promise.
+--
+-- The evening revision. Every connection is a queue (PRIN-12): one into the lock, shared by both runners; one from
+-- the lock to each runner; one from each runner to the store and back. The store's inboxes are per runner on purpose:
+-- a single first-in-first-out inbox would deliver runner 1's write before runner 2's check, and the failing order
+-- would vanish. The pause in the catalogue's run is now a write sitting in runner 1's queue. Typing the runner by the
+-- queues it uses ended the placeholder types for `leases` and `store` (9-5). The lock decides on receipt, so it has
+-- no `asking` state. A grant or answer that arrives after the runner stopped waiting is handled, as ignored, with the
+-- reason written. Claims are over `emitted(applied-log)`, what the store appended: the invariant behind the date
+-- check now holds both ways, because the writer's view loses nothing.
+
+import lease refer Holder, Grant, grant
+import time refer Clock, DriftingClock, ReferenceClock
+import kafka-3-7-1 refer Kafka-3-7-1
+import store refer RecordStore, Memory, TransactionalStore
+import log refer AppendLog
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
+-- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type BusinessDate
+given runner-1 : Holder
+given runner-2 : Holder |> filter(h -> h <> runner-1)     -- two distinct runners; Holder is abstract in the library
+
+-- One posting stands for the whole run for a date (interest on every account), so a second posting for a date is the
+-- double run.
+type Posting = interest(d : BusinessDate, by : Holder)
+
+def date-of(p : Posting) : BusinessDate =
+  match p
+    interest(d, _) -> d
+
+-- What the store publishes: each posting it applied, with the token it was written under.
+type Applied = done(k : Natural, p : Posting)
+
+-- How the store judges a write. The design space.
+type Check = no-check                 -- the broken design: the store applies every write
+           | token-check              -- Kleppmann's fix: refuse a token lower than the highest applied
+           | token-and-date-check     -- refuse a lower token, and refuse a second posting for a date
+type Verdict = applied | stale | already-done
+
+-- What travels on the queues.
+type ToLock    = asks(h : Holder) | releases(h : Holder)
+type FromLock  = granted(ttl : Natural, k : Natural) | refused
+type ToStore   = is-done(d : BusinessDate) | write(k : Natural, p : Posting)
+type FromStore = tells-done(d : BusinessDate, b : Boolean) | answers(k : Natural, p : Posting, v : Verdict)
+
+def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+-- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+-- What the bank relies on, stated at the resource (PRIN-9), not at the lock: the lock is a means. Over what the
+-- store emitted: a posting the store made and the log later lost was still made.
+contract InterestRun(order : Order, applied-log : AppendLog(Applied, order))
+
+  -- Interest is posted at most once for each business date. Each entry is counted: two postings with the same
+  -- content are two events, and two postings.
+  guarantee once-per-date :
+    every d. emitted(applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1) <= 1
+end
+
+-- The lock's own purpose, seen at the store: once a write from a later grant has landed, no write from an earlier
+-- grant lands. A design that dropped the lock for a date key would keep InterestRun and break this; so it is a
+-- separate promise, kept only by designs that use the lock.
+contract FencedWrites(order : Order, applied-log : AppendLog(Applied, order))
+  guarantee no-write-from-an-earlier-holder :
+    every y, k. emitted(applied-log) |> filter(done(k, _)) |> contains(y) implies
+      before(emitted(applied-log), y) |> map(done(j, _) -> j) |> all(j -> j <= k)
+  -- The token is still the store's own report of which grant a write came under (H-01, H-17): the promise is about
+  -- the check as much as about the lock.
+end
+
+-- ── A LEASE SERVER THAT ISSUES TOKENS ──────────────────────────────────────────────────────────────────
+
+-- Written here because the library's LeaseServer offers its token only when `fenced = true`. Every real lock
+-- service of this kind (etcd's revision, ZooKeeper's zxid) issues the number; the broken design is the store not
+-- checking it. It answers each request as it receives it, on the queue of the runner that asked.
+component TokenLeaseServer(
+  clock    : Clock,
+  ttl      : clock.Ticks,
+  inbox    : Queue(ToLock, capacity: _, full: _),
+  to-1     : Queue(FromLock, capacity: _, full: _),
+  to-2     : Queue(FromLock, capacity: _, full: _),
+  order    : Order,
+  grants   : AppendLog(Grant, order),
+  db       : RecordStore)
+  <placeholder: satisfies FencedLeases from the lease library, whose actions are the version-2 call actions
+   (`asks`, `granted-with-token`, …), not queue messages; the library has not been converted>
+
+  state db.holder  : Holder? = none
+  state db.expires : clock.Ticks = 0
+  state db.now     : clock.Ticks = 0
+  state db.token   : Natural = 0
+
+  on clock.reads(v) then
+    now := v
+
+  -- All of one handler's assignments read the state before it: the grant carries token + 1, and so does the log.
+  on <placeholder: delivery from inbox>(m) then
+    match m
+      asks(h) ->
+        match holder = none or now >= expires
+          true ->
+            holder := some(h),
+            expires := now + ttl,
+            token := token + 1,
+            grants.append(grant(h, ttl, token + 1)),
+            match h = runner-1
+              true  -> to-1.send(granted(ttl, token + 1))
+              false -> to-2.send(granted(ttl, token + 1))
+          false ->
+            match h = runner-1
+              true  -> to-1.send(refused)
+              false -> to-2.send(refused)
+      releases(h) ->
+        match holder = some(h)
+          true  -> holder := none
+          false -> ()                               -- a release from a holder whose lease has passed to another
+end
+
+-- ── THE STORE THAT TAKES THE POSTINGS ──────────────────────────────────────────────────────────────────
+
+def verdict(check : Check, highest : Natural, already : Boolean, k : Natural) : Verdict =
+  match check
+    no-check ->
+      applied
+    token-check ->
+      match k >= highest
+        true  -> applied
+        false -> stale
+    token-and-date-check ->
+      match k >= highest
+        false -> stale
+        true ->
+          match already
+            true  -> already-done
+            false -> applied
+
+-- A write is a request on the runner's queue and a reply on the way back. Refusing is the store's own reply.
+-- Two inboxes, one per runner, and so two handlers with the same body: a handler names one queue.
+component InterestStore(
+  check       : Check,
+  from-1      : Queue(ToStore, capacity: _, full: _),
+  to-1        : Queue(FromStore, capacity: _, full: _),
+  from-2      : Queue(ToStore, capacity: _, full: _),
+  to-2        : Queue(FromStore, capacity: _, full: _),
+  db          : RecordStore,
+  order       : Order,
+  applied-log : AppendLog(Applied, order))
+  satisfies <placeholder: a contract over these four queues; FencedResource in the library is still in call form>
+
+  state db.highest : Natural = 0
+  state db.posted(d : BusinessDate) : Boolean = false
+
+  on <placeholder: delivery from from-1>(m) then
+    match m
+      is-done(d) ->
+        to-1.send(tells-done(d, posted(d)))
+      write(k, p) ->
+        match verdict(check, highest, posted(date-of(p)), k)
+          applied ->
+            highest := k,
+            posted(date-of(p)) := true,
+            applied-log.append(done(k, p)),
+            to-1.send(answers(k, p, applied))
+          stale ->
+            to-1.send(answers(k, p, stale))
+          already-done ->
+            to-1.send(answers(k, p, already-done))
+
+  on <placeholder: delivery from from-2>(m) then
+    match m
+      is-done(d) ->
+        to-2.send(tells-done(d, posted(d)))
+      write(k, p) ->
+        match verdict(check, highest, posted(date-of(p)), k)
+          applied ->
+            highest := k,
+            posted(date-of(p)) := true,
+            applied-log.append(done(k, p)),
+            to-2.send(answers(k, p, applied))
+          stale ->
+            to-2.send(answers(k, p, stale))
+          already-done ->
+            to-2.send(answers(k, p, already-done))
+end
+
+-- ── A BATCH RUNNER ─────────────────────────────────────────────────────────────────────────────────────
+
+-- One run for one date: take the lock, check the date has not been run, check the lease on my own clock, post,
+-- release.
+type Step = idle | asking-lock | checking | ready | posting | finished
+
+component InterestRunner(
+  me         : Holder,
+  d          : BusinessDate,
+  to-lock    : Queue(ToLock, capacity: _, full: _),
+  from-lock  : Queue(FromLock, capacity: _, full: _),
+  to-store   : Queue(ToStore, capacity: _, full: _),
+  from-store : Queue(FromStore, capacity: _, full: _),
+  clock      : Clock,                                -- the runner's own clock
+  scratch    : RecordStore)
+
+  state scratch.step       : Step = idle
+  state scratch.token      : Natural = 0
+  state scratch.lease-ends : clock.Ticks = 0         -- on my clock
+  state scratch.now        : clock.Ticks = 0
+
+  on clock.reads(v) then
+    now := v
+
+  action start
+    when step = idle
+    then step := asking-lock,
+         to-lock.send(asks(me))
+
+  -- Late replies. My memory restarts on its own, so a grant can reach me after I forgot asking, or while I wait for
+  -- a newer grant. Replies carry no reference to the request they answer, so I cannot tell which. Decided: I ignore
+  -- a grant I am not waiting for and let its lease run out. Releasing it instead could release a newer grant of
+  -- mine that the lock has not yet sent.
+  on <placeholder: delivery from from-lock>(m) then
+    match m
+      granted(t, k) ->
+        match step
+          asking-lock ->
+            step := checking,
+            token := k,
+            lease-ends := now + <placeholder: t is in the server's ticks; my clock counts its own. A conversion,
+                                 less a drift margin, and the time library says on purpose that there is none>,
+            to-store.send(is-done(d))
+          _ ->
+            ()
+      refused ->
+        match step
+          asking-lock -> step := idle
+          _           -> ()
+
+  on <placeholder: delivery from from-store>(m) then
+    match m
+      tells-done(e, b) ->
+        match step = checking and e = d
+          true ->
+            match b
+              true  -> step := finished, to-lock.send(releases(me))
+              false -> step := ready
+          false ->
+            ()                                       -- an answer to a check I made before a restart
+      answers(k, p, v) ->
+        match step = posting and k = token
+          true  -> step := finished, to-lock.send(releases(me))
+          false -> ()                                -- an answer to a write I made before a restart
+
+  action posts
+    when step = ready, now < lease-ends
+    then step := posting,
+         to-store.send(write(token, interest(d, me)))
+
+  action lease-gone
+    when step = ready, now >= lease-ends
+    then step := idle
+end
+
+-- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────
+
+component NightlyInterest(
+  check        : Check,
+  d            : BusinessDate,
+  server-clock : Clock,
+  clock-1      : Clock,
+  clock-2      : Clock,
+  lock-db      : RecordStore,
+  store-db     : RecordStore,
+  runner-mem   : RecordStore,
+  grant-order  : Order,
+  grants       : AppendLog(Grant, grant-order),
+  order        : Order,
+  applied-log  : AppendLog(Applied, order))
+  satisfies InterestRun(order, applied-log)
+  <placeholder: also satisfies FencedWrites(order, applied-log) when check is token-check or token-and-date-check>
+
+  -- Every queue unbounded: a declared simplification. Runner 1's queue to the store is where the paused write waits.
+  to-lock      = Queue(ToLock,    capacity: unbounded, full: block)
+  lock-to-1    = Queue(FromLock,  capacity: unbounded, full: block)
+  lock-to-2    = Queue(FromLock,  capacity: unbounded, full: block)
+  to-store-1   = Queue(ToStore,   capacity: unbounded, full: block)
+  to-store-2   = Queue(ToStore,   capacity: unbounded, full: block)
+  store-to-1   = Queue(FromStore, capacity: unbounded, full: block)
+  store-to-2   = Queue(FromStore, capacity: unbounded, full: block)
+
+  lock   = TokenLeaseServer(clock: server-clock, inbox: to-lock, to-1: lock-to-1, to-2: lock-to-2,
+                            order: grant-order, grants: grants, db: lock-db,
+                            ttl: <placeholder: 10 seconds in the server clock's ticks>)
+  store  = InterestStore(check: check, from-1: to-store-1, to-1: store-to-1, from-2: to-store-2, to-2: store-to-2,
+                         db: store-db, order: order, applied-log: applied-log)
+  first  = InterestRunner(me: runner-1, d: d, to-lock: to-lock, from-lock: lock-to-1, to-store: to-store-1,
+                          from-store: store-to-1, clock: clock-1, scratch: runner-mem)
+  second = InterestRunner(me: runner-2, d: d, to-lock: to-lock, from-lock: lock-to-2, to-store: to-store-2,
+                          from-store: store-to-2, clock: clock-2, scratch: runner-mem)
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+-- Runner restarts are not simplified away: `runner-mem` is process memory and restarts whenever it likes. A runner
+-- that restarts mid-run starts again and may take a newer token; every verdict below already allows that.
+deploy
+  reference = ReferenceClock
+  system = NightlyInterest(
+    check:        no-check | token-check | token-and-date-check,
+    d:            <placeholder: one business date>,
+    server-clock: reference,
+    clock-1:      reference | DriftingClock(reference: reference, ppm: 100, slack: 0),
+    clock-2:      reference,
+    lock-db:      TransactionalStore,
+    store-db:     TransactionalStore,
+    runner-mem:   Memory,
+    grants:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                              auto-commit: false),
+    applied-log:  Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                              auto-commit: false))
+end
+
+def one-date = scope(sizes: { Holder: 2, BusinessDate: 1 }, depth: 18)
+
+-- ── PROOFS ─────────────────────────────────────────────────────────────────────────────────────────────
+
+-- The two "for every size" results, as proofs. Each holds in some design cells only; `Invariant` takes a component
+-- and a promise, with no place to name the cell, so the cell is a placeholder in each.
+--
+-- Over the writer's view the invariant holds both ways: the store emitted a posting for d exactly when posted(d).
+-- In the afternoon version, over what readers get, it held one way only, because Kafka's tail cuts remove entries
+-- the store applied.
+proof date-guards-the-log satisfies Invariant(NightlyInterest, once-per-date)
+  <placeholder: in the cells where check = token-and-date-check>
+  holds(s) do
+    every d. (emitted(s.applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1)) <= 1
+      and (emitted(s.applied-log) |> contains(done(_, interest(d, _)))) = s.store.posted(d)
+  end
+end
+
+proof tokens-under-highest satisfies Invariant(NightlyInterest, no-write-from-an-earlier-holder)
+  <placeholder: in the cells where check is token-check or token-and-date-check>
+  holds(s) do
+    emitted(s.applied-log) |> map(done(j, _) -> j) |> all(j -> j <= s.store.highest)
+      and <placeholder: the log is non-decreasing, the promise itself>
+  end
+end
+-- `s.store.posted(d)` reaches into a part's sealed state from the composition. I still do not know if a composition's
+-- proof may read its parts' state (R-11).
+
+once-per-date by date-guards-the-log
+no-write-from-an-earlier-holder by tokens-under-highest
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
+--
+-- Axes: `check` (3) by `clock-1` (2). Every line also rests on: the seven queues' `capacity: unbounded` (declared),
+-- read as first in, first out and losing nothing (the Queue library is not written); TransactionalStore for the lock
+-- and the store (neither loses a write nor fails over); the notional ReferenceClock; the placeholders `ttl` (the
+-- length of every run below depends on it) and `lease-ends` (the conversion between two clocks' ticks). View:
+-- `emitted(applied-log)` only. Kafka-3-7-1 makes no durability promise, so nothing here carries over to what readers
+-- of `applied-log` get, and the tool should say so; its tail cuts fire on their own and change no verdict below.
+-- Runner restarts fire on their own and change no verdict.
+--
+-- Counting: each action or handler is one event, with its sends; each queue delivery is one event.
+--
+-- The clock axis changes nothing below: every failing run exists with one shared clock, because the window is runner
+-- 1's write sitting in its queue to the store, not the runner's reading of its clock.
+--
+-- check = no-check
+--   once-per-date     predicted: fails (run, 14 events plus ttl reference ticks and one reading: first.start;
+--                     to-lock delivers asks(runner-1), the lock grants token 1; lock-to-1 delivers, first sends
+--                     is-done; to-store-1 delivers, tells-done(d, false); store-to-1 delivers, first is ready;
+--                     first.posts, write(1, …) waits in to-store-1; the reference ticks ttl times and reads once, the
+--                     lock hears it; second.start; to-lock delivers asks(runner-2), now >= expires, token 2;
+--                     lock-to-2 delivers; to-store-2 delivers is-done, tells-done(d, false); store-to-2 delivers;
+--                     second.posts; to-store-1 delivers write(1), applied; to-store-2 delivers write(2), applied);
+--                     rests on: the list above.
+--   no-write-from-an-earlier-holder
+--                     not promised in this cell (FencedWrites is satisfied only with a token check). Checked anyway,
+--                     it fails on the same run with the last two deliveries swapped (tokens 2 then 1).
+--
+-- check = token-check
+--   once-per-date     predicted: fails (run: the same 14 events; write(1) applied with highest 0, then write(2)
+--                     applied, 2 >= 1); rests on: the list above. The catalogue's claim does not cover this: the store
+--                     has never heard of grant 2 when it applies token 1.
+--   no-write-from-an-earlier-holder
+--                     predicted: proved for every size (proof tokens-under-highest); rests on: the cell
+--                     placeholder in the proof, the placeholder conjunct in its `holds`, TransactionalStore.
+--
+-- check = token-and-date-check
+--   once-per-date     predicted: proved for every size (proof date-guards-the-log); rests on: the cell placeholder,
+--                     TransactionalStore for `store-db`. Bound to Memory, posted(d) would be forgotten at the store's
+--                     restart and the proof would fail at that step; that cell is not in the deployment.
+--   no-write-from-an-earlier-holder
+--                     predicted: proved for every size (proof tokens-under-highest); rests on: as for token-check.
+--   The tool should also report that once-per-date holds without the token half of the check; the token is needed
+--   only for FencedWrites. That design is not in the space because `Check` has no `date-check`.
+--
+-- Unreported but true: `lease-gone` and the runner's clock reading do nothing for either promise in any design. The
+-- runner's lease check narrows the window; it cannot close it. And the topology decides verdicts nobody states: with
+-- one shared first-in-first-out inbox to the store, a write runner 1 sent before the lease expired always arrives
+-- before runner 2's check, so every failing run needs runner 1 to post after the lock has seen the expiry, with a
+-- reading of its own clock that is stale. With clock-1 = reference that needs runner 1 not to have heard the reading
+-- the lock heard; I read a clock's reading as one event every reader takes part in, which rules it out, so the
+-- no-check and token-check cells would pass with a shared clock and fail with a drifting one. The clock axis would
+-- then decide the verdicts, as the catalogue expects; the per-runner inboxes above are why it does not.

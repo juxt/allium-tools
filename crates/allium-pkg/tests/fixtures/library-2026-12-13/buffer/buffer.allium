@@ -1,0 +1,107 @@
+-- LIBRARY buffer: a bounded buffer answering each offer, by full policy.
+
+library buffer
+import log refer AppendLog
+
+type FullPolicy = block | reject | drop-newest | drop-oldest
+type Answer     = accepted | refused
+
+-- An offer answered later; taken items recorded in `taken`.
+contract Buffer(Item : Type, capacity : Natural,
+                order : Order, taken : AppendLog(Item, order))
+  on offer(x : Item)
+  action answers(x : Item, a : Answer)
+  action take(x : Item)
+
+  guarantee takes-only-accepted :
+    <placeholder: every item in `emitted(taken)` was answered `accepted`, each identity at most once>
+
+  guarantee within-capacity :
+    <placeholder: accepted minus taken never exceeds capacity, for the policies that never discard>
+end
+
+-- Everything answered `accepted` is taken before the taker takes `capacity` more items.
+contract Lossless(Item : Type, taken : AppendLog(Item, _))
+  guarantee accepted-is-taken :
+    <placeholder: every item answered `accepted` appears in `emitted(taken)` before the taker takes `capacity` more
+     items>
+end
+
+-- Taken in the order accepted.
+contract InOrderTakes(Item : Type, taken : AppendLog(Item, _))
+  guarantee takes-in-order :
+    <placeholder: `emitted(taken)` is a subsequence of the items answered `accepted`, in the order they were accepted>
+end
+
+-- Every offer answered before the buffer does anything else.
+contract AnswersAtOnce(Item : Type)
+  guarantee answers-next :
+    <placeholder: after offer(x), the buffer's next event is answers(x, _)>
+end
+
+-- Refused only when full.
+contract RefusesOnlyWhenFull(Item : Type, capacity : Natural)
+  guarantee refused-means-full :
+    <placeholder: answers(x, refused) happens only when `capacity` items are held>
+end
+
+-- An in-memory bounded buffer that may restart and whose takers may overtake one another.
+component BoundedBuffer(Item : Type, capacity : Natural, policy : FullPolicy,
+                        order : Order, taken : AppendLog(Item, order))
+  satisfies Buffer(Item, capacity, order, taken)
+  <placeholder: also satisfies, by policy: reject, drop-newest, drop-oldest AnswersAtOnce(Item); reject
+   RefusesOnlyWhenFull(Item, capacity)>
+
+  state held(n : Natural) : Item? = none
+  state head : Natural = 0
+  state tail : Natural = 0
+  state asking(x : Item) : Boolean = false
+
+  on offer(x)
+    then asking(x) := true
+
+  action answers(x, a)
+    when asking(x) = true,
+         (policy = block and a = accepted and tail - head < capacity)
+           or (policy = reject and (a = accepted) = (tail - head < capacity))
+           or ((policy = drop-newest or policy = drop-oldest) and a = accepted)
+    then asking(x) := false,
+         match tail - head < capacity
+           true ->
+             held(tail) := some(x), tail := tail + 1
+           false ->
+             match policy
+               drop-oldest ->
+                 held(head) := none, head := head + 1,
+                 held(tail) := some(x), tail := tail + 1
+               block ->
+                 ()
+               reject ->
+                 ()
+               drop-newest ->
+                 ()
+
+  action take(x)
+    when held(head) = some(x)
+    then held(head) := none,
+         head := head + 1,
+         taken.append(x)
+
+  action overtakes(n)
+    when head < n, n < tail
+    then held(head) := held(n),
+         held(n) := held(head)
+
+  action restarts
+    then every n. held(n) := none,
+         every x. asking(x) := false,
+         head := tail
+end
+
+-- A buffer whose process never restarts, with one taker: lossless under block and reject, and in order.
+component SteadyBuffer extends BoundedBuffer
+  <placeholder: satisfies Lossless(Item, taken) under block and reject, and InOrderTakes(Item, taken), by the two
+   assertions below>
+  asserts never-restarts : never(restarts)
+  asserts one-taker : never(overtakes)
+end

@@ -1,0 +1,8 @@
+-- the manifest of library `isolation` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): statements as requests and replies; concurrent `SerialStore`; whole-store snapshots.
+-- version 3 (2026-12-12, evening): for log 3; anomalies over `emitted(history)`.
+-- version 4 (2026-12-13): for log 4; lock escalation modelled in `LockingStore`; `ItemLockingStore` narrows it with
+-- `never(escalates)`; placeholder asserts removed.
+library isolation
+version 4
+uses log 4

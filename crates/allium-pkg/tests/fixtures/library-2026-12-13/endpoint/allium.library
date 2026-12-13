@@ -1,0 +1,6 @@
+-- the manifest of library `endpoint` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12, evening): contract over events only; retries removed (the caller's).
+-- version 3 (2026-12-13): `Endpoint.nothing-invented` no longer promises one arrival per send; the client's own
+-- re-send modelled; `NoResendHttp-1-1` narrows it with `never(client-resends)`.
+library endpoint
+version 3

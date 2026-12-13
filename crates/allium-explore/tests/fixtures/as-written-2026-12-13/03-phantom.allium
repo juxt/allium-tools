@@ -1,0 +1,296 @@
+-- new syntax; DRAFT specimen (2026-12-12), written cold by spec-author from SYNTAX-NOW.md. Not read by the tool.
+-- Revised the same day under PRIN-10, PRIN-11 and METHOD-6 (friction/revision-01-06.md, entries V03-*), and
+-- REWRITTEN the same evening to the consolidated forms (SYNTAX-NOW, "Addendum 2026-12-12 (evening)"). What the forms
+-- resolved and what friction remains: friction/evening-01-07.md (E03-*). Queue vocabulary as in race 1 (E-1).
+--
+-- RACE 3 (catalogue class 12): PHANTOM.
+--
+-- The failure. A credit facility has a limit; each drawdown places a hold, and a hold is a new row. Two credit
+-- officers each sum the holds on the facility, see room, and insert a hold. Neither saw the other's row, because it
+-- did not exist when they looked. Row locks cannot stop it: there was no row to lock.
+--
+-- Evidence (frontier/increments/race-gallery-specimens.md, class 12). Berenson, Bernstein, Gray, Melton, O'Neil
+-- and O'Neil, "A critique of ANSI SQL isolation levels", SIGMOD 1995 (P3/A3). Adya, PhD thesis, MIT 1999 (G2 with
+-- predicate reads; cited from memory in the catalogue). frontier/consistency-substrate-findings.md: predicate and
+-- phantom serialisability is the one gap the substrate could not express.
+--
+-- Minimal run (2 writers, 1 store, 5 events). Limit 100; existing holds total 60.
+--   1. Holds on F total 60.
+--   2. T1 sums holds on F: 60; 60 + 30 <= 100.     3. T2 sums the same: 60.
+--   4. T1 inserts a hold of 30.                     5. T2 inserts a hold of 30. Total 120.
+--
+-- The design space: the isolation level, and whether the officer also updates a counter row on the facility (the
+-- usual fix short of serialisable: it turns the phantom into a lost-update conflict).
+
+import <placeholder: the stores written locally in 01-lost-update.allium and 02-write-skew.allium (F2-01), taken over
+        this file's `Slot`, `Value`, `start`, `Request`, `DbReply`, `Attempt` and `Posting` (E-5)>
+  refer TxStore, SnapshotStore, LockingStore, Check, Outcome, Till, SteadyMemory, own-or, outcome-of
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Currency
+dimension Money(ccy : Currency) of Natural
+
+entity Facility
+given ccy(f : Facility)   : Currency
+given limit(f : Facility) : Money(ccy(f))
+
+-- A drawdown request. Its hold, once placed, is a row keyed by the drawdown.
+entity Drawdown
+given facility(d : Drawdown) : Facility
+given amount(d : Drawdown)   : Money(ccy(facility(d)))
+given till(d : Drawdown)     : Till                          -- one officer takes it (PRIN-10; V01-6)
+
+-- Holds that were there before the run: the opening state of the rows (F3-01).
+given placed-at-start(d : Drawdown) : Boolean
+
+type Attempt = attempt(d : Drawdown, n : Natural)
+
+type Posting = held(d : Drawdown, f : Facility, m : Money(ccy(f)))
+
+-- The rows. "A row that does not exist" is a hold slot that holds `none` (F3-04, unchanged).
+type Slot = hold(d : Drawdown) | counter(f : Facility)
+type Value(s : Slot) = <placeholder: Money(ccy(facility(d)))? for hold(d); Natural for counter(f)>
+def start(s : Slot) =
+  match s
+    hold(d) ->
+      match placed-at-start(d)
+        true  -> some(amount(d))
+        false -> none
+    counter(_) -> 0
+
+-- A predicate read is a request and a reply, like any read. Its argument and the reply's rows still have no type
+-- (F3-03, unchanged).
+type Request = begin(tx : Attempt) | read(tx : Attempt, s : Slot) | write(tx : Attempt, s : Slot, v : Value(s))
+             | stage(tx : Attempt, m : Posting) | commit(tx : Attempt)
+             | read-where(tx : Attempt, p : <placeholder: a predicate over slots of one family, e.g. hold(e) with
+                                             facility(e) = f>)
+type DbReply = read-value(tx : Attempt, s : Slot, v : Value(s)) | outcome(tx : Attempt, o : Outcome)
+             | matched(tx : Attempt, p : <placeholder: as above>,
+                       found : <placeholder: the slots matching p that hold a value, with their values>)
+
+-- The total held on a facility as readers get it, after each new hold, each event once (`distinct-by(id)`, C12).
+def held-on(f : Facility, postings) =
+  postings |> filter(held(_, f, _))
+           |> distinct-by(id)
+           |> scan(<placeholder: the sum of amount(d) over every d with facility(d) = f and placed-at-start(d); a sum
+                    over a set of world values, not over a log, has no form (F3-02)>,
+                   (t, x) -> match x
+                     held(_, _, m) -> t + m)
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- Over what readers get. Losing a published hold can only lower a total, so Kafka's losses cannot make this fail and
+-- no durability promise is needed. A reader would object: a hold the officer placed and Kafka lost still binds the
+-- facility, and this claim no longer counts it. Over `emitted` it counts every hold placed (E03-1).
+contract CreditDesk(postings : AppendLog(Posting))
+  guarantee within-limit :
+    every f. held-on(f, postings) |> all(t -> t <= limit(f))
+end
+
+-- ── WHAT THE STORE MUST OFFER: A READ OVER A PREDICATE ───────────────────────────────────────────────────
+
+contract PredicateReads(requests : Queue(Request), replies : Queue(DbReply))
+  guarantee <placeholder: what the level promises about rows inserted after read-where; this is the whole of
+             phantom protection and the place the levels differ>
+end
+
+-- The two stores need one more request kind. In race 1 the store's one input handler matches every request; an
+-- extension cannot add an arm to an inherited handler, so each store below declares a second handler for the new
+-- kind and leaves the rest to the base (E03-2). Whether `extends` may add state and handlers at all is not shown
+-- (F3-05, V01-7).
+--
+--   check: write-write   read-where answers from the snapshot; its marks are ignored by the commit check.
+--                        Phantom ALLOWED.
+--   check: read-write    the commit aborts if any slot matching p, including one that held no value, was written
+--                        since tx began. Phantom FORBIDDEN.
+--   LockingStore         read-where share-locks the matching rows that EXIST. The new row has no lock to conflict
+--                        with. Phantom ALLOWED.
+component PredicateSnapshotStore extends SnapshotStore
+  satisfies PredicateReads(requests, replies)
+  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
+
+  on requests.deliver(m) then
+    match m
+      read-where(tx, p) -> pred-asked(tx) := some(p)
+      _                 -> <placeholder: SnapshotStore's own handler for every other request>
+
+  action answer-where(tx)
+    when open(tx) and pred-asked(tx) <> none
+    then pred-asked(tx) := none,
+         replies.send(matched(tx, <placeholder: the predicate in pred-asked(tx)>,
+                              <placeholder: the matching slots with a value, from tx's snapshot>)),
+         every s. match <placeholder: s matches the predicate>
+                    true  -> read-it(tx, s) := true           -- with or without a value: unbounded in the world,
+                    false -> ()                               -- bounded only by the scope (R03-2)
+end
+
+component PredicateLockingStore extends LockingStore
+  satisfies PredicateReads(requests, replies)
+  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
+
+  on requests.deliver(m) then
+    match m
+      read-where(tx, p) -> pred-asked(tx) := some(p)
+      _                 -> <placeholder: LockingStore's own handler for every other request>
+
+  action answer-where(tx)
+    when open(tx) and pred-asked(tx) <> none
+         and <placeholder: no other transaction holds a matching slot exclusively>
+    then pred-asked(tx) := none,
+         replies.send(matched(tx, <placeholder: the predicate>, <placeholder: the matching slots with a value>)),
+         every s. match <placeholder: s matches the predicate> and start(s) <> none   -- rows that exist only
+                    true  -> shares(tx, s) := true
+                    false -> ()
+end
+
+-- ── THE CREDIT OFFICER ─────────────────────────────────────────────────────────────────────────────────
+
+type Step = idle | summing | reading-counter | committing | done
+
+contract OfficerDuty(me : Till, requests : Queue(Request))
+  guarantee takes-every-drawdown :
+    every d. till(d) = me and not(placed-at-start(d)) implies
+      eventually(emitted(requests) |> contains(begin(attempt(d, _))))
+end
+
+component Officer(
+  requests       : Queue(Request),
+  replies        : Queue(DbReply),
+  scratch        : RecordStore,
+  me             : Till,
+  touch-counter  : Boolean)                    -- the design choice: also bump a counter row on the facility
+  satisfies OfficerDuty(me, requests)
+
+  state scratch.step(d : Drawdown)  : Step    = idle
+  state scratch.tries(d : Drawdown) : Natural = 0
+  state scratch.total(d : Drawdown) : Money(ccy(facility(d)))? = none
+
+  action take(d)
+    when till(d) = me and step(d) = idle and not(placed-at-start(d))
+    then requests.send(begin(attempt(d, tries(d)))),
+         requests.send(read-where(attempt(d, tries(d)), <placeholder: hold(e) with facility(e) = facility(d)>)),
+         step(d) := summing
+
+  -- `decide` was its own action, fired once the sum and (if asked) the counter were in. With every reply now handled
+  -- where it arrives, the decision moved into the handler, written twice: once after the sum when no counter is read,
+  -- once after the counter (E03-3). The counter is read, not written blind: under locking only a read takes the
+  -- shared lock that makes two officers deadlock rather than both commit.
+  on replies.deliver(m) then
+    match m
+      matched(attempt(d, n), _, found) ->
+        match till(d) = me and n = tries(d) and step(d) = summing
+          true ->
+            total(d) := some(<placeholder: the sum of the values in `found`; `found` is not a log, so `reduce` may
+                              not apply (F3-03)>),
+            match touch-counter
+              true  -> requests.send(read(attempt(d, n), counter(facility(d)))),
+                       step(d) := reading-counter
+              false ->
+                match <placeholder: the sum just computed> + amount(d) <= limit(facility(d))
+                  true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
+                           requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
+                           requests.send(commit(attempt(d, n))),
+                           step(d) := committing
+                  false -> step(d) := done
+          false -> ()
+      read-value(attempt(d, n), counter(_), c) ->
+        match till(d) = me and n = tries(d) and step(d) = reading-counter and total(d) <> none
+          true ->
+            match own-or(total(d), 0) + amount(d) <= limit(facility(d))
+              true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
+                       requests.send(write(attempt(d, n), counter(facility(d)), c + 1)),
+                       requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
+                       requests.send(commit(attempt(d, n))),
+                       step(d) := committing
+              false -> step(d) := done
+          false -> ()
+      read-value(_, hold(_), _) -> ()                  -- this officer never reads a hold by its row
+      outcome(attempt(d, n), o) ->
+        match till(d) = me and n = tries(d) and step(d) = committing
+          true ->
+            match o
+              committed -> step(d) := done
+              aborted   -> step(d) := idle,
+                           tries(d) := tries(d) + 1,
+                           total(d) := none
+          false -> ()
+end
+
+component CreditSystem(
+  postings      : AppendLog(Posting),
+  requests      : Queue(Request),
+  replies       : Queue(DbReply),
+  books         : TxStore(requests, replies, postings),
+  scratch-1     : RecordStore,
+  scratch-2     : RecordStore,
+  touch-counter : Boolean)
+  satisfies CreditDesk(postings)
+
+  officer-1 = Officer(requests: requests, replies: replies, scratch: scratch-1, me: till-1, touch-counter: touch-counter)
+  officer-2 = Officer(requests: requests, replies: replies, scratch: scratch-2, me: till-2, touch-counter: touch-counter)
+end
+
+deploy
+  requests = Queue(Request, capacity: 0, full: block)
+  replies  = Queue(DbReply, capacity: 0, full: block)
+  postings = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,   -- its losses fire on their own;
+                         unclean-leader-election: false, auto-commit: false) -- not load-bearing here
+  db  = PredicateSnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write)
+      | PredicateLockingStore(requests: requests, replies: replies, changes: postings)
+      | PredicateSnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)
+  system = CreditSystem(postings: postings, requests: requests, replies: replies, books: db,
+                        scratch-1: SteadyMemory, scratch-2: SteadyMemory, touch-counter: false | true)
+end
+
+-- Two drawdowns placed at the start (30 + 30 = 60) and two new ones of 30 each.
+def two-officers = scope(sizes: { Facility: 1, Drawdown: 4 }, depth: 14)
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
+
+-- Limit 100; d1, d2 placed at start (30 each); d3 at till-1, d4 at till-2, 30 each. Faults that fire: Kafka's
+-- refusals, leader changes and lost tails (not load-bearing: loss only lowers a total). Every line rests on these
+-- placeholders, not repeated below: `Value(s)`, the opening sum (F3-02), the predicate and its reply (F3-03), the sum
+-- over `found`, the inherited handlers in the extensions (E03-2), "commit applies every written slot" (E-9), and the
+-- queues at capacity 0. Every "no violation" here also rests on `answer-where` marking every matching slot, which is
+-- bounded by the scope and so cannot be lifted to every size as written (R03-2). The officer's decision now happens
+-- in the step its last reply arrives, where at noon `decide` was a step of its own; the noon counts below folded
+-- `decide` in anyway, so they were short by two. Recounted.
+--
+-- db = PredicateSnapshotStore(check: write-write), touch-counter = false
+--   CreditDesk.within-limit  predicted: fails (run, 6 events: take d3; take d4; answer-where d3 (60), and d3 writes
+--                            hold(d3) and asks to commit in the same step; answer-where d4 (60), the same; decide d3
+--                            committed; decide d4 committed, since they wrote different slots. held-on [60, 90, 120]);
+--                            rests on: no simplification.
+-- db = PredicateLockingStore, touch-counter = false
+--   within-limit             predicted: fails (run, 8 events: as above, with lock-for-write on hold(d3) and on
+--                            hold(d4) before commit-one d3 and commit-one d4; both share-lock hold(d1) and hold(d2);
+--                            hold(d3) and hold(d4) held no value, so nothing locked them); rests on: no simplification.
+-- db = PredicateSnapshotStore(check: read-write), either touch-counter
+--   within-limit             predicted: no violation within scope two-officers (d4's answer-where marked hold(d3) as
+--                            read; commit 1 wrote it after d4 began; d4 aborts, retries, sums 90, declines); rests
+--                            on: SteadyMemory.never-restarts, SnapshotStore.never-crashes,
+--                            SnapshotStore.never-aborts-on-its-own.
+-- touch-counter = true, db = PredicateSnapshotStore(check: write-write)
+--   within-limit             predicted: no violation within scope two-officers (both write counter(f); decide d4
+--                            aborts; the retry sums 90 and declines); rests on: SteadyMemory.never-restarts,
+--                            SnapshotStore.never-crashes, SnapshotStore.never-aborts-on-its-own,
+--                            SnapshotStore.snapshot-at-first-read.
+-- touch-counter = true, db = PredicateLockingStore
+--   within-limit             predicted: no violation within scope two-officers (both share-lock counter(f) by reading
+--                            it; both writes wait; one is the deadlock victim; it retries and declines); rests on:
+--                            SteadyMemory.never-restarts, LockingStore.never-crashes,
+--                            LockingStore.victims-only-when-closing; placeholder: the deadlock cycle condition.
+--
+-- Progress: not claimed here. The officer's promise (`OfficerDuty`) is stated so that a progress claim could rest on
+-- it, but the desk's claim would need a decline observable (E-10) and has the locking livelock of race 2 (E-12, E-13).
+--
+-- Roughest providers (METHOD-6): without SteadyMemory, an officer may take a drawdown again after a restart, reusing
+-- its attempt id; the re-run's read-where answers from the stale snapshot of the first attempt. Not worked for every
+-- cell; flagged as the place to add realism next.
+--
+-- A finding against the catalogue (unchanged): class 12 says this is "where repeatable read and snapshot isolation
+-- differ in the other direction from class 2". In this run they do not differ: both allow it. Snapshot isolation
+-- forbids the phantom READ (A3: the same predicate read twice gives the same answer), but this minimal run is
+-- predicate write skew, which snapshot isolation allows. A run that separates the two levels needs a promise about
+-- reading a predicate twice in one transaction, which is a promise about the store, not about the bank (F3-06).

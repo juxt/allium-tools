@@ -645,7 +645,7 @@ impl<'a> Design<'a> {
         // The scope's numbers, read by the explorer as its number bound (never chosen per instance).
         if self.needs_numbers {
             let span = self.comp.span;
-            self.members.insert(0, Member::Given(Given { name: nm(NUMBERS, span), params: None, result: TypeExpr::named(nm("Natural", span)), narrowed: Vec::new(), where_clause: None, span }));
+            self.members.insert(0, Member::Given(Given { name: nm(NUMBERS, span), params: None, result: TypeExpr::named(nm("Natural", span)), narrowed: Vec::new(), where_clause: None, fact: None, span }));
         }
         let logs = self
             .logs
@@ -727,6 +727,10 @@ impl<'a> Design<'a> {
             return;
         }
         self.decide_kinds();
+        self.provider_worlds();
+        if !self.errors.is_empty() {
+            return;
+        }
         self.declared_simplifications();
         self.state();
         if !self.errors.is_empty() {
@@ -1453,7 +1457,11 @@ impl<'a> Design<'a> {
 
     fn rename_type(&self, inst: &str, t: &TypeExpr) -> TypeExpr {
         let i = &self.instances[inst];
-        let mut out = TypeExpr { args: t.args.iter().map(|a| self.rename(inst, a, &[])).collect(), ..t.clone() };
+        let mut out = TypeExpr {
+            args: t.args.iter().map(|a| self.rename(inst, a, &[])).collect(),
+            labelled: t.labelled.iter().map(|(l, a)| (l.clone(), self.rename(inst, a, &[]))).collect(),
+            ..t.clone()
+        };
         if let Some(Bound::Type(n)) = i.args.get(&t.name.text) {
             out.name = nm(n, t.name.span);
         }
@@ -1479,6 +1487,71 @@ impl<'a> Design<'a> {
                     _ => self.error(Span::default(), "the world", "only declarations of the world belong outside a component"),
                 }
             }
+        }
+    }
+
+    /// What a library provider whose model runs is written over (2026-12-13): the declarations
+    /// of the world in its library's file (`type Acks = all | leader-only | none`, `type Group`),
+    /// the types and givens declared in the contracts it satisfies (`OrderedLog`'s `Record`,
+    /// `Partition`, `Consumer`), and its own (`given group-of(c : Consumer) : Group`). Each is
+    /// one declaration however many instances run (a type is a set of values, shared), and a name
+    /// the spec declares itself is the spec's.
+    fn provider_worlds(&mut self) {
+        let models: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::Model && !i.local).map(|i| i.name.clone()).collect();
+        let mut added: Vec<(String, String)> = Vec::new();
+        for n in models {
+            let inst = self.instances[&n].clone();
+            let mut found: Vec<&'a Member> = Vec::new();
+            if let Some((_, i)) = self.lib.providers.get(&inst.comp.name.text).copied() {
+                for item in &self.lib.specs[i].items {
+                    if let Item::Member(m @ (Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Given(_) | Member::Definition(_))) = item {
+                        found.push(m);
+                    }
+                }
+            }
+            let mut contracts: Vec<String> = inst.comp.satisfies.iter().map(|s| s.name.text.clone()).collect();
+            let mut seen = HashSet::new();
+            while let Some(c) = contracts.pop() {
+                if !seen.insert(c.clone()) {
+                    continue;
+                }
+                let Some((k, _)) = self.lib.contracts.get(&c).copied() else { continue };
+                contracts.extend(k.extends.iter().map(|x| x.text.clone()));
+                found.extend(k.members.iter().filter(|m| matches!(m, Member::Type(_) | Member::Given(_))));
+            }
+            found.extend(inst.comp.members.iter().filter(|m| matches!(m, Member::Type(_) | Member::Given(_))));
+            for m in found {
+                let name = match m {
+                    Member::Type(t) => &t.name.text,
+                    Member::Dimension(d) => &d.name.text,
+                    Member::Entity(e) => &e.name.text,
+                    Member::Given(g) => &g.name.text,
+                    Member::Definition(d) => &d.name.text,
+                    _ => continue,
+                };
+                if self.world_names.contains(name) {
+                    continue;
+                }
+                self.world_names.insert(name.clone());
+                if let Member::Type(t) = m {
+                    if let Some(TypeDef::Sum(alts)) = &t.definition {
+                        for a in alts {
+                            self.ctor_sum.insert(a.name.text.clone(), t.name.text.clone());
+                            self.world_names.insert(a.name.text.clone());
+                        }
+                        self.sums.insert(t.name.text.clone(), alts.clone());
+                    }
+                }
+                added.push((name.clone(), inst.describe()));
+                self.members.push(m.clone());
+            }
+        }
+        if !added.is_empty() {
+            let span = self.comp.span;
+            self.note(NoteKind::Assumed, span, format!(
+                "declared by the providers whose models run, one each however many instances run: {}",
+                added.iter().map(|(n, by)| format!("`{n}` ({by})")).collect::<Vec<_>>().join(", ")
+            ));
         }
     }
 
@@ -2294,7 +2367,7 @@ impl<'a> Design<'a> {
         let span = self.comp.span;
         for (name, msg) in self.acked.clone() {
             let state = format!("{name}.acknowledged");
-            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], maybe: false, to: None, span };
+            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
             self.states.insert(state.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
             self.members.push(Member::State(State { ghost: false, store: None, name: nm(&state, span), params: None, result: Some(ty), start: Some(name_e("$nil", span)), span }));
             self.note(NoteKind::Assumed, span, format!(
@@ -2304,7 +2377,7 @@ impl<'a> Design<'a> {
         }
         for (name, msg) in self.logs.clone() {
             let contents = format!("{name}.contents");
-            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], maybe: false, to: None, span };
+            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
             self.states.insert(contents.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
             self.members.push(Member::State(State { ghost: false, store: None, name: nm(&contents, span), params: None, result: Some(ty), start: Some(name_e("$nil", span)), span }));
             self.note(NoteKind::Assumed, span, format!(
@@ -3458,7 +3531,7 @@ impl<'a> Design<'a> {
                     continue;
                 }
             };
-            let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], maybe: false, to: None, span };
+            let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
             let add = |this: &mut Self, name: &str, ty: TypeExpr, start: Expr, ghost: bool| {
                 let flat = format!("{q}.{name}");
                 this.states.insert(flat.clone(), StateRole { owner: Some(q.clone()), ghost, ..Default::default() });

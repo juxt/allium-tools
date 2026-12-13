@@ -1,0 +1,648 @@
+-- new syntax, illustrative, not CLI-checkable (race gallery, specimen 12; written cold 2026-12-12; revised the same
+-- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
+-- between components, log views, liveness as a component's own promise; friction/revision-07-12.md,
+-- friction/evening-08-13.md)
+--
+-- STALL: POISON PILL AND PROTOCOL BLOCK (catalogue class 9)
+--
+-- The failure. (A) A record arrives that the consumer cannot process; it cannot skip it without breaking order,
+-- so everything behind it waits. The usual cause is a producer and a consumer that disagree on a format or a limit,
+-- both live at once during a rollout. (B) A protocol blocks for ever when one party waits on another that has
+-- crashed: a two-phase-commit participant that voted yes holds its lock until the coordinator returns.
+--
+-- The evidence. CrowdStrike, "Channel file 291 incident root cause analysis", 6 August 2024 (21 fields defined, 20
+-- supplied; hosts crashed at boot). Cloudflare, 18 November 2025 (a feature file doubled past a hard limit; proxies
+-- failed each time it was regenerated; read through excerpts). Spring for Apache Kafka reference, "Handling
+-- exceptions" (without an error-handling deserialiser the consumer "will continually emit exceptions for the same
+-- record"). RBS, NatWest and Ulster Bank, June 2012 (an incompatible batch-scheduler upgrade; 6.5 million customers;
+-- £56 million in fines, November 2014). Fineract COB lock (a loan locked by close-of-business rejects writes; a
+-- worker that dies without recording an error leaves it locked: an inference). Achronic docs/arbiter.md:44
+-- (a deterministic exception is ordinary output) and :36 (a deferred event's keys block every later event on them
+-- until the next cycle). Two-phase commit blocking: Bernstein, Hadzilacos and Goodman, 1987.
+--
+-- The minimal runs (catalogue).
+--   (A) poison pill, 1 partition, 1 consumer, 5 events.
+--     1. The partition holds r1 (written by producer version 2), then r2 and r3.
+--     2. The consumer (version 1) reads r1 and fails to decode it.
+--     3. It does not commit the offset, and restarts from r1.
+--     4. Steps 2 and 3 repeat for ever.
+--     5. r2 and r3 are never processed; lag grows without bound.
+--   (B) protocol block, coordinator and 1 participant, 5 events.
+--     1. The coordinator sends "prepare".   2. The participant locks the account and votes yes.
+--     3. The coordinator crashes before sending a decision.
+--     4. The participant may neither commit nor abort on its own; the account stays locked.
+--     5. Every later debit on the account waits until the coordinator recovers.
+--   (B) is written with two participants: with one, aborting on a timeout after voting yes looks safe, and the
+--   reason it is not (the other participant committed) cannot appear.
+--
+-- The evening revision. (A) The poison pill is now what it always was, a liveness failure: the consumer promises
+-- that every record it is handed is eventually settled, and the retry design breaks that promise in a run ending in
+-- a loop. A second promise, over what readers of `side` get, catches R-14 (the evidence lost with the failure): its
+-- premise is over what the consumer emitted, its conclusion over what readers get, and Kafka states no durability
+-- promise to carry one to the other. (B) The parties meet through queues. A participant votes in the handler that
+-- receives `prepare`, so a vote and a lock are one step. The register answers the party that proposed, on its queue.
+-- `no-endless-lock`, a placeholder all afternoon, is each participant's own liveness promise. Writing it showed that
+-- every verdict on it rests on a timer that eventually fires and a host that eventually recovers, which no library
+-- states; I added both as narrowings, so they are listed as simplifications.
+--
+-- Liveness RESTATED 2026-12-13 as bounded responses with escapes (DECISIONS 2026-12-13). (A) A record is settled
+-- before the consumer receives the next one: the poison pill is now a finite run. (B) A participant that voted yes
+-- decides, or raises the transaction as in doubt to an operator, before its timer has fired three times; it
+-- publishes each wait, so the frame is in its log. Friction: friction/probability-and-bounded.md (PB-*).
+
+import log refer OrderedLog, AppendLog
+import kafka-3-7-1 refer Kafka-3-7-1
+import network refer Host, CrashingHost
+import time refer Timeout, AnyTimeTimeout
+import store refer RecordStore, TransactionalStore
+-- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
+-- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
+
+-- ══ (A) THE POISON PILL ══════════════════════════════════════════════════════════════════════════════════
+
+-- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
+
+type Format = v1 | v2                               -- message formats, in the order they were introduced
+
+def reads(reader : Format, f : Format) : Boolean =  -- a version-1 reader cannot read version 2
+  match reader
+    v2 -> true
+    v1 -> match f
+            v1 -> true
+            v2 -> false
+
+-- What the consumer does with a record it cannot decode. The design space.
+type OnFailure = retry                              -- the broken design: go back and try again
+               | skip                               -- also broken: commit past it and say nothing
+               | dead-letter                        -- set aside with the record, as the payment intake does
+               | as-output                          -- Achronic: a deterministic failure is an ordinary outcome
+
+type Outcome(R : Type) = processed(r : R) | failed(r : R)
+
+-- What the consumer publishes of what it was handed: the record and the offset it was handed at.
+type Handed(R : Type) = handed(r : R, o : Offset)
+
+def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+-- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
+
+-- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
+
+-- To state anything from outside I had to make the consumer publish what it was handed (`received`). It is an
+-- observable bought for the promise.
+contract Consumption(
+  source       : OrderedLog,
+  order        : Order,
+  received     : AppendLog(Handed(source.Record), order),
+  outcomes     : AppendLog(Outcome(source.Record), order),
+  dead-letters : AppendLog(source.Record, order))
+
+  -- Nothing is skipped silently: when a record is settled, every record received at a lower offset was settled
+  -- before it. Over what the consumer emitted.
+  guarantee nothing-skipped-silently :
+    every r, o, s, q, y.
+      emitted(received) |> contains(handed(r, o)) and emitted(received) |> contains(handed(s, q)) and o < q and
+      merge(emitted(outcomes), emitted(dead-letters))
+        |> filter(processed(s) | failed(s) | s) |> contains(y)
+      implies
+        before(merge(emitted(outcomes), emitted(dead-letters)), y) |> contains(processed(r) | failed(r) | r)
+  -- `merge` of a log of outcomes with a log of records: two entry types. SYNTAX-NOW shows merge only of one type.
+
+  -- The consumer's own promise, bounded (2026-12-13) in its own frame, what it has received: every record it is
+  -- handed is settled before it receives another. Success is processed(r); the escapes are failed(r) and the
+  -- dead letter. The trigger is in `received`, the responses in a merge of the other two (PB-16). This is what
+  -- settled-before-next below meant; the placeholder there is kept as it was (PB-27).
+  guarantee every-record-settled :
+    every r, o. emitted(received) |> contains(handed(r, o)) implies
+      merge(emitted(outcomes), emitted(dead-letters))
+        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 1))
+
+  -- The same promise as readers of the published logs see it. Premise over what the consumer emitted; conclusion
+  -- over what readers get; the bound in the consumer's emitted frame, looser, since readers see a record only once
+  -- the log has replicated it. Only a durability promise of the logs links the two views, and no lag bound links
+  -- their frames (PB-28).
+  guarantee settlement-reaches-readers :
+    every r, o. emitted(received) |> contains(handed(r, o)) implies
+      merge(outcomes, dead-letters)
+        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 2))
+
+  -- No stall: a record received is settled before the consumer receives anything else.
+  guarantee settled-before-next :
+    <placeholder: in merge(emitted(received), emitted(outcomes), emitted(dead-letters)), every received entry is
+     followed by its settlement before the next received entry. A merge of three entry types>
+
+  -- The same promise in the producer's frame, which also catches a consumer that crashes on the record.
+  guarantee settled-before-the-log-moves-on :
+    <placeholder: every r is settled before the log holds 3 more records after it. Compares the source's order
+     with the consumer's: a type error by PRIN-8, unless the deployment puts them in one order>
+end
+
+-- ── THE PRODUCERS ──────────────────────────────────────────────────────────────────────────────────────
+
+-- A producer writes records in its own format. Its append is its own event; the format of what it writes is
+-- therefore its own business, which ties the world's `format` to the deployment's choice of version.
+component Producer(version : Format, sink : OrderedLog)
+  given format(r : sink.Record) : Format
+  action produces(r)
+    when format(r) = version
+    then sink.append(r)
+end
+-- `format` is declared inside the producer so that the guard can use it, but every producer and the consumer need
+-- the same `format`. I do not know where a `given` shared by three components over one provider's type lives.
+
+-- ── THE CONSUMER ───────────────────────────────────────────────────────────────────────────────────────
+
+component PaymentConsumer(
+  source       : Kafka-3-7-1,                       -- typed by the provider: OrderedLog has the actions, the
+  me           : source.Consumer,                   -- commit and replay, but not as calls I could find a type for
+  version      : Format,
+  on-failure   : OnFailure,
+  order        : Order,
+  received     : AppendLog(Handed(source.Record), order),
+  outcomes     : AppendLog(Outcome(source.Record), order),
+  dead-letters : AppendLog(source.Record, order))
+  satisfies Consumption(source, order, received, outcomes, dead-letters)
+
+  given format(r : source.Record) : Format          -- <placeholder: the producers' `format`, shared>
+
+  -- Kafka is a provider the consumer takes part in, not a queue: `hand` reaches every consumer, and each keeps its
+  -- own.
+  on source.hand(c, r, o) then
+    match c = me
+      false ->
+        ()                                          -- a hand to another consumer
+      true ->
+        received.append(handed(r, o)),
+        match reads(version, format(r))
+          true ->
+            outcomes.append(processed(r)),
+            source.commit(me, source.partition-of(r), o + 1)
+          false ->
+            match on-failure
+              retry ->
+                source.replay(me, source.partition-of(r))   -- back to the start: the library has no seek; the same
+                                                            -- as Spring's seek here, because r1 is at offset 0
+              skip ->
+                source.commit(me, source.partition-of(r), o + 1)
+              dead-letter ->
+                dead-letters.append(r),
+                source.commit(me, source.partition-of(r), o + 1)
+              as-output ->
+                outcomes.append(failed(r)),
+                source.commit(me, source.partition-of(r), o + 1)
+end
+-- The consumer's other inputs from Kafka (`resumes`, the acknowledgements of its appends to `side`) are not
+-- handled. I do not know whether a component accepts every output of a provider it is bound to, or only those it
+-- names; if every one, this consumer is incomplete.
+
+-- ══ (B) THE PROTOCOL BLOCK ═══════════════════════════════════════════════════════════════════════════════
+
+type Tx
+type Party = first | second
+type Decision = commit | abort
+type Proposer = from-coordinator | from-first | from-second
+
+-- What a participant does when it has voted yes and hears nothing.
+type AfterYes = wait                                -- classic two-phase commit: blocks
+              | abort-on-timeout                    -- does not block, and breaks atomicity
+              | ask-register                        -- the fix: the decision is a write-once register held by a
+                                                    -- consensus group; coordinator and participant race to fill it
+
+-- What a participant publishes: its yes vote (bought for the liveness promise) and its decision. From 2026-12-13
+-- also each wait (bought for the bound's frame, PB-12) and the escape: in doubt, raised to an operator, who may make
+-- the heuristic decision XA allows. The lock stays held until a decision arrives.
+type Result = voted-yes(tx : Tx) | done(tx : Tx, d : Decision) | waited(tx : Tx) | in-doubt(tx : Tx)
+
+def most-waits : Natural = 3
+
+-- What travels on the queues.
+type ToParticipant = prepare(tx : Tx) | decision(tx : Tx, d : Decision)
+type Vote          = vote(p : Party, tx : Tx, yes : Boolean)
+type ToRegister    = propose(by : Proposer, tx : Tx, d : Decision)
+type FromRegister  = decided(tx : Tx, d : Decision)
+
+-- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
+
+contract AtomicCommit(
+  order-1 : Order, results-1 : AppendLog(Result, order-1),
+  order-2 : Order, results-2 : AppendLog(Result, order-2))
+
+  -- Atomicity: the two participants never reach different decisions. Two logs in two orders, compared by content.
+  guarantee same-decision :
+    every tx, d1, d2.
+      emitted(results-1) |> contains(done(tx, d1)) and emitted(results-2) |> contains(done(tx, d2)) implies d1 = d2
+end
+
+-- No endless lock, bounded (2026-12-13): a participant that voted yes decides, or raises the transaction in doubt,
+-- before it has waited three times. Its own promise about its own outputs, in its own frame.
+contract NoEndlessLock(order : Order, results : AppendLog(Result, order))
+  guarantee no-endless-lock :
+    every tx. emitted(results) |> contains(voted-yes(tx)) implies
+      emitted(results) |> responds(voted-yes(tx), done(tx, _) | in-doubt(tx),
+                                   within(emitted(results) |> filter(waited(tx)), most-waits))
+
+  -- A participant that raised every transaction in doubt at once would keep the promise above. What the bank means
+  -- by "no endless lock" includes "rarely in doubt", which is a rate (PB-23). The bound is mine.
+  watch in-doubt-rate :
+    <placeholder: emitted(results) |> filter(in-doubt(_)) counted, against emitted(results) |> filter(voted-yes(_))
+     counted, over 1 day> < 0.001
+end
+
+-- ── THE REGISTER ───────────────────────────────────────────────────────────────────────────────────────
+
+-- Whoever proposes first for a transaction fixes its decision; each proposer is answered with it. Written here;
+-- nothing in the library offers it. It stands for a consensus group, which can be unavailable: it goes down and
+-- comes back on its own, and while down it answers nobody.
+contract DecisionRegister
+  guarantee first-proposal-wins :
+    <placeholder: every decided(tx, d) it sends for one tx has the same d, and d was the first proposal for tx>
+  guarantee answers :
+    <placeholder: every proposal is answered within a bound. Its own promise; its outputs are queue sends, not a log,
+     `responds(…)` takes a log view, and the register has no frame of its own to count in (2026-12-13)>
+end
+
+component WriteOnceRegister(
+  inbox  : Queue(ToRegister, capacity: _, full: _),
+  to-c   : Queue(FromRegister, capacity: _, full: _),
+  to-1   : Queue(FromRegister, capacity: _, full: _),
+  to-2   : Queue(FromRegister, capacity: _, full: _))
+  <placeholder: satisfies DecisionRegister only in part: it keeps first-proposal-wins; `answers` fails while it is
+   down for ever, which nothing stops>
+
+  -- sealed: the model
+  state value(tx : Tx) : Decision? = none
+  state owed(by : Proposer, tx : Tx) : Boolean = false
+  state up : Boolean = true
+
+  on <placeholder: delivery from inbox>(m) then      -- kept even while down
+    match m
+      propose(by, tx, d) ->
+        owed(by, tx) := true,
+        match value(tx)
+          none    -> value(tx) := some(d)
+          some(_) -> ()
+
+  action answers(by, tx, d)
+    when up = true, owed(by, tx) = true, value(tx) = some(d)
+    then owed(by, tx) := false,
+         match by
+           from-coordinator -> to-c.send(decided(tx, d))
+           from-first       -> to-1.send(decided(tx, d))
+           from-second      -> to-2.send(decided(tx, d))
+
+  action goes-down
+    when up = true
+    then up := false
+
+  action comes-up
+    when up = false
+    then up := true
+
+  asserts takes-proposals-while-down :
+    <placeholder: a proposal sent while the group has no quorum is kept and decided on; a real group without a quorum
+     decides nothing>
+end
+-- The afternoon version could not say where this simplification belonged (R-5). A provider's own `asserts` is the
+-- evening form, so it is written there, in a provider I wrote myself.
+
+component SteadyRegister extends WriteOnceRegister
+  asserts never-down : <placeholder: goes-down never happens>
+  asserts answers-eventually : <placeholder: every owed proposal is answered within a bound; see DecisionRegister.answers>
+end
+
+-- ── TIMERS AND HOSTS THAT EVENTUALLY ACT ───────────────────────────────────────────────────────────────
+
+-- The library's AnyTimeTimeout may fire whenever it likes and promises nothing about firing at all; CrashingHost
+-- promises nothing about recovering. Neither has a log, so `eventually(…)` could not state them; each is a narrowing,
+-- which METHOD-6 lists as a simplification. Since 2026-12-13 they are the unbounded part the decision leaves: the
+-- timer's firing is the frame of no-endless-lock advancing, and recovery is needed by no bounded verdict (PB-18).
+component FiringTimeout(Key : Type) extends AnyTimeTimeout(Key)
+  asserts fires-eventually : <placeholder: a timer set and not cancelled eventually fires>
+end
+
+component RecoveringHost extends CrashingHost
+  asserts recovers-eventually : <placeholder: after crashes, recovers eventually happens>
+end
+
+-- ── THE PARTIES ────────────────────────────────────────────────────────────────────────────────────────
+
+type Phase = idle | voted | finished
+
+component Participant(
+  me       : Party,
+  proposer : Proposer,                               -- how the register knows to answer me
+  after    : AfterYes,
+  timer    : Timeout(Tx),
+  inbox    : Queue(ToParticipant, capacity: _, full: _),
+  to-coord : Queue(Vote, capacity: _, full: _),
+  to-reg   : Queue(ToRegister, capacity: _, full: _),
+  from-reg : Queue(FromRegister, capacity: _, full: _),
+  order    : Order,
+  results  : AppendLog(Result, order),
+  scratch  : RecordStore)
+  satisfies NoEndlessLock(order, results)
+
+  state scratch.phase(tx : Tx) : Phase = idle
+  state scratch.locked : Boolean = false             -- the account the transaction debits
+  state scratch.waits(tx : Tx) : Natural = 0         -- timer firings while voted (2026-12-13)
+
+  -- A participant cannot refuse to receive `prepare`; if it cannot lock, it votes no. A decision that arrives after
+  -- I decided is late: under abort-on-timeout a commit arriving after my abort is the atomicity failure itself, and
+  -- I cannot undo the abort; I ignore it, and `same-decision` reports it.
+  on <placeholder: delivery from inbox>(m) then
+    match m
+      prepare(tx) ->
+        match phase(tx) = idle and locked = false
+          true ->
+            phase(tx) := voted,
+            locked := true,
+            results.append(voted-yes(tx)),
+            timer.set(tx),
+            to-coord.send(vote(me, tx, true))
+          false ->
+            phase(tx) := finished,
+            to-coord.send(vote(me, tx, false))
+      decision(tx, d) ->
+        match phase(tx)
+          voted ->
+            phase(tx) := finished,
+            locked := false,
+            timer.cancel(tx),
+            results.append(done(tx, d))
+          idle     -> ()                             -- a decision before I was asked: not reachable, handled
+          finished -> ()                             -- late
+
+  -- 2026-12-13: under wait and ask-register, each firing is a published wait, and the third raises the transaction
+  -- in doubt and stops the timer. ask-register proposes again on each firing (its retry policy, fixed(2)).
+  on timer.fires(tx) then
+    match phase(tx)
+      voted ->
+        match after
+          wait ->
+            waits(tx) := waits(tx) + 1,
+            match waits(tx) + 1 < most-waits
+              true  -> results.append(waited(tx)),
+                       timer.set(tx)
+              false -> results.append(in-doubt(tx))
+          abort-on-timeout ->
+            phase(tx) := finished,
+            locked := false,
+            results.append(done(tx, abort))
+          ask-register ->
+            waits(tx) := waits(tx) + 1,
+            to-reg.send(propose(proposer, tx, abort)),
+            match waits(tx) + 1 < most-waits
+              true  -> results.append(waited(tx)),
+                       timer.set(tx)
+              false -> results.append(in-doubt(tx))
+      idle     -> ()
+      finished -> ()
+
+  on <placeholder: delivery from from-reg>(m) then
+    match m
+      decided(tx, d) ->
+        match phase(tx)
+          voted ->
+            phase(tx) := finished,
+            locked := false,
+            timer.cancel(tx),
+            results.append(done(tx, d))
+          idle     -> ()
+          finished -> ()
+end
+
+component Coordinator(
+  after    : AfterYes,
+  host     : Host(<placeholder: the coordinator's site>),
+  to-1     : Queue(ToParticipant, capacity: _, full: _),
+  to-2     : Queue(ToParticipant, capacity: _, full: _),
+  votes    : Queue(Vote, capacity: _, full: _),
+  to-reg   : Queue(ToRegister, capacity: _, full: _),
+  from-reg : Queue(FromRegister, capacity: _, full: _),
+  scratch  : RecordStore)
+
+  state scratch.up : Boolean = true
+  state scratch.vote(tx : Tx, p : Party) : Boolean? = none
+  state scratch.decision(tx : Tx) : Decision? = none
+  state scratch.told(tx : Tx, p : Party) : Boolean = false
+
+  -- The host's crash cannot stop this component's actions; I copy it into `up`, guard every action on it, and drop
+  -- what arrives while down by my own choice (12-6, unchanged).
+  on host.crashes then
+    up := false
+
+  on host.recovers then
+    up := true
+
+  action starts(tx)
+    when up = true, decision(tx) = none
+    then to-1.send(prepare(tx)),
+         to-2.send(prepare(tx))
+
+  on <placeholder: delivery from votes>(m) then
+    match m
+      vote(p, tx, yes) ->
+        match up
+          true  -> vote(tx, p) := some(yes)
+          false -> ()                               -- lost while down
+
+  action decides(tx, d)
+    when up = true, decision(tx) = none,
+         (d = commit and vote(tx, first) = some(true) and vote(tx, second) = some(true))
+           or (d = abort and (vote(tx, first) = some(false) or vote(tx, second) = some(false)))
+    then decision(tx) := some(d),
+         match after
+           ask-register     -> to-reg.send(propose(from-coordinator, tx, d))
+           wait             -> told(tx, first) := true, to-1.send(decision(tx, d))
+           abort-on-timeout -> told(tx, first) := true, to-1.send(decision(tx, d))
+  -- Tells the first participant in the same event as deciding; the second is a separate action, so a crash can fall
+  -- between them.
+
+  action tells-second(tx, d)
+    when up = true, decision(tx) = some(d), told(tx, second) = false, after <> ask-register
+    then told(tx, second) := true,
+         to-2.send(decision(tx, d))
+
+  on <placeholder: delivery from from-reg>(m) then
+    match m
+      decided(tx, d) ->
+        match up
+          true  -> to-1.send(decision(tx, d)), to-2.send(decision(tx, d))
+          false -> ()
+end
+
+-- ── THE SYSTEMS ────────────────────────────────────────────────────────────────────────────────────────
+
+component Settlement(
+  after            : AfterYes,
+  register-kind    : <placeholder: WriteOnceRegister or SteadyRegister, to be built here with the queues below; a
+                      deployment can choose a component, but this one needs the composition's own queues as its
+                      arguments>,
+  parties-store    : RecordStore,
+  order-1 : Order, results-1 : AppendLog(Result, order-1),
+  order-2 : Order, results-2 : AppendLog(Result, order-2),
+  coordinator-host : Host(<placeholder: a site>))
+  satisfies AtomicCommit(order-1, results-1, order-2, results-2)
+
+  -- Every connection unbounded: a declared simplification.
+  coord-to-1 = Queue(ToParticipant, capacity: unbounded, full: block)
+  coord-to-2 = Queue(ToParticipant, capacity: unbounded, full: block)
+  to-coord   = Queue(Vote,          capacity: unbounded, full: block)
+  to-reg     = Queue(ToRegister,    capacity: unbounded, full: block)
+  reg-to-c   = Queue(FromRegister,  capacity: unbounded, full: block)
+  reg-to-1   = Queue(FromRegister,  capacity: unbounded, full: block)
+  reg-to-2   = Queue(FromRegister,  capacity: unbounded, full: block)
+  timer-1    = FiringTimeout(Tx)
+  timer-2    = FiringTimeout(Tx)
+
+  register = <placeholder: register-kind(inbox: to-reg, to-c: reg-to-c, to-1: reg-to-1, to-2: reg-to-2)>
+  p1 = Participant(me: first,  proposer: from-first,  after: after, timer: timer-1, inbox: coord-to-1,
+                   to-coord: to-coord, to-reg: to-reg, from-reg: reg-to-1, results: results-1,
+                   scratch: parties-store)
+  p2 = Participant(me: second, proposer: from-second, after: after, timer: timer-2, inbox: coord-to-2,
+                   to-coord: to-coord, to-reg: to-reg, from-reg: reg-to-2, results: results-2,
+                   scratch: parties-store)
+  coordinator = Coordinator(after: after, host: coordinator-host, to-1: coord-to-1, to-2: coord-to-2,
+                            votes: to-coord, to-reg: to-reg, from-reg: reg-to-c, scratch: parties-store)
+end
+
+-- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
+
+-- Each party keeps its state in a database (the prepare record is forced before the vote). Participants never crash:
+-- they have no host here, which is an omission of the design, not a declared narrowing of any provider.
+deploy
+  payments = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                         auto-commit: false)
+  side     = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                         auto-commit: false)
+
+  old-producer = Producer(version: v1, sink: payments)
+  new-producer = Producer(version: v1 | v2, sink: payments)       -- the rollout: the new build is v2, or not yet
+  consumer = PaymentConsumer(
+    source:       payments,
+    me:           <placeholder: one consumer>,
+    version:      v1 | v2,                           -- consumer upgraded first, or not
+    on-failure:   retry | skip | dead-letter | as-output,
+    received:     side,
+    outcomes:     side,
+    dead-letters: side)
+
+  settlement = Settlement(
+    after:            wait | abort-on-timeout | ask-register,
+    register-kind:    WriteOnceRegister | SteadyRegister,
+    parties-store:    TransactionalStore,
+    results-1:        side,
+    results-2:        Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                                  auto-commit: false),
+    coordinator-host: CrashingHost(<placeholder: the site>, may-crash: true)
+                    | RecoveringHost(<placeholder: the site>, may-crash: true))
+end
+
+def three-records = scope(sizes: { payments.Record: 3 }, depth: 12)
+def one-tx        = scope(sizes: { Tx: 1 }, depth: 16)
+
+-- ── PROOF ──────────────────────────────────────────────────────────────────────────────────────────────
+
+-- Under ask-register every decision a participant records is the register's value.
+proof decisions-from-register satisfies Invariant(Settlement, same-decision)
+  <placeholder: in the cells where after = ask-register>
+  holds(s) do
+    every tx, d. (emitted(s.results-1) |> contains(done(tx, d)) or emitted(s.results-2) |> contains(done(tx, d)))
+      implies s.register.value(tx) = some(d)
+  end
+end
+same-decision by decisions-from-register
+
+-- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
+--
+-- (A) Axes: new-producer version (2) by consumer version (2) by `on-failure` (4). Every line rests on: Kafka-3-7-1
+-- (library version 2) for `payments` and `side`, with its faults firing; `received`, `outcomes` and `dead-letters`
+-- bound to one log, `side` (C10: this is what makes the `merge` legal); the placeholder `format` sharing. Views:
+-- `emitted(…)` for every claim but `settlement-reaches-readers`, whose conclusion is over what readers of `side` get;
+-- Kafka-3-7-1 states no durability promise, so nothing carries from one view to the other. `settled-before-next` and
+-- `settled-before-the-log-moves-on` are placeholders and get no verdict.
+--
+-- new-producer v1, or consumer v2 (any on-failure)
+--   nothing-skipped-silently, every-record-settled
+--                   predicted: no violation within scope three-records; rests on: the list above. on-failure is
+--                   inert, and the dead-letter path is never exercised.
+--   settlement-reaches-readers
+--                   RESTATED 2026-12-13. predicted: fails (run, 9 events: old-producer.produces(r1), (r2), (r3);
+--                   payments' high-water advances three times; payments.hand(r1, 0), received, processed,
+--                   committed; hand(r2, 1); hand(r3, 2); side's high-water has not advanced, so readers of side see
+--                   nothing of r1 when the consumer has received two more); rests on: the list above. Lag alone
+--                   breaks it, before any loss: the 12-12 run (side cuts both entries) is a second one. Any bound in
+--                   the consumer's frame fails the same way, since no lag bound links the views (PB-28); a bound of 3
+--                   would pass, only because scope three-records cannot advance the frame that far (PB-29).
+--
+-- new-producer v2, consumer v1, on-failure = retry
+--   every-record-settled
+--                   RESTATED 2026-12-13. predicted: fails (run, 4 events: new-producer.produces(r1); payments'
+--                   high-water advances; payments.hand(r1, 0), received, replayed; payments.hand(r1, 0) again,
+--                   received again with r1 unsettled); rests on: the list above. The poison pill, now a finite run:
+--                   the second receipt is the frame advancing. The 12-12 verdict needed a loop.
+--   nothing-skipped-silently
+--                   predicted: no violation within scope three-records; rests on: the list above. Nothing is ever
+--                   settled, so nothing is out of order: a pass because nothing happens (FM-11), now beside the
+--                   liveness failure that explains it.
+--
+-- new-producer v2, consumer v1, on-failure = skip
+--   nothing-skipped-silently
+--                   predicted: fails (run, 6 events: new-producer.produces(r1); old-producer.produces(r2);
+--                   high-water advances twice; hand(r1, 0), committed past, nothing settled; hand(r2, 1),
+--                   processed(r2)); rests on: the list above.
+--   every-record-settled
+--                   RESTATED 2026-12-13. predicted: fails (run: the same first five events; hand(r2, 1) is a receipt
+--                   with r1 unsettled); rests on: the list above. A finite run, no loop.
+--
+-- new-producer v2, consumer v1, on-failure = dead-letter or as-output
+--   nothing-skipped-silently, every-record-settled
+--                   predicted: no violation within scope three-records; rests on: the list above. Each record is
+--                   settled in the handler that receives it.
+--   `dead-letter` and `as-output` remain indistinguishable by these promises (12-8).
+--
+-- (B) Axes: `after` (3) by `register-kind` (2) by `coordinator-host` (2). Scope one-tx. Every line rests on:
+-- TransactionalStore for all three parties; participants with no crash (an omission, not a declared narrowing);
+-- the seven queues' `capacity: unbounded` (declared), read as first in, first out, losing nothing and delivering
+-- eventually (my reading; Queue is not written); FiringTimeout.fires-eventually; the register's own
+-- takes-proposals-while-down. Views: `emitted(results-1)`, `emitted(results-2)`; no durability promise used.
+-- RESTATED 2026-12-13: no-endless-lock is now bounded in each participant's published waits. The lines below are
+-- the new verdicts; FiringTimeout.fires-eventually now bears only on the frame-advance line at the end.
+--
+-- after = wait
+--   same-decision   predicted: no violation within scope one-tx; rests on: the list above. Only the coordinator
+--                   decides, once, and its decision survives its crash.
+--   no-endless-lock, either host
+--                   RESTATED. predicted: no violation within scope one-tx; rests on: the list above. Only through the
+--                   escape: the 12-12 run (8 events to the coordinator's crash with p2 voted) continues: p2's timer
+--                   fires, waited; fires, waited; fires, in-doubt(tx), lock still held. The host axis is now inert for
+--                   this promise: recovery bears on no bounded verdict. The flaw the 12-12 RecoveringHost run showed
+--                   (votes sent once; a recovering coordinator neither asks again nor presumes abort) is now visible
+--                   only as an in-doubt the operator must clear, and in in-doubt-rate.
+--
+-- after = abort-on-timeout (any register, any host)
+--   same-decision   predicted: fails (run, 8 events: starts; coord-to-1 delivers, p1 votes yes; coord-to-2 delivers,
+--                   p2 votes yes; to-coord delivers p1's vote; delivers p2's; decides commit and tells p1; coord-to-1
+--                   delivers, p1 done commit; p2's timer fires, p2 done abort); rests on: the list above. No crash.
+--   no-endless-lock RESTATED. predicted: no violation within scope one-tx; rests on: the list above. The first
+--                   firing decides abort. If the timer never fires, the frame never advances and the promise holds:
+--                   the frame-advance line below reports that run.
+--
+-- after = ask-register (any host)
+--   same-decision   predicted: proved for every size (proof decisions-from-register); rests on: the cell
+--                   placeholder in the proof, the placeholder first-proposal-wins, TransactionalStore.
+--   no-endless-lock, WriteOnceRegister
+--                   RESTATED. predicted: no violation within scope one-tx; rests on: the list above. Only through the
+--                   escape: starts; both vote yes; the host crashes; p2's timer fires, p2 proposes abort, waited; the
+--                   register goes down; p2 fires and proposes twice more; in-doubt(tx).
+--   no-endless-lock, SteadyRegister
+--                   RESTATED. predicted: no violation within scope one-tx; rests on: the list above. The escape is
+--                   still reachable: the register may answer after p2's third firing, since "answers within a bound"
+--                   has no frame (DecisionRegister.answers, a placeholder). SteadyRegister.never-down and
+--                   answers-eventually no longer bear on the verdict; they bear on in-doubt-rate, which only a
+--                   monitor reads (PB-23).
+--
+-- frame advance (each participant's waits), every cell
+--                   NEW. predicted: stalls without FiringTimeout.fires-eventually (model run ending in a loop: both vote
+--                   yes, the coordinator crashes, the timers never fire); no stall with it. The only liveness the
+--                   bounded forms leave in (B) (PB-18).
+--   A run where p2 proposes abort first and the coordinator then proposes commit ends in abort for both: allowed.

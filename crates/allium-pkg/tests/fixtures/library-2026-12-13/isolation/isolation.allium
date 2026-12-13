@@ -1,0 +1,365 @@
+-- LIBRARY isolation: transactional stores by isolation level, each level a set of forbidden anomalies.
+-- source: Adya, "Weak consistency", MIT PhD thesis, 1999; Berenson et al., "A critique of ANSI SQL isolation levels",
+--         SIGMOD 1995; Bernstein, Hadzilacos and Goodman, "Concurrency control and recovery", 1987 (MVSG)
+
+library isolation
+import log refer AppendLog
+
+type Txn
+type Slot
+type Value(s : Slot)
+given start(s : Slot) : Value(s)
+
+type Outcome = committed | aborted
+
+type Event = begun(t : Txn)
+           | read(t : Txn, s : Slot, v : Value(s))
+           | wrote(t : Txn, s : Slot, v : Value(s))
+           | matched(t : Txn, p : <placeholder: a predicate over slots and their values, the user's>,
+                     found : <placeholder: the set of slots that satisfied it>)
+           | ended(t : Txn, o : Outcome)
+
+-- Statements as requests and replies, with the store's own history.
+contract Transactions(order : Order, history : AppendLog(Event, order))
+  on begin(t : Txn)
+  on read(t : Txn, s : Slot)
+  on write(t : Txn, s : Slot, v : Value(s))
+  on select(t : Txn)
+    <placeholder: the predicate as a parameter of the event: the surface has no first-class functions>
+  on commit(t : Txn)
+  action returns(t : Txn, s : Slot, v : Value(s))
+  action written(t : Txn, s : Slot, v : Value(s))
+  action ends(t : Txn, o : Outcome)
+
+  guarantee reads-own-writes :
+    every t, s, v, w. emitted(history) |> take-while(not(read(t, s, w))) |> filter(wrote(t, s, _)) |> <placeholder: last>
+                        = some(wrote(t, s, v))
+      implies <placeholder: w = v>
+
+  guarantee alone-commits :
+    <placeholder: a transaction that runs from begin to commit with no other transaction active ends committed>
+end
+
+def writer-of(s : Slot, v : Value(s)) : Txn? =
+  <placeholder: the transaction whose write event `id(v)` names; none for start(s)>
+
+-- G0, dirty write.
+contract NoDirtyWrite(order : Order, history : AppendLog(Event, order))
+  guarantee no-dirty-write :
+    <placeholder: the version order of each slot, restricted to committed writers, has no cycle with any other's>
+end
+
+-- G1a and G1b, aborted and intermediate reads.
+contract NoDirtyRead(order : Order, history : AppendLog(Event, order))
+  guarantee no-aborted-read :
+    every t, s, v. emitted(history) |> contains(read(t, s, v)) implies
+      match writer-of(s, v)
+        some(u) ->
+          u = t or not(emitted(history) |> contains(ended(u, aborted)))
+        none ->
+          true
+  guarantee no-intermediate-read :
+    <placeholder: a value read from another transaction is the last that transaction wrote to that slot>
+end
+
+-- G1c, circular information flow.
+contract NoCircularFlow(order : Order, history : AppendLog(Event, order))
+  guarantee no-circular-flow :
+    <placeholder: the graph of write-read and write-write dependencies among committed transactions has no cycle>
+end
+
+-- P4, lost update.
+contract NoLostUpdate(order : Order, history : AppendLog(Event, order))
+  guarantee no-lost-update :
+    <placeholder: no two committed t, u with read(t, s, _), read(u, s, _), wrote(t, s, _), wrote(u, s, _) where
+     neither read returned the other's write>
+end
+
+-- A5A, read skew (G-single).
+contract NoReadSkew(order : Order, history : AppendLog(Event, order))
+  guarantee no-read-skew :
+    <placeholder: G-single: no dependency cycle with exactly one anti-dependency edge>
+end
+
+-- A5B, item write skew (G2-item).
+contract NoWriteSkew(order : Order, history : AppendLog(Event, order))
+  guarantee no-item-write-skew :
+    <placeholder: G2-item: no dependency cycle with item anti-dependency edges>
+end
+
+-- A3, phantom read.
+contract NoPhantomRead(order : Order, history : AppendLog(Event, order))
+  guarantee same-predicate-same-rows :
+    <placeholder: two `matched(t, p, _)` events of one t with the same p have the same `found`>
+end
+
+-- G2, write skew through predicates.
+contract NoPredicateWriteSkew(order : Order, history : AppendLog(Event, order))
+  guarantee no-predicate-write-skew :
+    <placeholder: G2: no dependency cycle with anti-dependency edges, predicate edges included>
+end
+
+-- Read committed.
+contract ReadCommitted(order : Order, history : AppendLog(Event, order))
+  extends Transactions(order, history), NoDirtyWrite(order, history), NoDirtyRead(order, history),
+          NoCircularFlow(order, history)
+end
+
+-- Snapshot isolation.
+contract SnapshotIsolation(order : Order, history : AppendLog(Event, order))
+  extends ReadCommitted(order, history), NoLostUpdate(order, history), NoReadSkew(order, history),
+          NoPhantomRead(order, history)
+end
+
+-- Repeatable read.
+contract RepeatableRead(order : Order, history : AppendLog(Event, order))
+  extends ReadCommitted(order, history), NoLostUpdate(order, history), NoReadSkew(order, history),
+          NoWriteSkew(order, history)
+end
+
+-- Serialisable.
+contract Serialisable(order : Order, history : AppendLog(Event, order))
+  extends SnapshotIsolation(order, history), RepeatableRead(order, history),
+          NoPredicateWriteSkew(order, history)
+end
+
+type Phase = idle | active | done
+
+-- Read committed with write locks held to the end; may abort any active transaction.
+component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
+  satisfies ReadCommitted(order, history)
+
+  state phase(t : Txn) : Phase = idle
+  state current(s : Slot) : Value(s) = start(s)
+  state buffered(t : Txn, s : Slot) : Value(s)? = none
+  state lock(s : Slot) : Txn? = none
+  state reading(t : Txn, s : Slot) : Boolean = false
+  state writing(t : Txn, s : Slot) : Value(s)? = none
+  state committing(t : Txn) : Boolean = false
+
+  on begin(t)
+    then phase(t) := active,
+         history.append(begun(t))
+
+  on read(t, s)
+    then reading(t, s) := true
+
+  action returns(t, s, v)
+    when reading(t, s), phase(t) = active,
+         v = match buffered(t, s)
+               some(w) -> w
+               none    -> current(s)
+    then reading(t, s) := false,
+         history.append(read(t, s, v))
+
+  on write(t, s, v)
+    then writing(t, s) := some(v)
+
+  action written(t, s, v)
+    when writing(t, s) = some(v), phase(t) = active,
+         lock(s) = none or lock(s) = some(t)
+    then writing(t, s) := none,
+         buffered(t, s) := some(v),
+         lock(s) := some(t),
+         history.append(wrote(t, s, v))
+
+  on select(t)
+    then <placeholder: matched against `current` and t's own buffered writes>
+
+  on commit(t)
+    then committing(t) := true
+
+  action ends(t, o)
+    when phase(t) = active, o = aborted or committing(t)
+    then phase(t) := done,
+         committing(t) := false,
+         history.append(ended(t, o)),
+         <placeholder: when o = committed, every s with buffered(t, s) = some(w): current(s) := w;
+          in either case, every s with lock(s) = some(t): lock(s) := none. An effect on every slot at once>
+end
+
+-- Snapshot isolation, first committer wins; may abort any active transaction.
+component SnapshotStore(order : Order, history : AppendLog(Event, order))
+  satisfies SnapshotIsolation(order, history)
+
+  state phase(t : Txn) : Phase = idle
+  state commits : Natural = 0
+  state value-at(s : Slot, n : Natural) : Value(s)? = none
+  state last-commit(s : Slot) : Natural = 0
+  state snapshot(t : Txn) : Natural? = none
+  state buffered(t : Txn, s : Slot) : Value(s)? = none
+  state reading(t : Txn, s : Slot) : Boolean = false
+  state writing(t : Txn, s : Slot) : Value(s)? = none
+  state committing(t : Txn) : Boolean = false
+
+  on begin(t)
+    then phase(t) := active,
+         history.append(begun(t))
+
+  action takes-snapshot(t)
+    when phase(t) = active, snapshot(t) = none
+    then snapshot(t) := some(commits)
+
+  on read(t, s)
+    then reading(t, s) := true
+
+  action returns(t, s, v)
+    when reading(t, s), phase(t) = active, snapshot(t) <> none,
+         v = match buffered(t, s)
+               some(w) -> w
+               none    -> <placeholder: value-at(s, n) for the largest n at most the snapshot where it is some,
+                                        or start(s)>
+    then reading(t, s) := false,
+         history.append(read(t, s, v))
+
+  on write(t, s, v)
+    then writing(t, s) := some(v)
+
+  action written(t, s, v)
+    when writing(t, s) = some(v), phase(t) = active, snapshot(t) <> none
+    then writing(t, s) := none,
+         buffered(t, s) := some(v),
+         history.append(wrote(t, s, v))
+
+  on select(t)
+    then <placeholder: matched against the snapshot and t's own buffered writes>
+
+  on commit(t)
+    then committing(t) := true
+
+  action ends(t, o)
+    when phase(t) = active,
+         o = aborted
+           or (committing(t) and
+               <placeholder: every s. buffered(t, s) <> none implies last-commit(s) <= the snapshot of t>)
+    then phase(t) := done,
+         committing(t) := false,
+         history.append(ended(t, o)),
+         <placeholder: when o = committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
+          value-at(s, commits + 1) := some(w), last-commit(s) := commits + 1>
+end
+
+-- Repeatable read by item locks held to the end, which may also lock slots it never touched.
+component LockingStore(order : Order, history : AppendLog(Event, order))
+  satisfies RepeatableRead(order, history)
+
+  state phase(t : Txn) : Phase = idle
+  state current(s : Slot) : Value(s) = start(s)
+  state buffered(t : Txn, s : Slot) : Value(s)? = none
+  state shared(t : Txn, s : Slot) : Boolean = false
+  state exclusive(s : Slot) : Txn? = none
+  state reading(t : Txn, s : Slot) : Boolean = false
+  state writing(t : Txn, s : Slot) : Value(s)? = none
+  state committing(t : Txn) : Boolean = false
+
+  on begin(t)
+    then phase(t) := active,
+         history.append(begun(t))
+
+  on read(t, s)
+    then reading(t, s) := true
+
+  action returns(t, s, v)
+    when reading(t, s), phase(t) = active,
+         exclusive(s) = none or exclusive(s) = some(t),
+         v = match buffered(t, s)
+               some(w) -> w
+               none    -> current(s)
+    then reading(t, s) := false,
+         shared(t, s) := true,
+         history.append(read(t, s, v))
+
+  on write(t, s, v)
+    then writing(t, s) := some(v)
+
+  action written(t, s, v)
+    when writing(t, s) = some(v), phase(t) = active,
+         exclusive(s) = none or exclusive(s) = some(t),
+         every u. u = t or shared(u, s) = false
+    then writing(t, s) := none,
+         buffered(t, s) := some(v),
+         exclusive(s) := some(t),
+         history.append(wrote(t, s, v))
+
+  on select(t)
+    then <placeholder: matched against `current` and t's own buffered writes, taking no lock>
+
+  on commit(t)
+    then committing(t) := true
+
+  action ends(t, o)
+    when phase(t) = active, o = aborted or committing(t)
+    then phase(t) := done,
+         committing(t) := false,
+         history.append(ended(t, o)),
+         <placeholder: when committed, install buffered writes; in either case release every lock t holds>
+
+  action escalates(t, s)
+    when phase(t) = active, exclusive(s) = none
+    then exclusive(s) := some(t)
+end
+
+-- A locking store that locks only the items a transaction touches: no range, page or table locks.
+component ItemLockingStore extends LockingStore
+  asserts item-locks-only : never(escalates)
+end
+
+-- Serialisable by a commit test on the multiversion serialisation graph; may abort any active transaction.
+component SerialStore(order : Order, history : AppendLog(Event, order))
+  satisfies Serialisable(order, history)
+
+  state phase(t : Txn) : Phase = idle
+  state commits : Natural = 0
+  state value-at(s : Slot, n : Natural) : Value(s)? = none
+  state read-from(t : Txn, s : Slot) : Natural? = none
+  state buffered(t : Txn, s : Slot) : Value(s)? = none
+  state reading(t : Txn, s : Slot) : Boolean = false
+  state writing(t : Txn, s : Slot) : Value(s)? = none
+  state committing(t : Txn) : Boolean = false
+
+  on begin(t)
+    then phase(t) := active,
+         history.append(begun(t))
+
+  on read(t, s)
+    then reading(t, s) := true
+
+  action returns(t, s, v, n)
+    when reading(t, s), phase(t) = active, n <= commits,
+         v = match buffered(t, s)
+               some(w) -> w
+               none    -> <placeholder: value-at(s, n) if it is some; start(s) when n = 0; otherwise no such
+                                        version, and the reply is not enabled for this n>
+    then reading(t, s) := false,
+         read-from(t, s) := some(n),
+         history.append(read(t, s, v))
+
+  on write(t, s, v)
+    then writing(t, s) := some(v)
+
+  action written(t, s, v)
+    when writing(t, s) = some(v), phase(t) = active
+    then writing(t, s) := none,
+         buffered(t, s) := some(v),
+         history.append(wrote(t, s, v))
+
+  on select(t)
+    then <placeholder: matched against any one committed state and t's own buffered writes, recorded as a
+          predicate read for the commit test>
+
+  on commit(t)
+    then committing(t) := true
+
+  action ends(t, o)
+    when phase(t) = active,
+         o = aborted
+           or (committing(t) and
+               <placeholder: the multiversion serialisation graph of the committed transactions and t, built from
+                read-from and the commit order of versions, predicate reads included, has no cycle: a test over a
+                graph, which the surface has no form for>)
+    then phase(t) := done,
+         committing(t) := false,
+         history.append(ended(t, o)),
+         <placeholder: when committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
+          value-at(s, commits + 1) := some(w)>
+end
