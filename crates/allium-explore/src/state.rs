@@ -104,6 +104,9 @@ pub struct Codec {
     offsets: Vec<usize>,
     width: usize,
     atoms: Atoms,
+    /// Remembered step outcomes for the current exploration (speed spike, off by default;
+    /// [`crate::spike`]).
+    pub(crate) memo: Option<crate::spike::Memo>,
 }
 
 impl Codec {
@@ -116,7 +119,7 @@ impl Codec {
             offsets.push(width);
             width += f.as_ref().map_or(0, Shape::width);
         }
-        Codec { state_mk, fields, offsets, width, atoms: Atoms::default() }
+        Codec { state_mk, fields, offsets, width, atoms: Atoms::default(), memo: None }
     }
 
     /// The row of a state the machine computed. `before` is the state the step started from
@@ -189,6 +192,11 @@ impl Codec {
     /// The value an atom stands for.
     pub fn atom(&self, a: u32) -> &Data {
         &self.atoms.data[a as usize]
+    }
+
+    /// How many positions a row has.
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     /// How many atoms have been met.

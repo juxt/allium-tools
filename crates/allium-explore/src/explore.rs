@@ -246,7 +246,7 @@ pub(crate) struct Choice {
     pub(crate) params_data: R<Vec<Data>>,
     /// The settings, then every parameter and hidden choice: what a footprint's keys are
     /// computed from.
-    args: Vec<V>,
+    pub(crate) args: Vec<V>,
     /// `Π s. guard1 -> ... -> fires cfg label s after`.
     pub(crate) rest: Clo,
 }
@@ -552,7 +552,7 @@ fn trace_to(
 
 /// A successor: step, choice, the state after as computed and as a row, its canonical row and
 /// the renaming that gives it.
-type Successor = (usize, usize, V, Row, Row, u32);
+type Successor = (usize, usize, crate::spike::Post, Row, Row, u32);
 
 /// Shorter first; among equally short runs, the instance with fewer coincidences.
 fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
@@ -733,7 +733,13 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     }
     let cx = Ctx { m, step_codes, footprints, claim_reads, por_unusable };
     let mut timed_out = None;
+    if scope.spike.census {
+        eprintln!("{}", crate::spike::census(m, &insts));
+    }
     for (ii, inst) in insts.iter().enumerate() {
+        if scope.spike.shard.is_some_and(|(k, n)| ii % n != k) {
+            continue;
+        }
         if Instant::now() > deadline {
             timed_out = Some(format!(
                 "the time cap ({} s) was hit after {ii} of {} instances",
@@ -767,7 +773,13 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
             let t0 = Instant::now();
             let cfg = mach.from_data(cfg_d);
             let settings_text = render::settings(m, cfg_d);
-            let mut sym = if scope.state_symmetry { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
+            let mut sym = if scope.state_symmetry && scope.spike.fault_budget.is_none() { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
+            if scope.spike.memo {
+                let all: Vec<R<Vec<Choice>>> = m.steps.iter().enumerate().map(|(si, s)| choices(&mut mach, &cx.step_codes[si], s.n_params + s.n_hidden, s.n_params, &cfg)).collect();
+                codec.memo = Some(crate::spike::Memo::new(&mut mach, &codec, &cx.footprints, &all, &cx.claim_reads, &cfg, scope.spike.memo_check));
+            }
+            let mut spent = [Duration::ZERO; 3];
+            let mut lap = Instant::now();
             if !sym.is_trivial() {
                 let r = &mut cell.reductions;
                 r.symmetric_explorations += 1;
@@ -784,6 +796,8 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                     cell.errors.insert(e);
                 }
             }
+            spent[0] = lap.elapsed();
+            lap = Instant::now();
             // Liveness promises: a run ending in a loop (2026-12-13), searched without symmetry.
             if !m.live.is_empty() {
                 let ls = crate::liveness::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline);
@@ -812,6 +826,8 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                     }
                 }
             }
+            spent[1] = lap.elapsed();
+            lap = Instant::now();
             // Claims across two runs (2026-12-14): pairs of runs, searched without symmetry.
             if m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun) {
                 match crate::pairs::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline) {
@@ -852,6 +868,28 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                     }
                 }
             }
+            spent[2] = lap.elapsed();
+            if scope.spike.stats {
+                let memo = codec.memo.as_ref().map_or(String::new(), |mm| {
+                    format!(
+                        "; memo {} hits, {} misses, {:.1} positions of {} per transition; claims {:?} (hits, misses)",
+                        mm.hits,
+                        mm.misses,
+                        mm.dep_positions as f64 / mm.transitions.max(1) as f64,
+                        mm.width,
+                        crate::spike::claim_counts(&codec).unwrap_or_default()
+                    )
+                });
+                eprintln!(
+                    "spike: instance {ii} [{inst_text}]: safety {:.3} s, loops {:.3} s, pairs {:.3} s; row width {}, atoms {}{memo}",
+                    spent[0].as_secs_f64(),
+                    spent[1].as_secs_f64(),
+                    spent[2].as_secs_f64(),
+                    codec.width(),
+                    codec.atom_count()
+                );
+            }
+            codec.memo = None;
             // Exact probabilities over schedulers (2026-12-13), searched without symmetry.
             if !m.probs.is_empty() {
                 match crate::prob::compute(m, &mut mach, &mut codec, &cfg, scope.steps, scope.state_cap, deadline) {
@@ -961,7 +999,14 @@ fn bfs(
         (t, pi)
     };
     let start_v = mach.named(&format!("{}.start", m.component));
-    let start = codec.encode(mach, &start_v, None)?;
+    let mut start = codec.encode(mach, &start_v, None)?;
+    // Speed spike: a run's faults so far, kept after the row's own positions.
+    let budget = scope.spike.fault_budget;
+    let width = codec.width();
+    let is_fault: Vec<bool> = m.steps.iter().map(|s| scope.spike.is_fault(&s.name)).collect();
+    if budget.is_some() {
+        start = start.iter().copied().chain([0]).collect();
+    }
     let (start, start_perm) = sym.canon(codec, mach, start);
     // The relies and every claim, applied to the settings once for the whole exploration.
     let relies_cfg = {
@@ -1084,6 +1129,18 @@ fn bfs(
             if !claimed[i] || done(i, &found, &exer) || c.after.is_some() {
                 continue;
             }
+            // Speed spike: where the memo knows the claim holds and it is exercised already,
+            // there is nothing to do.
+            if exer[i] && codec.memo.is_some() {
+                let f = claims_cfg[i].clone();
+                let holds = crate::spike::claim_holds(mach, codec, i, 0, &row, &mut |mach| {
+                    let p = mach.apply(f.clone(), sv.clone());
+                    mach.decide(&p)
+                });
+                if holds == Ok(true) {
+                    continue;
+                }
+            }
             let p = mach.apply(claims_cfg[i].clone(), sv.clone());
             match mach.decide(&p) {
                 // A run longer than the bound (partial-order reduction's uncounted steps) is a real
@@ -1136,14 +1193,14 @@ fn bfs(
             continue;
         }
         // Every choice of every step: the state after, or the guard that fails.
-        let mut fs: Vec<(usize, Vec<Result<V, u16>>)> = Vec::new();
+        let mut fs: Vec<(usize, Vec<Result<crate::spike::Post, u16>>)> = Vec::new();
         for (si, step) in m.steps.iter().enumerate() {
             if pass.excluded[si] {
                 continue;
             }
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
-            fs.push((si, firings(mach, step_choices, step.n_hyps, &sv).map_err(|e| cannot(&e))?));
+            fs.push((si, crate::spike::fire(mach, codec, si, step_choices, step.n_hyps, &row, &sv, &fields).map_err(|e| cannot(&e))?));
         }
         // A deadlock (PRIN-12): some send waits for a take, and nothing of the design can happen.
         if pass.stats {
@@ -1212,7 +1269,14 @@ fn bfs(
                         continue;
                     }
                     let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
-                    let raw = codec.encode(mach, post, Some((&row, &fields))).map_err(|e| cannot(&e))?;
+                    let mut raw = post.row(mach, codec, (&row, &fields)).map_err(|e| cannot(&e))?;
+                    if let Some(b) = budget {
+                        let used = row.get(width).copied().unwrap_or(0) + u32::from(is_fault[*si]);
+                        if used > b {
+                            continue;
+                        }
+                        raw = raw[..width].iter().copied().chain([used]).collect();
+                    }
                     let (pd, g) = sym.canon(codec, mach, raw.clone());
                     succ.push((*si, ci, post.clone(), raw, pd, g));
                 }
@@ -1260,7 +1324,7 @@ fn bfs(
                 let changed = raw != row;
                 let r = {
                     let f = mach.apply(relies_cfg.clone(), sv.clone());
-                    mach.apply(f, post.clone())
+                    mach.apply(f, post.value(codec))
                 };
                 let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
                 if step.hazard && pass.stats {
@@ -1306,6 +1370,7 @@ fn bfs(
                 if c.after != Some(si) || !claimed[i] || done(i, &found, &exer) {
                     continue;
                 }
+                let post = post.value(codec);
                 let p = mach.apply(claims_cfg[i].clone(), post.clone());
                 let len = depth as usize + 1;
                 match mach.decide(&p) {

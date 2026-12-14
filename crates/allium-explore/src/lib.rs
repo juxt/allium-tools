@@ -28,6 +28,8 @@
 //!   JSON.
 //! * [`state`]: states as flat rows of small integers, one layout per instance.
 //! * [`fx`]: the fast hasher for the explorer's tables.
+//! * [`spike`]: the speed spike of 2026-12-14 (measurements and a prototype memo of steps), off
+//!   by default.
 //! * [`render`]: values, instances and steps in the spec's terms.
 //! * [`imports`]: `import ... refer ...`, read through a project's lock file.
 //! * [`scopes`]: scopes as values in the spec (`def quick = scope(...)`), checked against its
@@ -55,5 +57,6 @@ pub mod por;
 pub mod prob;
 pub mod render;
 pub mod scopes;
+pub mod spike;
 pub mod state;
 pub mod symmetry;

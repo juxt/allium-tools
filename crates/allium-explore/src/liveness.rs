@@ -28,7 +28,7 @@
 //! counters, growing logs, fresh identities): the verdict is inconclusive, never "no violation".
 
 use crate::exec::{Data, Machine, Purpose, R, V};
-use crate::explore::{choices, firings, Choice, Trace};
+use crate::explore::{choices, Choice, Trace};
 use crate::fx::FxHashMap;
 use crate::instance::Instance;
 use crate::model::Model;
@@ -113,6 +113,7 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
     let mut lives: Vec<Live> = Vec::new();
     for (li, l) in m.live.iter().enumerate() {
         let (tuples, tuple_text, bits) = values(m, mach, codec, &g, cfg, l.premise, l.goal)?;
+
         let mut live = Live { tuples, tuple_text, bits, found: Found::None, relied: Vec::new(), not_relied: Vec::new() };
         // The promises relied on: those of the components it relies on, checked before it, with
         // no violation in this exploration.
@@ -209,7 +210,7 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
         // unexpanded, never as a state the run may stay in.
         let mut cut = false;
         for (si, step) in m.steps.iter().enumerate() {
-            let fs = firings(mach, &step_choices[si], step.n_hyps, &sv).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+            let fs = crate::spike::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &sv, &fields).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
             for (ci, post) in fs.into_iter().enumerate() {
                 let post = match post {
                     Ok(p) => p,
@@ -240,7 +241,7 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
                     }
                     _ => None,
                 };
-                let next = codec.encode(mach, &post, Some((&row, &fields))).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+                let next = post.row(mach, codec, (&row, &fields)).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
                 let to = match index.get(&next) {
                     Some(&t) => t,
                     None => {
@@ -272,7 +273,7 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
 
 /// Every value of a promise's binders, and its premise and goal in every state for each.
 #[allow(clippy::type_complexity)]
-fn values(m: &Model, mach: &mut Machine, codec: &Codec, g: &Graph, cfg: &V, premise: usize, goal: usize) -> R<(Vec<Vec<V>>, Vec<String>, Vec<Bits>)> {
+fn values(m: &Model, mach: &mut Machine, codec: &mut Codec, g: &Graph, cfg: &V, premise: usize, goal: usize) -> R<(Vec<Vec<V>>, Vec<String>, Vec<Bits>)> {
     let pc = &m.claims[premise];
     let p_cfg = {
         let f = mach.constant(pc.cid);
@@ -310,11 +311,21 @@ fn values(m: &Model, mach: &mut Machine, codec: &Codec, g: &Graph, cfg: &V, prem
     let mut bits: Vec<Bits> = tuples.iter().map(|_| Bits { premise: Vec::with_capacity(g.rows.len()), goal: Vec::with_capacity(g.rows.len()) }).collect();
     for row in &g.rows {
         let (sv, _) = codec.decode(row);
-        let p = mach.apply(p_cfg.clone(), sv.clone());
-        let q = mach.apply(q_cfg.clone(), sv);
-        for (t, b) in tuples.iter().zip(bits.iter_mut()) {
-            b.premise.push(holds(mach, &p, t)?);
-            b.goal.push(holds(mach, &q, t)?);
+        // Applied to the state only where some value of the binders is not remembered (the
+        // speed spike's memo; without it, always).
+        let mut p: Option<V> = None;
+        let mut q: Option<V> = None;
+        for (ti, (t, b)) in tuples.iter().zip(bits.iter_mut()).enumerate() {
+            let pb = crate::spike::claim_holds(mach, codec, premise, ti, row, &mut |mach| {
+                let pv = p.get_or_insert_with(|| mach.apply(p_cfg.clone(), sv.clone())).clone();
+                holds(mach, &pv, t)
+            })?;
+            let qb = crate::spike::claim_holds(mach, codec, goal, ti, row, &mut |mach| {
+                let qv = q.get_or_insert_with(|| mach.apply(q_cfg.clone(), sv.clone())).clone();
+                holds(mach, &qv, t)
+            })?;
+            b.premise.push(pb);
+            b.goal.push(qb);
         }
     }
     Ok((tuples, tuple_text, bits))

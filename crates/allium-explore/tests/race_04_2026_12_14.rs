@@ -36,6 +36,18 @@ fn options() -> Options {
     if let Some(n) = std::env::var("LEDGER_04_SECONDS").ok().and_then(|v| v.parse().ok()) {
         scope.time_cap = std::time::Duration::from_secs(n);
     }
+    // The speed spike of 2026-12-14 (`allium_explore::spike`), all off unless asked for:
+    // `LEDGER_04_MEMO=1` (or `check`), `LEDGER_04_FAULT_BUDGET=1` with `LEDGER_04_FAULT_KINDS=crashes,tears`,
+    // `LEDGER_04_CENSUS=1`, `LEDGER_04_SHARD=k/n`, `LEDGER_04_STATS=1`.
+    let var = |k: &str| std::env::var(k).ok();
+    let sp = &mut scope.spike;
+    sp.memo = var("LEDGER_04_MEMO").is_some();
+    sp.memo_check = var("LEDGER_04_MEMO").as_deref() == Some("check");
+    sp.fault_budget = var("LEDGER_04_FAULT_BUDGET").and_then(|v| v.parse().ok());
+    sp.fault_kinds = var("LEDGER_04_FAULT_KINDS").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default();
+    sp.census = var("LEDGER_04_CENSUS").is_some();
+    sp.stats = var("LEDGER_04_STATS").is_some();
+    sp.shard = var("LEDGER_04_SHARD").and_then(|v| v.split_once('/').and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?))));
     Options { scope, imports: Some(loaded()), ..Options::default() }
 }
 

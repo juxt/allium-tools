@@ -44,6 +44,8 @@ pub struct Scope {
     /// reported separately, never as a bounded verdict. None by default.
     pub random_runs: u64,
     pub random_depth: u32,
+    /// The speed spike's measurements and prototype ([`crate::spike`]); all off by default.
+    pub spike: crate::spike::Spike,
 }
 
 /// The default scope: 2 of each open type, numbers up to 1, runs up to 6 steps. Chosen on
@@ -65,6 +67,7 @@ impl Default for Scope {
             por: false,
             random_runs: 0,
             random_depth: 0,
+            spike: crate::spike::Spike::default(),
         }
     }
 }
