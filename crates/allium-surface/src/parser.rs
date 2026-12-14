@@ -23,8 +23,10 @@ pub struct Parsed {
 
 /// Parse a whole file, recovering from errors.
 pub fn parse_with_recovery(src: &str) -> Parsed {
-    if declares_older_surface(src) && !reading_withdrawn_with_now() {
-        return reading_withdrawn_with(|| parse_with_recovery(src));
+    if let Some(date) = declared_surface(src) {
+        if surface_now() != Some(date) {
+            return reading_surface_of(date, || parse_with_recovery(src));
+        }
     }
     let (toks, mut errors) = lex(src);
     let mut p = Parser { toks, pos: 0, errors: Vec::new(), decl: None };
@@ -57,30 +59,63 @@ const MEMBER_KEYWORDS: &[&str] = &[
 ];
 
 thread_local! {
-    static READ_WITHDRAWN_WITH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The date of the surface being read, as `yyyymmdd`; 0 for the current surface.
+    static SURFACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
+
+/// The surface of 2026-12-11, which still read `with`.
+const WITH_SURFACE: u32 = 20261211;
+/// The last surface that read `deploy` and `emitted(...)` (both withdrawn 2026-12-14).
+const DEPLOY_SURFACE: u32 = 20261213;
 
 /// Run `f` with the withdrawn `with` clause read as it was before 2026-12-12 (`action receive(r)
 /// with source.hand(r) then ...`), for the fixtures written in that surface (the payment intake
 /// of 2026-12-08 and 2026-12-11 and the gates built on it). Everywhere else `with` is an error
 /// pointing to `on`.
 pub fn reading_withdrawn_with<R>(f: impl FnOnce() -> R) -> R {
-    let before = READ_WITHDRAWN_WITH.with(|c| c.replace(true));
+    reading_surface_of(WITH_SURFACE, f)
+}
+
+/// Run `f` reading the surface of `date` (`yyyymmdd`): the forms withdrawn after it are read as
+/// they were then. For files written before a withdrawal (dated fixtures, specimens copied as
+/// written). A tool instruction, not language.
+pub fn reading_surface_of<R>(date: u32, f: impl FnOnce() -> R) -> R {
+    let before = SURFACE.with(|c| c.replace(date));
     let out = f();
-    READ_WITHDRAWN_WITH.with(|c| c.set(before));
+    SURFACE.with(|c| c.set(before));
     out
 }
 
-/// A file written in the surface of 2026-12-11 says so in a comment (`(surface: 2026-12-11)`),
-/// and is read with the withdrawn `with` clause: the dated fixtures of the payment intake and the
-/// gates built on them. A tool instruction, not language.
-fn declares_older_surface(src: &str) -> bool {
-    src.lines().map(str::trim).any(|l| l.starts_with("--") && l.contains("(surface: 2026-12-11)"))
+/// A file written in an older surface says so in a comment (`(surface: 2026-12-11)`), and is read
+/// in it: the dated fixtures of the payment intake and the gates built on them read the withdrawn
+/// `with` clause; those of 2026-12-12 and 2026-12-13 read `deploy` and `emitted(...)`. A tool
+/// instruction, not language.
+fn declared_surface(src: &str) -> Option<u32> {
+    src.lines().map(str::trim).filter(|l| l.starts_with("--")).find_map(|l| {
+        let at = l.find("(surface: ")? + "(surface: ".len();
+        let date: String = l[at..].chars().take_while(|c| c.is_ascii_digit() || *c == '-').filter(|c| *c != '-').collect();
+        date.parse().ok()
+    })
+}
+
+fn surface_now() -> Option<u32> {
+    Some(SURFACE.with(|c| c.get())).filter(|d| *d != 0)
 }
 
 fn reading_withdrawn_with_now() -> bool {
-    READ_WITHDRAWN_WITH.with(|c| c.get())
+    surface_now().is_some_and(|d| d <= WITH_SURFACE)
 }
+
+/// Are `deploy` and `emitted(...)` read (a file of 2026-12-13 or earlier)?
+fn reading_withdrawn_deploy_now() -> bool {
+    surface_now().is_some_and(|d| d <= DEPLOY_SURFACE)
+}
+
+/// `deploy` withdrawn (decided 2026-12-14, stop 8 of the close read of specimen 04).
+pub const DEPLOY_WITHDRAWN: &str = "`deploy` is withdrawn (decided 2026-12-14): a deployment is an ordinary value, the composition applied to real providers, `def production = PaymentSystem(requests: Queue(...), ...)`; its scopes are attributes on it, `@[check fast: 12, thorough: 24]`";
+
+/// `emitted(...)` withdrawn (decided 2026-12-13, no magic views; an error from 2026-12-14).
+pub const EMITTED_WITHDRAWN: &str = "`emitted(...)` is withdrawn (decided 2026-12-13: no magic views): a log's and a queue's views are names its contract publishes, used as `postings.appended`, `requests.sent`, `requests.delivered`, `replies.sent`";
 
 /// The names a pattern binds, read without knowing the constructors: every name in it but `_`
 /// and the built-in constructors, outside a constructor's head. The elaborator drops any that
@@ -345,7 +380,26 @@ impl Parser {
 
     fn spec(&mut self) -> Spec {
         let mut items = Vec::new();
+        let mut pending_attribute: Option<(Attribute, usize)> = None;
         loop {
+            // An attribute read before the last item belongs to it (`@[check ...]` then
+            // `entity Payment`): placed before it, with its name.
+            if let Some((mut attr, at)) = pending_attribute.take() {
+                if items.len() > at {
+                    match items.get(at).and_then(declared_name) {
+                        Some(n) => {
+                            attr.target = n;
+                            items.insert(at, Item::Attribute(attr));
+                        }
+                        None => {
+                            let span = attr.span;
+                            self.errors.push(ParseError { message: format!("`@[{} ...]` belongs to a declaration (`type`, `dimension`, `entity`, `def`, `component`, `contract`)", attr.name.text), line: span.line, column: span.column, declaration: None });
+                        }
+                    }
+                } else {
+                    pending_attribute = Some((attr, at));
+                }
+            }
             self.decl = None;
             match self.tok().clone() {
                 Tok::Eof => break,
@@ -356,7 +410,35 @@ impl Parser {
                 Tok::Ident(s) if s == "contract" => {
                     items.push(Item::Component(self.component(ComponentKind::Contract)))
                 }
-                Tok::Ident(s) if s == "deploy" => items.push(Item::Deploy(self.deploy())),
+                Tok::Ident(s) if s == "deploy" => {
+                    if reading_withdrawn_deploy_now() {
+                        items.push(Item::Deploy(self.deploy()));
+                    } else {
+                        let at = self.pos;
+                        let d = self.deploy();
+                        let after = self.pos;
+                        self.pos = at;
+                        self.decl = None;
+                        self.fail(DEPLOY_WITHDRAWN.to_string());
+                        self.pos = after;
+                        drop(d);
+                    }
+                }
+                Tok::Sym("@") if matches!(self.tok_at(1), Tok::Sym("[")) => {
+                    let Some(attr) = self.attribute() else {
+                        self.sync_top();
+                        continue;
+                    };
+                    let before = items.len();
+                    // The declaration it belongs to is the next item.
+                    if matches!(self.tok(), Tok::Eof) {
+                        let span = attr.span;
+                        self.errors.push(ParseError { message: format!("`@[{} ...]` belongs to the declaration that follows it; none follows", attr.name.text), line: span.line, column: span.column, declaration: None });
+                        continue;
+                    }
+                    pending_attribute = Some((attr, before));
+                    continue;
+                }
                 Tok::Ident(s) if s == "proof" => items.push(Item::Proof(self.proof())),
                 _ if self.at_link() => match self.link() {
                     Ok(l) => items.push(Item::Member(Member::Link(l))),
@@ -392,6 +474,36 @@ impl Parser {
             }
         }
         Spec { items }
+    }
+
+    /// `@[check fast: 2, thorough: 3]`: a tool instruction (2026-12-12; spelling open).
+    fn attribute(&mut self) -> Option<Attribute> {
+        let start = self.advance().span; // `@`
+        self.advance(); // `[`
+        self.decl = Some("an attribute".into());
+        let name = self.name("the name of an attribute after `@[`").ok()?;
+        let mut args = Vec::new();
+        while !self.at_sym("]") {
+            let label = match (self.tok().clone(), self.tok_at(1)) {
+                (Tok::Ident(l), Tok::Sym(":")) => {
+                    self.advance();
+                    self.advance();
+                    Some(l)
+                }
+                _ => None,
+            };
+            let value = self.expr(&format!("an argument of `@[{}]`", name.text)).ok()?;
+            args.push(Arg { label, value });
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        if !self.eat_sym("]") {
+            self.expected(&format!("`]` closing `@[{}` opened at {}:{}", name.text, start.line, start.column));
+            return None;
+        }
+        let target = Name { text: String::new(), span: start };
+        Some(Attribute { name, args, target, span: self.span_from(start) })
     }
 
     fn placeholder(&mut self) -> Placeholder {
@@ -1162,9 +1274,9 @@ impl Parser {
                 continue;
             }
             if guard.is_empty() && self.eat_kw("when") {
-                guard.push(self.expr(&format!("a condition after `when` in {d}"))?);
+                guard.push(self.guard_condition(&format!("a condition after `when` in {d}"))?);
                 while self.eat_sym(",") {
-                    guard.push(self.expr(&format!("a condition after `,` in the guard of {d}"))?);
+                    guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
                 }
                 let with_follows = with.is_none() && self.at_kw("with");
                 if !self.at_kw("then") && !with_follows {
@@ -1183,6 +1295,20 @@ impl Parser {
             return Err(self.expected(&format!("`when` or `then` after the name of {d}")));
         };
         Ok(Action { name, params, on: None, with, guard, effects, span: self.span_from(start) })
+    }
+
+    /// A guard condition, or a pattern guard `some(t) <- recorded-at(k)` (decided 2026-12-14,
+    /// Haskell's form): the value must match the pattern, whose names are then bound for the rest
+    /// of the action. Read as `$bind-guard(pattern, value)`; the printer shows the arrow.
+    fn guard_condition(&mut self, what: &str) -> PResult<Expr> {
+        let e = self.expr(what)?;
+        if !self.eat_sym("<-") {
+            return Ok(e);
+        }
+        let value = self.expr(&format!("a value after `<-` in the pattern guard `{} <- ...`{}", crate::printer::expr(&e), self.in_decl()))?;
+        let span = Span { end: self.prev_end(), ..e.span };
+        let f = Expr { kind: ExprKind::Name(BIND_GUARD.into()), span: e.span };
+        Ok(Expr { kind: ExprKind::Apply { function: Box::new(f), args: vec![Arg { label: None, value: e }, Arg { label: None, value }] }, span })
     }
 
     /// `on event(args) then effects` (decided 2026-12-12, PRIN-10): an input. The event is a name
@@ -1684,9 +1810,12 @@ impl Parser {
         {
             return Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())));
         }
-        let mut binders = Vec::new();
+        let mut binders: Vec<Param> = Vec::new();
+        // Whether the names just read are untyped (a type written next applies to them too).
+        let mut group_open = false;
         loop {
             if self.eat_sym("(") {
+                group_open = false;
                 let name = self.name(&format!("a name to bind after `{kw} (`{}", self.in_decl()))?;
                 self.expect_sym(":", &format!("`:` and a type after `{kw} ({}`", name.text))?;
                 let ty = self.type_expr(&format!("a type for `{}`{}", name.text, self.in_decl()))?;
@@ -1694,12 +1823,24 @@ impl Parser {
                 binders.push(Param { name, ty: Some(ty) });
             } else if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
                 let name = self.name("a name")?;
-                // `every c : T.` (2026-12-13: quantify over a type).
+                // `every c : T.` (2026-12-13: quantify over a type). `every r1, r2 : Run(Self).`
+                // (2026-12-14): the type is also that of the untyped names just before it
+                // (provisional reading, as Lean's `∀ r1 r2 : T`).
                 let ty = if self.eat_sym(":") { Some(self.type_expr(&format!("a type for `{}`{}", name.text, self.in_decl()))?) } else { None };
+                if let Some(t) = &ty {
+                    for b in binders.iter_mut().rev() {
+                        if b.ty.is_some() || !group_open {
+                            break;
+                        }
+                        b.ty = Some(t.clone());
+                    }
+                }
+                group_open = ty.is_none();
                 binders.push(Param { name, ty });
             } else if !binders.is_empty() && self.at_sym(",") && matches!(self.tok_at(1), Tok::Ident(s) if !is_keyword(s)) {
                 // `every t, u. body`: binders may be separated by commas.
                 self.advance();
+                continue;
             } else {
                 break;
             }
@@ -1786,6 +1927,9 @@ impl Parser {
                 }
                 let f = Expr { kind: ExprKind::Name("$list".into()), span: start };
                 Ok(Expr { kind: ExprKind::Apply { function: Box::new(f), args }, span: self.span_from(start) })
+            }
+            Tok::Ident(s) if s == "emitted" && matches!(self.tok_at(1), Tok::Sym("(")) && !reading_withdrawn_deploy_now() => {
+                Err(self.fail(format!("{EMITTED_WITHDRAWN}{}", self.in_decl())))
             }
             Tok::Ident(s) if !is_keyword(&s) || self.end_is_name() => {
                 self.advance();
@@ -2006,7 +2150,7 @@ impl Parser {
                     span: Span { end: self.prev_end(), ..e.span },
                     kind: ExprKind::Field { target: Box::new(e), field: field.text },
                 };
-            } else if allow_at && self.at_sym("@") {
+            } else if allow_at && self.at_sym("@") && !matches!(self.tok_at(1), Tok::Sym("[")) {
                 self.advance();
                 let ctx = self.primary_for_context()?;
                 e = Expr {
@@ -2047,6 +2191,22 @@ impl Parser {
 /// The name a placeholder written where a type goes is known by: its text, as written.
 /// The internal name of a maybe written as a type argument: `T?` is `$Maybe(T)`.
 pub const MAYBE_TYPE: &str = "$Maybe";
+
+/// The internal name of a pattern guard, `$bind-guard(pattern, value)` for `pattern <- value`.
+pub const BIND_GUARD: &str = "$bind-guard";
+
+/// The name a top-level item declares, for the attribute written on it.
+fn declared_name(i: &Item) -> Option<Name> {
+    match i {
+        Item::Component(c) => Some(c.name.clone()),
+        Item::Member(Member::Type(t)) => Some(t.name.clone()),
+        Item::Member(Member::Dimension(d)) => Some(d.name.clone()),
+        Item::Member(Member::Entity(e)) => Some(e.name.clone()),
+        Item::Member(Member::Definition(d)) => Some(d.name.clone()),
+        Item::Member(Member::Given(g)) => Some(g.name.clone()),
+        _ => None,
+    }
+}
 
 pub fn placeholder_type_name(text: &str) -> String {
     format!("<placeholder: {text}>")

@@ -111,6 +111,9 @@ pub struct ClaimModel {
     pub witness: Option<usize>,
     /// Per step: left out of the runs the claim is made for (a hazard it does not tolerate).
     pub excluded: Vec<bool>,
+    /// A claim across two runs (2026-12-14): each field it reads of the first run, with the field
+    /// standing for the same in the second run, by position in the state.
+    pub pairs: Vec<(usize, usize)>,
 }
 
 /// A liveness promise (2026-12-13): its premise and goal claims, and whose actions are fair and
@@ -355,6 +358,12 @@ impl Model {
                 after,
                 witness: c.witness.as_ref().and_then(|w| e.state.iter().position(|x| x == w)),
                 excluded,
+                pairs: e
+                    .composition
+                    .as_ref()
+                    .and_then(|k| k.basis.two_run.get(&c.name))
+                    .map(|ps| ps.iter().filter_map(|(a, b)| Some((e.state.iter().position(|x| x == a)?, e.state.iter().position(|x| x == b)?))).collect())
+                    .unwrap_or_default(),
             });
         }
         let settings = e

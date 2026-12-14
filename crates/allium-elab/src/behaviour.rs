@@ -68,6 +68,9 @@ pub enum ClaimRole {
     /// The premise or goal of a liveness promise (2026-12-13): read by the search for a run
     /// ending in a loop, never checked or proved on its own.
     Liveness,
+    /// A claim across two runs (PRIN-13, 2026-12-14): checked by the explorer on pairs of runs
+    /// (self-composition), never on one run and never proved by the single-run proof search.
+    TwoRun,
 }
 
 #[derive(Clone, Debug)]
@@ -723,6 +726,7 @@ impl<'s> Elab<'s> {
         let role = match self.info.and_then(|i| i.claims.get(&c.name.text)) {
             Some(crate::compose::ClaimOwner::Asserted { .. }) => ClaimRole::Asserted,
             Some(crate::compose::ClaimOwner::Liveness { .. }) => ClaimRole::Liveness,
+            _ if self.info.is_some_and(|i| i.basis.two_run.contains_key(&c.name.text)) => ClaimRole::TwoRun,
             _ => ClaimRole::Guarantee,
         };
         // `(P) @ after X`: P just after every step X.

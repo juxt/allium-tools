@@ -48,6 +48,7 @@ impl Elaborated {
                 ClaimRole::Asserted => "asserted by this team",
                 ClaimRole::Guarantee => "guarantee",
                 ClaimRole::Liveness => "part of a liveness promise",
+                ClaimRole::TwoRun => "a claim across two runs",
             };
             let mut extra = Vec::new();
             if !c.by.is_empty() {

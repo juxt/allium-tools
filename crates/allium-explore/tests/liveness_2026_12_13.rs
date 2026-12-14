@@ -148,6 +148,7 @@ deploy
 end
 
 def small = scope(sizes: { Job: 1 }, depth: 6)
+-- (surface: 2026-12-13)
 "#;
     let errs = run(src).map(|_| ()).unwrap_err().join("\n");
     assert!(errs.contains("liveness promises rely on each other in a cycle: `p` (P) relies on `q` (Q), and `q` (Q) relies on `p` (P)"), "{errs}");

@@ -67,6 +67,21 @@ pub enum Item {
     /// (provisional, 2026-12-12): a proof is a block that satisfies a library contract, supplying
     /// the pieces the contract leaves open.
     Proof(Proof),
+    /// `@[check fast: 2, thorough: 3]` before a declaration (decided 2026-12-12, spelling open): an
+    /// instruction to the tool about how to check, never part of the spec's meaning. It belongs to
+    /// the declaration that follows it.
+    Attribute(Attribute),
+}
+
+/// `@[check fast: 2, thorough: 3]`: a tool instruction, its name and labelled arguments, and the
+/// name of the declaration it is written on (the next item).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attribute {
+    pub name: Name,
+    pub args: Vec<Arg>,
+    /// The name the following declaration declares (`Payment`, `production`).
+    pub target: Name,
+    pub span: Span,
 }
 
 /// `proof NAME satisfies C(args) ... end` (2026-12-12; `proof` provisional). Its blocks supply

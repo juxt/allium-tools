@@ -432,7 +432,7 @@ impl<'s> Elab<'s> {
         let mut ctors = Vec::new();
         let mut infos = Vec::new();
         for a in alts {
-            if self.ctors.contains_key(&a.name.text) || self.alts.contains_key(&a.name.text) || matches!(a.name.text.as_str(), "some" | "none" | "true" | "false") {
+            if self.ctors.contains_key(&a.name.text) || self.alts.contains_key(&a.name.text) || matches!(a.name.text.as_str(), "some" | "true" | "false") {
                 self.err(a.name.span, decl, format!("the alternative `{}` is declared twice", a.name.text));
                 return;
             }
@@ -464,6 +464,15 @@ impl<'s> Elab<'s> {
             return;
         }
         for (n, info) in infos {
+            // `none` is also the maybe's (2026-12-14, specimen 04's `type Retry = none | ...`):
+            // kept apart, and read only where the value matched is of this sum (provisional).
+            if n == "none" {
+                let key = shared_ctor_key(&t.name.text, &n);
+                self.aliases.insert(key.clone(), info.kname.clone());
+                self.ctors.insert(key, info);
+                self.note(NoteKind::Assumed, t.span, format!("`{}` declares `none`, which is also the maybe's: a pattern `none` matching a `{}` is this one; a value `none` is the maybe's (provisional, 2026-12-14; a question for the authority)", t.name.text, t.name.text));
+                continue;
+            }
             self.aliases.insert(n.clone(), info.kname.clone());
             self.ctors.insert(n, info);
         }
@@ -1014,11 +1023,31 @@ impl<'s> Elab<'s> {
         }
     }
 
+    /// The constructor `head` in the sum `ind` (a kernel inductive) where that sum declares a
+    /// name it shares with the maybe (`none`).
+    pub(crate) fn shared_ctor(&self, head: &str, ind: &str) -> Option<(String, String)> {
+        self.ctors.iter().find(|(k, c)| k.as_str() == shared_ctor_key(&c.sum, head) && self.k(&c.sum) == ind).map(|(_, c)| (self.k(&c.sum), c.kname.clone()))
+    }
+
     /// The kernel type for a type as written.
     pub(crate) fn type_expr(&mut self, cx: &mut crate::expr::Cx, t: &TypeExpr) -> Result<Ex, ()> {
         let name = &t.name.text;
         if name == "$List" {
             return self.sequence_type(cx, t);
+        }
+        // `Sequence(Event(Request))` (2026-12-13: a contract's parameter is what its claims talk
+        // about): a sequence, read as the `$List` of a log's contents. An event is read by its
+        // content; its identity is its position in the sequence it is read from (provisional,
+        // 2026-12-14).
+        if (name == "Sequence" || name == "Event") && t.args.len() == 1 && !self.types.contains_key(name) {
+            let Some(inner) = type_of_expr(&t.args[0]) else {
+                let decl = cx.decl.clone();
+                self.err(t.span, &decl, format!("`{name}(...)` takes a type"));
+                return Err(());
+            };
+            let a = self.type_expr(cx, &inner)?;
+            let whole = if name == "Sequence" { core::app(core::cnst("List"), a) } else { a };
+            return Ok(if t.maybe { core::app(core::cnst("Maybe"), whole) } else { whole });
         }
         // `List(T)` and `Distribution(T)` (2026-12-13, provisional), unless the spec declares
         // its own.
@@ -1318,4 +1347,9 @@ pub(crate) fn params_text(params: Option<&[Param]>) -> String {
                 .join(", ")
         ),
     }
+}
+
+/// The key of a constructor whose name is also the maybe's (`none`), declared by `sum`.
+pub(crate) fn shared_ctor_key(sum: &str, ctor: &str) -> String {
+    format!("{sum}::{ctor}")
 }

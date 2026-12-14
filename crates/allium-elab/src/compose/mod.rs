@@ -33,6 +33,7 @@
 
 pub mod call;
 mod contracts;
+mod reading;
 pub mod system;
 
 use crate::elab::NoteKind;
@@ -298,6 +299,12 @@ pub struct Basis {
     /// Durability promises a verdict's claim was carried over by (a claim over what readers get
     /// computed from what was emitted), per claim, in words.
     pub durability: HashMap<String, Vec<String>>,
+    /// The failure domains (hosts and what fails with each) and what fails alone, in words
+    /// (2026-12-14): every verdict rests on them.
+    pub failure_domains: Vec<String>,
+    /// Two-run claims (PRIN-13, 2026-12-14): per claim, each state the second run's copy stands
+    /// for (`requests.delivered` and `$r2.requests.delivered`). Checked on pairs of runs only.
+    pub two_run: HashMap<String, Vec<(String, String)>>,
 }
 
 impl Composition {
@@ -624,8 +631,26 @@ struct Bind<'a> {
 
 /// Flatten every point of the design space.
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    // The forms of 2026-12-14, read into the forms flattened below.
+    let providers: HashSet<String> = libs
+        .iter()
+        .flat_map(|l| l.spec.items.iter())
+        .filter_map(|i| match i {
+            Item::Component(c) if c.kind == ComponentKind::Component => Some(c.name.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let read = reading::read(spec, &providers);
+    if !read.errors.is_empty() {
+        return Err(read.errors);
+    }
+    let spec = &read.spec;
     if system::is_system_form(spec) {
-        return system::compose(spec, libs);
+        let mut comps = system::compose(spec, libs)?;
+        for c in comps.iter_mut() {
+            c.notes.extend(read.notes.iter().cloned());
+        }
+        return Ok(comps);
     }
     if call::is_call_form(spec) {
         return call::compose(spec, libs);

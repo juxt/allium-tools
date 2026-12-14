@@ -497,3 +497,5 @@ def two-debits = scope(sizes: { Debit: 2, Account: 1 }, depth: 12)
 --                   then a loop in which b and c publish nothing); rests on: the list above. Followers never append
 --                   to their published ledger: they accept entries but never learn which are committed. A modelling
 --                   gap, found the moment the promise could be written.
+
+-- (surface: 2026-12-13)

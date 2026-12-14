@@ -50,6 +50,7 @@ pub mod json;
 pub mod ledger;
 pub mod liveness;
 pub mod model;
+pub mod pairs;
 pub mod por;
 pub mod prob;
 pub mod render;

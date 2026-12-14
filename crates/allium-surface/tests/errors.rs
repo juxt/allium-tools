@@ -136,6 +136,7 @@ fn missing_end_of_component() {
   entity Account
 deploy C
 end
+-- (surface: 2026-12-13)
 ";
     assert_eq!(errors(src), ["3:1: expected `end` to close component `C`, found `deploy`"]);
     // The deploy after it is still read.
@@ -162,6 +163,7 @@ fn deploy_binding_without_equals() {
     let src = "deploy PaymentIntake
   source Kafka(retention: 7d)
 end
+-- (surface: 2026-12-13)
 ";
     assert_eq!(
         errors(src),
@@ -225,6 +227,7 @@ fn deploy_number_then_binding_is_not_misread() {
   replicas = 3
   log = Kafka(retention: 7d)
 end
+-- (surface: 2026-12-13)
 ";
     assert_eq!(errors(src), Vec::<String>::new());
     let Item::Deploy(d) = &parse_with_recovery(src).spec.items[0] else { panic!() };

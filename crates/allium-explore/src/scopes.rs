@@ -51,7 +51,90 @@ pub enum Origin {
 
 /// The names `--scope` may give: the spec's scope definitions.
 pub fn names(spec: &Spec) -> Vec<String> {
-    defs(spec).iter().filter(|d| allium_elab::compose::call::is_scope_value(&d.body, spec)).map(|d| d.name.text.clone()).collect()
+    let mut out: Vec<String> = defs(spec).iter().filter(|d| allium_elab::compose::call::is_scope_value(&d.body, spec)).map(|d| d.name.text.clone()).collect();
+    for n in attribute_runs(spec) {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The runs `@[check ...]` attributes name (decided 2026-12-12; read 2026-12-14): `fast`,
+/// `thorough`, in the order first written.
+pub fn attribute_runs(spec: &Spec) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in attributes(spec) {
+        for x in &a.args {
+            if let Some(l) = &x.label {
+                if !out.contains(l) {
+                    out.push(l.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn attributes(spec: &Spec) -> Vec<&allium_surface::ast::Attribute> {
+    spec.items.iter().filter_map(|i| match i {
+        Item::Attribute(a) if a.name.text == "check" => Some(a),
+        _ => None,
+    }).collect()
+}
+
+/// A run read from the attributes: its scope, its numbers, and how each attribute was read.
+pub type AttributeScope = (ScopeValue, Option<u64>, Vec<String>);
+
+/// A run named by the `@[check ...]` attributes, read as a scope (provisional reading,
+/// 2026-12-14): the number on a type or an entity is how many values it has; on a dimension, the
+/// largest number chosen for it (the scope's numbers); on the deployment (a definition), the depth
+/// in steps. With the numbers, and the lines saying how each was read.
+pub fn attribute_scope(spec: &Spec, name: &str) -> Option<Result<AttributeScope, String>> {
+    if !attribute_runs(spec).iter().any(|n| n == name) || defs(spec).iter().any(|d| d.name.text == name) {
+        return None;
+    }
+    let mut sizes = BTreeMap::new();
+    let mut depth = None;
+    let mut numbers: Option<u64> = None;
+    let mut read = Vec::new();
+    for a in attributes(spec) {
+        let Some(x) = a.args.iter().find(|x| x.label.as_deref() == Some(name)) else { continue };
+        let n = match count(&x.value, &format!("`@[check {name}: ...]` on `{}`", a.target.text)) {
+            Ok(n) => n,
+            Err(m) => return Some(Err(m)),
+        };
+        let target = &a.target.text;
+        let kind = spec.items.iter().find_map(|i| match i {
+            Item::Member(allium_surface::ast::Member::Dimension(d)) if &d.name.text == target => Some("dimension"),
+            Item::Member(allium_surface::ast::Member::Definition(d)) if &d.name.text == target => Some("definition"),
+            Item::Member(allium_surface::ast::Member::Type(t)) if &t.name.text == target => Some("type"),
+            Item::Member(allium_surface::ast::Member::Entity(e)) if &e.name.text == target => Some("entity"),
+            _ => None,
+        });
+        match kind {
+            Some("dimension") => {
+                numbers = Some(numbers.map_or(n as u64, |m| m.max(n as u64)));
+                read.push(format!("`{target}`: numbers up to {n}"));
+            }
+            Some("definition") => {
+                if depth.is_some() {
+                    return Some(Err(format!("`@[check {name}: ...]` gives a depth twice; it is written once, on the deployment")));
+                }
+                depth = Some(n);
+                read.push(format!("`{target}`: runs up to {n} steps"));
+            }
+            Some(_) => {
+                sizes.insert(target.clone(), n);
+                read.push(format!("`{target}`: {n}"));
+            }
+            None => return Some(Err(format!("`@[check ...]` on `{target}`: not a type, an entity, a dimension or the deployment"))),
+        }
+    }
+    let Some(depth) = depth else {
+        return Some(Err(format!("run `{name}` has no depth: write `@[check {name}: n]` on the deployment")));
+    };
+    Some(Ok((ScopeValue { sizes, depth }, numbers, read)))
 }
 
 fn defs(spec: &Spec) -> Vec<&Definition> {

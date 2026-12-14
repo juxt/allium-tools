@@ -263,8 +263,18 @@ const NEWLY_PARSING: &[&str] = &[
     "p2-fair-choice.allium",
 ];
 
+/// These files were written on 2026-12-13 and are read in that day's surface (`deploy` and
+/// `emitted(...)` were withdrawn on 2026-12-14).
+fn as_of_their_date<R>(f: impl FnOnce() -> R) -> R {
+    allium_surface::parser::reading_surface_of(20261213, f)
+}
+
 #[test]
 fn each_newly_parsing_file_parses() {
+    as_of_their_date(each_newly_parsing_file_parses_now)
+}
+
+fn each_newly_parsing_file_parses_now() {
     for name in NEWLY_PARSING {
         let src = std::fs::read_to_string(Path::new(SPECIMENS).join(name)).unwrap();
         let errors: Vec<String> = parse_with_recovery(&src).errors.iter().map(|e| e.to_string()).collect();
@@ -279,7 +289,7 @@ fn each_newly_parsing_file_parses() {
 
 #[test]
 fn each_file_reaches_its_pinned_stage() {
-    let got = survey();
+    let got = as_of_their_date(survey);
     if std::env::var("AS_WRITTEN_DIR").is_ok() {
         return; // a scratch copy: printed, not pinned
     }
@@ -300,7 +310,7 @@ fn ledger(src: &str) -> allium_explore::ledger::Ledger {
     use allium_explore::instance::Scope;
     use allium_explore::ledger::{run, Options};
     let opts = Options { scope: Scope { steps: 3, numbers: 1, ..Scope::default() }, ..Options::default() };
-    run(src, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+    as_of_their_date(|| run(src, &opts)).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }
 
 fn verdict(l: &allium_explore::ledger::Ledger, claim: &str) -> allium_explore::ledger::CellVerdict {
@@ -416,7 +426,7 @@ fn a_running_provider_sees_its_library_and_contract_types() {
         libraries: vec![LibrarySource { name: "shelf.allium".into(), text: SHELF.into() }],
         ..Options::default()
     };
-    let l = run(ROOM, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let l = as_of_their_date(|| run(ROOM, &opts)).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let h = l.human();
     assert!(h.contains("declared by the providers whose models run, one each however many instances run: `Paint`"), "{h}");
     assert!(h.contains("shelf.wears(s)"), "{h}");

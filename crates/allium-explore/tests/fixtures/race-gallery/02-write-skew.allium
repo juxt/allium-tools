@@ -529,3 +529,5 @@ def joint = scope(sizes: { Holding: 1, Account: 2, Withdrawal: 2 }, depth: 14)
 --
 -- Not witnessed by this race: anything snapshot isolation forbids and locking repeatable read allows. The
 -- incomparability (N69) needs that run too; race 3 does not supply it either (see the note there).
+
+-- (surface: 2026-12-13)

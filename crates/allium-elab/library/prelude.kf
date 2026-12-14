@@ -274,6 +274,15 @@
       (fun ((t (List A)) (x A) (ih (List B))) (List.snoc B ih (List.reduce A B init f (List.snoc A t x))))
       l)))
 
+; `P before x` holds of every message `x` of `l`, with `before` the part of `l` strictly before `x`
+; (2026-12-14: `take-before(e)`, by identity: an event's position in the sequence it is read from).
+(def List.all-prefix (pi ((A (Type 0))) (-> (-> (List A) A Prop) (List A) Prop))
+  (fun ((A (Type 0)) (P (-> (List A) A Prop)) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) Prop)
+      True
+      (fun ((t (List A)) (x A) (ih Prop)) (And ih (P t x)))
+      l)))
+
 ; Every two messages of `l` are equal.
 (def List.all-equal (pi ((A (Type 0))) (-> (List A) Prop))
   (fun ((A (Type 0)) (l (List A)))
@@ -1045,3 +1054,20 @@
 ; reads the step as a probabilistic choice.
 (inductive Drawn ((w Rat)) Prop
   (Drawn.intro (-> (Rat.lt Rat.zero w) (Drawn w))))
+
+;; ---- A queue's messages by content (2026-12-14) ----------------------------------------------------
+; The tool's model of library `queue` loses any message it holds and delivers again any message it
+; delivered (queue 2 and 3, `lose(m, n)` and `redelivers(m, n)`). Messages are kept by content, so
+; losing one of two equal messages leaves the same sequence whichever is lost: the first is taken.
+
+; `l` without its first message equal to `x`.
+(def List.remove-first (pi ((A (Type 0))) (-> (Decider A) A (List A) (List A)))
+  (fun ((A (Type 0)) (d (Decider A)) (x A) (l (List A)))
+    ((const List.rec 1) A (fun ((_ (List A))) (List A))
+      (List.nil A)
+      (fun ((t (List A)) (y A) (ih (List A)))
+        ((const Bool.rec 1) (fun ((_ Bool)) (List A))
+          (List.snoc A ih y)
+          ih
+          (Bool.and (List.has A d x (List.snoc A (List.nil A) y)) (Bool.not (List.has A d x t)))))
+      l)))

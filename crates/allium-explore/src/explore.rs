@@ -170,6 +170,21 @@ pub struct CellOutcome {
     /// Per probability claim of the model ([`crate::prob`]): the least and greatest probability
     /// over schedulers, folded over the explorations (instances and settings).
     pub probability: Vec<ProbCell>,
+    /// Claims across two runs (2026-12-14, [`crate::pairs`]): states reached without symmetry,
+    /// classes the claims tell apart, pairs evaluated, and whether a cap cut the search.
+    pub pairs: PairStats,
+    /// Per two-run claim (by index): pairs its condition does not cover, and what happens there
+    /// (the text of the part that fails, the pair, whether the conclusion held).
+    pub not_promised: std::collections::HashMap<usize, Vec<(String, Trace, bool)>>,
+}
+
+/// The search of pairs of runs, folded over the explorations.
+#[derive(Clone, Debug, Default)]
+pub struct PairStats {
+    pub states: u64,
+    pub classes: u64,
+    pub pairs: u64,
+    pub capped: bool,
 }
 
 /// What the exact computation of probabilities found for one claim in one cell.
@@ -629,6 +644,8 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                 deadlock: None,
                 liveness: vec![LiveCell::default(); m.live.len()],
                 probability: vec![ProbCell::default(); m.probs.len()],
+                pairs: PairStats::default(),
+                not_promised: std::collections::HashMap::new(),
             });
         }
     }
@@ -664,7 +681,7 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     let mut passes: Vec<(Vec<bool>, Vec<bool>)> = vec![(vec![false; m.steps.len()], vec![false; m.claims.len()])];
     for (i, c) in m.claims.iter().enumerate() {
         // The parts of a liveness promise are read by the search for a loop, never checked alone.
-        if c.role == allium_elab::ClaimRole::Liveness {
+        if matches!(c.role, allium_elab::ClaimRole::Liveness | allium_elab::ClaimRole::TwoRun) {
             continue;
         }
         match passes.iter_mut().find(|(x, _)| *x == c.excluded) {
@@ -790,6 +807,46 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
                                     lc.inconclusive.get_or_insert(w.clone());
                                 }
                                 crate::liveness::Found::None => {}
+                            }
+                        }
+                    }
+                }
+            }
+            // Claims across two runs (2026-12-14): pairs of runs, searched without symmetry.
+            if m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun) {
+                match crate::pairs::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline) {
+                    Err(e) => {
+                        cell.errors.insert(e);
+                    }
+                    Ok(o) => {
+                        cell.pairs.states += o.states as u64;
+                        cell.pairs.classes = cell.pairs.classes.max(o.classes as u64);
+                        cell.pairs.pairs += o.pairs;
+                        cell.pairs.capped |= o.capped;
+                        for (i, c) in m.claims.iter().enumerate() {
+                            if c.role == allium_elab::ClaimRole::TwoRun {
+                                cell.claims[i].claimed += 1;
+                            }
+                        }
+                        for (i, t) in o.exercised {
+                            if cell.claims[i].exercised.as_ref().is_none_or(|v| t.len < v.len) {
+                                cell.claims[i].exercised = Some(t);
+                            }
+                        }
+                        for (i, t) in o.violation {
+                            if cell.claims[i].violation.as_ref().is_none_or(|v| t.len < v.len) {
+                                cell.claims[i].violation = Some(t.clone());
+                            }
+                            cell.claims[i].exercised.get_or_insert(t);
+                        }
+                        for (i, ts) in o.not_promised {
+                            let e = cell.not_promised.entry(i).or_default();
+                            for (part, t, concl) in ts {
+                                match e.iter_mut().find(|(p, _, _)| p == &part) {
+                                    Some(x) if t.len < x.1.len => *x = (part, t, concl),
+                                    Some(_) => {}
+                                    None => e.push((part, t, concl)),
+                                }
                             }
                         }
                     }
@@ -1376,7 +1433,7 @@ fn random_runs(
     let mut claimed = vec![false; m.claims.len()];
     for (i, c) in m.claims.iter().enumerate() {
         claimed[i] = !proved[i]
-            && c.role != allium_elab::ClaimRole::Liveness
+            && !matches!(c.role, allium_elab::ClaimRole::Liveness | allium_elab::ClaimRole::TwoRun)
             && c.assuming.iter().all(|(_, a)| {
                 let p = mach.eval_in(a, std::slice::from_ref(cfg));
                 mach.decide(&p).unwrap_or(false)

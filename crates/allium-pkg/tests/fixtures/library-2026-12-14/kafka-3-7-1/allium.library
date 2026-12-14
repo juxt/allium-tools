@@ -1,0 +1,9 @@
+-- the manifest of library `kafka-3-7-1` (provisional format, 2026-12-11)
+-- version 2 (2026-12-12): model under PRIN-10 and METHOD-6; loss of acknowledged records modelled.
+-- version 3 (2026-12-12, evening): for log 3; inputs `on`; no durability promise claimed.
+-- version 4 (2026-12-13): rough by default: retention, compaction, rebalances, out-of-range resets and expiring
+-- commits modelled; new parameters `offset-reset` and `cleanup`; commits per group; simplifications as `never(a)`
+-- extensions `SteadyKafka`, `KafkaWithinRetention`, `KafkaSteadyConsumers`.
+library kafka-3-7-1
+version 4
+uses log 4

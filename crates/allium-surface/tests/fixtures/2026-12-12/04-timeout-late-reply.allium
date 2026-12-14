@@ -369,3 +369,5 @@ def deep         = scope(sizes: { Payment: 1, Account: 1, IdempotencyKey: 1 }, d
 -- Not checked by any claim here (R04-3, AUD-20, unchanged): the debit and its posting are one action but two
 -- providers. Kafka may turn the posting away or lose it while the ledger keeps the debit; money moves with no
 -- posting and every promise above holds.
+
+-- (surface: 2026-12-13)

@@ -57,18 +57,18 @@ struct Edge {
 }
 
 /// Every state reachable within the bound, with its edges and the fair actions enabled in it.
-struct Graph {
-    rows: Vec<Row>,
+pub(crate) struct Graph {
+    pub(crate) rows: Vec<Row>,
     /// The shortest way to each state from the start: parent, step, choice.
-    parent: Vec<(u32, u16, u32)>,
-    depth: Vec<u32>,
+    pub(crate) parent: Vec<(u32, u16, u32)>,
+    pub(crate) depth: Vec<u32>,
     expanded: Vec<bool>,
     succ: Vec<Vec<Edge>>,
     /// Per state: the fair actions (groups) enabled there, sorted.
     enabled: Vec<Vec<u32>>,
     /// Per group: the instance whose action it is, and how it reads.
     groups: Vec<(String, String)>,
-    capped: bool,
+    pub(crate) capped: bool,
 }
 
 /// The truth of one liveness promise's premise and goal in every state, for one value of its
@@ -168,7 +168,7 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
 
 /// Every state reachable within `steps`, breadth first, with every edge.
 #[allow(clippy::too_many_arguments)]
-fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choices: &[Vec<Choice>], _cfg: &V, steps: u32, cap: usize, fair_owners: &BTreeSet<&str>, deadline: std::time::Instant) -> R<Graph> {
+pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choices: &[Vec<Choice>], _cfg: &V, steps: u32, cap: usize, fair_owners: &BTreeSet<&str>, deadline: std::time::Instant) -> R<Graph> {
     let start_v = mach.named(&format!("{}.start", m.component));
     let start = codec.encode(mach, &start_v, None)?;
     let mut g = Graph {

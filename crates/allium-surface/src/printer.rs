@@ -10,11 +10,14 @@ pub fn print(spec: &Spec) -> String {
     let with = spec.items.iter().any(|i| matches!(i, Item::Component(c) if c.members.iter().any(|m| matches!(m, Member::Action(a) if a.with.is_some()))));
     if with {
         out.push_str("-- (surface: 2026-12-11)\n");
+    } else if spec.items.iter().any(|i| matches!(i, Item::Deploy(_))) {
+        // `deploy` was withdrawn on 2026-12-14; a spec holding one reads back in the surface before.
+        out.push_str("-- (surface: 2026-12-13)\n");
     }
     for (i, item) in spec.items.iter().enumerate() {
         // A file's `library` line and its imports sit together, without blank lines between.
         let header = |it: &Item| matches!(it, Item::Library(_) | Item::Import(_));
-        if i > 0 && !(header(item) && header(&spec.items[i - 1])) {
+        if i > 0 && !(header(item) && header(&spec.items[i - 1])) && !matches!(spec.items[i - 1], Item::Attribute(_)) {
             out.push('\n');
         }
         match item {
@@ -37,6 +40,14 @@ pub fn print(spec: &Spec) -> String {
             Item::Member(m) => {
                 out.push_str(&member_at(m, 0));
                 out.push('\n');
+            }
+            Item::Attribute(a) => {
+                let args: Vec<String> = a.args.iter().map(|x| match &x.label {
+                    Some(l) => format!("{l}: {}", expr(&x.value)),
+                    None => expr(&x.value),
+                }).collect();
+                out.push_str(&format!("@[{}{}{}]\n", a.name.text, if args.is_empty() { "" } else { " " }, args.join(", ")));
+                continue;
             }
             Item::Proof(p) => {
                 out.push_str(&format!("proof {} satisfies {}\n", p.name.text, type_expr(&p.satisfies)));
@@ -436,6 +447,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
             match &function.kind {
                 // `[a, b]` and `do x <- d ... end`, kept under internal names (2026-12-13).
                 ExprKind::Name(n) if n == "$list" => format!("[{}]", args.join(", ")),
+                ExprKind::Name(n) if n == crate::parser::BIND_GUARD && args.len() == 2 => format!("{} <- {}", args[0], args[1]),
                 ExprKind::Name(n) if n == "$pure" && args.len() == 1 => format!("do {} end", args[0]),
                 ExprKind::Name(n) if n == "$bind" && args.len() == 2 => {
                     let body = args[1].trim_start();

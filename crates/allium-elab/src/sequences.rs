@@ -51,7 +51,20 @@ type Leaf<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx) -> R<Ex> + 'e;
 type Branch<'e, 's> = dyn FnMut(&mut Elab<'s>, &mut Cx, &str, &[u32]) -> R<Ex> + 'e;
 
 /// The combinators over sequences (2026-12-11; names provisional).
-pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "all", "take-while", "distinct-by", "reduce", "scan", "merge", "responds"];
+pub(crate) const COMBINATORS: &[&str] = &["filter", "map", "all-equal", "contains", "all", "take-while", "distinct-by", "reduce", "scan", "merge", "responds", "count", "take-before"];
+
+/// `s |> take-before(x)` or `take-before(x, s)`: the sequence `s` (none if not written).
+fn take_before_of<'e>(e: &'e Expr, x: &str) -> Option<Option<&'e Expr>> {
+    let is_tb = |f: &Expr, args: &[Arg]| matches!(&f.kind, ExprKind::Name(n) if n == "take-before") && matches!(args.first().map(|a| &a.value.kind), Some(ExprKind::Name(n)) if n == x);
+    match &e.kind {
+        ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match &right.kind {
+            ExprKind::Apply { function, args } if is_tb(function, args) && args.len() == 1 => Some(Some(&**left)),
+            _ => None,
+        },
+        ExprKind::Apply { function, args } if is_tb(function, args) => Some(args.get(1).map(|a| &a.value)),
+        _ => None,
+    }
+}
 
 fn is_wildcard(p: &Expr) -> bool {
     matches!(&p.kind, ExprKind::Name(n) if n == "_")
@@ -162,6 +175,26 @@ impl<'s> Elab<'s> {
             ("$length", [l]) => {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.length"), [a, lt]), core::cnst("Nat")))
+            }
+            // `$has(l, x)`, `$remove-first(l, x)`, `$cons(x, l)` (2026-12-14): a queue's messages by
+            // content, for the tool's model of loss and redelivery.
+            ("$has", [l, v]) | ("$remove-first", [l, v]) => {
+                let (lt, a) = self.seq(cx, l)?;
+                let (vt, vty) = self.expr(cx, v)?;
+                let vt = self.coerce(cx, vt, &vty, &a, v.span, v)?;
+                let a = self.core.zonk(&a);
+                let d = self.decider(cx, &a, e.span)?;
+                if x == "$has" {
+                    let has = core::apps(core::cnst("List.has"), [a, d, vt, lt]);
+                    return Ok((core::apps(core::cnst("Eq"), [core::cnst("Bool"), has, core::cnst("Bool.true")]), core::prop()));
+                }
+                Ok((core::apps(core::cnst("List.remove-first"), [a.clone(), d, vt, lt]), core::app(core::cnst("List"), a)))
+            }
+            ("$cons", [v, l]) => {
+                let (lt, a) = self.seq(cx, l)?;
+                let (vt, vty) = self.expr(cx, v)?;
+                let vt = self.coerce(cx, vt, &vty, &a, v.span, v)?;
+                Ok((core::apps(core::cnst("List.cons"), [a.clone(), vt, lt]), core::app(core::cnst("List"), a)))
             }
             ("$first", [l]) => {
                 let (lt, a) = self.seq(cx, l)?;
@@ -283,10 +316,12 @@ impl<'s> Elab<'s> {
             "reduce" => "`s |> reduce(start, step)`",
             "scan" => "`s |> scan(start, step)`",
             "responds" => "`s |> responds(trigger, outcomes, within(frame, n))`",
+            "count" => "`s |> count`",
+            "take-before" => "`s |> take-before(e)`, inside `all(e -> ...)` over `s` or `s` filtered",
             _ => "`merge(log1, log2)`",
         };
         let want = match x {
-            "all-equal" => 1,
+            "all-equal" | "count" => 1,
             "reduce" | "scan" => 3,
             "responds" => 4,
             _ => 2,
@@ -295,7 +330,12 @@ impl<'s> Elab<'s> {
             return Err(self.le(cx, e.span, format!("`{x}` is written {usage}")));
         }
         if x == "merge" {
-            return Err(self.le(cx, e.span, "`merge` combines two logs the component is given, bound to logs in one order (PRIN-8)"));
+            return Err(self.le(cx, e.span, "`merge` combines sequences that share one order (PRIN-8): the views of one component's own events, read where a component satisfies the contract that merges them"));
+        }
+        // `take-before(e)` (2026-12-13) reads the part of a sequence strictly before one of its
+        // events; it is read inside `all(e -> ...)`, which hands out the events (below).
+        if x == "take-before" {
+            return Err(self.le(cx, e.span, format!("`{}`: `take-before(e)` is read inside `s |> all(e -> ...)`, where `e` is an event of `s` (or of `s` filtered) and the sequence before it is `s`'s own", printer::expr(e))));
         }
         let (l, a) = self.seq(cx, args[want - 1])?;
         let list = |t: &Ex| core::app(core::cnst("List"), t.clone());
@@ -305,6 +345,10 @@ impl<'s> Elab<'s> {
                 let k = if x == "filter" { "List.filter" } else { "List.take-while" };
                 Ok((core::apps(core::cnst(k), [a.clone(), p, l]), list(&a)))
             }
+            // `count` (2026-12-14: a library terminal): how many messages.
+            "count" => Ok((core::apps(core::cnst("List.length"), [a, l]), core::cnst("Nat"))),
+            // `all(e -> ... take-before(e) ...)`: each event with the part of its sequence before it.
+            "all" if self.uses_take_before(args[0]) => self.all_with_before(cx, e, args[0], args[1]),
             // `contains(p)`: some message matches; `all(p)` (2026-12-13, provisional): every message
             // matches, and a condition given with the pattern holds of it (`all(b -> b >= 0)`).
             "contains" | "all" => {
@@ -379,6 +423,87 @@ impl<'s> Elab<'s> {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// Does `e -> body` read `take-before(e)`?
+    fn uses_take_before(&self, f: &Expr) -> bool {
+        let ExprKind::ArmFn { pattern, body } = &f.kind else { return false };
+        let ExprKind::Name(x) = &pattern.kind else { return false };
+        fn walk(e: &Expr, x: &str) -> bool {
+            take_before_of(e, x).is_some() || e.children().into_iter().any(|c| walk(c, x))
+        }
+        walk(body, x)
+    }
+
+    /// `s |> filter(p1) ... |> all(e -> body)` where `body` reads `s |> take-before(e)` (2026-12-13,
+    /// "before this event", by identity): every event of `s` the filters keep, with the part of `s`
+    /// strictly before it. An event's identity is its position in `s`, which filters keep, so the
+    /// part before it is `s`'s own prefix (`List.all-prefix`). A `take-before(e)` of any other
+    /// sequence is refused: across sequences it needs `merge`, so a shared order (PRIN-8).
+    fn all_with_before(&mut self, cx: &mut Cx, e: &Expr, f: &Expr, source: &Expr) -> R<(Ex, Ex)> {
+        let ExprKind::ArmFn { pattern, body } = &f.kind else { unreachable!() };
+        let ExprKind::Name(x) = &pattern.kind else { unreachable!() };
+        // The filters between the root sequence and `all`.
+        let mut pats: Vec<&Expr> = Vec::new();
+        let mut root = source;
+        loop {
+            match &root.kind {
+                ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "filter" && self.is_combinator(cx, n)) && args.len() == 2 => {
+                    pats.push(&args[0].value);
+                    root = &args[1].value;
+                }
+                ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match &right.kind {
+                    ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "filter" && self.is_combinator(cx, n)) && args.len() == 1 => {
+                        pats.push(&args[0].value);
+                        root = left;
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
+        }
+        let shown_root = printer::expr(root);
+        // Every `take-before(x, s)` in the body: `s` must be the root.
+        let before_name = format!("$before-{x}");
+        let mut wrong: Option<String> = None;
+        fn rewrite(e: &Expr, x: &str, root: &str, name: &str, wrong: &mut Option<String>) -> Expr {
+            if let Some(of) = take_before_of(e, x) {
+                let of = of.map(printer::expr).unwrap_or_default();
+                if of != root {
+                    wrong.get_or_insert(of);
+                }
+                return Expr { kind: ExprKind::Name(name.to_string()), span: e.span };
+            }
+            e.map_children(&mut |c| rewrite(c, x, root, name, wrong))
+        }
+        let body = rewrite(body, x, &shown_root, &before_name, &mut wrong);
+        if let Some(of) = wrong {
+            return Err(self.le(cx, e.span, format!(
+                "`take-before({x})` of `{of}`: `{x}` is an event of `{shown_root}`, so the part before it is read in `{shown_root}`'s own order; in another sequence it needs `merge`, so a shared order (PRIN-8)"
+            )));
+        }
+        let (l, a) = self.seq(cx, root)?;
+        let list = core::app(core::cnst("List"), a.clone());
+        let before = self.core.fresh_local("before", list);
+        let mark = cx.locals.len();
+        cx.locals.push((before_name, before));
+        let arm = Expr { kind: ExprKind::ArmFn { pattern: pattern.clone(), body: Box::new(body) }, span: f.span };
+        let p = self.predicate(cx, &arm, &a);
+        cx.locals.truncate(mark);
+        let p = p?;
+        let mut keep = Vec::new();
+        for q in pats {
+            keep.push(self.predicate(cx, q, &a)?);
+        }
+        let y = self.core.fresh_local("m", a.clone());
+        let mut kept = core::cnst("Bool.true");
+        for k in keep {
+            kept = core::apps(core::cnst("Bool.and"), [kept, core::app(k, core::local(y))]);
+        }
+        let holds = core::apps(core::cnst("Bool.or"), [core::app(core::cnst("Bool.not"), kept), core::app(p, core::local(y))]);
+        let prop = core::apps(core::cnst("Eq"), [core::cnst("Bool"), holds, core::cnst("Bool.true")]);
+        let q = self.core.lams(&[before, y], prop);
+        Ok((core::apps(core::cnst("List.all-prefix"), [a, q, l]), core::prop()))
     }
 
     /// A decision of equality for a type: its `T.decide` (a world assumption, reported).
@@ -731,7 +856,11 @@ impl<'s> Elab<'s> {
             },
             _ => (None, Vec::new()),
         };
-        if let Some((ind, ctor)) = head.and_then(|h| self.pattern_ctor(h)) {
+        let shared = match (head, self.inductive_of(&vty)) {
+            (Some(h @ "none"), Some((vind, _, _))) => self.shared_ctor(h, &vind),
+            _ => None,
+        };
+        if let Some((ind, ctor)) = shared.or_else(|| head.and_then(|h| self.pattern_ctor(h))) {
             let Some((vind, params, ctors)) = self.inductive_of(&vty) else {
                 let shown = self.render(&vty);
                 return Err(self.le(cx, pat.span, format!("the pattern `{}` cannot match a value of type {shown}", printer::expr(pat))));
@@ -894,7 +1023,7 @@ impl<'s> Elab<'s> {
             let vty = self.core.infer(v).map_err(|m| self.le(cx, p.span, m))?;
             return self.bind(cx, head, v, &vty, &mut |this, cx| this.arm_body(cx, body, out));
         }
-        match self.pattern_ctor(head) {
+        match self.shared_ctor(head, ind).or_else(|| self.pattern_ctor(head)) {
             Some((pind, pc)) if pind == ind => {
                 if pc != c {
                     return self.ctor_branch(cx, e, v, ind, c, fields, rest, out);

@@ -346,6 +346,14 @@ pub struct Ledger {
     pub never_taken: Vec<String>,
     /// Inputs a receiver ignored (PRIN-10): where, and how often.
     pub ignored: Vec<String>,
+    /// What the whole run rests on (2026-12-14: one list for the run, before the per-verdict
+    /// detail): library versions run, failure domains, and what fails alone.
+    pub run_rests_on: Vec<String>,
+    /// Claims across two runs (2026-12-14): how the pairs were searched, per design.
+    pub pairs: Vec<String>,
+    /// Pairs of runs a claim's condition does not cover, and what happens in them (PRIN-11,
+    /// "not promised"), rendered.
+    pub not_promised: Vec<String>,
 }
 
 struct ProofRun {
@@ -476,18 +484,27 @@ fn matches_assignment(fixed: &[(String, String)], asg: &[(String, String)]) -> b
 /// A library file given directly whose `library NAME` line carries no version takes the version
 /// its manifest beside it states (`allium.library`: `library NAME`, `version N`), where there is
 /// one; so the ledger can say which version of a provider's model a verdict rests on.
-fn manifest_version(path: &str, spec: &mut Spec) {
-    let Some(dir) = std::path::Path::new(path).parent() else { return };
-    let Ok(text) = std::fs::read_to_string(dir.join("allium.library")) else { return };
+///
+/// Where the file's own `library` line writes a version (the earlier form) that differs from the
+/// manifest beside it, the manifest's is the version run and printed (stop 9 of the close read
+/// of specimen 04, 2026-12-14: the version printed must be the version run), and the run says so.
+fn manifest_version(path: &str, spec: &mut Spec) -> Option<String> {
+    let dir = std::path::Path::new(path).parent()?;
+    let text = std::fs::read_to_string(dir.join("allium.library")).ok()?;
     let field = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()));
-    let (Some(name), Some(version)) = (field("library "), field("version ").and_then(|v| v.parse::<u32>().ok())) else { return };
+    let (Some(name), Some(version)) = (field("library "), field("version ").and_then(|v| v.parse::<u32>().ok())) else { return None };
+    let mut said = None;
     for item in spec.items.iter_mut() {
         if let Item::Library(l) = item {
-            if l.name.text == name && l.version.is_none() {
+            if l.name.text == name && l.version != Some(version) {
+                if let Some(written) = l.version {
+                    said = Some(format!("library `{name}` ({path}) writes version {written} on its `library` line; its manifest says {version}, which is the version run and printed"));
+                }
                 l.version = Some(version);
             }
         }
     }
+    said
 }
 
 fn parse_libraries(opts: &Options) -> (Vec<LibraryFile>, Vec<String>) {
@@ -496,7 +513,9 @@ fn parse_libraries(opts: &Options) -> (Vec<LibraryFile>, Vec<String>) {
     for l in &opts.libraries {
         match allium_surface::parse(&l.text) {
             Ok(mut spec) => {
-                manifest_version(&l.name, &mut spec);
+                if let Some(m) = manifest_version(&l.name, &mut spec) {
+                    errs.push(m);
+                }
                 libs.push(LibraryFile { path: l.name.clone(), spec })
             }
             Err(es) => errs.push(format!(
@@ -512,6 +531,8 @@ fn parse_libraries(opts: &Options) -> (Vec<LibraryFile>, Vec<String>) {
 fn needs_composition(spec: &Spec) -> bool {
     spec.items.iter().any(|i| match i {
         Item::Deploy(_) | Item::Reopen(_) => true,
+        // A composition, deployed by a definition (2026-12-14).
+        Item::Component(c) if c.members.iter().any(|m| matches!(m, Member::Instance(_))) => true,
         Item::Component(c) => c.members.iter().any(|m| matches!(m, Member::Requires(_))),
         _ => false,
     })
@@ -655,7 +676,19 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
     let filtered = filtered_types(&designs);
+    let (run_rests_on, pairs, not_promised, pair_search) = run_lines(&designs);
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
+    ledger.run_rests_on = run_rests_on;
+    ledger.pairs = pairs;
+    ledger.not_promised = not_promised;
+    // A two-run claim's verdict is the search of pairs, and says so (PRIN-11).
+    for e in ledger.entries.iter_mut() {
+        let Some((_, line)) = pair_search.iter().find(|(n, _)| n == &e.name) else { continue };
+        for v in e.cells.iter_mut() {
+            v.search = format!("{} (checked on pairs of runs: self-composition, PRIN-13)", line);
+            v.rests_on.push("a claim across two runs, checked on pairs of runs within the scope (each run up to the depth), in one instance and one choice of settings, without symmetry; no proof across runs is built".into());
+        }
+    }
     ledger.extensions = extensions;
     ledger.scope_lines = choice.lines;
     ledger.filtered = filtered;
@@ -744,6 +777,27 @@ fn choose_scope(spec: &Spec, libs: &[LibraryFile], m: &Model, scope: &mut Scope,
     let names = crate::scopes::names(spec);
     let defined = if names.is_empty() { "the spec defines no scope".to_string() } else { format!("the spec defines {}", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
     if let Some(name) = &req.scope {
+        // A run the `@[check ...]` attributes name (2026-12-14).
+        if let Some(r) = crate::scopes::attribute_scope(spec, name) {
+            let (v, numbers, read) = r.map_err(|m| vec![m])?;
+            let mut known: Vec<String> = m.carriers.iter().map(|c| c.name.clone()).collect();
+            known.extend(bench_types(spec, libs));
+            let what = format!("run `{name}`");
+            crate::scopes::check_types(spec, &v.sizes, &known, &what)?;
+            let r = crate::scopes::resolve(m, scope, &v.sizes, v.depth, &what)?;
+            *scope = r.scope;
+            if let Some(n) = numbers {
+                scope.numbers = n;
+            }
+            req.overrides.apply(scope);
+            let mut lines = vec![format!("{what} is read from the spec's `@[check ...]` attributes (provisional reading, 2026-12-14): {}", read.join(", "))];
+            lines.push(if r.derived.is_empty() {
+                format!("the types they leave out take 1 each, which the spec's conditions admit; numbers up to {}", scope.numbers)
+            } else {
+                format!("the types they leave out take 1 each, except {} (derived: the least sizes the spec's conditions admit); numbers up to {}", r.derived.join("; "), scope.numbers)
+            });
+            return Ok(ScopeChoice { label: Some(what), lines, bench_default: Some(2), named: v.sizes });
+        }
         let v = crate::scopes::evaluate(spec, name).map_err(|m| vec![m])?;
         let mut known: Vec<String> = m.carriers.iter().map(|c| c.name.clone()).collect();
         known.extend(bench_types(spec, libs));
@@ -1796,7 +1850,69 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         asked: None,
         record_notes: Vec::new(),
         record_text: None,
+        run_rests_on: Vec::new(),
+        pairs: Vec::new(),
+        not_promised: Vec::new(),
     }
+}
+
+/// The run's "rests on" lines, the pair-search lines, the "not promised" lines, and per two-run
+/// claim the line saying how its pairs were searched.
+type RunLines = (Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>);
+
+/// What each design adds to the ledger for the forms of 2026-12-14: the run's own "rests on"
+/// lines (libraries run, failure domains), the search of pairs of runs and what the conditions
+/// of two-run claims leave out. Read before the designs are assembled.
+fn run_lines(designs: &[Design]) -> RunLines {
+    let mut rests = Vec::new();
+    let mut pairs = Vec::new();
+    let mut np = Vec::new();
+    let mut search = Vec::new();
+    let mut libs: BTreeSet<String> = BTreeSet::new();
+    for d in designs {
+        let Some(c) = d.composition() else { continue };
+        for p in &c.providers {
+            if let Some((l, v)) = &p.library {
+                libs.insert(format!("{l} {v}"));
+            }
+        }
+        for l in &c.basis.failure_domains {
+            if !rests.contains(l) {
+                rests.push(l.clone());
+            }
+        }
+        let tag = if d.choice.is_empty() { String::new() } else { format!(" ({})", d.choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ")) };
+        for cell in &d.exploration.cells {
+            if cell.pairs.states == 0 {
+                continue;
+            }
+            let line = format!(
+                "pairs of runs{tag}: every reachable state without symmetry ({} states over {} explorations), {} classes the two-run claims tell apart, {} ordered pairs of different classes evaluated{}",
+                cell.pairs.states,
+                cell.explorations,
+                cell.pairs.classes,
+                cell.pairs.pairs,
+                if cell.pairs.capped { "; a cap was hit, so pairs beyond it were not evaluated" } else { "" }
+            );
+            pairs.push(line.clone());
+            for (i, c) in d.model.claims.iter().enumerate() {
+                if c.role == ClaimRole::TwoRun {
+                    search.push((c.name.clone(), line.clone()));
+                }
+                let Some(shown) = cell.not_promised.get(&i) else { continue };
+                for (part, t, concl) in shown {
+                    np.push(format!("`{}`{tag}, where `{part}` fails (conclusion {}): {}", c.name, if *concl { "holds" } else { "does not hold" }, t.note));
+                    let mut body = String::new();
+                    trace_lines(&mut body, t, "    ");
+                    np.push(body.trim_end().to_string());
+                }
+            }
+        }
+    }
+    if !libs.is_empty() {
+        rests.insert(0, format!("library versions run: {}", libs.into_iter().collect::<Vec<_>>().join(", ")));
+    }
+    (rests, pairs, np, search)
 }
 
 /// The name of the tool's deadlock check in the table (provisional).
@@ -2256,6 +2372,7 @@ impl Ledger {
     pub fn human(&self) -> String {
         let mut o = String::new();
         let _ = writeln!(o, "{} · verdict ledger", self.component);
+        self.summary(&mut o);
         let dims: Vec<String> = self.dims().iter().map(|(n, _)| n.clone()).collect();
         let _ = writeln!(o, "design space: {} ({} cells)", if dims.is_empty() { "one design".into() } else { dims.join(" × ") }, self.cells.len());
         if !self.fixed.is_empty() {
@@ -2468,6 +2585,44 @@ impl Ledger {
     }
 
     /// Cells by what their verdict rests on: (proved, failed, neither, not claimed).
+    /// The TL;DR (2026-12-14): one short table, claim, verdict, steps, first; then what the whole
+    /// run rests on, the pairs of runs searched and what conditions leave out. Every verdict's
+    /// full detail follows, unchanged.
+    fn summary(&self, o: &mut String) {
+        let _ = writeln!(o, "\n== summary ==\n");
+        let mut rows: Vec<[String; 3]> = vec![["claim".into(), "verdict".into(), "steps".into()]];
+        for e in &self.entries {
+            if e.cells.is_empty() {
+                continue;
+            }
+            for v in &e.cells {
+                let name = if self.cells.len() > 1 { format!("{} ({})", e.name, v.cell.values().join(", ")) } else { e.name.clone() };
+                let steps = v.trace.as_ref().map(|t| t.len.to_string()).unwrap_or_else(|| "-".into());
+                rows.push([name, v.word.text().to_string(), steps]);
+            }
+        }
+        let w: Vec<usize> = (0..3).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
+        for r in &rows {
+            let _ = writeln!(o, "{:<a$}  {:<b$}  {}", r[0], r[1], r[2], a = w[0], b = w[1]);
+        }
+        if !self.run_rests_on.is_empty() {
+            let _ = writeln!(o, "\nthe whole run rests on:");
+            for l in &self.run_rests_on {
+                let _ = writeln!(o, "- {l}");
+            }
+        }
+        for l in &self.pairs {
+            let _ = writeln!(o, "- {l}");
+        }
+        if !self.not_promised.is_empty() {
+            let _ = writeln!(o, "\n== not promised (PRIN-11): pairs of runs a condition leaves out, and what happens ==\n");
+            for l in &self.not_promised {
+                let _ = writeln!(o, "{l}");
+            }
+        }
+        let _ = writeln!(o, "\n== full detail ==\n");
+    }
+
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         let vs: Vec<&CellVerdict> = self.entries.iter().flat_map(|e| &e.cells).collect();
         let n = |f: &dyn Fn(Word) -> bool| vs.iter().filter(|v| f(v.word)).count();
