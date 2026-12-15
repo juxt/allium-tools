@@ -791,7 +791,8 @@ pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&
     // Instances that differ only in givens nothing run reads are explored once. Random runs are
     // seeded by the instance's place, so with them every instance is explored.
     let classes = if scope.merge_unread && scope.random_runs == 0 {
-        let symmetry = scope.state_symmetry && scope.spike.fault_budget.is_none();
+        // State symmetry is off under a budget ([`crate::budget`]).
+        let symmetry = scope.state_symmetry && scope.budget.resolve(m).is_none();
         crate::instance::unread_classes(m, &insts, &cfgs.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(), symmetry)
     } else {
         crate::instance::UnreadClasses::none(insts.len())
@@ -994,7 +995,8 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
         let t0 = Instant::now();
         let cfg = mach.from_data(cfg_d);
         let settings_text = render::settings(m, cfg_d);
-        let mut sym = if scope.state_symmetry && scope.spike.fault_budget.is_none() { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
+        let budget = scope.budget.resolve(m);
+        let mut sym = if scope.state_symmetry && budget.is_none() { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
         let symmetry = (!sym.is_trivial()).then(|| (sym.order(), sym.describe(m)));
         let memo_mode = scope.memo.effective();
         if memo_mode != crate::memo::MemoMode::Off {
@@ -1012,7 +1014,6 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
         // values, which follows the order values are met, so it must meet them in the same order.
         let two_run = m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun);
         let needs_graph = !m.live.is_empty() || two_run;
-        let budget = scope.spike.budget(m);
         let could_walk = scope.walk_graph && needs_graph && sym.is_trivial() && !scope.por && cx.por_unusable.is_none();
         let safety = |graph: Option<&crate::liveness::Graph>, mach: &mut Machine, codec: &mut Codec, sym: &mut Symmetry, found: &mut CellOutcome| {
             let lap = Instant::now();
@@ -1331,12 +1332,11 @@ fn bfs(
     let keys = render::business_keys(m, inst);
     let start_v = mach.named(&format!("{}.start", m.component));
     let mut start = codec.encode(mach, &start_v, None)?;
-    // Speed spike: a run's faults so far, kept after the row's own positions.
-    let budget = scope.spike.fault_budget;
+    // A budget: the run's counts of budgeted actions, kept after the row's own positions.
+    let budget = scope.budget.resolve(m);
     let width = codec.width();
-    let is_fault: Vec<bool> = m.steps.iter().map(|s| scope.spike.is_fault(&s.name)).collect();
-    if budget.is_some() {
-        start = start.iter().copied().chain([0]).collect();
+    if let Some(b) = &budget {
+        start = b.start(&start).into();
     }
     let (start, start_perm) = sym.canon(codec, mach, start);
     // The relies and every claim, applied to the settings once for the whole exploration.
@@ -1403,6 +1403,9 @@ fn bfs(
         match &cx.por_unusable {
             Some(why) => {
                 cell.reductions.por_off.insert(why.clone());
+            }
+            None if budget.is_some() => {
+                cell.reductions.por_off.insert("a budget is set: a budgeted step depends on every other step of its action through its count".into());
             }
             None if step_choices.iter().any(|c| c.is_err()) => {
                 cell.reductions.por_off.insert("a step's choices could not be listed".into());
@@ -1585,10 +1588,14 @@ fn bfs(
             }
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
+            // A step the budget holds back here has no edge in the graph; it is run, so that what
+            // it would do is known (a deadlock is only where no step of the design can happen,
+            // a budgeted one included), and left out below.
+            let held_back = budget.as_ref().is_some_and(|b| !b.allows(&row, width, si));
             match (graph, &mut edges) {
                 // From the graph: the state after each choice that fires; a guard condition that
                 // fails, where the graph kept why; otherwise a failure no search reads.
-                (Some(g), Some(edges)) => {
+                (Some(g), Some(edges)) if !held_back => {
                     let mut f = spare.next().unwrap_or_default();
                     f.extend((0..step_choices.len()).map(|_| Err(u16::MAX)));
                     while let Some(e) = edges.next_if(|e| e.step as usize == si) {
@@ -1680,12 +1687,13 @@ fn bfs(
                     }
                     let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
                     let mut raw = post.row(mach, codec, &row, &mut dec).map_err(|e| cannot(&e))?;
-                    if let Some(b) = budget {
-                        let used = row.get(width).copied().unwrap_or(0) + u32::from(is_fault[*si]);
-                        if used > b {
+                    if let Some(b) = &budget {
+                        if !b.allows(&row, width, *si) {
                             continue;
                         }
-                        raw = raw[..width].iter().copied().chain([used]).collect();
+                        let mut with_counts = raw.to_vec();
+                        b.carry(&row, width, *si, &mut with_counts);
+                        raw = with_counts.into();
                     }
                     let (pd, g) = sym.canon(codec, mach, raw.clone());
                     succ.push((*si, ci, post.clone(), raw, pd, g));

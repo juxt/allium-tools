@@ -380,29 +380,36 @@ impl Parser {
 
     fn spec(&mut self) -> Spec {
         let mut items = Vec::new();
-        let mut pending_attribute: Option<(Attribute, usize)> = None;
+        // Attributes read since the last item, in order, and where that item goes.
+        let mut pending: Vec<Attribute> = Vec::new();
+        let mut pending_at = 0;
         loop {
-            // An attribute read before the last item belongs to it (`@[check ...]` then
-            // `entity Payment`): placed before it, with its name.
-            if let Some((mut attr, at)) = pending_attribute.take() {
-                if items.len() > at {
-                    match items.get(at).and_then(declared_name) {
+            // Attributes read before the last item belong to it (`@[check ...]`, `@[budget ...]`
+            // then `def production`): placed before it, in the order written, with its name.
+            if !pending.is_empty() && items.len() > pending_at {
+                let target = items.get(pending_at).and_then(declared_name);
+                for (k, mut attr) in std::mem::take(&mut pending).into_iter().enumerate() {
+                    match &target {
                         Some(n) => {
-                            attr.target = n;
-                            items.insert(at, Item::Attribute(attr));
+                            attr.target = n.clone();
+                            items.insert(pending_at + k, Item::Attribute(attr));
                         }
                         None => {
                             let span = attr.span;
                             self.errors.push(ParseError { message: format!("`@[{} ...]` belongs to a declaration (`type`, `dimension`, `entity`, `def`, `component`, `contract`)", attr.name.text), line: span.line, column: span.column, declaration: None });
                         }
                     }
-                } else {
-                    pending_attribute = Some((attr, at));
                 }
             }
             self.decl = None;
             match self.tok().clone() {
-                Tok::Eof => break,
+                Tok::Eof => {
+                    for attr in pending.drain(..) {
+                        let span = attr.span;
+                        self.errors.push(ParseError { message: format!("`@[{} ...]` belongs to the declaration that follows it; none follows", attr.name.text), line: span.line, column: span.column, declaration: None });
+                    }
+                    break;
+                }
                 Tok::Placeholder(_) => items.push(Item::Placeholder(self.placeholder())),
                 Tok::Ident(s) if s == "component" => {
                     items.push(Item::Component(self.component(ComponentKind::Component)))
@@ -436,7 +443,10 @@ impl Parser {
                         self.errors.push(ParseError { message: format!("`@[{} ...]` belongs to the declaration that follows it; none follows", attr.name.text), line: span.line, column: span.column, declaration: None });
                         continue;
                     }
-                    pending_attribute = Some((attr, before));
+                    if pending.is_empty() {
+                        pending_at = before;
+                    }
+                    pending.push(attr);
                     continue;
                 }
                 Tok::Ident(s) if s == "proof" => items.push(Item::Proof(self.proof())),

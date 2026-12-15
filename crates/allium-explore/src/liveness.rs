@@ -34,7 +34,7 @@ use crate::instance::Instance;
 use crate::model::Model;
 use crate::render;
 use crate::seen::States;
-use crate::spike::Budget;
+use crate::budget::Budget;
 use crate::state::Codec;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -288,10 +288,10 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
 pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choices: &[Vec<Choice>], _cfg: &V, steps: u32, cap: usize, fair_owners: &BTreeSet<&str>, budget: Option<&Budget>, deadline: std::time::Instant) -> R<Graph> {
     let start_v = mach.named(&format!("{}.start", m.component));
     let mut start = codec.encode(mach, &start_v, None)?;
-    // A fault budget: the run's count of fault steps, kept after the row's own positions.
+    // A budget: the run's counts of budgeted actions, kept after the row's own positions.
     let width = codec.width();
-    if budget.is_some() {
-        start = start.iter().copied().chain([0]).collect();
+    if let Some(b) = budget {
+        start = b.start(&start).into();
     }
     let mut g = Graph::new(&start);
     let mut group_of: FxHashMap<(u16, Vec<Data>), u32> = FxHashMap::default();
@@ -330,6 +330,10 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
         // unexpanded, never as a state the run may stay in.
         let mut cut = false;
         for (si, step) in m.steps.iter().enumerate() {
+            // A step the budget holds back here leads nowhere, but a fair action it would be
+            // still counts as enabled: a run that stays where only the budget holds it back is
+            // not a fair run of the system ([`crate::budget`]).
+            let held_back = budget.is_some_and(|b| !b.allows(&row, width, si));
             crate::memo::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &mut dec, &mut fs).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
             for (ci, post) in fs.drain(..).enumerate() {
                 let post = match post {
@@ -349,13 +353,6 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
                         }
                         continue;
                     }
-                };
-                let used = match budget {
-                    Some(b) => match b.after(&row, si) {
-                        Some(u) => Some(u),
-                        None => continue,
-                    },
-                    None => None,
                 };
                 let known = group_at[si][ci];
                 let group = match &step.owner {
@@ -384,10 +381,12 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
                     _ => None,
                 };
                 group_at[si][ci] = Some(group);
+                if held_back {
+                    continue;
+                }
                 post.write(mach, codec, &row, &mut dec, &mut next).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
-                if let Some(u) = used {
-                    next.truncate(width);
-                    next.push(u);
+                if let Some(b) = budget {
+                    b.carry(&row, width, si, &mut next);
                 }
                 let to = match g.rows.find(&next) {
                     Some(t) => t,

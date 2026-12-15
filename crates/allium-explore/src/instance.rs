@@ -38,6 +38,9 @@ pub struct Scope {
     pub state_cap: usize,
     /// Wall-clock limit for the whole search.
     pub time_cap: Duration,
+    /// How often each provider's own actions may happen in one run ([`crate::budget`]); none by
+    /// default (unbounded). Part of what the search covers.
+    pub budget: crate::budget::Asked,
     /// Explore one instance per class of renamings (on by default; off only to check it).
     pub symmetry: bool,
     /// Within an instance, explore one state per class of renamings by the instance's
@@ -84,6 +87,7 @@ impl Default for Scope {
             steps: 6,
             state_cap: 20_000,
             time_cap: Duration::from_secs(300),
+            budget: crate::budget::Asked::default(),
             symmetry: true,
             state_symmetry: true,
             por: false,
@@ -103,10 +107,10 @@ impl Scope {
         self.sizes.get(ty).copied().unwrap_or(self.default_size)
     }
 
-    /// Do the two scopes bound the same search (sizes, numbers, runs)? Caps and reductions are
-    /// left out: they change how the search runs, not what it covers.
+    /// Do the two scopes bound the same search (sizes, numbers, runs, budget)? Caps and
+    /// reductions are left out: they change how the search runs, not what it covers.
     pub fn same_bound(&self, other: &Scope) -> bool {
-        (&self.sizes, self.default_size, self.numbers, self.steps) == (&other.sizes, other.default_size, other.numbers, other.steps)
+        (&self.sizes, self.default_size, self.numbers, self.steps, &self.budget) == (&other.sizes, other.default_size, other.numbers, other.steps, &other.budget)
     }
 
     /// The scope as the command-line options that ask for it.
@@ -115,6 +119,7 @@ impl Scope {
         out.extend(self.sizes.iter().map(|(t, n)| format!("--size {t}={n}")));
         out.push(format!("--numbers {}", self.numbers));
         out.push(format!("--steps {}", self.steps));
+        out.extend(self.budget.options());
         // The search's limits, where they are not the default: they change what a run can find.
         let d = Scope::default();
         if self.state_cap != d.state_cap {
@@ -156,7 +161,7 @@ impl Scope {
             .iter()
             .map(|c| format!("{} {}", self.size_of(&c.name), c.name))
             .collect();
-        let budget = self.spike.describe(m).map(|(line, _)| format!("; {line}")).unwrap_or_default();
+        let budget = self.budget.describe().map(|line| format!("; {line}")).unwrap_or_default();
         format!(
             "every instance up to {}; numbers up to {}; runs up to {} steps{budget}",
             sizes.join(", "),

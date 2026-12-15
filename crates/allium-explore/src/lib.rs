@@ -36,6 +36,8 @@
 //! * [`imports`]: `import ... refer ...`, read through a project's lock file.
 //! * [`scopes`]: scopes as values in the spec (`def quick = scope(...)`), checked against its
 //!   types, with the sizes a scope leaves out derived from the spec's conditions.
+//! * [`budget`]: budgets on how often each provider's own actions happen in one run, part of
+//!   the scope (`@[budget thorough: 1]`, `--budget`); none by default.
 //!
 //! A spec in the form of 2026-12-11 is explored the same way: each point of its deployment's
 //! design space is one flat component; a log's contents and a process's unsent messages are
@@ -44,6 +46,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod budget;
 pub mod exec;
 pub mod explore;
 pub mod footprint;

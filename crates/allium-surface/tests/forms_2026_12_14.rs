@@ -35,7 +35,32 @@ fn an_attribute_belongs_to_the_declaration_after_it() {
             ("Account".into(), "fast: 2, thorough: 2".into()),
             ("Payment".into(), "fast: 1, thorough: 2".into()),
             ("production".into(), "fast: 12, thorough: 24".into()),
+            // Added in the tool's copy only (2026-12-15), to run `thorough` within a budget.
+            ("production".into(), "thorough: 1".into()),
         ]
+    );
+}
+
+#[test]
+fn several_attributes_belong_to_the_one_declaration_after_them_in_order() {
+    let spec = parse("@[check fast: 1]
+@[budget fast: { requests.lose: 2 }]
+def d = 1
+").unwrap();
+    let attrs: Vec<(String, String)> = spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Attribute(a) => Some((a.name.text.clone(), a.target.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attrs, [("check".to_string(), "d".to_string()), ("budget".into(), "d".into())]);
+    assert_eq!(spec, parse(&print(&spec)).unwrap());
+    // Nothing after the second: each is reported.
+    assert_eq!(
+        errors("type T\n@[check fast: 1]\n@[budget fast: 1]\n"),
+        ["2:1: `@[check ...]` belongs to the declaration that follows it; none follows", "3:1: `@[budget ...]` belongs to the declaration that follows it; none follows"]
     );
 }
 

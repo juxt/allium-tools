@@ -137,6 +137,72 @@ pub fn attribute_scope(spec: &Spec, name: &str) -> Option<Result<AttributeScope,
     Some(Ok((ScopeValue { sizes, depth }, numbers, read)))
 }
 
+/// The budget the `@[budget ...]` attributes give run `name` (provisional spelling, 2026-12-15;
+/// [`crate::budget`]): per run, a number (each provider's own action at most that many times per
+/// run), a map of qualified actions to numbers, or both, written as two entries
+/// (`@[budget thorough: 1, thorough: { requests.lose: 2 }]`) or in two attributes. Every
+/// `@[budget ...]` is checked, whichever run is asked for. Whether a name is a provider's action is checked against the
+/// designs ([`crate::budget::Asked::check`]).
+pub fn attribute_budget(spec: &Spec, name: &str) -> Result<crate::budget::Asked, String> {
+    let runs = names(spec);
+    let mut by_run: BTreeMap<String, crate::budget::Asked> = BTreeMap::new();
+    for a in spec.items.iter().filter_map(|i| match i {
+        Item::Attribute(a) if a.name.text == "budget" => Some(a),
+        _ => None,
+    }) {
+        let target = &a.target.text;
+        if !defs(spec).iter().any(|d| &d.name.text == target) {
+            return Err(format!("`@[budget ...]` on `{target}`: a budget is written on the deployment (a `def`), beside its `@[check ...]`"));
+        }
+        for x in &a.args {
+            let Some(run) = &x.label else {
+                return Err(format!("`@[budget ...]` names the run each budget is for (`@[budget thorough: 1]`); found `{}`", printer::expr(&x.value)));
+            };
+            if !runs.contains(run) {
+                let named = if runs.is_empty() { "the spec names no run".to_string() } else { format!("the spec's runs are {}", runs.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
+                return Err(format!("`@[budget {run}: ...]`: no run `{run}`; {named}"));
+            }
+            let what = format!("`@[budget {run}: ...]`");
+            let out = by_run.entry(run.clone()).or_default();
+            match &x.value.kind {
+                ExprKind::Number(_) => {
+                    let n = count(&x.value, &format!("{what}'s budget"))?;
+                    if out.each.replace(n).is_some() {
+                        return Err(format!("{what} gives two numbers; a run has one number for every provider's own action, and a map for those it names"));
+                    }
+                }
+                ExprKind::Map(entries) => {
+                    for (k, v) in entries {
+                        let action = action_key(k).ok_or_else(|| format!("{what}: `{}` is not a provider's action; name one qualified, as `requests.lose`", printer::expr(k)))?;
+                        let n = count(v, &format!("the budget of `{action}`"))?;
+                        if out.named.insert(action.clone(), n).is_some() {
+                            return Err(format!("{what} gives `{action}` two budgets"));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "{what} is a number (each provider's own action at most that many times per run) or a map from actions to numbers (`{{ requests.lose: 2 }}`); found `{}`",
+                        printer::expr(&x.value)
+                    ))
+                }
+            }
+        }
+    }
+    Ok(by_run.remove(name).unwrap_or_default())
+}
+
+/// A qualified action as a key: `requests.lose`, `desk-machine.crashes`.
+fn action_key(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Field { target, field } => match &target.kind {
+            ExprKind::Name(n) => Some(format!("{n}.{field}")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn defs(spec: &Spec) -> Vec<&Definition> {
     spec.items
         .iter()

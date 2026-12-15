@@ -85,6 +85,13 @@ impl Word {
         }
     }
 
+    /// Is this a verdict of the search that a narrower scope could change, short of a failure?
+    /// A failure found is a run of the system, and a proof or an exact probability is not a
+    /// search ([`crate::budget`]).
+    pub fn bounded_by_search(self) -> bool {
+        matches!(self, Word::NoViolationWithin | Word::Vacuous | Word::UnknownWithin | Word::Inconclusive)
+    }
+
     /// What the verdict rests on, as one token for a machine reader: a proof for every size, a
     /// run that fails, a search of the whole scope, or nothing settled.
     pub fn trust(self) -> &'static str {
@@ -659,6 +666,7 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let Front { spec, libs, mut tool, elaborating, built } = front(src, opts, req)?;
     let mut opts = opts.clone();
     let choice = choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
+    opts.scope.budget.check(&built.iter().map(|(_, _, m)| m).collect::<Vec<_>>()).map_err(|e| vec![e])?;
     let (mut proving, mut searching) = (Duration::ZERO, Duration::ZERO);
     let mut designs = Vec::new();
     // The proof record, carried from cell to cell.
@@ -708,7 +716,7 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let (run_rests_on, pairs, not_promised, pair_search) = run_lines(&designs);
     let mut budget_lines: Vec<String> = Vec::new();
     for d in &designs {
-        if let Some((_, line)) = opts.scope.spike.describe(&d.model) {
+        if let Some(line) = opts.scope.budget.resolve(&d.model).map(|b| opts.scope.budget.rests_on(&b)) {
             if !budget_lines.contains(&line) {
                 budget_lines.push(line);
             }
@@ -716,12 +724,14 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     }
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
     ledger.run_rests_on = run_rests_on;
-    // A fault budget narrows every search: the whole run rests on it, and so does every verdict
-    // that is not a failure found (a run found within the budget is a run of the system).
+    // A budget narrows every search: the whole run rests on it, and so does every verdict the
+    // search gives that is not a failure (a run found within the budget is a run of the system;
+    // [`crate::budget`]). Proofs and exact probabilities are not searches, and the budget does
+    // not touch them.
     for line in budget_lines {
         for e in ledger.entries.iter_mut() {
             for v in e.cells.iter_mut() {
-                if v.word != Word::Fails && !v.rests_on.contains(&line) {
+                if v.word.bounded_by_search() && !v.rests_on.contains(&line) {
                     v.rests_on.push(line.clone());
                 }
             }
@@ -824,9 +834,13 @@ fn select_cell(built: &mut Vec<Built>, cell: &[(String, String)]) -> Result<(), 
 /// out derived; a scope derived from the spec; or the engine options as given.
 fn choose_scope(spec: &Spec, libs: &[LibraryFile], m: &Model, scope: &mut Scope, req: &Request) -> Result<ScopeChoice, Vec<String>> {
     let names = crate::scopes::names(spec);
+    // Every `@[budget ...]` is read, whichever run is asked for: a mistake in one is reported.
+    crate::scopes::attribute_budget(spec, "").map_err(|m| vec![m])?;
     let defined = if names.is_empty() { "the spec defines no scope".to_string() } else { format!("the spec defines {}", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
     if let Some(name) = &req.scope {
         // A run the `@[check ...]` attributes name (2026-12-14).
+        // The budget the attributes give the run, with what the caller asked for over it.
+        let budget = crate::scopes::attribute_budget(spec, name).map_err(|m| vec![m])?.with(&scope.budget);
         if let Some(r) = crate::scopes::attribute_scope(spec, name) {
             let (v, numbers, read) = r.map_err(|m| vec![m])?;
             let mut known: Vec<String> = m.carriers.iter().map(|c| c.name.clone()).collect();
@@ -838,6 +852,7 @@ fn choose_scope(spec: &Spec, libs: &[LibraryFile], m: &Model, scope: &mut Scope,
             if let Some(n) = numbers {
                 scope.numbers = n;
             }
+            scope.budget = budget;
             req.overrides.apply(scope);
             let mut lines = vec![format!("{what} is read from the spec's `@[check ...]` attributes (provisional reading, 2026-12-14): {}", read.join(", "))];
             lines.push(if r.derived.is_empty() {
@@ -854,6 +869,7 @@ fn choose_scope(spec: &Spec, libs: &[LibraryFile], m: &Model, scope: &mut Scope,
         crate::scopes::check_types(spec, &v.sizes, &known, &what)?;
         let r = crate::scopes::resolve(m, scope, &v.sizes, v.depth, &what)?;
         *scope = r.scope;
+        scope.budget = budget;
         // Sizes for the extensions' checks, which only they have.
         for (t, n) in &v.sizes {
             scope.sizes.insert(t.clone(), *n);

@@ -58,6 +58,13 @@ The scope as engine options (ask for a wider one explicitly):
   --numbers N        largest number an instance or a step chooses: amounts, opening balances,
                      windows (default {numbers})
   --steps N          longest run explored, in steps (default {steps})
+  --budget N         each provider's own action (a queue's `lose`, a host's `crashes`) at most
+                     N times per run; none by default (unbounded). Inputs and the spec's own
+                     components' actions are never budgeted. Every verdict but a failure then
+                     holds only within the budget, and says so
+  --budget ACTION=N,...
+                     a budget for named actions (`requests.lose=2,desk-machine.crashes=1`), over
+                     --budget N and over the spec's `@[budget RUN: ...]` for the run asked for
 
 Room for the search (the ledger says when either cut a search short):
   --state-cap N      most states in one exploration (default {state_cap})
@@ -139,7 +146,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -275,6 +282,17 @@ fn main() -> ExitCode {
                         Err(_) => return usage(),
                     },
                 }
+            }
+            "--budget" => {
+                let Some(v) = value() else { return usage() };
+                match allium_explore::budget::Asked::parse_flag(&v) {
+                    Ok(b) => opts.scope.budget = opts.scope.budget.with(&b),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(2);
+                    }
+                }
+                req.asked.push(format!("--budget {v}"));
             }
             "--numbers" | "--steps" | "--state-cap" | "--time-cap" | "--random-runs" | "--depth" => {
                 let Some(v) = value() else { return usage() };

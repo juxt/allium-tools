@@ -69,6 +69,9 @@ pub struct StepInfo {
     pub quiet: bool,
     /// A component's own `action`: the instance and the action (for fairness on its actions).
     pub owner: Option<(String, String)>,
+    /// A provider's own `action`, by its qualified name (`requests.lose`): what a budget may
+    /// bound ([`crate::budget`]). Never an input or an action of the spec's own components.
+    pub provided: Option<String>,
     /// The guard conditions (by position) that weigh a drawn value, `Drawn w` (2026-12-13), and
     /// the positions of the drawn values among the step's parameters and hidden choices.
     pub draws: Vec<usize>,
@@ -355,6 +358,7 @@ impl Model {
                     trailing: e.composition.as_ref().and_then(|c| c.basis.trailing.get(&t.name).cloned()),
                     quiet: e.composition.as_ref().is_some_and(|c| c.basis.quiet.contains(&t.name)),
                     owner: e.composition.as_ref().and_then(|c| c.basis.owned.get(&t.name).cloned()),
+                    provided: e.composition.as_ref().and_then(|c| c.basis.provided.get(&t.name).cloned()),
                     draws: e.composition.as_ref().and_then(|c| c.basis.draws.get(&t.name)).map(|d| d.iter().map(|(h, _)| *h).collect()).unwrap_or_default(),
                     draw_params: e.composition.as_ref().and_then(|c| c.basis.draws.get(&t.name)).map(|d| {
                         let names: Vec<String> = t.params.iter().chain(&t.hidden).map(|x| e.core.local_info(*x).name.clone()).collect();

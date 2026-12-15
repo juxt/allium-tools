@@ -3907,6 +3907,11 @@ impl<'a> Design<'a> {
             self.basis.quiet.insert(name.clone());
         }
         self.basis.participants.insert(name.clone(), parts.into_iter().collect());
+        // A provider's own action (a queue's delivery, a host's crash, a store's write landing):
+        // what a budget may bound, by its qualified name.
+        if let StepRole::Provider(pa) | StepRole::Lands { action: pa, .. } = &role {
+            self.basis.provided.insert(name.clone(), format!("{}.{}", pa.binding, pa.action));
+        }
         if let StepRole::Action { .. } = &role {
             if let Some((owner, action)) = name.split(" ").next().and_then(|h| h.split_once('.')) {
                 self.basis.owned.insert(name.clone(), (owner.to_string(), action.to_string()));

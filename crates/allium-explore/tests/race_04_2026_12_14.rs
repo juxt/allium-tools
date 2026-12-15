@@ -3,6 +3,10 @@
 //! that day (`allium-pkg/tests/fixtures/library-2026-12-14`: queue 3, a tool fixture adding what
 //! the 2026-12-14 decisions name; time 4, store 4, log 4, kafka-3-7-1 4, network 3 as published).
 //!
+//! One change from the spec as written, in this copy only (2026-12-15): `@[budget thorough: 1]`
+//! on the deployment, so that `thorough` runs with each provider's own action at most once per
+//! run (allium-rnd `DECISIONS.md` 2026-12-15, the generalised budget). `fast` has no budget.
+//!
 //! `LEDGER_04=fast|thorough cargo test -p allium-explore --test race_04_2026_12_14 print -- --nocapture`
 //! prints the ledger.
 
@@ -38,8 +42,9 @@ fn options() -> Options {
     }
     // How the search runs, never what it finds: `LEDGER_04_MEMO=off|check` (`--no-memo`,
     // `--memo-check`), `LEDGER_04_JOBS=n` (`--jobs n`), `LEDGER_04_MERGE=off` (every instance
-    // explored). What remains of the speed spike, all off unless asked for: `LEDGER_04_FAULT_BUDGET=1`
-    // with `LEDGER_04_FAULT_KINDS=crashes,tears`, `LEDGER_04_STATS=1`.
+    // explored). A budget over the spec's (`--budget`): `LEDGER_04_BUDGET=2` or
+    // `LEDGER_04_BUDGET=requests.lose=2,desk-machine.crashes=1`. What remains of the speed spike,
+    // off unless asked for: `LEDGER_04_STATS=1`.
     let var = |k: &str| std::env::var(k).ok();
     match var("LEDGER_04_MEMO").as_deref() {
         Some("off") => scope.memo = allium_explore::memo::MemoMode::Off,
@@ -48,10 +53,10 @@ fn options() -> Options {
     }
     scope.jobs = var("LEDGER_04_JOBS").and_then(|v| v.parse().ok());
     scope.merge_unread = var("LEDGER_04_MERGE").as_deref() != Some("off");
-    let sp = &mut scope.spike;
-    sp.fault_budget = var("LEDGER_04_FAULT_BUDGET").and_then(|v| v.parse().ok());
-    sp.fault_kinds = var("LEDGER_04_FAULT_KINDS").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default();
-    sp.stats = var("LEDGER_04_STATS").is_some();
+    if let Some(v) = var("LEDGER_04_BUDGET") {
+        scope.budget = allium_explore::budget::Asked::parse_flag(&v).unwrap();
+    }
+    scope.spike.stats = var("LEDGER_04_STATS").is_some();
     Options { scope, imports: Some(loaded()), ..Options::default() }
 }
 
@@ -70,6 +75,9 @@ fn ledger(scope: &str) -> Result<Ledger, Vec<String>> {
     if let Some(n) = std::env::var("LEDGER_04_STEPS").ok().and_then(|v| v.parse().ok()) {
         req.overrides.steps = Some(n);
         req.asked.push(format!("--steps {n}"));
+    }
+    if let Ok(v) = std::env::var("LEDGER_04_BUDGET") {
+        req.asked.push(format!("--budget {v}"));
     }
     if !req.asked.is_empty() {
         req.asked.insert(0, format!("--scope {scope}"));
@@ -271,31 +279,102 @@ fn the_run_details_say_which_givens_were_set_aside_and_how_often_the_memo_answer
     assert!(off.run_details.join("\n").contains("memo: off"), "{:?}", off.run_details);
 }
 
+const BUDGET_LINE: &str = "a budget (part of the scope; a restriction, not a reduction): no search explores a run that takes a provider's own action more times than its budget, so a verdict other than a failure holds only within it; at most, per run: ";
+
+fn rests_on_budget(l: &Ledger, claim: &str) -> bool {
+    let e = l.entries.iter().find(|e| e.name == claim && !e.cells.is_empty()).unwrap();
+    e.cells[0].rests_on.iter().any(|r| r.starts_with(BUDGET_LINE))
+}
+
 #[test]
-fn a_fault_budget_is_opt_in_and_stated_wherever_it_narrows_the_run() {
-    // Off by default: nothing says a budget.
+fn a_budget_is_stated_wherever_it_narrows_the_run_and_never_on_a_failure() {
+    // `fast` has no budget: nothing says one.
     let plain = short(4);
-    assert!(!plain.human().contains("fault budget"), "{}", plain.human());
-    // One crash per run, asked for: the scope line, what the whole run rests on, and every
-    // verdict that is not a failure found say so.
-    let l = short_with(4, |s| {
-        s.spike.fault_budget = Some(1);
-        s.spike.fault_kinds = vec!["crashes".into()];
-    });
+    assert!(!plain.human().contains("budget"), "{}", plain.human());
+    // One crash of the desk's host per run, asked for by name: the scope line, what the whole
+    // run rests on and every verdict of the search that is not a failure say so.
+    let l = short_with(4, |s| s.budget = allium_explore::budget::Asked::parse_flag("desk-machine.crashes=1").unwrap());
     let h = l.human();
-    assert!(h.contains("each run takes at most 1 fault step (`crashes`; fault budget, opt-in)"), "{h}");
-    let line = "a fault budget (opt-in, a restriction of the scope, not a reduction): runs that take more than 1 of the steps `desk-machine.crashes`";
-    assert!(l.run_rests_on.iter().any(|r| r.starts_with(line)), "{:?}", l.run_rests_on);
+    assert!(h.contains("; budget: `desk-machine.crashes` at most 1 time per run"), "{h}");
+    let line = format!("{BUDGET_LINE}`desk-machine.crashes` 1; inputs and the spec's own components' actions are not budgeted; state symmetry and partial-order reduction are off under a budget");
+    assert!(l.run_rests_on.contains(&line), "{:?}", l.run_rests_on);
     for c in ["debited-at-most-once", "same-key-same-answer", "idempotent"] {
-        let e = l.entries.iter().find(|e| e.name == c && !e.cells.is_empty()).unwrap();
-        assert!(e.cells[0].rests_on.iter().any(|r| r.starts_with(line)), "{c}: {:?}", e.cells[0].rests_on);
+        assert!(rests_on_budget(&l, c), "{c}");
     }
     // One crash is enough for the 4-step failure, which rests on no budget: it is a run of the
     // system.
     assert_eq!(word_and_steps(&l, "answered-or-given-up"), (allium_explore::ledger::Word::Fails, Some(4)));
-    let e = l.entries.iter().find(|e| e.name == "answered-or-given-up" && !e.cells.is_empty()).unwrap();
-    assert!(!e.cells[0].rests_on.iter().any(|r| r.starts_with(line)), "{:?}", e.cells[0].rests_on);
-    // Fewer steps taken than without it (within 4 steps a second crash adds no new state).
-    let taken = |l: &Ledger| l.performance.iter().find_map(|p| p.split(" steps taken").next()?.rsplit(", ").next()?.parse::<u64>().ok());
-    assert!(taken(&l) < taken(&plain), "{:?} {:?}", l.performance, plain.performance);
+    assert!(!rests_on_budget(&l, "answered-or-given-up"));
+    // With no provider's own action allowed (no delivery, no timer, no crash or restart), every
+    // failure is out of reach: what is left holds only within the budget, and says so.
+    let none = short_with(4, |s| s.budget = allium_explore::budget::Asked::parse_flag("0").unwrap());
+    assert_ne!(word_and_steps(&none, "answered-or-given-up").0, allium_explore::ledger::Word::Fails, "{}", none.human());
+    assert!(rests_on_budget(&none, "answered-or-given-up"));
+}
+
+/// `thorough` cut to `steps`, as the spec's `@[budget thorough: 1]` asks.
+fn thorough_short(steps: u32, how: impl Fn(&mut Scope)) -> Result<Ledger, Vec<String>> {
+    let mut req = Request { scope: Some("thorough".into()), ..Request::default() };
+    req.overrides.steps = Some(steps);
+    req.asked = vec!["--scope thorough".into(), format!("--steps {steps}")];
+    let mut opts = options();
+    how(&mut opts.scope);
+    run_with(SPEC, &opts, &req)
+}
+
+#[test]
+fn the_spec_s_budget_bounds_every_provider_s_own_action_and_never_an_input() {
+    let l = thorough_short(3, |_| {}).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let h = l.human();
+    assert!(h.contains("runs up to 3 steps; budget: each provider's own action at most 1 time per run"), "{h}");
+    assert!(h.contains("the same as `--size 1 --size Account=2 --size IdempotencyKey=2 --size Payment=2 --numbers 2 --steps 3 --budget 1"), "{h}");
+    let line = l.run_rests_on.iter().find(|r| r.starts_with(BUDGET_LINE)).unwrap_or_else(|| panic!("{:?}", l.run_rests_on));
+    for a in ["`desk-machine.crashes` 1", "`requests.deliver` 1", "`timer.fires` 1", "`desk-scratch.tears` 1", "`server-machine.crashes` 1"] {
+        assert!(line.contains(a), "{a}: {line}");
+    }
+    // The desk's `send` is the design's own action; `server.forget` its own component's.
+    assert!(!line.contains("desk.send") && !line.contains("server.forget"), "{line}");
+}
+
+#[test]
+fn a_named_budget_overrides_the_number_and_the_caller_s_overrides_the_spec_s() {
+    let l = thorough_short(3, |s| s.budget = allium_explore::budget::Asked::parse_flag("requests.deliver=2").unwrap()).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let h = l.human();
+    assert!(h.contains("budget: each provider's own action at most 1 time per run, except `requests.deliver` at most 2"), "{h}");
+    assert!(l.run_rests_on.iter().any(|r| r.starts_with(BUDGET_LINE) && r.contains("`requests.deliver` 2") && r.contains("`timer.fires` 1")), "{:?}", l.run_rests_on);
+}
+
+#[test]
+fn a_budget_naming_no_provider_action_is_an_error_naming_those_it_could() {
+    let errs = thorough_short(3, |s| s.budget = allium_explore::budget::Asked::parse_flag("requests.loose=2,desk.send=1").unwrap()).unwrap_err().join("\n");
+    assert!(errs.starts_with("budget: `desk.send`, `requests.loose` are not actions of a provider this spec runs; a budget names a provider's own action, qualified: "), "{errs}");
+    assert!(errs.contains("`desk-machine.crashes`") && errs.contains("`requests.deliver`"), "{errs}");
+}
+
+#[test]
+fn a_budget_attribute_is_checked_whichever_run_is_asked_for() {
+    let with = |attr: &str| SPEC.replace("@[budget thorough: 1]\n", attr);
+    let cases = [
+        ("@[budget thorough: 1]\n@[budget thorough: 2]\n", "`@[budget thorough: ...]` gives two numbers; a run has one number for every provider's own action, and a map for those it names"),
+        ("@[budget deep: 1]\n", "`@[budget deep: ...]`: no run `deep`; the spec's runs are `fast`, `thorough`"),
+        ("@[budget 1]\n", "`@[budget ...]` names the run each budget is for (`@[budget thorough: 1]`); found `1`"),
+        ("@[budget thorough: { lose: 1 }]\n", "`@[budget thorough: ...]`: `lose` is not a provider's action; name one qualified, as `requests.lose`"),
+        ("@[budget thorough: { requests.lose: 1, requests.lose: 2 }]\n", "`@[budget thorough: ...]` gives `requests.lose` two budgets"),
+        ("@[budget thorough: all]\n", "`@[budget thorough: ...]` is a number (each provider's own action at most that many times per run) or a map from actions to numbers (`{ requests.lose: 2 }`); found `all`"),
+    ];
+    for (attr, want) in cases {
+        assert_eq!(errors_of(&with(attr)), want, "{attr}");
+    }
+    let on_a_type = SPEC.replace("@[check fast: 1, thorough: 2]\nentity Payment", "@[check fast: 1, thorough: 2]\n@[budget thorough: 1]\nentity Payment");
+    assert_ne!(on_a_type, SPEC);
+    assert_eq!(errors_of(&on_a_type), "`@[budget ...]` on `Payment`: a budget is written on the deployment (a `def`), beside its `@[check ...]`");
+}
+
+#[test]
+fn a_budget_with_a_number_and_a_map_reads_as_both() {
+    let src = SPEC.replace("@[budget thorough: 1]\n", "@[budget thorough: 1, thorough: { requests.deliver: 2 }]\n");
+    let mut req = Request { scope: Some("thorough".into()), ..Request::default() };
+    req.overrides.steps = Some(2);
+    let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(l.human().contains("budget: each provider's own action at most 1 time per run, except `requests.deliver` at most 2"), "{}", l.human());
 }

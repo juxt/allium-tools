@@ -212,6 +212,7 @@ def desk-machine   = CrashingHost(desk-site)
 def server-machine = CrashingHost(server-site)
 
 @[check fast: 12, thorough: 24]
+@[budget thorough: 1]
 def production = PaymentSystem(
   requests:     Queue(Request, capacity: bounded(8), full: drop-newest, delivery: push),
   replies:      Queue(Reply, capacity: bounded(8), full: drop-newest, delivery: push),

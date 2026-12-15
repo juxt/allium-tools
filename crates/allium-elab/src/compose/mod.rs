@@ -296,6 +296,10 @@ pub struct Basis {
     /// Per step that is a component's own `action`: the instance and the action's name (for
     /// fairness on that component's actions, in the liveness check).
     pub owned: HashMap<String, (String, String)>,
+    /// Per step that is a provider's own action (taken by the environment, not by one of the
+    /// spec's components): the action, qualified (`requests.lose`). What a budget may bound
+    /// (2026-12-15); inputs and the spec's components' actions are never among them.
+    pub provided: HashMap<String, String>,
     /// Durability promises a verdict's claim was carried over by (a claim over what readers get
     /// computed from what was emitted), per claim, in words.
     pub durability: HashMap<String, Vec<String>>,

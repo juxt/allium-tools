@@ -47,7 +47,7 @@ pub struct PairOutcome {
 type PartPair = (bool, usize, u32, u32, bool);
 
 #[allow(clippy::too_many_arguments)]
-pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, budget: Option<&crate::spike::Budget>, deadline: std::time::Instant) -> R<PairOutcome> {
+pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, budget: Option<&crate::budget::Budget>, deadline: std::time::Instant) -> R<PairOutcome> {
     if claims(m).is_empty() {
         return Ok(PairOutcome::default());
     }
