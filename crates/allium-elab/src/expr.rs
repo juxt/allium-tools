@@ -112,7 +112,8 @@ impl<'s> Elab<'s> {
                     let args: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                     self.name(cx, e, f, &args)
                 }
-                _ => Err(self.e(cx, e.span, "only a name can be applied")),
+                // `a.first(p)`: a value that is a function, applied (2026-12-15).
+                _ => self.apply_value(cx, e, function, args),
             },
             ExprKind::Number(n) => {
                 // Leading zeros are a spelling; the kernel's numeral has one spelling per number.
@@ -150,7 +151,9 @@ impl<'s> Elab<'s> {
                 e.span,
                 format!("quantities such as `{}` are not yet supported", printer::expr(e)),
             )),
-            ExprKind::Field { target, field } => Err(self.e(
+            ExprKind::Field { target, field } => match self.project(cx, e, target, field) {
+                Some(r) => r,
+                None => Err(self.e(
                 cx,
                 e.span,
                 format!(
@@ -160,6 +163,7 @@ impl<'s> Elab<'s> {
                     printer::expr(target)
                 ),
             )),
+            },
             ExprKind::At { expr, context } => match &context.kind {
                 ExprKind::Name(n) if n == "initial" => {
                     if cx.state.is_none() {
@@ -185,6 +189,7 @@ impl<'s> Elab<'s> {
             ExprKind::Choice(_) => Err(self.e(cx, e.span, "alternatives (`a | b`) belong in a deployment's call")),
             ExprKind::Tuple(_) => Err(self.e(cx, e.span, "parameters in parentheses (`(n, _)`) start a function of several arguments, `(n, _) -> n + 1`, an argument of `reduce`")),
             ExprKind::Map(_) => Err(self.e(cx, e.span, "a map (`{ k: v }`) is an argument of `scope`, not a value a claim can use")),
+            ExprKind::Typed { .. } => Err(self.e(cx, e.span, format!("`{}`: a parameter with its type is read only among a function's parameters, before `->`", printer::expr(e)))),
             ExprKind::ArmFn { .. } => Err(self.e(
                 cx,
                 e.span,
@@ -211,6 +216,11 @@ impl<'s> Elab<'s> {
         // Finite probability (2026-12-13).
         if self.is_probability_op(cx, x) {
             return self.probability_op(cx, e, x, args);
+        }
+        // `f |> updated(x, v)` (2026-12-15, provisional): the function `f` with its value at `x`
+        // replaced by `v`.
+        if x == "updated" && args.len() == 3 && self.is_unbound(cx, x) && self.definition(x).is_none() {
+            return self.updated(cx, e, args);
         }
         // A combinator over sequences, and a pure definition.
         if self.is_combinator(cx, x) {
@@ -562,8 +572,148 @@ impl<'s> Elab<'s> {
                 return Ok(core::local(id));
             }
         }
+        self.expr_at(cx, a, dom)
+    }
+
+    /// An expression where a value of type `expected` is wanted: a function written in place
+    /// (`_ -> none`, `p -> some(1)`) where a function is wanted; otherwise any expression, made
+    /// to fit (2026-12-15).
+    pub(crate) fn expr_at(&mut self, cx: &mut Cx, a: &Expr, expected: &Ex) -> R<Ex> {
+        if let ExprKind::ArmFn { pattern, body } = &a.kind {
+            let w = self.core.whnf(&self.core.zonk(expected));
+            if let E::Pi(y, dom, cod) = &*w {
+                let (y, dom, cod) = (*y, dom.clone(), cod.clone());
+                let (name, ty) = match &pattern.kind {
+                    ExprKind::Name(n) if n == "_" || self.is_unbound(cx, n) => (n.clone(), None),
+                    ExprKind::Typed { expr, ty } => match &expr.kind {
+                        ExprKind::Name(n) if n == "_" || self.is_unbound(cx, n) => (n.clone(), Some((**ty).clone())),
+                        _ => return Err(self.e(cx, pattern.span, format!("`{}`: the parameter of a function written in place is a name or `_`", printer::expr(pattern)))),
+                    },
+                    _ => return Err(self.e(cx, pattern.span, format!("`{}`: the parameter of a function written in place is a name or `_` (a function of one value)", printer::expr(pattern)))),
+                };
+                if let Some(te) = ty {
+                    let n = self.errors.len();
+                    let Ok(t) = self.type_expr(cx, &te) else {
+                        let first = self.errors.drain(n..).next();
+                        return Err(first.unwrap_or_else(|| self.e(cx, te.span, "a type that could not be elaborated")));
+                    };
+                    if !self.core.unify(&t, &dom) {
+                        let (st, sd) = (self.render(&t), self.render(&dom));
+                        return Err(self.e(cx, te.span, format!("the parameter is {}, where the function is given {}", shown_type(&st), shown_type(&sd))));
+                    }
+                }
+                let x = self.core.fresh_local(if name == "_" { "x" } else { &name }, dom.clone());
+                let mark = cx.locals.len();
+                if name != "_" {
+                    cx.locals.push((name.clone(), x));
+                }
+                let want = self.core.subst(&cod, y, &core::local(x));
+                let r = (|| {
+                    let (t, ty) = self.expr(cx, body)?;
+                    self.coerce(cx, t, &ty, &want, body.span, body)
+                })();
+                cx.locals.truncate(mark);
+                return Ok(self.core.lam(x, r?));
+            }
+        }
         let (v, vty) = self.expr(cx, a)?;
-        self.coerce(cx, v, &vty, dom, a.span, a)
+        self.coerce(cx, v, &vty, expected, a.span, a)
+    }
+
+    /// `f(args)` where `f` is a value that is a function, not a name (`a.first(p)`, 2026-12-15).
+    fn apply_value(&mut self, cx: &mut Cx, e: &Expr, function: &Expr, args: &[Arg]) -> R<(Ex, Ex)> {
+        let (mut f, mut fty) = self.expr(cx, function)?;
+        for a in args {
+            if let Some(l) = &a.label {
+                return Err(self.e(cx, a.value.span, format!("labelled arguments (`{l}:`) are not yet supported here")));
+            }
+            let w = self.core.whnf(&self.core.zonk(&fty));
+            let E::Pi(y, dom, cod) = &*w else {
+                let shown = self.render(&fty);
+                return Err(self.e(cx, e.span, format!("`{}` is {}, not a function: it cannot be applied to `{}`", printer::expr(function), shown_type(&shown), printer::expr(&a.value))));
+            };
+            let (y, dom, cod) = (*y, dom.clone(), cod.clone());
+            let v = self.expr_at(cx, &a.value, &dom)?;
+            fty = self.core.subst(&cod, y, &v);
+            f = core::app(f, v);
+        }
+        Ok((f, fty))
+    }
+
+    /// `x.field` where `x` is a value of a sum with one alternative that has that field
+    /// (`a.n` of a `window(n, first, ok)`, 2026-12-15). `None` where `x` is not such a value (a
+    /// provider's name, read elsewhere).
+    fn project(&mut self, cx: &mut Cx, e: &Expr, target: &Expr, field: &str) -> Option<R<(Ex, Ex)>> {
+        let n = self.errors.len();
+        let (t, ty) = match self.expr(cx, target) {
+            Ok(r) => r,
+            Err(err) => {
+                self.errors.truncate(n);
+                // A provider's name is read by the composition, not here.
+                return if matches!(target.kind, ExprKind::Name(_)) { None } else { Some(Err(err)) };
+            }
+        };
+        let ty = self.core.zonk(&ty);
+        let w = self.core.whnf(&ty);
+        let (head, params) = core::spine(&w);
+        let ind = core::const_name(&head)?.to_string();
+        let info = self.ctors.values().find(|c| self.k(&c.sum) == ind).cloned()?;
+        let Some(allium_kernel::env::ConstantKind::Inductive(iv)) = self.core.env.get(&allium_kernel::Name::new(&ind)).map(|c| c.kind.clone()) else { return None };
+        if iv.ctors.len() != 1 || !params.is_empty() {
+            return Some(Err(self.e(cx, e.span, format!("`{}`: a field is read from a value of a sum with one alternative; `{}` has {}", printer::expr(e), info.sum, iv.ctors.len()))));
+        }
+        let Some(i) = info.fields.iter().position(|f| f == field) else {
+            return Some(Err(self.e(cx, e.span, format!("`{}` has no field `{field}`; its fields are {}", info.sum, info.fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")))));
+        };
+        // The field's type, which must not depend on an earlier field.
+        let mut cty = match self.core.infer(&core::cnst(&info.kname)) {
+            Ok(t) => t,
+            Err(m) => return Some(Err(self.e(cx, e.span, m))),
+        };
+        let mut earlier = Vec::new();
+        let mut fty = None;
+        for k in 0..info.nfields {
+            let E::Pi(y, dom, cod) = &*cty.clone() else { break };
+            if k == i {
+                if earlier.iter().any(|x| crate::core::mentions_local_pub(dom, *x)) {
+                    return Some(Err(self.e(cx, e.span, format!("the field `{field}` of `{}` has a type that depends on an earlier field: reading it alone is not yet supported", info.sum))));
+                }
+                fty = Some(dom.clone());
+            }
+            earlier.push(*y);
+            cty = cod.clone();
+        }
+        let fty = fty?;
+        let ctors = iv.ctors.clone();
+        Some(
+            self.case_on(cx, t, &ty, &ind, &[], &ctors, &fty, e.span, &mut |_, _, _, fields| Ok(core::local(fields[i])))
+                .map(|p| (p, fty.clone())),
+        )
+    }
+
+    /// `f |> updated(x, v)`: `f` with its value at `x` replaced by `v` (2026-12-15; Scala's
+    /// `Map.updated`, Lean's `Function.update`).
+    fn updated(&mut self, cx: &mut Cx, e: &Expr, args: &[&Expr]) -> R<(Ex, Ex)> {
+        let (f, fty) = self.expr(cx, args[2])?;
+        let w = self.core.whnf(&self.core.zonk(&fty));
+        let E::Pi(y, dom, cod) = &*w else {
+            let shown = self.render(&fty);
+            return Err(self.e(cx, args[2].span, format!("`updated(x, v)` changes one value of a function; `{}` is {}", printer::expr(args[2]), shown_type(&shown))));
+        };
+        let (y, dom, cod) = (*y, dom.clone(), cod.clone());
+        if crate::core::mentions_local_pub(&cod, y) {
+            return Err(self.e(cx, e.span, "`updated(x, v)` of a function whose result type depends on its argument is not yet supported"));
+        }
+        let xv = self.expr_at(cx, args[0], &dom)?;
+        let vv = self.expr_at(cx, args[1], &cod)?;
+        let dom = self.core.zonk(&dom);
+        let cod = self.core.zonk(&cod);
+        let decl = cx.decl.clone();
+        let Some(dec) = self.decide_axiom(&dom, e.span, &decl) else {
+            return Err(self.e(cx, e.span, "cannot decide equality of the function's arguments"));
+        };
+        let ty = self.core.arrow(dom.clone(), cod.clone());
+        Ok((core::apps(core::cnst("Function.updated"), [dom, cod, dec, f, xv, vv]), ty))
     }
 
     /// `true`, `false`, `none`, `some(x)`, or a constructor of one of the spec's sums

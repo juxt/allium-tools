@@ -106,23 +106,18 @@ fn the_first_proofs_on_the_reference_04() {
     WINDOWED_EXPECT.check(proof, &h);
 }
 
-/// What the windowed attempt gives (updated with the tool).
+/// What the windowed attempt gives (updated with the tool). Since the search's fixes of
+/// 2026-12-15 (proofs as folds: forward chaining after instantiation, instances made again on
+/// another path, comparisons kept whole, comparisons that chain to a contradiction), this
+/// whole-history formulation closes too; the fold formulation is
+/// `race_04_folds_2026_12_15.rs`.
 struct Expect;
 const WINDOWED_EXPECT: Expect = Expect;
 impl Expect {
     fn check(&self, proof: &str, h: &str) {
-        assert!(proof.contains("the proof `debits-follow-the-window`"), "{proof}\n{h}");
-        // `init`, `server.forget` and `complete` close; the server's deliveries stay open.
-        assert!(!proof.contains("holds initially` (") , "{proof}");
-        assert!(!proof.contains("action `server.forget [some(t)](k)` preserves"), "{proof}");
-        for open in [
-            "environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`",
-            "environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`",
-            "environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`",
-        ] {
-            assert!(proof.contains(open), "{open}\n{proof}");
-        }
-        assert!(!proof.contains("(`complete`) ("), "{proof}");
+        assert!(proof.contains("proved for every size by the proof `debits-follow-the-window`, which satisfies `Invariant(PaymentServer, debited-at-most-once-within-window)`"), "{proof}\n{h}");
+        assert!(proof.contains("`init`, `step` and `complete` each proved, and the proof's value checked by the proof kernel"), "{proof}");
+        assert!(!h.contains("SOUNDNESS BUG"), "{h}");
     }
 }
 

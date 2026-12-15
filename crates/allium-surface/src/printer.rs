@@ -510,6 +510,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
         ExprKind::Tuple(xs) => format!("({})", xs.iter().map(expr).collect::<Vec<_>>().join(", ")),
+        ExprKind::Typed { expr: x, ty } => format!("{} : {}", expr(x), type_expr(ty)),
         ExprKind::Map(entries) => {
             let es: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", expr_at(k, BinaryOp::Pipe.level() + 1, false), expr(v))).collect();
             if es.is_empty() {

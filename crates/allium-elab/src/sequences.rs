@@ -528,10 +528,15 @@ impl<'s> Elab<'s> {
             },
             _ => ("", Vec::new()),
         };
-        let shape = "the step of `reduce` is a definition given all but its last two arguments, the running value and the message (`reduce(start, step(x))` where `def step(x, acc, m) : T = ...`)";
+        let shape = "the step of `reduce` is a definition given all but its last two arguments, the running value and the message (`reduce(start, step(x))` where `def step(x, acc, m) : T = ...`, or `def step(x) = (acc, m) -> ...`)";
         let Some(d) = self.definition(dname) else {
             return Err(self.le(cx, step.span, shape));
         };
+        // `def step(w) = (a : Window, e : Event(Request)) -> ...` (2026-12-15): a definition whose
+        // value is a function of the running value and the message reads as one with those two
+        // parameters last.
+        let curried = (d.params.len() == given.len()).then(|| function_valued(d)).flatten();
+        let d: &Definition = curried.as_ref().unwrap_or(d);
         if d.params.len() != given.len() + 2 {
             return Err(self.le(cx, step.span, format!("`{dname}` takes {} argument(s): {shape}", d.params.len())));
         }
@@ -610,7 +615,7 @@ impl<'s> Elab<'s> {
 
     /// A definition applied to all of its arguments: its body, elaborated with only its
     /// parameters in scope (no state: it is pure), the arguments put in place of them.
-    pub(crate) fn apply_definition(&mut self, cx: &Cx, at: &Expr, d: &'s Definition, args: Vec<(Ex, Ex, Expr)>) -> R<(Ex, Ex)> {
+    pub(crate) fn apply_definition(&mut self, cx: &Cx, at: &Expr, d: &Definition, args: Vec<(Ex, Ex, Expr)>) -> R<(Ex, Ex)> {
         let name = d.name.text.clone();
         if args.len() != d.params.len() {
             return Err(self.le(cx, at.span, format!(
@@ -775,7 +780,7 @@ impl<'s> Elab<'s> {
 
     /// `ind.rec params (λ_. out) minors v`, each minor `branch` of its constructor's fields.
     #[allow(clippy::too_many_arguments)]
-    fn case_on(
+    pub(crate) fn case_on(
         &mut self,
         cx: &mut Cx,
         v: Ex,
@@ -1032,10 +1037,25 @@ impl<'s> Elab<'s> {
                     return Err(self.le(cx, p.span, format!("`{head}` carries {} value(s), found {}", fields.len(), args.len())));
                 }
                 let all_bind = args.iter().all(|a| matches!(&a.kind, ExprKind::Name(n) if n == "_" || self.is_unbound(cx, n)));
-                let d = if all_bind || rest.is_empty() { None } else { Some(self.ctor_branch(cx, e, v, ind, c, fields, rest, out)?) };
-                if !all_bind && d.is_none() {
-                    return Err(self.le(cx, e.span, format!("the match does not cover every case of `{head}`")));
-                }
+                let d = if all_bind || rest.is_empty() { Ok(None) } else { self.ctor_branch(cx, e, v, ind, c, fields, rest, out).map(Some) };
+                let d = match d {
+                    Ok(Some(d)) => Some(d),
+                    Ok(None) if all_bind => None,
+                    // The arms that follow do not cover this alternative on their own: they may
+                    // with this one, field by field (`some(paid) -> ...`, `some(declined) -> ...`,
+                    // `none -> ...`; 2026-12-15). Compiled as one match on the fields.
+                    failed => {
+                        let n = self.errors.len();
+                        if let Some(r) = self.ctor_matrix(cx, e, v, ind, c, fields, arms, out) {
+                            return r;
+                        }
+                        self.errors.truncate(n);
+                        return match failed {
+                            Err(err) => Err(err),
+                            _ => Err(self.le(cx, e.span, format!("the match does not cover every case of `{head}`"))),
+                        };
+                    }
+                };
                 self.fields_select(cx, fields, &args, out, d.as_ref(), &mut |this, cx| this.arm_body(cx, body, out))
             }
             Some((pind, _)) if fields.len() == 1 => {
@@ -1062,6 +1082,140 @@ impl<'s> Elab<'s> {
                 self.select_match(cx, v.clone(), vty, p, out, Some(&d), &mut |this, cx| this.arm_body(cx, body, out))
             }
         }
+    }
+
+    /// The arms that apply where the scrutinee `v` is built by `c` from `fields`, compiled as one
+    /// match on the fields (the classic compilation of a pattern matrix, column by column): each
+    /// arm of `c` contributes its field patterns, each catch-all (`_`, or a name, which binds `v`)
+    /// contributes `_` for every field. `None` where an arm is not of these shapes (the caller
+    /// keeps its own reading); otherwise the match, or the case it does not cover.
+    #[allow(clippy::too_many_arguments)]
+    fn ctor_matrix(&mut self, cx: &mut Cx, e: &Expr, v: &Ex, ind: &str, c: &str, fields: &[u32], arms: &[(&Expr, &Expr)], out: &Ex) -> Option<R<Ex>> {
+        let wild = |span: Span| Expr { kind: ExprKind::Name("_".into()), span };
+        let E::Local(vid) = &**v else { return None };
+        let mut rows: Vec<MatrixRow> = Vec::new();
+        for (p, body) in arms {
+            let (head, args): (&str, Vec<&Expr>) = match &p.kind {
+                ExprKind::Name(n) => (n.as_str(), Vec::new()),
+                ExprKind::Apply { function, args } => match &function.kind {
+                    ExprKind::Name(n) => (n.as_str(), args.iter().map(|a| &a.value).collect()),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if head == "_" && args.is_empty() {
+                rows.push(MatrixRow { pats: fields.iter().map(|_| wild(p.span)).collect(), binds: Vec::new(), body: (*body).clone() });
+                continue;
+            }
+            if args.is_empty() && self.is_unbound(cx, head) {
+                rows.push(MatrixRow { pats: fields.iter().map(|_| wild(p.span)).collect(), binds: vec![(head.to_string(), *vid)], body: (*body).clone() });
+                continue;
+            }
+            match self.shared_ctor(head, ind).or_else(|| self.pattern_ctor(head)) {
+                Some((pind, pc)) if pind == ind => {
+                    if pc != c {
+                        continue;
+                    }
+                    if args.len() != fields.len() {
+                        return None;
+                    }
+                    rows.push(MatrixRow { pats: args.into_iter().cloned().collect(), binds: Vec::new(), body: (*body).clone() });
+                }
+                _ => return None,
+            }
+        }
+        if !rows.iter().all(|r| r.pats.iter().all(|p| self.simple_pattern(cx, p))) {
+            return None;
+        }
+        Some(self.compile_matrix(cx, e, fields.to_vec(), rows, out))
+    }
+
+    /// A pattern the matrix compilation reads: `_`, a name not bound (it binds), or an
+    /// alternative applied to such patterns.
+    fn simple_pattern(&self, cx: &Cx, p: &Expr) -> bool {
+        match &p.kind {
+            ExprKind::Name(n) => n == "_" || self.is_unbound(cx, n) || self.pattern_ctor(n).is_some(),
+            ExprKind::Apply { function, args } => {
+                matches!(&function.kind, ExprKind::Name(n) if self.pattern_ctor(n).is_some()) && args.iter().all(|a| self.simple_pattern(cx, &a.value))
+            }
+            _ => false,
+        }
+    }
+
+    /// Compile the rows over the columns `cols` (locals), first row first.
+    fn compile_matrix(&mut self, cx: &mut Cx, e: &Expr, cols: Vec<u32>, rows: Vec<MatrixRow>, out: &Ex) -> R<Ex> {
+        let Some(first) = rows.first() else {
+            return Err(self.le(cx, e.span, "the match does not cover every case"));
+        };
+        let is_catch_all = |this: &Self, cx: &Cx, p: &Expr| matches!(&p.kind, ExprKind::Name(n) if n == "_" || this.is_unbound(cx, n));
+        let Some(i) = first.pats.iter().position(|p| !is_catch_all(self, cx, p)) else {
+            // Every pattern of the first row matches: bind its names, then its body.
+            let mark = cx.locals.len();
+            for (n, id) in &first.binds {
+                cx.locals.push((n.clone(), *id));
+            }
+            for (p, col) in first.pats.iter().zip(&cols) {
+                if let ExprKind::Name(n) = &p.kind {
+                    if n != "_" {
+                        cx.locals.push((n.clone(), *col));
+                    }
+                }
+            }
+            let body = first.body.clone();
+            let r = self.arm_body(cx, &body, out);
+            cx.locals.truncate(mark);
+            return r;
+        };
+        let col = cols[i];
+        let cty = self.core.local_info(col).ty.clone();
+        let Some((cind, params, ctors)) = self.inductive_of(&cty) else {
+            return Err(self.le(cx, first.pats[i].span, format!("the pattern `{}` cannot match here", printer::expr(&first.pats[i]))));
+        };
+        let span = first.pats[i].span;
+        self.case_on(cx, core::local(col), &cty, &cind, &params, &ctors, out, span, &mut |this, cx, c, sub| {
+            let mut next = Vec::new();
+            for r in &rows {
+                let p = &r.pats[i];
+                let (head, args): (&str, Vec<&Expr>) = match &p.kind {
+                    ExprKind::Name(n) => (n.as_str(), Vec::new()),
+                    ExprKind::Apply { function, args } => match &function.kind {
+                        ExprKind::Name(n) => (n.as_str(), args.iter().map(|a| &a.value).collect()),
+                        _ => unreachable!("a simple pattern"),
+                    },
+                    _ => unreachable!("a simple pattern"),
+                };
+                let mut pats: Vec<Expr> = r.pats[..i].to_vec();
+                let mut binds = r.binds.clone();
+                if head == "_" || (args.is_empty() && this.is_unbound(cx, head)) {
+                    if head != "_" {
+                        binds.push((head.to_string(), col));
+                    }
+                    pats.extend(sub.iter().map(|_| Expr { kind: ExprKind::Name("_".into()), span: p.span }));
+                } else {
+                    match this.shared_ctor(head, &cind).or_else(|| this.pattern_ctor(head)) {
+                        Some((pind, pc)) if pind == cind => {
+                            if pc != c {
+                                continue;
+                            }
+                            if args.len() != sub.len() {
+                                return Err(this.le(cx, p.span, format!("`{head}` carries {} value(s), found {}", sub.len(), args.len())));
+                            }
+                            pats.extend(args.into_iter().cloned());
+                        }
+                        _ => return Err(this.le(cx, p.span, format!("the pattern `{}` cannot match a value here", printer::expr(p)))),
+                    }
+                }
+                pats.extend(r.pats[i + 1..].iter().cloned());
+                next.push(MatrixRow { pats, binds, body: r.body.clone() });
+            }
+            let mut ncols: Vec<u32> = cols[..i].to_vec();
+            ncols.extend(sub.iter().copied());
+            ncols.extend(cols[i + 1..].iter().copied());
+            if next.is_empty() {
+                return Err(this.le(cx, e.span, format!("the match does not cover the case `{}`", c.rsplit('.').next().unwrap_or(c))));
+            }
+            this.compile_matrix(cx, e, ncols, next, out)
+        })
     }
 
     // ---- Truth values that compute ------------------------------------------------------------
@@ -1132,6 +1286,37 @@ impl<'s> Elab<'s> {
             ))),
         }
     }
+}
+
+/// `def f(x) = (a : A, m : M) -> body` read as `def f(x, a : A, m : M) = body`, if `d`'s value
+/// is such a function of two parameters (2026-12-15, provisional).
+fn function_valued(d: &Definition) -> Option<Definition> {
+    let ExprKind::ArmFn { pattern, body } = &d.body.kind else { return None };
+    let ExprKind::Tuple(ps) = &pattern.kind else { return None };
+    if ps.len() != 2 || !matches!(d.result, ResultType::Omitted) {
+        return None;
+    }
+    let mut params = d.params.clone();
+    for p in ps {
+        let (name, ty) = match &p.kind {
+            ExprKind::Name(n) => (n.clone(), None),
+            ExprKind::Typed { expr, ty } => match &expr.kind {
+                ExprKind::Name(n) => (n.clone(), Some((**ty).clone())),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        params.push(Param { name: allium_surface::ast::Name { text: name, span: p.span }, ty });
+    }
+    Some(Definition { params, body: (**body).clone(), ..d.clone() })
+}
+
+/// One arm of a match compiled column by column: a pattern for each column, the names the arm
+/// binds to whole columns already taken apart, and its body.
+struct MatrixRow {
+    pats: Vec<Expr>,
+    binds: Vec<(String, u32)>,
+    body: Expr,
 }
 
 fn head_of(p: &Expr) -> Option<&str> {

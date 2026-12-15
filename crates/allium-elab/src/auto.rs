@@ -441,6 +441,9 @@ impl Core {
 
     fn search_goal(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         if depth == 0 || self.search_steps == 0 {
+            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("CUT depth={depth} steps={} splits={} costly={}", self.search_steps, self.search_splits, self.search_costly);
+            }
             return None;
         }
         self.search_steps -= 1;
@@ -496,13 +499,38 @@ impl Core {
         if let Some(f) = self.contradiction_in(hyps) {
             return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
         }
-        // A name equal to a value: put the value in its place everywhere.
-        if let Some(r) = self.substitute(hyps, &g, depth) {
+        // Comparisons of numbers that chain to a number above itself (proofs, 2026-12-15).
+        if self.extended {
+            if let Some(f) = self.comparisons_contradict(hyps) {
+                self.trail.push("comparisons that chain to a number above itself (facts `Nat.le-trans`, `Nat.lt-irrefl`)".into());
+                return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
+            }
+        }
+        // A fold over a log one message longer (or over no message): one step of it, by the
+        // prelude's fold facts (proofs, 2026-12-15).
+        if self.extended {
+            if let Some(r) = self.fold_step(hyps, goal, depth, chained) {
+                return r;
+            }
+        }
+
+        // A name equal to a value: put the value in its place everywhere. In a proof (2026-12-15),
+        // the goal as stated, not its weak head normal form, so that comparisons of numbers stay
+        // whole in what follows.
+        let stated = if self.extended { goal.clone() } else { g.clone() };
+        if let Some(r) = self.substitute(hyps, &stated, depth) {
             return r;
         }
         // A stuck value known to be an alternative: put the alternative in its place (proofs).
         if self.extended {
-            if let Some(r) = self.rewrite(hyps, &g, depth, chained) {
+            if let Some(r) = self.rewrite(hyps, goal, depth, chained) {
+                return r;
+            }
+        }
+        // A hypothesis, or the goal, that is itself a case analysis stuck on a choice: cases on
+        // that choice first (proofs, 2026-12-15), as a person reads `match` in what they know.
+        if self.extended {
+            if let Some(r) = self.split_stuck_statement(hyps, goal, depth, chained) {
                 return r;
             }
         }
@@ -514,7 +542,15 @@ impl Core {
                     let concl_is_false = core::const_name(&self.whnf(cod)) == Some("False");
                     // `not P` is no help in proving `P`.
                     if (self.defeq(cod, goal) || concl_is_false) && !self.defeq(dom, goal) {
-                        if let Some(pa) = self.search(hyps, dom, depth - 1, chained) {
+                        // In a proof (2026-12-15), `not P` where the goal is something else is
+                        // used only where `P` is at hand: searching for `P` at every goal (a
+                        // guard's `not`, say) spends the search on what the guard rules out.
+                        let found = if self.extended && concl_is_false && !self.defeq(cod, goal) {
+                            self.at_hand(hyps, dom)
+                        } else {
+                            self.search(hyps, dom, depth - 1, chained)
+                        };
+                        if let Some(pa) = found {
                             let p = core::app(h.proof.clone(), pa);
                             return Some(if concl_is_false && !self.defeq(cod, goal) {
                                 core::apps(core::cnst("impossible"), [goal.clone(), p])
@@ -560,10 +596,18 @@ impl Core {
         // the search goes on with what it gives.
         let now = self.search_clock;
         let mark = hyps.len();
+        let inst_marks: Vec<usize> = hyps.iter().map(|h| h.inst.len()).collect();
         if self.extended && self.search_costly > 0 && self.instantiate(hyps, &g) {
             self.costly();
-            let r = self.search(hyps, goal, depth, now);
+            // Forward chaining has not run since `chained`: what instantiation adds is chained with
+            // every hypothesis, old or new, not only with the new ones.
+            let r = self.search(hyps, goal, depth, chained);
             hyps.truncate(mark);
+            // The instances are gone with the path that made them: another path may make them
+            // again.
+            for (h, m) in hyps.iter_mut().zip(&inst_marks) {
+                h.inst.truncate(*m);
+            }
             return r;
         }
         // What the hypotheses give together (forward chaining), then the search goes on with it.
@@ -609,15 +653,18 @@ impl Core {
         }
         // Apply a hypothesis, or a fact about the combinators, once its parameters are worked
         // out from the goal.
+        // In a proof (2026-12-15), matched against the goal as stated, not its weak head normal
+        // form: a comparison of numbers unfolds there and no longer matches a fact about it.
+        let target = if self.extended { goal.clone() } else { g.clone() };
         for i in (0..hyps.len()).rev() {
             let (proof, w) = (hyps[i].proof.clone(), hyps[i].w.clone());
-            if let Some(p) = self.apply_fact(hyps, &proof, &w, &g, depth, chained) {
+            if let Some(p) = self.apply_fact(hyps, &proof, &w, &target, depth, chained) {
                 return Some(p);
             }
         }
         for (l, w) in self.lemma_statements() {
             let mark = self.trail.len();
-            if let Some(p) = self.apply_fact(hyps, &core::cnst(&l), &w, &g, depth, chained) {
+            if let Some(p) = self.apply_fact(hyps, &core::cnst(&l), &w, &target, depth, chained) {
                 self.trail.insert(mark, format!("fact `{l}`"));
                 return Some(p);
             }
@@ -626,10 +673,95 @@ impl Core {
             return Some(p);
         }
         // Cases on a choice the goal or a hypothesis is stuck on.
-        self.split(hyps, &g, depth, chained)
+        let r = self.split(hyps, &target, depth, chained);
+        if r.is_none() && TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            let gnf = self.nf(goal); eprintln!("DEAD d{depth} splits={} costly={} {}", self.search_splits, self.search_costly, self.pretty(&gnf));
+            if std::env::var("ALLIUM_TRACE_DEAD_HYPS").is_ok() {
+                for h in hyps.iter() {
+                    let n = self.nf(&h.ty);
+                    eprintln!("    DH{} {}", if h.used { "*" } else { "" }, self.pretty(&n));
+                }
+            }
+        }
+        r
+    }
+
+    /// A proof of `p` at hand, with no search: a hypothesis, `True`, or an equation whose sides
+    /// compute to one value.
+    fn at_hand(&mut self, hyps: &[Hyp], p: &Ex) -> Option<Ex> {
+        if let Some(h) = hyps.iter().find(|h| self.defeq(&h.ty, p)) {
+            return Some(h.proof.clone());
+        }
+        let w = self.whnf(p);
+        let (head, args) = core::spine(&w);
+        match (core::const_name(&head), args.len()) {
+            (Some("True"), 0) => Some(core::cnst("True.intro")),
+            (Some("Eq"), 3) if self.defeq(&args[1], &args[2]) => Some(core::apps(core::cnst("Eq.refl"), [args[0].clone(), args[1].clone()])),
+            _ => None,
+        }
     }
 
     // ---- Contradiction ---------------------------------------------------------------------
+
+    /// A proof of `False` from comparisons among the hypotheses that chain (`a <= b`, `b <= c`,
+    /// each step's two ends the same term) from a number to one below it (`x + k <= ... <= x + j`
+    /// with `k > j`), along `Nat.le-trans`, `Nat.le-of-succ-le` and `Nat.lt-irrefl`.
+    fn comparisons_contradict(&mut self, hyps: &mut [Hyp]) -> Option<Ex> {
+        for l in ["Nat.le-trans", "Nat.le-of-succ-le", "Nat.lt-irrefl"] {
+            self.env.get(&Name::new(l))?;
+        }
+        // Each comparison `a <= b` (or `a < b`, which is `a + 1 <= b`) with its proof.
+        let mut edges: Vec<(Ex, Ex, Ex)> = Vec::new();
+        for i in 0..hyps.len() {
+            let n = self.norm_of(hyps, i);
+            let (head, args) = core::spine(&n);
+            match (core::const_name(&head), args.len()) {
+                (Some("Nat.le"), 2) => edges.push((args[0].clone(), args[1].clone(), hyps[i].proof.clone())),
+                (Some("Nat.lt"), 2) => edges.push((core::app(core::cnst("Nat.succ"), args[0].clone()), args[1].clone(), hyps[i].proof.clone())),
+                _ => {}
+            }
+        }
+        if edges.is_empty() || edges.len() > 40 {
+            return None;
+        }
+        // Paths of up to three comparisons, each from the start of an edge.
+        let mut paths: Vec<(Ex, Ex, Ex)> = edges.clone();
+        let mut frontier = edges.clone();
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for (a, b, p) in &frontier {
+                for (b2, c, q) in &edges {
+                    if core::alpha_eq(b, b2) {
+                        let pr = core::apps(core::cnst("Nat.le-trans"), [a.clone(), b.clone(), c.clone(), p.clone(), q.clone()]);
+                        next.push((a.clone(), c.clone(), pr));
+                    }
+                }
+            }
+            if next.len() > 200 {
+                next.truncate(200);
+            }
+            paths.extend(next.iter().cloned());
+            frontier = next;
+        }
+        for (a, c, p) in paths {
+            let (ba, ka) = succs(&a);
+            let (bc, kc) = succs(&c);
+            if ka <= kc || !core::alpha_eq(&ba, &bc) {
+                continue;
+            }
+            // `x + k <= x + j`, `k > j`: down to `x + j + 1 <= x + j`, then no number is below itself.
+            let x = nat_plus(&bc, kc);
+            let mut proof = p;
+            let mut m = ka;
+            while m > kc + 1 {
+                let lower = nat_plus(&ba, m - 1);
+                proof = core::apps(core::cnst("Nat.le-of-succ-le"), [lower, c.clone(), proof]);
+                m -= 1;
+            }
+            return Some(core::apps(core::cnst("Nat.lt-irrefl"), [x, proof]));
+        }
+        None
+    }
 
     /// A proof of `False` from the hypotheses, if they plainly contradict each other.
     fn contradiction_in(&mut self, hyps: &[Hyp]) -> Option<Ex> {
@@ -800,6 +932,14 @@ impl Core {
                 let motive = self.lam(z, self.subst(&norms[j], x, &core::local(z)));
                 let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, core::local(x), r.clone(), x_r.clone(), h.proof.clone()]);
                 let t = self.subst(&norms[j], x, &r);
+                if self.extended {
+                    // Taken apart as any new hypothesis is (proofs, 2026-12-15).
+                    let at = next.len();
+                    self.push_hyp(&mut next, p, t);
+                    next[at].inst = h.inst.clone();
+                    next[at].mp_tried = h.mp_tried;
+                    continue;
+                }
                 let born = self.tick();
                 let w = self.whnf(&t);
                 next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w, inst: h.inst.clone(), mp_tried: h.mp_tried });
@@ -864,28 +1004,131 @@ impl Core {
                 continue;
             }
             let e = hyps[i].proof.clone();
-            let b_a = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), b.clone(), e.clone()]);
-            let mut next = Vec::new();
-            for (j, h) in hyps.iter().enumerate() {
-                if !in_hyps.contains(&j) {
-                    next.push(h.clone());
-                    continue;
-                }
-                let z = self.fresh_local("z", ty.clone());
-                let motive = self.lam(z, self.abstract_term_alpha(&norms[j], &a, z));
-                let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive.clone(), a.clone(), b.clone(), e.clone(), h.proof.clone()]);
-                let t = self.whnf(&core::app(motive, b.clone()));
-                let born = self.tick();
-                let w = self.whnf(&t);
-                next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w, inst: h.inst.clone(), mp_tried: h.mp_tried });
-            }
-            let z = self.fresh_local("z", ty.clone());
-            let gmotive = self.lam(z, self.abstract_term_alpha(&gn, &a, z));
-            let g2 = self.whnf(&core::app(gmotive.clone(), b.clone()));
-            let res = self.search(&mut next, &g2, depth, chained).map(|pf| core::apps(core::cnst("Eq.subst"), [ty.clone(), gmotive, b.clone(), a.clone(), b_a.clone(), pf]));
-            return Some(res);
+            return Some(self.rewrite_with(hyps, &gn, &norms, &in_hyps, &ty, &a, &b, &e, depth, chained));
         }
         None
+    }
+
+    /// Carry on with `b` in place of `a` in the goal (in normal form, `gn`) and in the hypotheses
+    /// `in_hyps` (with normal forms `norms`), along `e : a = b`.
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_with(&mut self, hyps: &mut [Hyp], gn: &Ex, norms: &[Ex], in_hyps: &[usize], ty: &Ex, a: &Ex, b: &Ex, e: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let b_a = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), b.clone(), e.clone()]);
+        let mut next = Vec::new();
+        for (j, h) in hyps.iter().enumerate() {
+            if !in_hyps.contains(&j) {
+                next.push(h.clone());
+                continue;
+            }
+            let z = self.fresh_local("z", ty.clone());
+            let motive = self.lam(z, self.abstract_term_alpha(&norms[j], a, z));
+            let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive.clone(), a.clone(), b.clone(), e.clone(), h.proof.clone()]);
+            // In normal form, not weak head normal form: a comparison of numbers stays whole.
+            let t = self.nf(&core::app(motive, b.clone()));
+            // What it now says is taken apart as any new hypothesis is (its conjuncts, the fields
+            // of equal alternatives).
+            let at = next.len();
+            self.push_hyp(&mut next, p, t);
+            next[at].inst = h.inst.clone();
+            next[at].mp_tried = h.mp_tried;
+        }
+        let z = self.fresh_local("z", ty.clone());
+        let gmotive = self.lam(z, self.abstract_term_alpha(gn, a, z));
+        let g2 = self.nf(&core::app(gmotive.clone(), b.clone()));
+        self.search(&mut next, &g2, depth, chained).map(|pf| core::apps(core::cnst("Eq.subst"), [ty.clone(), gmotive, b.clone(), a.clone(), b_a, pf]))
+    }
+
+    // ---- Folds -------------------------------------------------------------------------------
+
+    /// Where the goal or a hypothesis reads a fold over a log with one more message at its end,
+    /// `List.reduce A B z f (List.snoc A h e)`, carry on with the step applied to the fold so far,
+    /// `f (List.reduce A B z f h) e`, along `List.reduce-snoc` (and a fold over no message with its
+    /// start value, along `List.reduce-nil`): the induction principle of a fold, which makes each
+    /// step of a claim stated as a fold local (2026-12-15). `None` where there is no such fold.
+    fn fold_step(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Option<Ex>> {
+        let gn = self.nf(goal);
+        let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
+        let mut found = None;
+        for t in std::iter::once(&gn).chain(norms.iter()) {
+            if let Some(f) = find_fold(t) {
+                found = Some(f);
+                break;
+            }
+        }
+        let (fold, args, last) = found?;
+        let (a, b_ty, z, f) = (args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone());
+        let (lh, largs) = core::spine(&last);
+        let (lemma, eq_proof, rhs) = match (core::const_name(&lh), largs.len()) {
+            (Some("List.snoc"), 3) => {
+                let (h, e) = (largs[1].clone(), largs[2].clone());
+                let before = core::apps(core::cnst("List.reduce"), [a.clone(), b_ty.clone(), z.clone(), f.clone(), h.clone()]);
+                let rhs = self.nf(&core::apps(f.clone(), [before, e.clone()]));
+                ("List.reduce-snoc", core::apps(core::cnst("List.reduce-snoc"), [a, b_ty.clone(), z, f, h, e]), rhs)
+            }
+            (Some("List.nil"), 1) => ("List.reduce-nil", core::apps(core::cnst("List.reduce-nil"), [a, b_ty.clone(), z.clone(), f]), z),
+            _ => return None,
+        };
+        self.env.get(&Name::new(lemma))?;
+        let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains_alpha(&norms[*j], &fold)).collect();
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("FOLD {lemma} in_goal={} in_hyps={in_hyps:?}", contains_alpha(&gn, &fold));
+        }
+        let mark = self.trail.len();
+        let r = self.rewrite_with(hyps, &gn, &norms, &in_hyps, &b_ty, &fold, &rhs, &eq_proof, depth, chained);
+        if r.is_some() {
+            self.trail.insert(mark, format!("a step of a fold (fact `{lemma}`)"));
+        }
+        Some(r)
+    }
+
+    /// Cases on the choice a hypothesis (newest first), or else the goal, is stuck on at its
+    /// head: a statement that is itself a `match` on a value that does not compute (proofs,
+    /// 2026-12-15). `None` where there is none, or no case may be taken.
+    fn split_stuck_statement(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Option<Ex>> {
+        let limit = PROOF_SPLITS;
+        if self.search_splits >= limit {
+            return None;
+        }
+        let mut scrut = None;
+        for i in (0..hyps.len()).rev() {
+            let w = hyps[i].w.clone();
+            if let Some(m) = self.stuck_head(&w) {
+                scrut = Some(m);
+                break;
+            }
+        }
+        if scrut.is_none() {
+            scrut = self.stuck_head(goal);
+        }
+        let scrut = scrut?;
+        if !self.costly() {
+            return None;
+        }
+        let gn = self.nf(goal);
+        let hn: Vec<Ex> = (0..hyps.len()).map(|i| self.norm_of(hyps, i)).collect();
+        let scrut = self.nf(&scrut);
+        self.search_splits += 1;
+        let r = self.split_on(hyps, &gn, &hn, scrut, depth, chained);
+        self.search_splits -= 1;
+        Some(r)
+    }
+
+    /// The value a statement in weak head normal form is stuck on at its head, where it is a
+    /// recursor of a choice worth splitting on applied to a value that is not an alternative.
+    fn stuck_head(&mut self, w: &Ex) -> Option<Ex> {
+        let (head, args) = core::spine(w);
+        let E::Const(n, _) = &*head else { return None };
+        let ConstantKind::Recursor(r) = &self.env.get(n)?.kind else { return None };
+        let r = r.clone();
+        let k = r.major_index();
+        if args.len() <= k || r.nindices != 0 || r.prop_only.is_some() || !self.splittable(&r.inductive) {
+            return None;
+        }
+        let major = args[k].clone();
+        if self.ctor_of(&major).is_some() {
+            return None;
+        }
+        Some(major)
     }
 
     /// A local naming a value (not a type, a proof or a function).
@@ -1045,6 +1288,7 @@ impl Core {
     /// The rest of a rule after its first premise: further premises found among the
     /// hypotheses; a proof of its conclusion, and the conclusion, with nothing left unknown.
     fn finish_chain(&mut self, mut proof: Ex, ty: Ex, hyps: &[Hyp]) -> Option<(Ex, Ex)> {
+        let mut stated = ty.clone();
         let mut ty = self.whnf(&ty);
         while let E::Pi(x, dom, cod) = &*ty.clone() {
             if !self.is_prop(dom) {
@@ -1056,8 +1300,11 @@ impl Core {
             }
             let found = hyps.iter().find(|h| self.defeq(&h.ty, &want)).map(|h| h.proof.clone())?;
             proof = core::app(proof, found.clone());
-            ty = self.whnf(&self.subst(cod, *x, &found));
+            stated = self.subst(cod, *x, &found);
+            ty = self.whnf(&stated);
         }
+        // In a proof, the conclusion as stated (see `apply_fact`).
+        let ty = if self.extended { stated } else { ty };
         let (proof, ty) = (self.zonk(&proof), self.zonk(&ty));
         if self.has_unsolved(&proof).is_some() || self.has_unsolved(&ty).is_some() {
             return None;
@@ -1080,19 +1327,26 @@ impl Core {
         let snap = self.snapshot();
         let mut args: Vec<(Ex, Option<Ex>)> = Vec::new();
         let mut t = w;
+        // The conclusion as stated (its weak head normal form would unfold a comparison of numbers,
+        // which then no longer matches the goal's).
+        let mut stated = t.clone();
         while let E::Pi(x, dom, cod) = &*t.clone() {
             if self.is_prop(dom) {
                 let hole = self.fresh_local("premise", dom.clone());
                 args.push((core::local(hole), Some(dom.clone())));
-                t = self.whnf(&self.subst(cod, *x, &core::local(hole)));
+                stated = self.subst(cod, *x, &core::local(hole));
             } else {
                 let m = self.new_meta(dom.clone(), "a parameter of a fact the search applies");
                 args.push((m.clone(), None));
-                t = self.whnf(&self.subst(cod, *x, &m));
+                stated = self.subst(cod, *x, &m);
             }
+            t = self.whnf(&stated);
         }
-        let concl = self.nf(&t);
+        let concl = if self.extended { self.nf(&stated) } else { self.nf(&t) };
         let target = self.nf(goal);
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) && std::env::var("ALLIUM_TRACE_FACTS").is_ok() {
+            eprintln!("FACT? {} vs {}", self.pretty(&concl).chars().take(200).collect::<String>(), self.pretty(&target).chars().take(200).collect::<String>());
+        }
         if !self.unify_normal(&concl, &target) {
             self.restore(snap);
             return None;
@@ -1389,6 +1643,58 @@ fn count_const(t: &allium_kernel::Term, n: &Name) -> usize {
         TermKind::Let(_, ty, v, b) => count_const(ty, n) + count_const(v, n) + count_const(b, n),
         _ => 0,
     }
+}
+
+/// `e` as `Nat.succ` applied `k` times to a base: a literal counts as that many applications to
+/// zero.
+fn succs(e: &Ex) -> (Ex, u64) {
+    let mut cur = e.clone();
+    let mut k = 0;
+    loop {
+        if let E::Nat(n) = &*cur {
+            if let Some(v) = n.to_u64().filter(|v| *v < 10_000) {
+                return (Rc::new(E::Nat(allium_kernel::Natural::from(0u64))), k + v);
+            }
+            return (cur, k);
+        }
+        let (head, args) = core::spine(&cur);
+        if core::const_name(&head) == Some("Nat.succ") && args.len() == 1 {
+            k += 1;
+            cur = args[0].clone();
+            continue;
+        }
+        return (cur, k);
+    }
+}
+
+/// `Nat.succ` applied `k` times to `base`.
+fn nat_plus(base: &Ex, k: u64) -> Ex {
+    (0..k).fold(base.clone(), |acc, _| core::app(core::cnst("Nat.succ"), acc))
+}
+
+/// The first fold `List.reduce A B z f l` in `e` whose list `l` is built by `List.snoc` or is
+/// `List.nil`, and its five arguments and its list.
+fn find_fold(e: &Ex) -> Option<(Ex, Vec<Ex>, Ex)> {
+    fn go(e: &Ex, bound: &mut Vec<u32>) -> Option<(Ex, Vec<Ex>, Ex)> {
+        let (head, args) = core::spine(e);
+        if core::const_name(&head) == Some("List.reduce") && args.len() == 5 && !mentions_any(e, bound) {
+            let (lh, _) = core::spine(&args[4]);
+            if matches!(core::const_name(&lh), Some("List.snoc") | Some("List.nil")) {
+                return Some((e.clone(), args.clone(), args[4].clone()));
+            }
+        }
+        match &**e {
+            E::App(f, a) => go(f, bound).or_else(|| go(a, bound)),
+            E::Lam(x, t, b) | E::Pi(x, t, b) => go(t, bound).or_else(|| {
+                bound.push(*x);
+                let r = go(b, bound);
+                bound.pop();
+                r
+            }),
+            _ => None,
+        }
+    }
+    go(e, &mut Vec::new())
 }
 
 fn contains(e: &Ex, target: &Ex) -> bool {

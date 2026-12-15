@@ -1998,12 +1998,25 @@ impl Parser {
             Tok::Sym("(") => {
                 self.advance();
                 let mut inner = self.expr(&format!("an expression after `(`{}", self.in_decl()))?;
+                // `(a : Window, e : Event(Request)) -> ...`: a parameter with its type
+                // (2026-12-15, provisional), among the parameters of a function.
+                let typed = |this: &mut Self, x: Expr| -> PResult<Expr> {
+                    if matches!(x.kind, ExprKind::Name(_)) && this.at_sym(":") {
+                        this.advance();
+                        let ty = this.type_expr(&format!("the type of the parameter `{}`{}", crate::printer::expr(&x), this.in_decl()))?;
+                        let span = Span { end: this.prev_end(), ..x.span };
+                        return Ok(Expr { kind: ExprKind::Typed { expr: Box::new(x), ty: Box::new(ty) }, span });
+                    }
+                    Ok(x)
+                };
+                inner = typed(self, inner)?;
                 // `(n, _) -> n + 1`: the parameters of a function of several arguments
                 // (2026-12-12). A tuple is read only there: it must be followed by `->`.
                 if self.at_sym(",") {
                     let mut parts = vec![inner];
                     while self.eat_sym(",") {
-                        parts.push(self.expr(&format!("a parameter after `,`{}", self.in_decl()))?);
+                        let part = self.expr(&format!("a parameter after `,`{}", self.in_decl()))?;
+                        parts.push(typed(self, part)?);
                     }
                     if !self.eat_sym(")") {
                         return Err(self.expected(&format!("`)` to match the `(` at {}:{}", start.line, start.column)));

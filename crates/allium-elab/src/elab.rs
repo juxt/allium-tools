@@ -57,6 +57,9 @@ pub(crate) enum TypeKind {
 pub(crate) struct CtorInfo {
     pub kname: String,
     pub nfields: usize,
+    /// Its fields' names, in order (`n`, `first`, `ok` of `window(n, first, ok)`): what `x.n`
+    /// reads where `x` is of a sum with this one alternative (2026-12-15).
+    pub fields: Vec<String>,
     /// The sum it builds, as the spec names it.
     pub sum: String,
 }
@@ -454,7 +457,7 @@ impl<'s> Elab<'s> {
             }
             let kname = format!("{k}.{}", a.name.text);
             ctors.push((Name::new(&kname), self.core.to_kernel(&ty)));
-            infos.push((a.name.text.clone(), CtorInfo { kname, nfields: fields.len(), sum: t.name.text.clone() }));
+            infos.push((a.name.text.clone(), CtorInfo { kname, nfields: fields.len(), fields: a.payload.iter().map(|p| p.name.text.clone()).collect(), sum: t.name.text.clone() }));
         }
         let ind = InductiveDecl {
             params: vec![],
@@ -1031,6 +1034,13 @@ impl<'s> Elab<'s> {
 
     /// The kernel type for a type as written.
     pub(crate) fn type_expr(&mut self, cx: &mut crate::expr::Cx, t: &TypeExpr) -> Result<Ex, ()> {
+        // `A -> B`: a function type (2026-12-15: a field of an accumulator, `first : Payment ->
+        // Natural?`).
+        if let Some(to) = &t.to {
+            let dom = self.type_expr(cx, &TypeExpr { to: None, ..t.clone() })?;
+            let cod = self.type_expr(cx, to)?;
+            return Ok(self.core.arrow(dom, cod));
+        }
         let name = &t.name.text;
         if name == "$List" {
             return self.sequence_type(cx, t);
@@ -1324,7 +1334,7 @@ pub(crate) fn expr_mentions(e: &Expr, out: &mut HashSet<String>) {
                 expr_mentions(a, out);
             }
         }
-        ExprKind::ArmFn { .. } | ExprKind::Match { .. } | ExprKind::Map(_) | ExprKind::Tuple(_) => {
+        ExprKind::ArmFn { .. } | ExprKind::Match { .. } | ExprKind::Map(_) | ExprKind::Tuple(_) | ExprKind::Typed { .. } => {
             for c in e.children() {
                 expr_mentions(c, out);
             }

@@ -135,6 +135,9 @@ pub struct Core {
     /// The environment the proof search normalises in where comparisons of numbers stay whole
     /// ([`Core::normalise_arith`]), with the number of constants it was made from.
     opaque_env: Option<(usize, Rc<Environment>)>,
+    /// The environment the extended proof search computes heads in, where a fold stays a fold
+    /// ([`FOLD_OPAQUE`]), with the number of constants it was made from.
+    fold_env: Option<(usize, Rc<Environment>)>,
     /// The proof search's extended moves for proofs that satisfy `Invariant` (2026-12-15):
     /// instantiating every-value hypotheses at the values in scope, rewriting by equations,
     /// cases that keep their equation, comparisons of numbers kept whole, a statement's
@@ -146,6 +149,12 @@ pub struct Core {
 /// Comparisons of numbers the proof search reads as one comparison, not as their unfolding
 /// (2026-12-15): `Nat.le a b` stays `Nat.le a b` in its normal forms unless both are numbers.
 pub const ARITH_OPAQUE: &[&str] = &["Nat.le", "Nat.lt", "Nat.ble"];
+
+/// A fold the extended proof search reads as one value, not as its unfolding (2026-12-15):
+/// `List.reduce A B z f l` stays whole in its normal forms and heads, and the search takes a step
+/// of it only by the prelude's fold facts (`List.reduce-snoc`, `List.reduce-nil`), so a claim stated
+/// as a fold over a log is reasoned about one message at a time.
+pub const FOLD_OPAQUE: &[&str] = &["List.reduce"];
 
 const LOCAL_PREFIX: &str = "$l";
 const META_PREFIX: &str = "?m";
@@ -165,6 +174,7 @@ impl Core {
             proof_moves: None,
             trail: Vec::new(),
             opaque_env: None,
+            fold_env: None,
             extended: false,
         }
     }
@@ -477,8 +487,14 @@ impl Core {
     /// Weak head normal form, and whether anything reduced.
     pub fn whnf_changed(&mut self, e: &Ex) -> (Ex, bool) {
         let t = self.to_kernel(e);
-        let v = conv::whnf(&self.env, &eval(&Env::empty(), &t));
-        let q = conv::quote(&self.env, 0, &v, false);
+        let q = if self.extended {
+            let env = self.fold_env();
+            let v = conv::whnf(&env, &eval(&Env::empty(), &t));
+            conv::quote(&env, 0, &v, false)
+        } else {
+            let v = conv::whnf(&self.env, &eval(&Env::empty(), &t));
+            conv::quote(&self.env, 0, &v, false)
+        };
         if q == t {
             (self.zonk(e), false)
         } else {
@@ -493,10 +509,20 @@ impl Core {
     /// Full normal form, unfolding every definition but the comparisons of numbers
     /// ([`ARITH_OPAQUE`]) applied to anything but numbers: the form the proof search reads
     /// comparisons in. Defeq to [`Core::normalise`]'s (it only unfolds less).
+    /// The environment with the folds of [`FOLD_OPAQUE`] kept whole.
+    fn fold_env(&mut self) -> Rc<Environment> {
+        let n = self.env.names().len();
+        if self.fold_env.as_ref().is_none_or(|(k, _)| *k != n) {
+            self.fold_env = Some((n, Rc::new(self.env.with_opaque(FOLD_OPAQUE))));
+        }
+        self.fold_env.as_ref().unwrap().1.clone()
+    }
+
     pub fn normalise_arith(&mut self, e: &Ex) -> Ex {
         let n = self.env.names().len();
         if self.opaque_env.as_ref().is_none_or(|(k, _)| *k != n) {
-            self.opaque_env = Some((n, Rc::new(self.env.with_opaque(ARITH_OPAQUE))));
+            let names: Vec<&str> = ARITH_OPAQUE.iter().chain(FOLD_OPAQUE).copied().collect();
+            self.opaque_env = Some((n, Rc::new(self.env.with_opaque(&names))));
         }
         let env = self.opaque_env.as_ref().unwrap().1.clone();
         let t = self.to_kernel(e);
@@ -820,6 +846,13 @@ pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
         }
     }
     go(a, b, &mut Vec::new())
+}
+
+/// Does the local `x` occur in `e`?
+pub fn mentions_local_pub(e: &Ex, x: u32) -> bool {
+    let mut out = Vec::new();
+    free_locals_of(e, &mut out);
+    out.contains(&x)
 }
 
 /// The locals free in `e` (binders inside `e` excluded).

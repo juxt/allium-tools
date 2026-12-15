@@ -428,10 +428,13 @@ impl Elaborated {
         let found = match found {
             Some(p) => Some(p),
             None => {
+                let tr = std::env::var("ALLIUM_TRACE_SEARCH").is_ok_and(|v| v == "complete");
+                crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
                 self.core.set_extended(true);
                 let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
                 let r = self.core.auto_with(&facts, target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
                 self.core.set_extended(false);
+                crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
                 r
             }
         };

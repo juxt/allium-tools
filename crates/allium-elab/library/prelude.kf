@@ -314,6 +314,55 @@
       (fun ((t (List A)) (x A) (ih Prop)) (Or (Eq (List A) v (List.snoc A t x)) ih))
       u)))
 
+;; ---- Folds over a sequence that grows at its end (2026-12-15) --------------------------------------
+; The induction principle of a fold, which turns a claim stated as a fold over a log into one step
+; per message (allium-rnd frontier/increments/proofs-as-folds-04.md). Each is proved here.
+
+; A fold over `h` followed by `v` is the fold over `v` started where the fold over `h` ended
+; (Haskell's `foldl` over `++`), by induction on `v`.
+(def List.reduce-concat
+  (pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (v (List A)))
+    (Eq B (List.reduce A B z f (List.concat A h v)) (List.reduce A B (List.reduce A B z f h) f v)))
+  (fun ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (v0 (List A)))
+    ((const List.rec 0) A
+      (fun ((v (List A))) (Eq B (List.reduce A B z f (List.concat A h v)) (List.reduce A B (List.reduce A B z f h) f v)))
+      (Eq.refl B (List.reduce A B z f h))
+      (fun ((t (List A)) (x A)
+            (ih (Eq B (List.reduce A B z f (List.concat A h t)) (List.reduce A B (List.reduce A B z f h) f t))))
+        (Eq.congr B B (fun ((y B)) (f y x))
+          (List.reduce A B z f (List.concat A h t)) (List.reduce A B (List.reduce A B z f h) f t) ih))
+      v0)))
+
+; The step: a fold over `h` with one more message `e` at its end is the step applied to the fold over
+; `h` and `e` (`reduce(h ++ [e], z, f) = f(reduce(h, z, f), e)`).
+(def List.reduce-append-one
+  (pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (e A))
+    (Eq B (List.reduce A B z f (List.concat A h (List.snoc A (List.nil A) e))) (f (List.reduce A B z f h) e)))
+  (fun ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (e A))
+    (List.reduce-concat A B z f h (List.snoc A (List.nil A) e))))
+
+; A fold over nothing is its start value.
+(def List.reduce-nil
+  (pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)))
+    (Eq B (List.reduce A B z f (List.nil A)) z))
+  (fun ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)))
+    (Eq.refl B z)))
+
+; The same, for a log as the tool keeps it (built from the end by `List.snoc`).
+(def List.reduce-snoc
+  (pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (e A))
+    (Eq B (List.reduce A B z f (List.snoc A h e)) (f (List.reduce A B z f h) e)))
+  (fun ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (e A))
+    (List.reduce-append-one A B z f h e)))
+
+; `f` with its value at `x` replaced by `v` (2026-12-15; the surface's `updated(x, v)`, provisional).
+(def Function.updated (pi ((A (Type 0)) (B (Type 0))) (-> (Decider A) (-> A B) A B A B))
+  (fun ((A (Type 0)) (B (Type 0)) (d (Decider A)) (f (-> A B)) (x A) (v B) (y A))
+    ((const Decision.rec 1) (Eq A y x) (fun ((_ (Decision (Eq A y x)))) B)
+      (fun ((e (Eq A y x))) v)
+      (fun ((n (Not (Eq A y x)))) (f y))
+      (d y x))))
+
 ; ---- Small facts about maybes
 
 ; `some(y)` is never `none`, and `some` keeps values apart.
@@ -1157,3 +1206,39 @@
           (Eq.congr (List A) (List A) (fun ((z (List A))) (List.snoc A z x)) (List.take-while A p t) t
             (ih (Bool.and-true-left (List.all-b A p t) (p x) h)))))
       l0)))
+
+; ---- Comparisons in a chain (2026-12-15) -------------------------------------------------------
+; What the proof search uses to see that comparisons of numbers contradict each other
+; (`n + 1 <= f + 8` and `f + 8 <= n`): they chain, and no number is above itself.
+
+; `a <= b` and `b <= c` give `a <= c`.
+(def Nat.le-trans (pi ((a Nat) (b Nat) (c Nat)) (-> (Nat.le a b) (Nat.le b c) (Nat.le a c)))
+  (fun ((a0 Nat))
+    ((const Nat.rec 0) (fun ((a Nat)) (pi ((b Nat) (c Nat)) (-> (Nat.le a b) (Nat.le b c) (Nat.le a c))))
+      (fun ((b Nat) (c Nat) (h1 (Nat.le Nat.zero b)) (h2 (Nat.le b c))) True.intro)
+      (fun ((k Nat) (ih (pi ((b Nat) (c Nat)) (-> (Nat.le k b) (Nat.le b c) (Nat.le k c)))) (b0 Nat))
+        ((const Nat.rec 0) (fun ((b Nat)) (pi ((c Nat)) (-> (Nat.le (Nat.succ k) b) (Nat.le b c) (Nat.le (Nat.succ k) c))))
+          (fun ((c Nat) (h1 (Nat.le (Nat.succ k) Nat.zero)) (h2 (Nat.le Nat.zero c))) (impossible (Nat.le (Nat.succ k) c) h1))
+          (fun ((j Nat) (u (pi ((c Nat)) (-> (Nat.le (Nat.succ k) j) (Nat.le j c) (Nat.le (Nat.succ k) c)))) (c0 Nat))
+            ((const Nat.rec 0) (fun ((c Nat)) (-> (Nat.le (Nat.succ k) (Nat.succ j)) (Nat.le (Nat.succ j) c) (Nat.le (Nat.succ k) c)))
+              (fun ((h1 (Nat.le (Nat.succ k) (Nat.succ j))) (h2 (Nat.le (Nat.succ j) Nat.zero)))
+                (impossible (Nat.le (Nat.succ k) Nat.zero) h2))
+              (fun ((i Nat) (v (-> (Nat.le (Nat.succ k) (Nat.succ j)) (Nat.le (Nat.succ j) i) (Nat.le (Nat.succ k) i)))
+                    (h1 (Nat.le (Nat.succ k) (Nat.succ j))) (h2 (Nat.le (Nat.succ j) (Nat.succ i))))
+                (ih j i h1 h2))
+              c0))
+          b0))
+      a0)))
+
+; `a <= a + 1`.
+(def Nat.le-succ-self (pi ((a Nat)) (Nat.le a (Nat.succ a)))
+  (fun ((a0 Nat))
+    ((const Nat.rec 0) (fun ((a Nat)) (Nat.le a (Nat.succ a)))
+      True.intro
+      (fun ((k Nat) (ih (Nat.le k (Nat.succ k)))) ih)
+      a0)))
+
+; `a + 1 <= b` gives `a <= b`.
+(def Nat.le-of-succ-le (pi ((a Nat) (b Nat)) (-> (Nat.le (Nat.succ a) b) (Nat.le a b)))
+  (fun ((a Nat) (b Nat) (h (Nat.le (Nat.succ a) b)))
+    (Nat.le-trans a (Nat.succ a) b (Nat.le-succ-self a) h)))

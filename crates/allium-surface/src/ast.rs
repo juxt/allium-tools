@@ -607,6 +607,9 @@ pub enum ExprKind {
     /// `(n, _)`: the parameters of a function of several arguments, read only before `->`
     /// (`(n, _) -> n + 1`, as `reduce`'s step; 2026-12-12, provisional).
     Tuple(Vec<Expr>),
+    /// `x : T`: a parameter with its type, read only among the parameters of a function before
+    /// `->` (`(a : Window, e : Event(Request)) -> ...`; 2026-12-15, provisional).
+    Typed { expr: Box<Expr>, ty: Box<TypeExpr> },
     /// `{ Transfer: 1, Account: 2 }`: a map, keyed by expressions (types, in a scope's sizes;
     /// 2026-12-11).
     Map(Vec<(Expr, Expr)>),
@@ -654,6 +657,7 @@ impl Expr {
             }
             ExprKind::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
             ExprKind::Tuple(xs) => xs.iter().collect(),
+            ExprKind::Typed { expr, .. } => vec![expr],
         }
     }
 
@@ -682,6 +686,7 @@ impl Expr {
             },
             ExprKind::Map(entries) => ExprKind::Map(entries.iter().map(|(k, v)| (f(k), f(v))).collect()),
             ExprKind::Tuple(xs) => ExprKind::Tuple(xs.iter().map(&mut *f).collect()),
+            ExprKind::Typed { expr, ty } => ExprKind::Typed { expr: b(f, expr), ty: ty.clone() },
         };
         Expr { kind, span: self.span }
     }

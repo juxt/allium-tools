@@ -452,6 +452,7 @@ fn pattern_leaves(p: &Expr) -> Vec<String> {
         ExprKind::Name(n) => vec![n.clone()],
         ExprKind::Apply { args, .. } => args.iter().flat_map(|a| pattern_leaves(&a.value)).collect(),
         ExprKind::Tuple(xs) => xs.iter().flat_map(pattern_leaves).collect(),
+        ExprKind::Typed { expr, .. } => pattern_leaves(expr),
         ExprKind::Binary { left, right, .. } => pattern_leaves(left).into_iter().chain(pattern_leaves(right)).collect(),
         _ => Vec::new(),
     }

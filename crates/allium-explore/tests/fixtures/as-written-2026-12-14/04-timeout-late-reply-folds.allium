@@ -1,0 +1,291 @@
+import queue refer Queue, QueueIn, QueueOut, FifoQueue
+import time refer Timeout, AnyTimeTimeout
+import store refer RecordStore, DurableStore, TransactionalStore
+import log refer AppendLog
+import kafka-3-7-1 refer Kafka-3-7-1
+import network refer Site, Host, CrashingHost
+
+type Currency
+given minor-digits(c : Currency) : Natural
+
+@[check fast: 2, thorough: 2]
+dimension Money(ccy : Currency) of Natural
+
+@[check fast: 2, thorough: 2]
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+type IdempotencyKey
+
+@[check fast: 1, thorough: 2]
+entity Payment(key : IdempotencyKey)
+given from(p : Payment) : Account
+given amount(p : Payment) : Money(ccy(from(p)))
+  |> filter(m -> m > 0)
+
+type Answer  = paid | declined
+type Request = pay(p : Payment)
+type Reply   = answered(p : Payment, a : Answer)
+type Posting = debited(p : Payment, a : Account, m : Money(ccy(a)))
+type Outcome = gave-up(p : Payment)
+
+contract PaymentService(
+  debits  : Sequence(Event(Posting)),
+  answers : Sequence(Event(Reply)))
+
+  guarantee debited-at-most-once :
+    every p. debits |> filter(debited(p, _, _)) |> count <= 1
+
+  guarantee same-key-same-answer :
+    every p. answers |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
+end
+
+def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
+  h |> distinct-by(pay(p) -> p)
+    |> map(pay(p) -> p)
+
+def arrive-within(h : Sequence(Event(Request)), w : Natural) : Boolean =
+  every p. h |> filter(pay(p))
+             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(not(pay(p))) |> count) + w)
+
+-- The window condition as a fold (allium-rnd frontier/increments/proofs-as-folds-04.md): `n` counts
+-- deliveries; `first(p)` is the position (from 1) of `p`'s first delivery; `ok` says every copy so far
+-- arrived within `w` positions of its first. `ok` only ever falls, so the condition is safety by
+-- construction.
+type Window = window(n : Natural, first : Payment -> Natural?, ok : Boolean)
+
+def window-step(w : Natural) = (a : Window, e : Event(Request)) ->
+  match e
+    pay(p) ->
+      match a.first(p)
+        none    -> window(a.n + 1, a.first |> updated(p, some(a.n + 1)), a.ok)
+        some(f) -> window(a.n + 1, a.first, a.ok and a.n + 1 <= f + w)
+
+def window-so-far(h : Sequence(Event(Request)), w : Natural) : Window =
+  h |> reduce(window(0, _ -> none, true), window-step(w))
+
+def payments-debited(h : Sequence(Event(Posting))) : Sequence(Payment) =
+  h |> map(debited(p, _, _) -> p)
+
+def answers-to(h : Sequence(Event(Reply)), p : Payment) : Sequence(Answer) =
+  h |> filter(answered(p, _))
+    |> map(answered(_, a) -> a)
+    |> distinct-by(a -> a)
+
+-- The server's promise as it can keep it: a debit at most once for every payment, while every copy of
+-- every request has arrived within 8 deliveries of the first.
+contract WindowedPaymentService(
+  arrived : Sequence(Event(Request)),
+  debits  : Sequence(Event(Posting)))
+
+  guarantee debited-at-most-once-within-window :
+    window-so-far(arrived, 8).ok implies
+      every p. debits |> filter(debited(p, _, _)) |> count <= 1
+end
+
+contract Bank(
+  arrived : Sequence(Event(Request)),
+  debits  : Sequence(Event(Posting)),
+  answers : Sequence(Event(Reply)))
+
+  guarantee idempotent :
+    every r1, r2 : Run(Self).
+      (first-arrivals(r1.arrived) = first-arrivals(r2.arrived)
+        and arrive-within(r1.arrived, 8)
+        and arrive-within(r2.arrived, 8))
+      implies
+        (payments-debited(r1.debits) = payments-debited(r2.debits)
+          and (every p. answers-to(r1.answers, p) = answers-to(r2.answers, p)))
+end
+
+contract Desk(
+  sent     : Sequence(Event(Request)),
+  heard    : Sequence(Event(Reply)),
+  outcomes : Sequence(Event(Outcome)))
+
+  guarantee answered-or-given-up :
+    every p. merge(merge(sent, heard), outcomes)
+      |> responds(pay(p), answered(p, _) | gave-up(p), within(sent |> filter(pay(p)), 2))
+end
+
+type Retry = none | fixed(n : Natural)
+
+def sends-allowed(r : Retry) : Natural =
+  match r
+    none     -> 1
+    fixed(n) -> n + 1
+
+type Step = idle | waiting | done
+
+component PaymentDesk(
+  requests   : QueueIn(Request),
+  replies    : QueueOut(Reply),
+  timer      : Timeout(Payment),
+  scratch    : RecordStore,
+  retry      : Retry,
+  desk-order : Order,
+  outcomes   : AppendLog(Outcome, desk-order))
+  satisfies Desk(
+    sent     = requests.sent,
+    heard    = replies.delivered,
+    outcomes = outcomes.appended)
+
+  state scratch.step(p : Payment)  : Step    = idle
+  state scratch.sends(p : Payment) : Natural = 0
+
+  action send(p)
+    when step(p) = idle
+    then requests.send(pay(p)),
+         timer.set(p),
+         step(p) := waiting,
+         sends(p) := 1
+
+  on replies.deliver(m) then
+    match m
+      answered(p, _) ->
+        match step(p)
+          waiting -> step(p) := done,
+                     timer.cancel(p)
+          _       -> ()
+
+  on timer.fires(p) then
+    match step(p)
+      waiting ->
+        match sends(p) < sends-allowed(retry)
+          true  -> requests.send(pay(p)),
+                   timer.set(p),
+                   sends(p) := sends(p) + 1
+          false -> step(p) := done,
+                   outcomes.append(gave-up(p))
+      _ -> ()
+
+  on outcomes.acknowledged(e) then ()
+end
+
+component PaymentServer(
+  requests : QueueOut(Request),
+  replies  : QueueIn(Reply),
+  ledger   : RecordStore,
+  window   : Natural,
+  order    : Order,
+  postings : AppendLog(Posting, order))
+  satisfies PaymentService(
+    debits  = postings.appended,
+    answers = replies.sent),
+  WindowedPaymentService(
+    arrived = requests.delivered,
+    debits  = postings.appended)
+
+  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
+  state ledger.answer(k : IdempotencyKey) : Answer? = none
+  state ledger.recorded-at(k : IdempotencyKey) : Natural? = none
+  state ledger.taken : Natural = 0
+
+  on requests.deliver(m) then
+    match m
+      pay(p) ->
+        taken := taken + 1,
+        match answer(key(p))
+          some(a) ->
+            replies.send(answered(p, a))
+          none ->
+            match balance(from(p)) >= amount(p)
+              true ->
+                balance(from(p)) := balance(from(p)) - amount(p),
+                answer(key(p)) := some(paid),
+                recorded-at(key(p)) := some(taken + 1),
+                postings.append(debited(p, from(p), amount(p))),
+                replies.send(answered(p, paid))
+              false ->
+                answer(key(p)) := some(declined),
+                recorded-at(key(p)) := some(taken + 1),
+                replies.send(answered(p, declined))
+
+  on postings.acknowledged(e) then ()
+
+  action forget(k)
+    when some(t) <- recorded-at(k), taken >= t + window
+    then answer(k) := none,
+         recorded-at(k) := none
+end
+
+component PaymentSystem(
+  requests     : FifoQueue(Request),
+  replies      : FifoQueue(Reply),
+  timer        : Timeout(Payment),
+  desk-scratch : RecordStore,
+  ledger       : RecordStore,
+  window       : Natural,
+  retry        : Retry,
+  order        : Order,
+  postings     : AppendLog(Posting, order),
+  desk-order   : Order,
+  outcomes     : AppendLog(Outcome, desk-order),
+  desk-host    : Host,
+  server-host  : Host)
+  satisfies Bank(
+    arrived = requests.delivered,
+    debits  = postings.appended,
+    answers = replies.sent)
+
+  desk   = PaymentDesk(requests: requests, replies: replies, timer: timer, scratch: desk-scratch, retry: retry,
+                       outcomes: outcomes, fails-with: desk-host)
+  server = PaymentServer(requests: requests, replies: replies, ledger: ledger, window: window,
+                         postings: postings, fails-with: server-host)
+end
+
+given desk-site   : Site
+given server-site : Site
+
+def desk-machine   = CrashingHost(desk-site)
+def server-machine = CrashingHost(server-site)
+
+@[check fast: 12, thorough: 24]
+@[budget thorough: 1]
+def production = PaymentSystem(
+  requests:     Queue(Request, capacity: bounded(8), full: drop-newest, delivery: push),
+  replies:      Queue(Reply, capacity: bounded(8), full: drop-newest, delivery: push),
+  timer:        AnyTimeTimeout(Payment, fails-with: desk-machine),
+  desk-scratch: DurableStore(fails-with: desk-machine),
+  ledger:       TransactionalStore,
+  window:       8,
+  retry:        fixed(1),
+  postings:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                            auto-commit: false, offset-reset: earliest, cleanup: delete),
+  outcomes:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
+                            auto-commit: false, offset-reset: earliest, cleanup: delete),
+  desk-host:    desk-machine,
+  server-host:  server-machine)
+
+-- ── PROOF (2026-12-15, folds) ──────────────────────────────────────────────────────────────────────
+-- The windowed promise, kept by a correspondence between the server's state and the fold's
+-- accumulator: while the window holds, the server has taken as many requests as were delivered; a
+-- payment never delivered has no record and no debit; one delivered and recorded has its record at its
+-- first delivery, one debit if paid and none if declined; one delivered and forgotten has at most one
+-- debit and the window has passed.
+
+proof debits-follow-the-fold satisfies Invariant(PaymentServer, debited-at-most-once-within-window)
+  holds(s) do
+    window-so-far(s.requests.delivered, 8).ok implies
+      (s.taken = window-so-far(s.requests.delivered, 8).n
+        and (every p : Payment.
+          match window-so-far(s.requests.delivered, 8).first(p)
+            none ->
+              s.answer(key(p)) = none
+                and s.recorded-at(key(p)) = none
+                and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 0
+            some(f) ->
+              match s.recorded-at(key(p))
+                some(t) ->
+                  t = f
+                    and ((s.answer(key(p)) = some(paid) and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 1)
+                      or (s.answer(key(p)) = some(declined) and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 0))
+                none ->
+                  s.answer(key(p)) = none
+                    and (s.postings.appended |> filter(debited(p, _, _)) |> count) <= 1
+                    and s.taken >= f + 8))
+  end
+end
+
+WindowedPaymentService.debited-at-most-once-within-window by debits-follow-the-fold
