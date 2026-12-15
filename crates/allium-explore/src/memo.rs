@@ -15,6 +15,15 @@
 //! The memo lives for one exploration (one instance, one choice of settings) and is shared by
 //! the safety search, the search for loops and the search of pairs of runs.
 //!
+//! **When it is not used** (2026-12-15). Remembering costs a footprint per choice, a key and a
+//! table entry per miss. Where states rarely agree at a step's positions (race-gallery 01: about
+//! 2,300 choices per state, fewer than half of the lookups answered), that cost exceeded running
+//! the step, and the search was 20% slower with the memo than without. So a choice is
+//! remembered only from its second firing in an exploration, and a step whose remembered choices
+//! are answered from memory less than one time in three, after [`ADAPT`] lookups, is run
+//! directly for the rest of the exploration and in the thread's later explorations. How a step
+//! runs never changes what it does; the run details count the steps run directly.
+//!
 //! **What it rests on.** That footprints are complete: nothing outside a step's footprint
 //! changes what it does, or is changed by it. Two checks guard that:
 //! * Always: when a step is run (a miss), the state after is compared with the state before
@@ -23,7 +32,7 @@
 //!   again by the machine and compared; a disagreement is a hard error naming the step or claim.
 //!   The regression suite and the race specimens run in this mode too (`tests/memo.rs`).
 
-use crate::exec::{Machine, R, V};
+use crate::exec::{Data, Machine, R, V};
 use crate::explore::{firings, Choice};
 use crate::footprint::{concrete, Loc, StepFootprint, SymLoc};
 use crate::fx::FxHashMap;
@@ -63,6 +72,12 @@ pub struct MemoStats {
     pub step_misses: u64,
     pub claim_hits: u64,
     pub claim_misses: u64,
+    /// Steps run by the machine without the memo: a choice's first firing in an exploration,
+    /// and every firing of a step the memo was turned off for.
+    pub step_direct: u64,
+    /// Steps the memo was turned off for in an exploration (its hit rate stayed low), summed
+    /// over explorations.
+    pub steps_off: u64,
 }
 
 impl MemoStats {
@@ -71,6 +86,8 @@ impl MemoStats {
         self.step_misses += o.step_misses;
         self.claim_hits += o.claim_hits;
         self.claim_misses += o.claim_misses;
+        self.step_direct += o.step_direct;
+        self.steps_off += o.steps_off;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -83,8 +100,9 @@ impl MemoStats {
 enum Outcome {
     /// The first guard condition that fails.
     Fails(u16),
-    /// The atoms at the step's positions in the state after.
-    After(Box<[u32]>),
+    /// The atoms at the step's positions in the state after (shared with every answer given
+    /// from it).
+    After(Rc<[u32]>),
 }
 
 /// What a step gives from a state: the state after as the machine computed it, or as a row
@@ -93,23 +111,67 @@ enum Outcome {
 pub(crate) enum Post {
     Value(V),
     Row(Row),
+    /// The state before with the atoms `atoms` at the positions `deps` (a remembered outcome,
+    /// made into a row only where one is kept).
+    Delta(Rc<[u32]>, Rc<[u32]>),
 }
 
 impl Post {
-    /// The row of the state after.
-    pub(crate) fn row(&self, mach: &mut Machine, codec: &mut Codec, before: (&Row, &[V])) -> R<Row> {
+    /// The row of the state after, from the state `before` (its row, decoded only if needed).
+    pub(crate) fn row(&self, mach: &mut Machine, codec: &mut Codec, before: &[u32], dec: &mut Decoded) -> R<Row> {
         match self {
-            Post::Value(v) => codec.encode(mach, v, Some(before)),
+            Post::Value(v) => {
+                let fields = &dec.get(codec, before).1;
+                codec.encode(mach, v, Some((before, fields)))
+            }
             Post::Row(r) => Ok(r.clone()),
+            Post::Delta(deps, atoms) => Ok(row_after(before, deps, atoms)),
         }
     }
 
-    /// The machine's value of the state after.
-    pub(crate) fn value(&self, codec: &Codec) -> V {
+    /// The row of the state after, written into `out` (no row is allocated for a remembered
+    /// outcome).
+    pub(crate) fn write(&self, mach: &mut Machine, codec: &mut Codec, before: &[u32], dec: &mut Decoded, out: &mut Vec<u32>) -> R<()> {
+        out.clear();
+        match self {
+            Post::Value(_) => out.extend_from_slice(&self.row(mach, codec, before, dec)?),
+            Post::Row(r) => out.extend_from_slice(r),
+            Post::Delta(deps, atoms) => {
+                out.extend_from_slice(before);
+                for (p, a) in deps.iter().zip(atoms.iter()) {
+                    out[*p as usize] = *a;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The machine's value of the state after, from the state `before`.
+    pub(crate) fn value(&self, codec: &Codec, before: &[u32]) -> V {
         match self {
             Post::Value(v) => v.clone(),
             Post::Row(r) => codec.decode(r).0,
+            Post::Delta(deps, atoms) => codec.decode(&row_after(before, deps, atoms)).0,
         }
+    }
+}
+
+/// A state's machine value and its fields, made from its row only when something must run
+/// (with the memo answering almost every step and claim, most states are never decoded).
+#[derive(Default)]
+pub(crate) struct Decoded {
+    val: Option<(V, Vec<V>)>,
+}
+
+impl Decoded {
+    /// The value of `row`: the same row every time for one `Decoded`.
+    pub(crate) fn get(&mut self, codec: &Codec, row: &[u32]) -> &(V, Vec<V>) {
+        self.val.get_or_insert_with(|| codec.decode(row))
+    }
+
+    /// Forget the value, for the next state.
+    pub(crate) fn clear(&mut self) {
+        self.val = None;
     }
 }
 
@@ -117,14 +179,29 @@ impl Post {
 /// search for loops reads a promise's premise and goal per value).
 pub(crate) const WHOLE: u32 = u32::MAX;
 
-/// A claim's key: the value of its leading binders (or [`WHOLE`]), and the atoms it reads.
-type ClaimKey = (u32, Box<[u32]>);
+/// Whether the claim as a whole is exercised in a state (it holds for a reason other than an
+/// empty premise; the safety search shows the first such run).
+pub(crate) const EXERCISED: u32 = u32::MAX - 1;
+
+/// A claim's key: the value of its leading binders (or [`WHOLE`]), then the atoms it reads.
+type ClaimKey = Box<[u32]>;
 
 /// Remembered outcomes of every step and choice, and every claim, of one exploration.
 pub(crate) struct Memo {
     /// Per step, per choice: the row positions the outcome depends on (what its guard and its
-    /// state after read, and what it writes), sorted.
-    deps: Vec<Vec<Rc<[u32]>>>,
+    /// state after read, and what it writes), sorted; worked out when the choice is first
+    /// fired (most choices of a large step never are, or fail at once).
+    deps: Vec<Vec<Option<Rc<[u32]>>>>,
+    /// Per step, per choice: fired once already (a choice is remembered from its second
+    /// firing on, so one fired once costs no footprint and no entry).
+    fired: Vec<Vec<bool>>,
+    /// Per step: lookups of a choice remembered before (its first lookup cannot be answered),
+    /// and how many were answered; and whether the memo is off for it (see [`ADAPT`]).
+    step_use: Vec<(u64, u64)>,
+    step_off: Vec<bool>,
+    footprints: Vec<StepFootprint>,
+    /// Per field: its positions in a row, each with the keys that lead to it.
+    field_paths: Vec<Vec<(u32, Vec<Data>)>>,
     tables: Vec<Vec<FxHashMap<Box<[u32]>, Outcome>>>,
     /// Per claim: the row positions it reads; its truth per value of its leading binders (or
     /// [`WHOLE`]), keyed by the atoms there.
@@ -144,45 +221,34 @@ impl Memo {
     /// choices, in the order every search lists them; `claim_reads[i]` is what claim `i` reads,
     /// before the settings are applied.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(m: &Model, mach: &mut Machine, codec: &Codec, footprints: &[StepFootprint], choices: &[R<Vec<Choice>>], claim_reads: &[Vec<SymLoc>], cfg: &V, check: bool) -> Memo {
+    /// `off`: steps already found not worth remembering (by this thread, in an exploration
+    /// before), run directly from the start.
+    pub(crate) fn new(m: &Model, mach: &mut Machine, codec: &Codec, footprints: &[StepFootprint], choices: &[R<Vec<Choice>>], claim_reads: &[Vec<SymLoc>], cfg: &V, check: bool, off: &[bool]) -> Memo {
         let paths = codec.slot_paths();
-        let positions = |locs: &[Loc], out: &mut BTreeSet<u32>| {
-            for l in locs {
-                for (p, (field, keys)) in paths.iter().enumerate() {
-                    if *field == l.field as usize && l.keys.iter().zip(keys).all(|(k, x)| k.as_ref().is_none_or(|k| k == x)) {
-                        out.insert(p as u32);
-                    }
-                }
+        let mut field_paths: Vec<Vec<(u32, Vec<Data>)>> = vec![Vec::new(); m.fields.len()];
+        for (p, (field, keys)) in paths.iter().enumerate() {
+            if let Some(f) = field_paths.get_mut(*field) {
+                f.push((p as u32, keys.clone()));
             }
-        };
-        let mut deps = Vec::new();
-        for (fp, cs) in footprints.iter().zip(choices) {
-            let mut per: Vec<Rc<[u32]>> = Vec::new();
-            // A step whose choices cannot be listed is reported where it is first tried.
-            if let Ok(cs) = cs {
-                for c in cs {
-                    let mut set = BTreeSet::new();
-                    for h in &fp.hyps {
-                        positions(&concrete(mach, h, &c.args), &mut set);
-                    }
-                    positions(&concrete(mach, &fp.reads, &c.args), &mut set);
-                    positions(&concrete(mach, &fp.writes, &c.args), &mut set);
-                    per.push(set.into_iter().collect::<Vec<_>>().into());
-                }
-            }
-            deps.push(per);
         }
+        // A step whose choices cannot be listed is reported where it is first tried.
+        let deps: Vec<Vec<Option<Rc<[u32]>>>> = choices.iter().map(|cs| vec![None; cs.as_ref().map_or(0, Vec::len)]).collect();
         let claim_deps: Vec<Rc<[u32]>> = claim_reads
             .iter()
             .map(|r| {
                 let mut set = BTreeSet::new();
-                positions(&concrete(mach, r, std::slice::from_ref(cfg)), &mut set);
+                positions(&field_paths, &concrete(mach, r, std::slice::from_ref(cfg)), &mut set);
                 set.into_iter().collect::<Vec<_>>().into()
             })
             .collect();
         Memo {
             tables: deps.iter().map(|per| per.iter().map(|_| FxHashMap::default()).collect()).collect(),
+            fired: deps.iter().map(|per| vec![false; per.len()]).collect(),
+            step_use: vec![(0, 0); deps.len()],
+            step_off: (0..deps.len()).map(|si| off.get(si).copied().unwrap_or(false)).collect(),
             deps,
+            footprints: footprints.to_vec(),
+            field_paths,
             claim_tables: claim_deps.iter().map(|_| FxHashMap::default()).collect(),
             claim_deps,
             check,
@@ -195,19 +261,70 @@ impl Memo {
     }
 }
 
+/// When the memo stops remembering a step: after this many lookups of its choices already
+/// remembered, if fewer than one in [`ADAPT_RATIO`] was answered from memory. The thread then
+/// runs the step directly in its later explorations too. A miss costs the footprint check,
+/// the key and the entry on top of running the step, so a step whose states rarely repeat at its
+/// positions (race-gallery 01: 45% of lookups answered, and the search slower with the memo than
+/// without) is cheaper run directly. Whether a step is remembered never changes what it does.
+const ADAPT: u64 = 1024;
+const ADAPT_RATIO: u64 = 3;
+
+/// The row positions the locations `locs` name (a location with fewer keys names every entry
+/// under them).
+fn positions(field_paths: &[Vec<(u32, Vec<Data>)>], locs: &[Loc], out: &mut BTreeSet<u32>) {
+    for l in locs {
+        let Some(paths) = field_paths.get(l.field as usize) else { continue };
+        for (p, keys) in paths {
+            if l.keys.iter().zip(keys).all(|(k, x)| k.as_ref().is_none_or(|k| k == x)) {
+                out.insert(*p);
+            }
+        }
+    }
+}
+
+impl Memo {
+    /// Mark in `off` the steps this exploration turned the memo off for.
+    pub(crate) fn learn(&self, off: &mut [bool]) {
+        for (o, s) in off.iter_mut().zip(&self.step_off) {
+            *o |= *s;
+        }
+    }
+
+    /// The positions choice `ci` of step `si` depends on, worked out on first use.
+    fn deps(&mut self, mach: &mut Machine, si: usize, ci: usize, choice: &Choice) -> Rc<[u32]> {
+        if let Some(d) = &self.deps[si][ci] {
+            return d.clone();
+        }
+        let fp = &self.footprints[si];
+        let mut set = BTreeSet::new();
+        for h in &fp.hyps {
+            positions(&self.field_paths, &concrete(mach, h, &choice.args), &mut set);
+        }
+        positions(&self.field_paths, &concrete(mach, &fp.reads, &choice.args), &mut set);
+        positions(&self.field_paths, &concrete(mach, &fp.writes, &choice.args), &mut set);
+        let d: Rc<[u32]> = set.into_iter().collect::<Vec<_>>().into();
+        self.deps[si][ci] = Some(d.clone());
+        d
+    }
+}
+
 /// Does claim `claim` (at the `tuple`-th value of its leading binders, or [`WHOLE`]) hold in the
 /// state `row`? `compute` decides it with the machine; through the codec's memo where there is
 /// one. The inner result is the claim's (the machine may fail to decide it); the outer error is
 /// the memo's own, a remembered truth the machine disagrees with (check mode).
-pub(crate) fn claim_holds(mach: &mut Machine, codec: &mut Codec, claim: usize, tuple: u32, row: &[u32], compute: &mut dyn FnMut(&mut Machine) -> R<bool>) -> R<R<bool>> {
-    let Some(memo) = codec.memo.as_mut() else { return Ok(compute(mach)) };
-    let key: Box<[u32]> = memo.claim_deps[claim].iter().map(|p| row[*p as usize]).collect();
-    let known = memo.claim_tables[claim].get(&(tuple, key.clone())).copied();
+pub(crate) fn claim_holds(mach: &mut Machine, codec: &mut Codec, claim: usize, tuple: u32, row: &[u32], compute: &mut dyn FnMut(&mut Machine, &Codec) -> R<bool>) -> R<R<bool>> {
+    let Some(memo) = codec.memo.as_mut() else { return Ok(compute(mach, codec)) };
+    memo.scratch.clear();
+    memo.scratch.push(tuple);
+    memo.scratch.extend(memo.claim_deps[claim].iter().map(|p| row[*p as usize]));
+    let known = memo.claim_tables[claim].get(&memo.scratch[..]).copied();
     if let (Some(b), false) = (known, memo.check) {
         memo.stats.claim_hits += 1;
         return Ok(Ok(b));
     }
-    let b = match compute(mach) {
+    let key: ClaimKey = memo.scratch.as_slice().into();
+    let b = match compute(mach, codec) {
         Ok(b) => b,
         Err(e) => return Ok(Err(e)),
     };
@@ -224,7 +341,7 @@ pub(crate) fn claim_holds(mach: &mut Machine, codec: &mut Codec, claim: usize, t
         }
         None => {
             memo.stats.claim_misses += 1;
-            memo.claim_tables[claim].insert((tuple, key), b);
+            memo.claim_tables[claim].insert(key, b);
         }
     }
     Ok(Ok(b))
@@ -232,30 +349,78 @@ pub(crate) fn claim_holds(mach: &mut Machine, codec: &mut Codec, claim: usize, t
 
 /// Every choice of step `si` from the state `row` (decoded as `sv`, `fields`): the state after,
 /// or the first guard condition that fails. Through the codec's memo where there is one.
+/// The outcomes are written to `out` (cleared first), a buffer the caller keeps from one state
+/// to the next.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fire(mach: &mut Machine, codec: &mut Codec, si: usize, choices: &[Choice], n_hyps: usize, row: &Row, sv: &V, fields: &[V]) -> R<Vec<Result<Post, u16>>> {
+pub(crate) fn fire(mach: &mut Machine, codec: &mut Codec, si: usize, choices: &[Choice], n_hyps: usize, row: &[u32], dec: &mut Decoded, out: &mut Vec<Result<Post, u16>>) -> R<()> {
+    out.clear();
     let Some(mut memo) = codec.memo.take() else {
-        return Ok(firings(mach, choices, n_hyps, sv)?.into_iter().map(|r| r.map(Post::Value)).collect());
+        let sv = &dec.get(codec, row).0;
+        out.extend(firings(mach, choices, n_hyps, sv)?.into_iter().map(|r| r.map(Post::Value)));
+        return Ok(());
     };
-    let out = fire_remembered(&mut memo, mach, codec, si, choices, n_hyps, row, sv, fields);
+    let r = fire_remembered(&mut memo, mach, codec, si, choices, n_hyps, row, dec, out);
     codec.memo = Some(memo);
-    out
+    r
+}
+
+/// The row after a remembered outcome: `row` with `atoms` at the positions `deps`.
+fn row_after(row: &[u32], deps: &[u32], atoms: &[u32]) -> Row {
+    let mut after: Row = Rc::from(row);
+    let w = Rc::get_mut(&mut after).expect("a row just made");
+    for (p, a) in deps.iter().zip(atoms.iter()) {
+        w[*p as usize] = *a;
+    }
+    after
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fire_remembered(memo: &mut Memo, mach: &mut Machine, codec: &mut Codec, si: usize, choices: &[Choice], n_hyps: usize, row: &Row, sv: &V, fields: &[V]) -> R<Vec<Result<Post, u16>>> {
-    let mut out = Vec::with_capacity(choices.len());
+fn fire_remembered(memo: &mut Memo, mach: &mut Machine, codec: &mut Codec, si: usize, choices: &[Choice], n_hyps: usize, row: &[u32], dec: &mut Decoded, out: &mut Vec<Result<Post, u16>>) -> R<()> {
     for ci in 0..choices.len() {
-        let deps = memo.deps[si][ci].clone();
+        // Run directly: the memo is off for this step, or this is the choice's first firing.
+        if memo.step_off[si] || !std::mem::replace(&mut memo.fired[si][ci], true) {
+            memo.stats.step_direct += 1;
+            let sv = &dec.get(codec, row).0;
+            out.push(firings(mach, &choices[ci..=ci], n_hyps, sv)?.pop().expect("one choice").map(Post::Value));
+            continue;
+        }
+        let (lookups, hits) = &mut memo.step_use[si];
+        if memo.deps[si][ci].is_some() {
+            *lookups += 1;
+        }
+        if *lookups >= ADAPT && *hits * ADAPT_RATIO < *lookups {
+            memo.step_off[si] = true;
+            memo.stats.steps_off += 1;
+            memo.tables[si] = Vec::new();
+            memo.stats.step_direct += 1;
+            let sv = &dec.get(codec, row).0;
+            out.push(firings(mach, &choices[ci..=ci], n_hyps, sv)?.pop().expect("one choice").map(Post::Value));
+            continue;
+        }
+        let deps = memo.deps(mach, si, ci, &choices[ci]);
         memo.scratch.clear();
         memo.scratch.extend(deps.iter().map(|p| row[*p as usize]));
+        // Answered from memory, without copying the remembered outcome.
+        if !memo.check {
+            if let Some(o) = memo.tables[si][ci].get(&memo.scratch[..]) {
+                memo.stats.step_hits += 1;
+                memo.step_use[si].1 += 1;
+                out.push(match o {
+                    Outcome::Fails(h) => Err(*h),
+                    Outcome::After(atoms) => Ok(Post::Delta(deps.clone(), atoms.clone())),
+                });
+                continue;
+            }
+        }
         let known = memo.tables[si][ci].get(&memo.scratch[..]).cloned();
         let outcome = match known {
             Some(o) if !memo.check => {
                 memo.stats.step_hits += 1;
+                memo.step_use[si].1 += 1;
                 o
             }
             _ => {
+                let (sv, fields) = dec.get(codec, row);
                 let computed = match firings(mach, &choices[ci..=ci], n_hyps, sv)?.pop().expect("one choice") {
                     Err(h) => Outcome::Fails(h),
                     Ok(post) => {
@@ -277,6 +442,7 @@ fn fire_remembered(memo: &mut Memo, mach: &mut Machine, codec: &mut Codec, si: u
                 match known {
                     Some(o) => {
                         memo.stats.step_hits += 1;
+                        memo.step_use[si].1 += 1;
                         if o != computed {
                             return Err(format!(
                                 "the memo's remembered outcome of choice {ci} disagrees with the machine: its footprint misses something it reads (an explorer bug)"
@@ -293,14 +459,8 @@ fn fire_remembered(memo: &mut Memo, mach: &mut Machine, codec: &mut Codec, si: u
         };
         out.push(match outcome {
             Outcome::Fails(h) => Err(h),
-            Outcome::After(atoms) => {
-                let mut after = row.to_vec();
-                for (p, a) in deps.iter().zip(atoms.iter()) {
-                    after[*p as usize] = *a;
-                }
-                Ok(Post::Row(after.into()))
-            }
+            Outcome::After(atoms) => Ok(Post::Delta(deps, atoms)),
         });
     }
-    Ok(out)
+    Ok(())
 }

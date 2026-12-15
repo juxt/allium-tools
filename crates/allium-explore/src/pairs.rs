@@ -14,7 +14,7 @@
 //! ledger can show pairs the claim does not cover and what happens in them ("not promised",
 //! PRIN-11): one shortest pair per part, where that part fails and the others hold if one exists.
 
-use crate::exec::{Data, Machine, R, V};
+use crate::exec::{Machine, R, V};
 use crate::explore::Trace;
 use crate::instance::Instance;
 use crate::liveness::{build, Graph};
@@ -47,7 +47,7 @@ pub struct PairOutcome {
 type PartPair = (bool, usize, u32, u32, bool);
 
 #[allow(clippy::too_many_arguments)]
-pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, deadline: std::time::Instant) -> R<PairOutcome> {
+pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, budget: Option<&crate::spike::Budget>, deadline: std::time::Instant) -> R<PairOutcome> {
     if claims(m).is_empty() {
         return Ok(PairOutcome::default());
     }
@@ -57,7 +57,7 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
             .iter()
             .map(|s| crate::explore::choices(mach, &m.prog.type_code(s.ctor).unwrap(), s.n_params + s.n_hidden, s.n_params, cfg))
             .collect::<R<_>>()?;
-        let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &BTreeSet::new(), deadline)?;
+        let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &BTreeSet::new(), budget, deadline)?;
         Ok((step_choices, g))
     })();
     search_in(m, mach, codec, inst, cfg, settings, instance, &graph, deadline)
@@ -86,12 +86,21 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
         let c = &m.claims[ci];
         let originals: Vec<usize> = c.pairs.iter().map(|(a, _)| *a).collect();
         // One state per class (the first reached, so a shortest run), in order of depth.
-        let mut seen: HashMap<Vec<Data>, u32> = HashMap::new();
+        // A class is the atoms at the positions of those fields: equal exactly where the
+        // values are.
+        let ranges: Vec<std::ops::Range<usize>> = originals.iter().map(|f| codec.field_range(*f)).collect();
+        let mut seen: crate::fx::FxHashMap<Vec<u32>, u32> = Default::default();
         let mut reps: Vec<u32> = Vec::new();
+        let mut key: Vec<u32> = Vec::new();
         for (id, row) in g.rows.iter().enumerate() {
-            let data = codec.data(row);
-            let key: Vec<Data> = originals.iter().map(|f| data[*f].clone()).collect();
-            if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key) {
+            key.clear();
+            for r in &ranges {
+                key.extend_from_slice(&row[r.clone()]);
+            }
+            if seen.contains_key(&key) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key.clone()) {
                 v.insert(id as u32);
                 reps.push(id as u32);
             }
@@ -113,7 +122,7 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
         let mut covered: Option<(usize, u32, u32)> = None;
         // Per condition part: (only this part fails?, length, a, b).
         let mut np: Vec<Option<PartPair>> = vec![None; conds.len()];
-        let decoded: Vec<(V, Vec<V>)> = reps.iter().map(|id| codec.decode(&g.rows[*id as usize])).collect();
+        let decoded: Vec<(V, Vec<V>)> = reps.iter().map(|id| codec.decode(g.rows.row(*id))).collect();
         for (ia, a) in reps.iter().enumerate() {
             for (ib, b) in reps.iter().enumerate() {
                 if ia == ib {
@@ -219,7 +228,7 @@ fn pair_trace(m: &Model, g: &Graph, codec: &Codec, step_choices: &[Vec<crate::ex
             let si = *si as usize;
             let args = step_choices[si][*ch as usize].params_data.clone().unwrap_or_default();
             let lbl = render::label(m, si, &args);
-            let changes = render::diff(m, &codec.data(&g.rows[*from as usize]), &codec.data(&g.rows[*to as usize]), false);
+            let changes = render::diff(m, &codec.data(g.rows.row(*from)), &codec.data(g.rows.row(*to)), false);
             let ch = if changes.is_empty() { "nothing changes".to_string() } else { changes.join(", ") };
             let head = if k == 0 { format!("run {run}: ") } else { "        ".to_string() };
             steps.push(render::with_keys(&format!("{head}{lbl:<20} {ch}"), keys));

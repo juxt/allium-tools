@@ -27,6 +27,7 @@
 //!   under, the providers' guarantees, a team's asserted additions), in the spec's words and as
 //!   JSON.
 //! * [`state`]: states as flat rows of small integers, one layout per instance.
+//! * [`seen`]: the states an exploration keeps, end to end, with an exact index.
 //! * [`fx`]: the fast hasher for the explorer's tables.
 //! * [`memo`]: each step's outcome and each claim's truth remembered by the atoms its footprint
 //!   reads (on by default; `--memo-check` checks every remembered outcome).
@@ -59,6 +60,7 @@ pub mod por;
 pub mod prob;
 pub mod render;
 pub mod scopes;
+pub mod seen;
 pub mod spike;
 pub mod state;
 pub mod symmetry;

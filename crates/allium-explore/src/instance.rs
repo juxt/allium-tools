@@ -56,6 +56,10 @@ pub struct Scope {
     /// Explore once the instances that differ only in givens nothing run reads
     /// ([`unread_classes`]; on by default, off only to check it).
     pub merge_unread: bool,
+    /// The safety search walks the graph of reachable states built for the search for loops and
+    /// of pairs of runs, where nothing tells the two apart ([`crate::explore`]; on by default,
+    /// off only to check it).
+    pub walk_graph: bool,
     /// Threads exploring instances at once (`--jobs`); `None` is one per core, up to
     /// [`MAX_JOBS`]. The ledger is the same whatever the number.
     pub jobs: Option<usize>,
@@ -87,6 +91,7 @@ impl Default for Scope {
             random_depth: 0,
             memo: crate::memo::MemoMode::On,
             merge_unread: true,
+            walk_graph: true,
             jobs: None,
             spike: crate::spike::Spike::default(),
         }
@@ -151,8 +156,9 @@ impl Scope {
             .iter()
             .map(|c| format!("{} {}", self.size_of(&c.name), c.name))
             .collect();
+        let budget = self.spike.describe(m).map(|(line, _)| format!("; {line}")).unwrap_or_default();
         format!(
-            "every instance up to {}; numbers up to {}; runs up to {} steps",
+            "every instance up to {}; numbers up to {}; runs up to {} steps{budget}",
             sizes.join(", "),
             self.numbers,
             self.steps

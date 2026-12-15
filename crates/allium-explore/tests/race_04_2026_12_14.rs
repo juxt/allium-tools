@@ -227,6 +227,7 @@ fn how_the_search_runs_changes_nothing_it_finds() {
         s.memo = MemoMode::Off;
         s.jobs = Some(1);
         s.merge_unread = false;
+        s.walk_graph = false;
     }));
     type How = Box<dyn Fn(&mut Scope)>;
     let runs: [(&str, How); 4] = [
@@ -244,6 +245,21 @@ fn how_the_search_runs_changes_nothing_it_finds() {
     }
 }
 
+/// Cut by the state cap, the safety search stops at the same state whether it walks the graph
+/// built for loops and pairs or runs the steps itself.
+#[test]
+fn walking_the_graph_stops_where_the_search_would_at_the_state_cap() {
+    let run = |walk: bool| {
+        findings(&short_with(6, |s| {
+            s.state_cap = 2_500;
+            s.walk_graph = walk;
+        }))
+    };
+    let walked = run(true);
+    assert!(walked.contains("the state cap (2500) was hit"), "{walked}");
+    assert_eq!(walked, run(false));
+}
+
 #[test]
 fn the_run_details_say_which_givens_were_set_aside_and_how_often_the_memo_answered() {
     let l = short(4);
@@ -253,4 +269,33 @@ fn the_run_details_say_which_givens_were_set_aside_and_how_often_the_memo_answer
     assert!(d.contains("step lookups and") && d.contains("answered from memory"), "{d}");
     let off = short_with(4, |s| s.memo = allium_explore::memo::MemoMode::Off);
     assert!(off.run_details.join("\n").contains("memo: off"), "{:?}", off.run_details);
+}
+
+#[test]
+fn a_fault_budget_is_opt_in_and_stated_wherever_it_narrows_the_run() {
+    // Off by default: nothing says a budget.
+    let plain = short(4);
+    assert!(!plain.human().contains("fault budget"), "{}", plain.human());
+    // One crash per run, asked for: the scope line, what the whole run rests on, and every
+    // verdict that is not a failure found say so.
+    let l = short_with(4, |s| {
+        s.spike.fault_budget = Some(1);
+        s.spike.fault_kinds = vec!["crashes".into()];
+    });
+    let h = l.human();
+    assert!(h.contains("each run takes at most 1 fault step (`crashes`; fault budget, opt-in)"), "{h}");
+    let line = "a fault budget (opt-in, a restriction of the scope, not a reduction): runs that take more than 1 of the steps `desk-machine.crashes`";
+    assert!(l.run_rests_on.iter().any(|r| r.starts_with(line)), "{:?}", l.run_rests_on);
+    for c in ["debited-at-most-once", "same-key-same-answer", "idempotent"] {
+        let e = l.entries.iter().find(|e| e.name == c && !e.cells.is_empty()).unwrap();
+        assert!(e.cells[0].rests_on.iter().any(|r| r.starts_with(line)), "{c}: {:?}", e.cells[0].rests_on);
+    }
+    // One crash is enough for the 4-step failure, which rests on no budget: it is a run of the
+    // system.
+    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (allium_explore::ledger::Word::Fails, Some(4)));
+    let e = l.entries.iter().find(|e| e.name == "answered-or-given-up" && !e.cells.is_empty()).unwrap();
+    assert!(!e.cells[0].rests_on.iter().any(|r| r.starts_with(line)), "{:?}", e.cells[0].rests_on);
+    // Fewer steps taken than without it (within 4 steps a second crash adds no new state).
+    let taken = |l: &Ledger| l.performance.iter().find_map(|p| p.split(" steps taken").next()?.rsplit(", ").next()?.parse::<u64>().ok());
+    assert!(taken(&l) < taken(&plain), "{:?} {:?}", l.performance, plain.performance);
 }

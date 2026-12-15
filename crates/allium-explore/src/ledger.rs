@@ -706,8 +706,28 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
     let filtered = filtered_types(&designs);
     let (run_rests_on, pairs, not_promised, pair_search) = run_lines(&designs);
+    let mut budget_lines: Vec<String> = Vec::new();
+    for d in &designs {
+        if let Some((_, line)) = opts.scope.spike.describe(&d.model) {
+            if !budget_lines.contains(&line) {
+                budget_lines.push(line);
+            }
+        }
+    }
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
     ledger.run_rests_on = run_rests_on;
+    // A fault budget narrows every search: the whole run rests on it, and so does every verdict
+    // that is not a failure found (a run found within the budget is a run of the system).
+    for line in budget_lines {
+        for e in ledger.entries.iter_mut() {
+            for v in e.cells.iter_mut() {
+                if v.word != Word::Fails && !v.rests_on.contains(&line) {
+                    v.rests_on.push(line.clone());
+                }
+            }
+        }
+        ledger.run_rests_on.push(line);
+    }
     ledger.pairs = pairs;
     ledger.not_promised = not_promised;
     // A two-run claim's verdict is the search of pairs, and says so (PRIN-11).
@@ -1029,9 +1049,11 @@ fn run_details(tag: &str, r: &crate::explore::RunInfo) -> Vec<String> {
     match r.memo {
         MemoMode::Off => out.push("  memo: off (`--no-memo`): every step and claim run by the machine".into()),
         mode => out.push(format!(
-            "  memo of steps and claims by footprint: {} step lookups and {} claim lookups answered from memory{}",
+            "  memo of steps and claims by footprint: {} step lookups and {} claim lookups answered from memory; {} steps run directly (a choice's first firing, or a step the memo was turned off for: {} times, where under one in three lookups was answered){}",
             pct(m.step_hits, m.step_misses),
             pct(m.claim_hits, m.claim_misses),
+            m.step_direct,
+            m.steps_off,
             if mode == MemoMode::Check { "; check mode: every remembered outcome run again by the machine, no disagreement" } else { "" }
         )),
     }

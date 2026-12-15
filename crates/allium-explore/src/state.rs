@@ -123,7 +123,7 @@ impl Codec {
 
     /// The row of a state the machine computed. `before` is the state the step started from
     /// (its row, and the field values [`Codec::decode`] made of it), where there is one.
-    pub fn encode(&mut self, mach: &mut Machine, v: &V, before: Option<(&Row, &[V])>) -> R<Row> {
+    pub fn encode(&mut self, mach: &mut Machine, v: &V, before: Option<(&[u32], &[V])>) -> R<Row> {
         let V::Head(k, sp) = v else {
             return Err(format!("a state that is not a `State.mk` record: {}", describe(v)));
         };
@@ -206,6 +206,13 @@ impl Codec {
     /// The atom of a value, numbering it if it is new.
     pub fn intern(&mut self, mach: &Machine, d: Data) -> u32 {
         self.atoms.intern(mach, d)
+    }
+
+    /// The positions of field `i` in a row. Two rows agree on the field exactly where they agree
+    /// at these positions (values are numbered one to one).
+    pub fn field_range(&self, i: usize) -> std::ops::Range<usize> {
+        let at = self.offsets[i];
+        at..at + self.fields[i].as_ref().map_or(0, Shape::width)
     }
 
     /// One field of a row, as data.

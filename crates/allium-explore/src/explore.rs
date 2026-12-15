@@ -49,11 +49,11 @@
 
 use crate::exec::{Clo, Code, Data, Entry, Machine, Purpose, R, V};
 use crate::footprint::{concrete, Analyser, Loc, StepFootprint, SymLoc};
-use crate::fx::FxHashMap;
 use crate::instance::{install, instances, rename, Census, Instance, Scope};
 use crate::model::Model;
 use crate::por::Transitions;
 use crate::render;
+use crate::seen::States;
 use crate::state::{Codec, Row};
 use crate::symmetry::{compose, identity, inverse, Perm, Symmetry};
 use allium_elab::compose::Trailing;
@@ -426,7 +426,8 @@ fn witness_note(m: &Model, w: &[(String, Data)], perm: Option<&Perm>) -> String 
 struct Node {
     parent: u32,
     step: u16,
-    args: Vec<Data>,
+    /// The step's choice of arguments (its index in the step's choices).
+    choice: u32,
     /// Steps from the start along the parent chain.
     depth: u32,
     /// Steps that count against the bound: all of them, unless partial-order reduction fired
@@ -455,7 +456,8 @@ fn trace_to(
     codec: &Codec,
     sym: &Symmetry,
     sizes: &[u32],
-    states: &[Row],
+    step_choices: &[R<Vec<Choice>>],
+    states: &States,
     nodes: &[Node],
     mut at: u32,
     extra: Option<(usize, Vec<Data>, Vec<Data>)>,
@@ -483,7 +485,7 @@ fn trace_to(
     let mut assumed = BTreeSet::new();
     let mut step_ids = Vec::new();
     let mut last_changed = Vec::new();
-    let mut prev = shown(&pi, codec.data(&states[0]));
+    let mut prev = shown(&pi, codec.data(states.row(0)));
     let mut push = |step: usize, args: &[Data], before: &[Data], after: &[Data]| {
         let s = &m.steps[step];
         step_ids.push(step);
@@ -519,13 +521,14 @@ fn trace_to(
     for id in &path {
         let n = &nodes[*id as usize];
         // The step's arguments are relative to the stored state before it.
-        let args = shown(&pi, n.args.clone());
+        let args = step_choices[n.step as usize].as_ref().ok().and_then(|cs| cs[n.choice as usize].params_data.clone().ok()).unwrap_or_default();
+        let args = shown(&pi, args);
         // Stored = g · computed, so computed = g⁻¹ · stored, and shown = pi · computed.
         if let Some(g) = sym.perm(n.perm) {
             let base = pi.clone().unwrap_or_else(|| identity(sizes));
             pi = Some(compose(&base, &inverse(g)));
         }
-        let cur = shown(&pi, codec.data(&states[*id as usize]));
+        let cur = shown(&pi, codec.data(states.row(*id)));
         push(n.step as usize, &args, &prev, &cur);
         prev = cur;
     }
@@ -653,11 +656,14 @@ struct Plan<'a> {
 struct Worker<'m> {
     cx: Ctx<'m>,
     mach: Machine<'m>,
+    /// Steps the memo was turned off for in an exploration this thread made: run directly in
+    /// its later ones too ([`crate::memo`]; how a step runs, never what it does).
+    memo_off: Vec<bool>,
 }
 
 impl<'m> Worker<'m> {
     fn new(m: &'m Model, scope: &Scope) -> Worker<'m> {
-        Worker { cx: Ctx::new(m), mach: Machine::new(&m.prog, scope.numbers) }
+        Worker { cx: Ctx::new(m), mach: Machine::new(&m.prog, scope.numbers), memo_off: vec![false; m.steps.len()] }
     }
 }
 
@@ -772,7 +778,7 @@ pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&
             cells.push(CellOutcome::empty(m, alts));
         }
     }
-    let mut main = Worker { cx: Ctx::new(m), mach };
+    let mut main = Worker { cx: Ctx::new(m), mach, memo_off: vec![false; m.steps.len()] };
     let passes = passes(&main.cx, scope);
     let seeds = cfgs
         .iter()
@@ -962,7 +968,7 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
     if Instant::now() > plan.deadline {
         return None;
     }
-    let (cx, mach) = (&w.cx, &mut w.mach);
+    let (cx, mach, memo_off) = (&w.cx, &mut w.mach, &mut w.memo_off);
     let m = cx.m;
     let scope = plan.scope;
     let inst = &plan.insts[ii];
@@ -993,42 +999,66 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
         let memo_mode = scope.memo.effective();
         if memo_mode != crate::memo::MemoMode::Off {
             let all: Vec<R<Vec<Choice>>> = m.steps.iter().enumerate().map(|(si, s)| choices(mach, &cx.step_codes[si], s.n_params + s.n_hidden, s.n_params, &cfg)).collect();
-            codec.memo = Some(crate::memo::Memo::new(m, mach, &codec, &cx.footprints, &all, &cx.claim_reads, &cfg, memo_mode == crate::memo::MemoMode::Check));
+            codec.memo = Some(crate::memo::Memo::new(m, mach, &codec, &cx.footprints, &all, &cx.claim_reads, &cfg, memo_mode == crate::memo::MemoMode::Check, memo_off));
         }
-        let mut spent = [Duration::ZERO; 3];
-        let mut lap = Instant::now();
-        for (k, (excluded, check)) in plan.passes.iter().enumerate() {
-            let pass = Pass { deadline: plan.deadline, excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
-            if let Err(e) = bfs(cx, mach, &mut codec, &mut sym, inst, &cfg, &settings_text, &inst_text, scope, &mut found, &pass) {
-                found.errors.insert(e);
-            }
-        }
-        spent[0] = lap.elapsed();
-        lap = Instant::now();
+        // [safety, graph of reachable states, loops, pairs]
+        let mut spent = [Duration::ZERO; 4];
         // Liveness promises: a run ending in a loop (2026-12-13), and claims across two runs
         // (2026-12-14): pairs of runs. Both searched without symmetry, over one graph of every
-        // reachable state where both are asked for.
+        // reachable state, built once. Where nothing tells it apart from the safety search's
+        // (2026-12-15: no symmetry, no partial-order reduction, no relies), the graph is built
+        // first and the safety search walks it. Otherwise the safety search runs first, as
+        // before: under symmetry the state kept for each class is the least by the numbering of
+        // values, which follows the order values are met, so it must meet them in the same order.
         let two_run = m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun);
-        let shared = (!m.live.is_empty() && two_run).then(|| crate::liveness::reachable(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, plan.deadline));
-        let live = (!m.live.is_empty()).then(|| match &shared {
-            Some(graph) => crate::liveness::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.state_cap, graph),
-            None => crate::liveness::search(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, plan.deadline),
-        });
+        let needs_graph = !m.live.is_empty() || two_run;
+        let budget = scope.spike.budget(m);
+        let could_walk = scope.walk_graph && needs_graph && sym.is_trivial() && !scope.por && cx.por_unusable.is_none();
+        let safety = |graph: Option<&crate::liveness::Graph>, mach: &mut Machine, codec: &mut Codec, sym: &mut Symmetry, found: &mut CellOutcome| {
+            let lap = Instant::now();
+            for (k, (excluded, check)) in plan.passes.iter().enumerate() {
+                let pass = Pass { deadline: plan.deadline, excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
+                if let Err(e) = bfs(cx, mach, codec, sym, inst, &cfg, &settings_text, &inst_text, scope, found, &pass, graph.filter(|_| k == 0)) {
+                    found.errors.insert(e);
+                }
+            }
+            lap.elapsed()
+        };
+        if !could_walk {
+            spent[0] = safety(None, mach, &mut codec, &mut sym, &mut found);
+        }
+        let mut lap = Instant::now();
+        let graph = needs_graph.then(|| crate::liveness::reachable(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, budget.as_ref(), plan.deadline));
         spent[1] = lap.elapsed();
+        // Walked where the time cap did not cut the graph short.
+        let walked = could_walk && matches!(&graph, Some(Ok((_, g))) if !g.timed_out);
+        if could_walk {
+            let g = graph.as_ref().and_then(|g| g.as_ref().ok()).map(|(_, g)| g).filter(|_| walked);
+            spent[0] = safety(g, mach, &mut codec, &mut sym, &mut found);
+        }
         lap = Instant::now();
-        let pairs = two_run.then(|| match &shared {
-            Some(graph) => crate::pairs::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, graph, plan.deadline),
-            None => crate::pairs::search(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, plan.deadline),
-        });
-        drop(shared);
+        let live = (!m.live.is_empty()).then(|| crate::liveness::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.state_cap, graph.as_ref().expect("the graph, built for loops")));
         spent[2] = lap.elapsed();
-        let memo = codec.memo.take().map(|mm| mm.stats).unwrap_or_default();
+        lap = Instant::now();
+        let pairs = two_run.then(|| crate::pairs::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, graph.as_ref().expect("the graph, built for pairs"), plan.deadline));
+        spent[3] = lap.elapsed();
+        drop(graph);
+        let memo = codec
+            .memo
+            .take()
+            .map(|mm| {
+                mm.learn(memo_off);
+                mm.stats
+            })
+            .unwrap_or_default();
         if scope.spike.stats {
             eprintln!(
-                "spike: instance {ii} [{inst_text}]: safety {:.3} s, loops {:.3} s, pairs {:.3} s; row width {}, atoms {}; memo {memo:?}",
+                "spike: instance {ii} [{inst_text}]: safety {:.3} s{}, graph {:.3} s, loops {:.3} s, pairs {:.3} s; row width {}, atoms {}; memo {memo:?}",
                 spent[0].as_secs_f64(),
+                if walked { " (walking the graph)" } else { "" },
                 spent[1].as_secs_f64(),
                 spent[2].as_secs_f64(),
+                spent[3].as_secs_f64(),
                 codec.width(),
                 codec.atom_count()
             );
@@ -1293,22 +1323,12 @@ fn bfs(
     scope: &Scope,
     cell: &mut CellOutcome,
     pass: &Pass,
+    graph: Option<&crate::liveness::Graph>,
 ) -> R<()> {
     let m = cx.m;
     let rank = crate::instance::coincidences(inst);
     let sizes = inst.sizes.clone();
     let keys = render::business_keys(m, inst);
-    let trace_to = |codec: &Codec, sym: &Symmetry, states: &[Row], nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
-        let (mut t, pi) = trace_to(m, codec, sym, &sizes, states, nodes, at, extra, settings, instance);
-        t.coincidences = rank;
-        // An entity that declares its business identity is named by it too (`p1 (key k1)`),
-        // as production telemetry would name it (decided 2026-12-12).
-        if !keys.is_empty() {
-            t.summary = render::with_keys(&t.summary, &keys);
-            t.steps = t.steps.iter().map(|x| render::with_keys(x, &keys)).collect();
-        }
-        (t, pi)
-    };
     let start_v = mach.named(&format!("{}.start", m.component));
     let mut start = codec.encode(mach, &start_v, None)?;
     // Speed spike: a run's faults so far, kept after the row's own positions.
@@ -1365,6 +1385,17 @@ fn bfs(
         .enumerate()
         .map(|(si, step)| choices(mach, &cx.step_codes[si], step.n_params + step.n_hidden, step.n_params, cfg))
         .collect();
+    let trace_to = |codec: &Codec, sym: &Symmetry, states: &States, nodes: &[Node], at: u32, extra: Option<(usize, Vec<Data>, Vec<Data>)>| {
+        let (mut t, pi) = trace_to(m, codec, sym, &sizes, &step_choices, states, nodes, at, extra, settings, instance);
+        t.coincidences = rank;
+        // An entity that declares its business identity is named by it too (`p1 (key k1)`),
+        // as production telemetry would name it (decided 2026-12-12).
+        if !keys.is_empty() {
+            t.summary = render::with_keys(&t.summary, &keys);
+            t.steps = t.steps.iter().map(|x| render::with_keys(x, &keys)).collect();
+        }
+        (t, pi)
+    };
     // Partial-order reduction: every transition with its footprint; what the claims checked
     // read is visible, and so is every step a claim is checked just after.
     let mut por = None;
@@ -1401,10 +1432,31 @@ fn bfs(
             }
         }
     }
-    let mut states: Vec<Row> = vec![start.clone()];
-    let mut index: FxHashMap<Row, u32> = FxHashMap::default();
-    index.insert(start, 0);
-    let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0, counted: 0, run: 0, perm: start_perm, expanded: false }];
+    // Walking a graph of every reachable state built already (for the search for loops and of
+    // pairs of runs), the safety search takes each state's successors from it instead of running
+    // the steps: the same states in the same order, so the same verdicts and traces. Only where
+    // nothing here would make the two differ: no symmetry, no partial-order reduction, no relies
+    // to check, no step left out, and a graph not cut short by the time cap. A graph cut by the
+    // state cap holds the first state it left out, where this search stops too.
+    let graph = graph.filter(|g| !g.timed_out && sym.is_trivial() && !pass.por && rely_true && !pass.excluded.iter().any(|x| *x));
+    let mut own = States::new(start.len());
+    if graph.is_none() {
+        own.insert(&start);
+    }
+    macro_rules! rows {
+        () => {
+            match graph {
+                Some(g) => &g.rows,
+                None => &own,
+            }
+        };
+    }
+    let mut nodes = vec![Node { parent: 0, step: 0, choice: 0, depth: 0, counted: 0, run: 0, perm: start_perm, expanded: false }];
+    // The state being expanded: its row, and its value where something must run.
+    let mut row: Vec<u32> = Vec::with_capacity(start.len());
+    let mut dec = crate::memo::Decoded::default();
+    let mut popped: u32 = 0;
+    let mut fs: Vec<(usize, Vec<Result<crate::memo::Post, u16>>)> = Vec::new();
     let mut frontier = Frontier::default();
     frontier.push(0, 0);
     let mut found = vec![false; m.claims.len()];
@@ -1414,12 +1466,13 @@ fn bfs(
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
     let run_limit = crate::por::RUN as u8;
     while let Some((label, id)) = frontier.pop() {
-        if Instant::now() > pass.deadline {
+        popped = popped.wrapping_add(1);
+        if popped.is_multiple_of(256) && Instant::now() > pass.deadline {
             let msg = format!("the time cap ({} s) was hit within an exploration", scope.time_cap.as_secs());
             if !cell.capped.contains(&msg) {
                 cell.capped.push(msg);
             }
-            count_states(cell, pass, states.len());
+            count_states(cell, pass, nodes.len());
             return Ok(());
         }
         {
@@ -1430,36 +1483,51 @@ fn bfs(
             }
         }
         nodes[id as usize].expanded = true;
-        let row = states[id as usize].clone();
+        row.clear();
+        row.extend_from_slice(rows!().row(id));
+        dec.clear();
         let depth = nodes[id as usize].depth;
         let counted = nodes[id as usize].counted;
         let run = nodes[id as usize].run;
-        let (sv, fields) = codec.decode(&row);
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
             if !claimed[i] || done(i, &found, &exer) || c.after.is_some() {
                 continue;
             }
-            // Where the memo knows the claim holds and it is exercised already, there is nothing
-            // to do.
-            if exer[i] && codec.memo.is_some() {
+            // Where the memo knows the claim holds and it is exercised already, or knows it is not
+            // exercised here, there is nothing to do. Whether it is exercised reads the claim's
+            // own terms, so it is remembered by the claim's footprint too (2026-12-15); a witness
+            // field is read directly.
+            if codec.memo.is_some() {
                 let f = claims_cfg[i].clone();
-                let holds = crate::memo::claim_holds(mach, codec, i, crate::memo::WHOLE, &row, &mut |mach| {
-                    let p = mach.apply(f.clone(), sv.clone());
+                let holds = crate::memo::claim_holds(mach, codec, i, crate::memo::WHOLE, &row, &mut |mach, codec| {
+                    let sv = dec.get(codec, &row).0.clone();
+                    let p = mach.apply(f.clone(), sv);
                     mach.decide(&p)
                 })?;
                 // Where the machine cannot decide it, the claim's error is reported below.
-                if holds == Ok(true) {
+                if holds == Ok(true) && exer[i] {
                     continue;
                 }
+                if holds == Ok(true) && c.witness.is_none() {
+                    let ex = crate::memo::claim_holds(mach, codec, i, crate::memo::EXERCISED, &row, &mut |mach, codec| {
+                        let sv = dec.get(codec, &row).0.clone();
+                        exercised(mach, &c.body, &[cfg.clone(), sv])
+                    })?;
+                    // Exercised here, or an error: the machine below records it.
+                    if ex == Ok(false) {
+                        continue;
+                    }
+                }
             }
+            let sv = dec.get(codec, &row).0.clone();
             let p = mach.apply(claims_cfg[i].clone(), sv.clone());
             match mach.decide(&p) {
                 // A run longer than the bound (partial-order reduction's uncounted steps) is a real
                 // violation, but not one within the scope: kept apart, and the search goes on.
                 Ok(false) if !found[i] && depth > scope.steps => {
                     if better(&cell.claims[i].beyond, depth as usize, rank) {
-                        let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, None);
+                        let (mut t, pi) = trace_to(codec, sym, rows!(), &nodes, id, None);
                         t.note = witness_note(m, &witness(mach, p, &c.binders), pi.as_ref());
                         cell.claims[i].beyond = Some(t);
                     }
@@ -1467,7 +1535,7 @@ fn bfs(
                 Ok(false) if !found[i] => {
                     found[i] = true;
                     if better(&cell.claims[i].violation, depth as usize, rank) {
-                        let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, None);
+                        let (mut t, pi) = trace_to(codec, sym, rows!(), &nodes, id, None);
                         let w = witness(mach, p, &c.binders);
                         t.note = witness_note(m, &w, pi.as_ref());
                         cell.claims[i].violation = Some(t);
@@ -1482,7 +1550,7 @@ fn bfs(
                         Ok(true) => {
                             exer[i] = true;
                             if better(&cell.claims[i].exercised, depth as usize, rank) {
-                                cell.claims[i].exercised = Some(trace_to(codec, sym, &states, &nodes, id, None).0);
+                                cell.claims[i].exercised = Some(trace_to(codec, sym, rows!(), &nodes, id, None).0);
                             }
                         }
                         Ok(false) => {}
@@ -1505,15 +1573,45 @@ fn bfs(
             continue;
         }
         // Every choice of every step: the state after, or the guard that fails.
-        let mut fs: Vec<(usize, Vec<Result<crate::memo::Post, u16>>)> = Vec::new();
+        // Kept from one state to the next, with their buffers.
+        let mut spare = std::mem::take(&mut fs).into_iter().map(|(_, mut f)| {
+            f.clear();
+            f
+        });
+        let mut edges = graph.map(|g| g.succ(id as usize).iter().peekable());
         for (si, step) in m.steps.iter().enumerate() {
             if pass.excluded[si] {
                 continue;
             }
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
-            fs.push((si, crate::memo::fire(mach, codec, si, step_choices, step.n_hyps, &row, &sv, &fields).map_err(|e| cannot(&e))?));
+            match (graph, &mut edges) {
+                // From the graph: the state after each choice that fires; a guard condition that
+                // fails, where the graph kept why; otherwise a failure no search reads.
+                (Some(g), Some(edges)) => {
+                    let mut f = spare.next().unwrap_or_default();
+                    f.extend((0..step_choices.len()).map(|_| Err(u16::MAX)));
+                    while let Some(e) = edges.next_if(|e| e.step as usize == si) {
+                        f[e.choice as usize] = Ok(crate::memo::Post::Row(Rc::from(g.rows.row(e.to))));
+                    }
+                    for (_, fsi, ci, h) in g.fails_of(id) {
+                        if *fsi as usize == si {
+                            f[*ci as usize] = Err(*h);
+                        }
+                    }
+                    if let Some((_, _, ci, r)) = g.first_drop.as_ref().filter(|(s, dsi, ..)| *s == id && *dsi as usize == si) {
+                        f[*ci as usize] = Ok(crate::memo::Post::Row(Rc::from(&r[..])));
+                    }
+                    fs.push((si, f));
+                }
+                _ => {
+                    let mut f = spare.next().unwrap_or_default();
+                    crate::memo::fire(mach, codec, si, step_choices, step.n_hyps, &row, &mut dec, &mut f).map_err(|e| cannot(&e))?;
+                    fs.push((si, f));
+                }
+            }
         }
+        drop(spare);
         // A deadlock (PRIN-12): some send waits for a take, and nothing of the design can happen.
         if pass.stats {
             let mut waiting: BTreeSet<String> = BTreeSet::new();
@@ -1536,7 +1634,7 @@ fn bfs(
                                     scope.numbers
                                 );
                                 if !cell.capped.iter().any(|c| c.starts_with(&msg)) {
-                                    let (t, _) = trace_to(codec, sym, &states, &nodes, id, None);
+                                    let (t, _) = trace_to(codec, sym, rows!(), &nodes, id, None);
                                     cell.capped.push(format!("{msg} (first after {} steps: {})", t.len, if t.summary.is_empty() { "at the start".to_string() } else { t.summary }));
                                 }
                             }
@@ -1547,7 +1645,7 @@ fn bfs(
                 }
             }
             if !moves && !waiting.is_empty() && better(&cell.deadlock, depth as usize, rank) {
-                let (mut t, _) = trace_to(codec, sym, &states, &nodes, id, None);
+                let (mut t, _) = trace_to(codec, sym, rows!(), &nodes, id, None);
                 t.note = format!("deadlocked: {}; no step of the design can happen", waiting.into_iter().collect::<Vec<_>>().join("; "));
                 cell.deadlock = Some(t);
             }
@@ -1581,7 +1679,7 @@ fn bfs(
                         continue;
                     }
                     let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
-                    let mut raw = post.row(mach, codec, (&row, &fields)).map_err(|e| cannot(&e))?;
+                    let mut raw = post.row(mach, codec, &row, &mut dec).map_err(|e| cannot(&e))?;
                     if let Some(b) = budget {
                         let used = row.get(width).copied().unwrap_or(0) + u32::from(is_fault[*si]);
                         if used > b {
@@ -1599,7 +1697,7 @@ fn bfs(
         // The cycle proviso: a reduced expansion that reaches a state already seen is redone in
         // full, so no transition is put off forever.
         let mut full = reduced.is_none();
-        if !full && succ.iter().any(|(_, _, _, _, pd, _)| index.contains_key(pd)) {
+        if !full && succ.iter().any(|(_, _, _, _, pd, _)| own.find(pd).is_some()) {
             full = true;
             take(&|si, ci| !in_set(si, ci), &mut succ, codec, sym)?;
             succ.sort_by_key(|(si, ci, ..)| (*si, *ci));
@@ -1621,22 +1719,23 @@ fn bfs(
                 if let (true, true, Some((hs, args, after))) = (pass.stats, refused_here, kept_here.take()) {
                     let h = &mut cell.hazards[hs];
                     if better(&h.example_kept, depth as usize + 1, rank) {
-                        h.example_kept = Some(trace_to(codec, sym, &states, &nodes, id, Some((hs, args, after))).0);
+                        h.example_kept = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((hs, args, after))).0);
                     }
                 }
                 refused_here = false;
                 last_si = si;
             }
             let choice = &step_choices[si].as_ref().map_err(|e| e.clone())?[ci];
-            let args_d = choice.params_data.clone()?;
+            let args_d: &Vec<Data> = choice.params_data.as_ref().map_err(Clone::clone)?;
             if g != 0 {
                 cell.reductions.renamed += 1;
             }
             if !step.is_action && !rely_true {
-                let changed = raw != row;
+                let changed = raw[..] != row[..];
                 let r = {
-                    let f = mach.apply(relies_cfg.clone(), sv.clone());
-                    mach.apply(f, post.value(codec))
+                    let sv = dec.get(codec, &row).0.clone();
+                    let f = mach.apply(relies_cfg.clone(), sv);
+                    mach.apply(f, post.value(codec, &row))
                 };
                 let permitted = mach.decide(&r).map_err(|e| format!("cannot run the relies: {e}"))?;
                 if step.hazard && pass.stats {
@@ -1649,13 +1748,13 @@ fn bfs(
                         h.refused += 1;
                         if !seen.2 && better(&h.example_refused, len, rank) {
                             seen.2 = true;
-                            h.example_refused = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
+                            h.example_refused = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
                     } else if permitted && changed {
                         h.changing += 1;
                         if !seen.1 && better(&h.example_changing, len, rank) {
                             seen.1 = true;
-                            h.example_changing = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
+                            h.example_changing = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
                     } else if permitted {
                         if kept_here.is_none() {
@@ -1664,7 +1763,7 @@ fn bfs(
                         h.unchanged += 1;
                         if !seen.0 && better(&h.example_unchanged, len, rank) {
                             seen.0 = true;
-                            h.example_unchanged = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), after))).0);
+                            h.example_unchanged = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), after))).0);
                         }
                     }
                 }
@@ -1682,13 +1781,13 @@ fn bfs(
                 if c.after != Some(si) || !claimed[i] || done(i, &found, &exer) {
                     continue;
                 }
-                let post = post.value(codec);
+                let post = post.value(codec, &row);
                 let p = mach.apply(claims_cfg[i].clone(), post.clone());
                 let len = depth as usize + 1;
                 match mach.decide(&p) {
                     Ok(false) if !found[i] && len > scope.steps as usize => {
                         if better(&cell.claims[i].beyond, len, rank) {
-                            let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
+                            let (mut t, pi) = trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
                             t.note = witness_note(m, &witness(mach, p, &c.binders), pi.as_ref());
                             cell.claims[i].beyond = Some(t);
                         }
@@ -1696,7 +1795,7 @@ fn bfs(
                     Ok(false) if !found[i] => {
                         found[i] = true;
                         if better(&cell.claims[i].violation, len, rank) {
-                            let (mut t, pi) = trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
+                            let (mut t, pi) = trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), codec.data(&raw))));
                             let w = witness(mach, p, &c.binders);
                             t.note = witness_note(m, &w, pi.as_ref());
                             cell.claims[i].violation = Some(t);
@@ -1706,7 +1805,7 @@ fn bfs(
                         if let Ok(true) = exercised(mach, &c.body, &[cfg.clone(), post.clone()]) {
                             exer[i] = true;
                             if better(&cell.claims[i].exercised, len, rank) {
-                                cell.claims[i].exercised = Some(trace_to(codec, sym, &states, &nodes, id, Some((si, args_d.clone(), codec.data(&raw)))).0);
+                                cell.claims[i].exercised = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((si, args_d.clone(), codec.data(&raw)))).0);
                             }
                         }
                     }
@@ -1718,8 +1817,12 @@ fn bfs(
                     }
                 }
             }
-            let fresh = Node { parent: id, step: si as u16, args: args_d, depth: depth + 1, counted: n_counted, run: n_run, perm: g, expanded: false };
-            if let Some(&old) = index.get(&pd) {
+            let fresh = Node { parent: id, step: si as u16, choice: ci as u32, depth: depth + 1, counted: n_counted, run: n_run, perm: g, expanded: false };
+            let seen = match graph {
+                Some(g) => g.rows.find(&pd).filter(|t| (*t as usize) < nodes.len()),
+                None => own.find(&pd),
+            };
+            if let Some(old) = seen {
                 // Seen before: kept unless this path is better and the state is still waiting.
                 let o = &mut nodes[old as usize];
                 if !o.expanded && fresh.label() < o.label() {
@@ -1729,17 +1832,21 @@ fn bfs(
                 }
                 continue;
             }
-            if states.len() >= scope.state_cap {
+            if nodes.len() >= scope.state_cap {
                 let msg = format!("the state cap ({}) was hit in an exploration", scope.state_cap);
                 if !cell.capped.contains(&msg) {
                     cell.capped.push(msg);
                 }
-                count_states(cell, pass, states.len());
+                count_states(cell, pass, nodes.len());
                 return Ok(());
             }
-            let nid = states.len() as u32;
-            states.push(pd.clone());
-            index.insert(pd, nid);
+            let nid = match graph {
+                Some(g) => match g.rows.find(&pd) {
+                    Some(t) if t as usize == nodes.len() => t,
+                    _ => return Err("the safety search and the graph of reachable states disagree on the order of states (an explorer bug)".into()),
+                },
+                None => own.insert(&pd).0,
+            };
             let l = fresh.label();
             nodes.push(fresh);
             frontier.push(l, nid);
@@ -1747,11 +1854,11 @@ fn bfs(
         if let (true, true, Some((hs, args, after))) = (pass.stats, refused_here, kept_here) {
             let h = &mut cell.hazards[hs];
             if better(&h.example_kept, depth as usize + 1, rank) {
-                h.example_kept = Some(trace_to(codec, sym, &states, &nodes, id, Some((hs, args, after))).0);
+                h.example_kept = Some(trace_to(codec, sym, rows!(), &nodes, id, Some((hs, args, after))).0);
             }
         }
     }
-    count_states(cell, pass, states.len());
+    count_states(cell, pass, nodes.len());
     Ok(())
 }
 
@@ -1835,12 +1942,13 @@ fn random_runs(
     let none = Symmetry::none();
     let mut rng = Rng::new(seed);
     for _ in 0..scope.random_runs {
-        let mut states = vec![start.clone()];
-        let mut nodes = vec![Node { parent: 0, step: 0, args: vec![], depth: 0, counted: 0, run: 0, perm: 0, expanded: true }];
+        let mut states = States::new(start.len());
+        states.push(&start);
+        let mut nodes = vec![Node { parent: 0, step: 0, choice: 0, depth: 0, counted: 0, run: 0, perm: 0, expanded: true }];
         let mut found = vec![false; m.claims.len()];
         loop {
             let id = (states.len() - 1) as u32;
-            let row = states[id as usize].clone();
+            let row = states.row(id).to_vec();
             let (sv, fields) = codec.decode(&row);
             let depth = nodes[id as usize].depth;
             for (i, c) in m.claims.iter().enumerate() {
@@ -1851,7 +1959,7 @@ fn random_runs(
                 if mach.decide(&p) == Ok(false) {
                     found[i] = true;
                     if better(&cell.claims[i].random, depth as usize, rank) {
-                        let (mut t, _) = trace_to(m, codec, &none, &inst.sizes, &states, &nodes, id, None, settings, instance);
+                        let (mut t, _) = trace_to(m, codec, &none, &inst.sizes, &step_choices, &states, &nodes, id, None, settings, instance);
                         t.coincidences = rank;
                         t.note = witness_note(m, &witness(mach, p, &c.binders), None);
                         cell.claims[i].random = Some(t);
@@ -1881,9 +1989,9 @@ fn random_runs(
             }
             let (si, ci, post) = enabled.swap_remove(rng.below(enabled.len()));
             let next = codec.encode(mach, &post, Some((&row, &fields)))?;
-            let args = step_choices[si].as_ref().map_err(|e| e.clone())?[ci].params_data.clone()?;
-            states.push(next);
-            nodes.push(Node { parent: id, step: si as u16, args, depth: depth + 1, counted: depth + 1, run: 0, perm: 0, expanded: true });
+            step_choices[si].as_ref().map_err(|e| e.clone())?[ci].params_data.as_ref().map_err(Clone::clone)?;
+            states.push(&next);
+            nodes.push(Node { parent: id, step: si as u16, choice: ci as u32, depth: depth + 1, counted: depth + 1, run: 0, perm: 0, expanded: true });
             cell.random_steps += 1;
         }
         cell.random_runs += 1;

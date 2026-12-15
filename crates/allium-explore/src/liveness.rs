@@ -33,7 +33,9 @@ use crate::fx::FxHashMap;
 use crate::instance::Instance;
 use crate::model::Model;
 use crate::render;
-use crate::state::{Codec, Row};
+use crate::seen::States;
+use crate::spike::Budget;
+use crate::state::Codec;
 use std::collections::{BTreeSet, VecDeque};
 
 /// What the search found for one liveness promise in one exploration.
@@ -49,26 +51,122 @@ pub enum Found {
 
 /// One edge of the graph: the state reached, the step, its choice, and the fair action it is.
 #[derive(Clone, Copy)]
-struct Edge {
-    to: u32,
-    step: u16,
-    choice: u32,
-    group: Option<u32>,
+pub(crate) struct Edge {
+    pub(crate) to: u32,
+    pub(crate) step: u16,
+    pub(crate) choice: u32,
 }
 
 /// Every state reachable within the bound, with its edges and the fair actions enabled in it.
+///
+/// States are expanded in the order they are numbered (breadth first), so the edges of every
+/// state, and the fair actions enabled in it, are kept end to end: those of state `s` run from
+/// `succ_at[s]` to `succ_at[s + 1]` (none where `s` was not expanded).
 pub(crate) struct Graph {
-    pub(crate) rows: Vec<Row>,
+    pub(crate) rows: States,
     /// The shortest way to each state from the start: parent, step, choice.
     pub(crate) parent: Vec<(u32, u16, u32)>,
     pub(crate) depth: Vec<u32>,
     expanded: Vec<bool>,
-    succ: Vec<Vec<Edge>>,
-    /// Per state: the fair actions (groups) enabled there, sorted.
-    enabled: Vec<Vec<u32>>,
+    edges: Vec<Edge>,
+    succ_at: Vec<u64>,
+    /// The fair actions (groups) enabled in each state, sorted.
+    enabled_all: Vec<u32>,
+    enabled_at: Vec<u64>,
     /// Per group: the instance whose action it is, and how it reads.
     groups: Vec<(String, String)>,
+    /// Per step, per choice: the fair action (group) it is, if any (kept here, not on every
+    /// edge: it depends on the step and choice alone).
+    group_at: Vec<Vec<Option<u32>>>,
+    /// Guard conditions that failed where the step's trailing condition says why (a send that
+    /// waits for a take, a write beyond the scope's numbers): state, step, choice, condition, in the
+    /// order the states were expanded. The safety search reads them for deadlocks and cut runs
+    /// when it walks this graph ([`crate::explore`]).
+    pub(crate) fails: Vec<(u32, u16, u32, u16)>,
     pub(crate) capped: bool,
+    /// The time cap was hit (the graph stops where it was).
+    pub(crate) timed_out: bool,
+    /// Where the state cap first left a new state out: the state expanded, the step and choice,
+    /// and the row left out. The safety search walking this graph stops there, as it would on its
+    /// own.
+    pub(crate) first_drop: Option<(u32, u16, u32, Box<[u32]>)>,
+}
+
+impl Graph {
+    fn new(start: &[u32]) -> Graph {
+        let mut rows = States::new(start.len());
+        rows.insert(start);
+        Graph {
+            rows,
+            parent: vec![(0, 0, 0)],
+            depth: vec![0],
+            expanded: vec![false],
+            edges: Vec::new(),
+            succ_at: vec![0],
+            enabled_all: Vec::new(),
+            enabled_at: vec![0],
+            groups: Vec::new(),
+            group_at: Vec::new(),
+            fails: Vec::new(),
+            capped: false,
+            timed_out: false,
+            first_drop: None,
+        }
+    }
+
+    /// The edges out of state `s`, in the order of steps and their choices.
+    pub(crate) fn succ(&self, s: usize) -> &[Edge] {
+        match (self.succ_at.get(s), self.succ_at.get(s + 1)) {
+            (Some(a), Some(b)) => &self.edges[*a as usize..*b as usize],
+            _ => &[],
+        }
+    }
+
+    /// The fair action an edge takes, if any.
+    fn group(&self, e: &Edge) -> Option<u32> {
+        self.group_at.get(e.step as usize).and_then(|g| g.get(e.choice as usize)).copied().flatten()
+    }
+
+    /// The failed guard conditions with a trailing reason at state `s` (see [`Graph::fails`]).
+    pub(crate) fn fails_of(&self, s: u32) -> &[(u32, u16, u32, u16)] {
+        let a = self.fails.partition_point(|f| f.0 < s);
+        let b = self.fails.partition_point(|f| f.0 <= s);
+        &self.fails[a..b]
+    }
+
+    /// The fair actions enabled in state `s`, sorted.
+    fn enabled(&self, s: usize) -> &[u32] {
+        match (self.enabled_at.get(s), self.enabled_at.get(s + 1)) {
+            (Some(a), Some(b)) => &self.enabled_all[*a as usize..*b as usize],
+            _ => &[],
+        }
+    }
+
+    /// Record the expansion of state `s`, the next in order: its edges, the fair actions
+    /// enabled in it, and whether its future is known (a step cut by the number bound leaves it
+    /// unknown).
+    fn expand(&mut self, s: u32, edges: &[Edge], enabled: impl IntoIterator<Item = u32>, known: bool) {
+        // States passed over (at the bound) have no edges.
+        while self.succ_at.len() <= s as usize {
+            self.succ_at.push(self.edges.len() as u64);
+            self.enabled_at.push(self.enabled_all.len() as u64);
+        }
+        debug_assert_eq!(self.succ_at.len(), s as usize + 1, "states expanded out of order");
+        self.edges.extend_from_slice(edges);
+        self.enabled_all.extend(enabled);
+        self.succ_at.push(self.edges.len() as u64);
+        self.enabled_at.push(self.enabled_all.len() as u64);
+        self.expanded[s as usize] = known;
+    }
+
+    /// Keep a new state reached from `parent` by step `si`, choice `ci`.
+    fn add(&mut self, row: &[u32], parent: u32, si: u16, ci: u32) -> u32 {
+        let (t, _) = self.rows.insert(row);
+        self.parent.push((parent, si, ci));
+        self.depth.push(self.depth[parent as usize] + 1);
+        self.expanded.push(false);
+        t
+    }
 }
 
 /// The truth of one liveness promise's premise and goal in every state, for one value of its
@@ -102,8 +200,8 @@ pub struct Outcome {
 /// the model's liveness promises, in the order the model lists them (each after those it relies
 /// on).
 #[allow(clippy::too_many_arguments)]
-pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, deadline: std::time::Instant) -> R<Outcome> {
-    let graph = reachable(m, mach, codec, cfg, steps, cap, deadline);
+pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, budget: Option<&Budget>, deadline: std::time::Instant) -> R<Outcome> {
+    let graph = reachable(m, mach, codec, cfg, steps, cap, budget, deadline);
     search_in(m, mach, codec, inst, cfg, settings, instance, cap, &graph)
 }
 
@@ -111,14 +209,14 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
 /// every edge, the actions the liveness promises are fair to grouped ([`build`]). The search for
 /// loops and the search of pairs of runs read the same graph.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reachable(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps: u32, cap: usize, deadline: std::time::Instant) -> R<(Vec<Vec<Choice>>, Graph)> {
+pub(crate) fn reachable(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps: u32, cap: usize, budget: Option<&Budget>, deadline: std::time::Instant) -> R<(Vec<Vec<Choice>>, Graph)> {
     let step_choices: Vec<Vec<Choice>> = m
         .steps
         .iter()
         .map(|s| choices(mach, &m.prog.type_code(s.ctor).unwrap(), s.n_params + s.n_hidden, s.n_params, cfg))
         .collect::<R<_>>()?;
     let fair_owners: BTreeSet<&str> = m.live.iter().flat_map(|l| l.fair.iter().map(String::as_str)).collect();
-    let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &fair_owners, deadline)?;
+    let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &fair_owners, budget, deadline)?;
     Ok((step_choices, g))
 }
 
@@ -187,22 +285,24 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
 
 /// Every state reachable within `steps`, breadth first, with every edge.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choices: &[Vec<Choice>], _cfg: &V, steps: u32, cap: usize, fair_owners: &BTreeSet<&str>, deadline: std::time::Instant) -> R<Graph> {
+pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choices: &[Vec<Choice>], _cfg: &V, steps: u32, cap: usize, fair_owners: &BTreeSet<&str>, budget: Option<&Budget>, deadline: std::time::Instant) -> R<Graph> {
     let start_v = mach.named(&format!("{}.start", m.component));
-    let start = codec.encode(mach, &start_v, None)?;
-    let mut g = Graph {
-        rows: vec![start.clone()],
-        parent: vec![(0, 0, 0)],
-        depth: vec![0],
-        expanded: vec![false],
-        succ: vec![Vec::new()],
-        enabled: vec![Vec::new()],
-        groups: Vec::new(),
-        capped: false,
-    };
-    let mut index: FxHashMap<Row, u32> = FxHashMap::default();
-    index.insert(start, 0);
+    let mut start = codec.encode(mach, &start_v, None)?;
+    // A fault budget: the run's count of fault steps, kept after the row's own positions.
+    let width = codec.width();
+    if budget.is_some() {
+        start = start.iter().copied().chain([0]).collect();
+    }
+    let mut g = Graph::new(&start);
     let mut group_of: FxHashMap<(u16, Vec<Data>), u32> = FxHashMap::default();
+    // Per step and choice, its fair action, once known (the outer `None`: not yet met).
+    let mut group_at: Vec<Vec<Option<Option<u32>>>> = step_choices.iter().map(|cs| vec![None; cs.len()]).collect();
+    let mut row: Vec<u32> = Vec::with_capacity(start.len());
+    let mut dec = crate::memo::Decoded::default();
+    let mut edges = Vec::new();
+    let mut enabled = BTreeSet::new();
+    let mut fs = Vec::new();
+    let mut next: Vec<u32> = Vec::with_capacity(start.len());
     // Arms of one action are one fair action: each step's first step of the same action.
     let key_step: Vec<u16> = m
         .steps
@@ -218,30 +318,54 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
         // The time cap: what is left unexpanded keeps every verdict from "no violation".
         if id % 1024 == 0 && std::time::Instant::now() > deadline {
             g.capped = true;
+            g.timed_out = true;
             break;
         }
-        let row = g.rows[id as usize].clone();
-        let (sv, fields) = codec.decode(&row);
-        let mut edges = Vec::new();
-        let mut enabled = BTreeSet::new();
+        row.clear();
+        row.extend_from_slice(g.rows.row(id));
+        dec.clear();
+        edges.clear();
+        enabled.clear();
         // A step cut by the number bound leaves this state's future unknown: it is treated as
         // unexpanded, never as a state the run may stay in.
         let mut cut = false;
         for (si, step) in m.steps.iter().enumerate() {
-            let fs = crate::memo::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &sv, &fields).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
-            for (ci, post) in fs.into_iter().enumerate() {
+            crate::memo::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &mut dec, &mut fs).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+            for (ci, post) in fs.drain(..).enumerate() {
                 let post = match post {
                     Ok(p) => p,
                     Err(h) => {
                         if let Some((from, ts)) = &step.trailing {
-                            if (h as usize) >= *from && matches!(ts.get(h as usize - from), Some(allium_elab::compose::Trailing::WithinNumbers(_))) {
-                                cut = true;
+                            if (h as usize) >= *from {
+                                match ts.get(h as usize - from) {
+                                    Some(allium_elab::compose::Trailing::WithinNumbers(_)) => {
+                                        cut = true;
+                                        g.fails.push((id, si as u16, ci as u32, h));
+                                    }
+                                    Some(allium_elab::compose::Trailing::Wait(_)) => g.fails.push((id, si as u16, ci as u32, h)),
+                                    _ => {}
+                                }
                             }
                         }
                         continue;
                     }
                 };
+                let used = match budget {
+                    Some(b) => match b.after(&row, si) {
+                        Some(u) => Some(u),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let known = group_at[si][ci];
                 let group = match &step.owner {
+                    _ if known.is_some() => {
+                        let gid = known.flatten();
+                        if let Some(gid) = gid {
+                            enabled.insert(gid);
+                        }
+                        gid
+                    }
                     Some((o, _)) if fair_owners.contains(o.as_str()) => {
                         let params = step_choices[si][ci].params_data.clone()?;
                         // One fair action per component action and choice of its arguments,
@@ -259,33 +383,33 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
                     }
                     _ => None,
                 };
-                let next = post.row(mach, codec, (&row, &fields)).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
-                let to = match index.get(&next) {
-                    Some(&t) => t,
+                group_at[si][ci] = Some(group);
+                post.write(mach, codec, &row, &mut dec, &mut next).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+                if let Some(u) = used {
+                    next.truncate(width);
+                    next.push(u);
+                }
+                let to = match g.rows.find(&next) {
+                    Some(t) => t,
                     None => {
                         if g.rows.len() >= cap {
                             g.capped = true;
+                            if g.first_drop.is_none() {
+                                g.first_drop = Some((id, si as u16, ci as u32, next.as_slice().into()));
+                            }
                             continue;
                         }
-                        let t = g.rows.len() as u32;
-                        g.rows.push(next.clone());
-                        g.parent.push((id, si as u16, ci as u32));
-                        g.depth.push(g.depth[id as usize] + 1);
-                        g.expanded.push(false);
-                        g.succ.push(Vec::new());
-                        g.enabled.push(Vec::new());
-                        index.insert(next, t);
+                        let t = g.add(&next, id, si as u16, ci as u32);
                         queue.push_back(t);
                         t
                     }
                 };
-                edges.push(Edge { to, step: si as u16, choice: ci as u32, group });
+                edges.push(Edge { to, step: si as u16, choice: ci as u32 });
             }
         }
-        g.succ[id as usize] = edges;
-        g.enabled[id as usize] = enabled.into_iter().collect();
-        g.expanded[id as usize] = !cut;
+        g.expand(id, &edges, enabled.iter().copied(), !cut);
     }
+    g.group_at = group_at.into_iter().map(|cs| cs.into_iter().map(Option::flatten).collect()).collect();
     Ok(g)
 }
 
@@ -302,7 +426,7 @@ fn values(m: &Model, mach: &mut Machine, codec: &mut Codec, g: &Graph, cfg: &V, 
         mach.apply(f, cfg.clone())
     };
     // The binders' values: they range over the instance's carriers, the same in every state.
-    let (sv0, _) = codec.decode(&g.rows[0]);
+    let (sv0, _) = codec.decode(g.rows.row(0));
     let mut tuples: Vec<Vec<V>> = vec![Vec::new()];
     {
         let mut v = mach.apply(p_cfg.clone(), sv0);
@@ -327,19 +451,20 @@ fn values(m: &Model, mach: &mut Machine, codec: &mut Codec, g: &Graph, cfg: &V, 
         })
         .collect();
     let mut bits: Vec<Bits> = tuples.iter().map(|_| Bits { premise: Vec::with_capacity(g.rows.len()), goal: Vec::with_capacity(g.rows.len()) }).collect();
-    for row in &g.rows {
-        let (sv, _) = codec.decode(row);
-        // Applied to the state only where some value of the binders is not remembered
-        // ([`crate::memo`]; without it, always).
+    let mut dec = crate::memo::Decoded::default();
+    for row in g.rows.iter() {
+        // Decoded, and applied to the state, only where some value of the binders is not
+        // remembered ([`crate::memo`]; without it, always).
+        dec.clear();
         let mut p: Option<V> = None;
         let mut q: Option<V> = None;
         for (ti, (t, b)) in tuples.iter().zip(bits.iter_mut()).enumerate() {
-            let pb = crate::memo::claim_holds(mach, codec, premise, ti as u32, row, &mut |mach| {
-                let pv = p.get_or_insert_with(|| mach.apply(p_cfg.clone(), sv.clone())).clone();
+            let pb = crate::memo::claim_holds(mach, codec, premise, ti as u32, row, &mut |mach, codec| {
+                let pv = p.get_or_insert_with(|| mach.apply(p_cfg.clone(), dec.get(codec, row).0.clone())).clone();
                 holds(mach, &pv, t)
             })??;
-            let qb = crate::memo::claim_holds(mach, codec, goal, ti as u32, row, &mut |mach| {
-                let qv = q.get_or_insert_with(|| mach.apply(q_cfg.clone(), sv.clone())).clone();
+            let qb = crate::memo::claim_holds(mach, codec, goal, ti as u32, row, &mut |mach, codec| {
+                let qv = q.get_or_insert_with(|| mach.apply(q_cfg.clone(), dec.get(codec, row).0.clone())).clone();
                 holds(mach, &qv, t)
             })??;
             b.premise.push(pb);
@@ -384,7 +509,7 @@ fn analyse(
         return Ok(Found::None);
     }
     while let Some(s) = queue.pop_front() {
-        for e in &g.succ[s as usize] {
+        for e in g.succ(s as usize) {
             if in_region(e.to as usize) && !reach[e.to as usize] {
                 reach[e.to as usize] = true;
                 queue.push_back(e.to);
@@ -428,12 +553,12 @@ fn analyse(
         // is searched again (the Emerson-Lei refinement, as for promises relied on).
         if strong {
             let inside: BTreeSet<u32> = c.iter().copied().collect();
-            let taken: BTreeSet<u32> = c.iter().flat_map(|s| g.succ[*s as usize].iter().filter(|e| inside.contains(&e.to)).filter_map(|e| e.group)).collect();
-            let starved: BTreeSet<u32> = c.iter().flat_map(|s| g.enabled[*s as usize].iter().copied()).filter(|x| fair[*x as usize] && !taken.contains(x)).collect();
+            let taken: BTreeSet<u32> = c.iter().flat_map(|s| g.succ(*s as usize).iter().filter(|e| inside.contains(&e.to)).filter_map(|e| g.group(e))).collect();
+            let starved: BTreeSet<u32> = c.iter().flat_map(|s| g.enabled(*s as usize).iter().copied()).filter(|x| fair[*x as usize] && !taken.contains(x)).collect();
             if !starved.is_empty() {
                 let mut keep = vec![false; n];
                 for s in &c {
-                    if !g.enabled[*s as usize].iter().any(|x| starved.contains(x)) {
+                    if !g.enabled(*s as usize).iter().any(|x| starved.contains(x)) {
                         keep[*s as usize] = true;
                     }
                 }
@@ -464,7 +589,7 @@ fn analyse(
     let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
     for s in 0..n {
         if nodes[s] {
-            for e in &g.succ[s] {
+            for e in g.succ(s) {
                 if nodes[e.to as usize] {
                     preds[e.to as usize].push(s as u32);
                 }
@@ -499,7 +624,7 @@ fn analyse(
     let to_part = bfs_path(g, s0 as u32, &nodes, |s| part_of[s as usize] != usize::MAX).ok_or("a fair part was not reached (an explorer bug)")?;
     let entry = to_part.last().map(|e| e.to).unwrap_or(s0 as u32);
     let prefix: Vec<(u32, Edge)> = {
-        let mut v: Vec<(u32, Edge)> = path.iter().map(|(p, st, ch)| (*p, *g.succ[*p as usize].iter().find(|e| e.step == *st && e.choice == *ch).unwrap())).collect();
+        let mut v: Vec<(u32, Edge)> = path.iter().map(|(p, st, ch)| (*p, *g.succ(*p as usize).iter().find(|e| e.step == *st && e.choice == *ch).unwrap())).collect();
         let mut from = s0 as u32;
         for e in &to_part {
             v.push((from, *e));
@@ -550,8 +675,8 @@ fn sccs(g: &Graph, keep: &[bool]) -> Vec<Vec<u32>> {
         on[root] = true;
         while let Some(&mut (v, ref mut i)) = call.last_mut() {
             let vs = v as usize;
-            if *i < g.succ[vs].len() {
-                let w = g.succ[vs][*i].to as usize;
+            if *i < g.succ(vs).len() {
+                let w = g.succ(vs)[*i].to as usize;
                 *i += 1;
                 if !keep[w] {
                     continue;
@@ -592,12 +717,12 @@ fn sccs(g: &Graph, keep: &[bool]) -> Vec<Vec<u32>> {
 /// A fair action enabled in every state of `part` and taken by no step inside it, if any.
 fn unfair_action(g: &Graph, part: &[u32], fair: &[bool]) -> Option<u32> {
     let inside: BTreeSet<u32> = part.iter().copied().collect();
-    let mut always: Vec<u32> = g.enabled[part[0] as usize].iter().copied().filter(|x| fair[*x as usize]).collect();
+    let mut always: Vec<u32> = g.enabled(part[0] as usize).iter().copied().filter(|x| fair[*x as usize]).collect();
     for s in &part[1..] {
-        let here = &g.enabled[*s as usize];
+        let here = &g.enabled(*s as usize);
         always.retain(|x| here.binary_search(x).is_ok());
     }
-    let taken: BTreeSet<u32> = part.iter().flat_map(|s| g.succ[*s as usize].iter().filter(|e| inside.contains(&e.to)).filter_map(|e| e.group)).collect();
+    let taken: BTreeSet<u32> = part.iter().flat_map(|s| g.succ(*s as usize).iter().filter(|e| inside.contains(&e.to)).filter_map(|e| g.group(e))).collect();
     always.into_iter().find(|x| !taken.contains(x))
 }
 
@@ -611,7 +736,7 @@ fn bfs_path(g: &Graph, from: u32, keep: &[bool], goal: impl Fn(u32) -> bool) -> 
     let mut queue: VecDeque<u32> = VecDeque::from([from]);
     let mut seen: BTreeSet<u32> = BTreeSet::from([from]);
     while let Some(s) = queue.pop_front() {
-        for e in &g.succ[s as usize] {
+        for e in g.succ(s as usize) {
             if !keep[e.to as usize] || !seen.insert(e.to) {
                 continue;
             }
@@ -646,20 +771,20 @@ fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], strong: bool, 
     let mut cycle: Vec<(u32, Edge)> = Vec::new();
     for _ in 0..(fair.len() + constraints.len() + 2) {
         let visited: BTreeSet<u32> = std::iter::once(entry).chain(cycle.iter().map(|(_, e)| e.to)).collect();
-        let taken: BTreeSet<u32> = cycle.iter().filter_map(|(_, e)| e.group).collect();
+        let taken: BTreeSet<u32> = cycle.iter().filter_map(|(_, e)| g.group(e)).collect();
         let vis: Vec<u32> = visited.iter().copied().collect();
         // An action fairness asks for: enabled in every state visited, not taken.
-        let mut always: Vec<u32> = g.enabled[vis[0] as usize].iter().copied().filter(|x| fair[*x as usize]).collect();
+        let mut always: Vec<u32> = g.enabled(vis[0] as usize).iter().copied().filter(|x| fair[*x as usize]).collect();
         for s in &vis[1..] {
             if strong {
                 // Strong: enabled in some state visited.
-                for x in &g.enabled[*s as usize] {
+                for x in g.enabled(*s as usize) {
                     if fair[*x as usize] && !always.contains(x) {
                         always.push(*x);
                     }
                 }
             } else {
-                always.retain(|x| g.enabled[*s as usize].binary_search(x).is_ok());
+                always.retain(|x| g.enabled(*s as usize).binary_search(x).is_ok());
             }
         }
         let missing_action = always.into_iter().find(|x| !taken.contains(x));
@@ -668,9 +793,9 @@ fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], strong: bool, 
             let there = match take {
                 // To a step that takes the action, and over it.
                 Some(gid) => {
-                    let mut p = bfs_path(g, entry, &keep, |s| g.succ[s as usize].iter().any(|e| e.group == Some(gid) && keep[e.to as usize]))?;
+                    let mut p = bfs_path(g, entry, &keep, |s| g.succ(s as usize).iter().any(|e| g.group(e) == Some(gid) && keep[e.to as usize]))?;
                     let at = p.last().map(|e| e.to).unwrap_or(entry);
-                    p.push(*g.succ[at as usize].iter().find(|e| e.group == Some(gid) && keep[e.to as usize])?);
+                    p.push(*g.succ(at as usize).iter().find(|e| g.group(e) == Some(gid) && keep[e.to as usize])?);
                     p
                 }
                 None => bfs_path(g, entry, &keep, goal)?,
@@ -687,7 +812,7 @@ fn fair_cycle(g: &Graph, part: &[u32], entry: u32, fair: &[bool], strong: bool, 
         };
         let extra = match (missing_action, missing_promise) {
             (Some(gid), _) if strong => out_and_back(&|_| false, Some(gid)),
-            (Some(gid), _) => out_and_back(&|s| g.enabled[s as usize].binary_search(&gid).is_err(), None).or_else(|| out_and_back(&|_| false, Some(gid))),
+            (Some(gid), _) => out_and_back(&|s| g.enabled(s as usize).binary_search(&gid).is_err(), None).or_else(|| out_and_back(&|_| false, Some(gid))),
             (None, Some((b, _, _))) => out_and_back(&|s| b.goal[s as usize], None),
             (None, None) => return cycle,
         };
@@ -722,8 +847,8 @@ fn lasso(
         let si = e.step as usize;
         let args = step_choices[si][e.choice as usize].params_data.clone().unwrap_or_default();
         let lbl = render::label(m, si, &args);
-        let before = codec.data(&g.rows[*from as usize]);
-        let after = codec.data(&g.rows[e.to as usize]);
+        let before = codec.data(g.rows.row(*from));
+        let after = codec.data(g.rows.row(e.to));
         let changes = render::diff(m, &before, &after, false);
         let ch = if changes.is_empty() { "nothing changes".to_string() } else { changes.join(", ") };
         let mark = if k == prefix.len() { "(the loop begins) " } else { "" };
@@ -735,8 +860,8 @@ fn lasso(
         }
     }
     let note = if cycle.is_empty() {
-        let waiting: Vec<String> = g.enabled[entry as usize].iter().filter(|x| !fair[**x as usize]).map(|x| g.groups[*x as usize].1.clone()).collect();
-        let others = if g.succ[entry as usize].is_empty() { "nothing at all can happen there".to_string() } else { "the steps that could happen there belong to other components or providers, which no fairness makes take them".to_string() };
+        let waiting: Vec<String> = g.enabled(entry as usize).iter().filter(|x| !fair[**x as usize]).map(|x| g.groups[*x as usize].1.clone()).collect();
+        let others = if g.succ(entry as usize).is_empty() { "nothing at all can happen there".to_string() } else { "the steps that could happen there belong to other components or providers, which no fairness makes take them".to_string() };
         format!(
             "the run then stays in this state for ever (the loop is the state repeating itself): no action of the promising component is enabled there, and {others}{}",
             if waiting.is_empty() { String::new() } else { format!(" ({})", waiting.join(", ")) }
@@ -769,7 +894,7 @@ fn rising(m: &Model, g: &Graph, codec: &Codec, open: &[usize]) -> String {
         path.push(at);
     }
     path.reverse();
-    let datas: Vec<Vec<Data>> = path.iter().map(|s| codec.data(&g.rows[*s as usize])).collect();
+    let datas: Vec<Vec<Data>> = path.iter().map(|s| codec.data(g.rows.row(*s))).collect();
     // A field keeps changing where it takes three or more values on the way (more than a
     // toggle): a counter, a growing log, a fresh identity.
     let mut fields = Vec::new();
