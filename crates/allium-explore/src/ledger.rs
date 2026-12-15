@@ -321,6 +321,8 @@ pub struct Ledger {
     pub assumed: Vec<String>,
     pub tool: Vec<String>,
     pub performance: Vec<String>,
+    /// How the search ran, never what it found: threads, instances merged, the memo's hit rates.
+    pub run_details: Vec<String>,
     /// Wall-clock time by phase: composing and elaborating, checking proofs, searching.
     pub timing: Vec<(&'static str, Duration)>,
     pub symmetry: String,
@@ -597,8 +599,18 @@ struct ScopeChoice {
     named: BTreeMap<String, u32>,
 }
 
-/// [`run`], with the scope and cells chosen as `req` says.
-pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<String>> {
+/// What every run starts from: the spec parsed, its libraries, every design elaborated with its
+/// model (the cell asked for selected), notes for the ledger, and the time it took.
+struct Front {
+    spec: Spec,
+    libs: Vec<LibraryFile>,
+    tool: Vec<String>,
+    elaborating: Duration,
+    built: Vec<Built>,
+}
+
+/// Parse, compose and elaborate `src`, and read every design's model.
+fn front(src: &str, opts: &Options, req: &Request) -> Result<Front, Vec<String>> {
     let t0 = Instant::now();
     let mut spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref())?;
@@ -621,7 +633,6 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     } else {
         elaborated.push((Vec::new(), allium_elab::elaborate(&spec).map_err(|e| errors_text(&e))?));
     }
-    let mut tool = unread;
     let mut elaborating = t0.elapsed();
     // The models, every design's, before any search: the scope is checked against them.
     let mut built = Vec::new();
@@ -632,6 +643,20 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
         built.push((choice, e, model));
     }
     select_cell(&mut built, &req.cell)?;
+    Ok(Front { spec, libs, tool: unread, elaborating, built })
+}
+
+/// The model of the design `choice`, built again from the spec: for a thread of its own (a model
+/// cannot be shared between threads; [`crate::explore::Helpers`]).
+fn rebuild(src: &str, opts: &Options, req: &Request, choice: &[(String, String)]) -> Result<Model, String> {
+    let f = front(src, opts, req).map_err(|e| e.join("; "))?;
+    f.built.into_iter().find(|(c, _, _)| c == choice).map(|(_, _, m)| m).ok_or_else(|| "the design is missing".to_string())
+}
+
+/// [`run`], with the scope and cells chosen as `req` says.
+pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<String>> {
+    let given = opts;
+    let Front { spec, libs, mut tool, elaborating, built } = front(src, opts, req)?;
     let mut opts = opts.clone();
     let choice = choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
     let (mut proving, mut searching) = (Duration::ZERO, Duration::ZERO);
@@ -669,7 +694,11 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
-        let exploration = explore(&model, &opts.scope, &search_everything(&model));
+        // Helper threads rebuild this design's model from the spec as given, which takes about
+        // what elaborating took.
+        let rebuild_choice = || rebuild(src, given, req, &choice);
+        let helpers = crate::explore::Helpers { rebuild: &rebuild_choice, cost: elaborating };
+        let exploration = crate::explore::explore_with(&model, &opts.scope, &search_everything(&model), Some(&helpers));
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, computed, exploration, e });
     }
@@ -968,6 +997,43 @@ fn check_extensions(spec: &allium_surface::ast::Spec, libs: &[allium_elab::compo
         }
         let notes = e.notes.iter().map(|n| n.text.clone()).collect();
         out.push(ExtensionCheck { component: b.component.clone(), extends, provider: b.extends.first().map(|(p, _)| p.clone()).unwrap_or_default(), claims, notes, scope });
+    }
+    out
+}
+
+/// How one design's search ran, in the ledger's run details.
+fn run_details(tag: &str, r: &crate::explore::RunInfo) -> Vec<String> {
+    use crate::memo::MemoMode;
+    let mut out = Vec::new();
+    let threads = match (r.jobs, r.jobs_asked) {
+        (1, _) => "one thread".to_string(),
+        (n, true) => format!("up to {n} threads (`--jobs {n}`); {} took part", r.threads),
+        (n, false) => format!("up to {n} threads (one per core; `--jobs` sets it); {} took part", r.threads),
+    };
+    out.push(format!("{tag}: run on {threads}; the ledger is the same whatever the number"));
+    if r.merged > 0 {
+        let names: Vec<String> = r.unread.iter().map(|n| format!("`{n}`")).collect();
+        out.push(format!(
+            "  instances merged: {} of {} differ from an explored one only in givens nothing run reads ({}), so its result stands for them, each shown in its own instance; {} explored",
+            r.merged,
+            r.merged + r.explored,
+            names.join(", "),
+            r.explored
+        ));
+    } else if !r.unread.is_empty() {
+        let names: Vec<String> = r.unread.iter().map(|n| format!("`{n}`")).collect();
+        out.push(format!("  givens nothing run reads: {}; no two instances differ only in them", names.join(", ")));
+    }
+    let pct = |hit: u64, miss: u64| if hit + miss == 0 { "none".to_string() } else { format!("{:.2}% of {}", 100.0 * hit as f64 / (hit + miss) as f64, hit + miss) };
+    let m = &r.memo_stats;
+    match r.memo {
+        MemoMode::Off => out.push("  memo: off (`--no-memo`): every step and claim run by the machine".into()),
+        mode => out.push(format!(
+            "  memo of steps and claims by footprint: {} step lookups and {} claim lookups answered from memory{}",
+            pct(m.step_hits, m.step_misses),
+            pct(m.claim_hits, m.claim_misses),
+            if mode == MemoMode::Check { "; check mode: every remembered outcome run again by the machine, no disagreement" } else { "" }
+        )),
     }
     out
 }
@@ -1814,6 +1880,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             tool.push(format!("{tag}: the explorer cannot interpret `{u}`"));
         }
     }
+    let run_details = designs.iter().flat_map(|d| run_details(&if d.choice.is_empty() { "as written".into() } else { d.label() }, &d.exploration.run)).collect();
     if tool.is_empty() {
         tool.push("none: every exploration ran to its bound, within the state cap and the time cap".into());
     }
@@ -1835,6 +1902,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         assumed,
         tool,
         performance,
+        run_details,
         timing,
         symmetry: if opts.scope.symmetry {
             "instances that differ only by renaming the elements of an open type are explored once (the least of each class); the spec cannot name an element, so renaming preserves every verdict".into()
@@ -2576,7 +2644,7 @@ impl Ledger {
             let _ = writeln!(o, "  {t}");
         }
         let _ = writeln!(o, "\n== performance ==\n");
-        for p in &self.performance {
+        for p in self.performance.iter().chain(&self.run_details) {
             let _ = writeln!(o, "  {p}");
         }
         let phases: Vec<String> = self.timing.iter().map(|(p, t)| format!("{p} {:.1} s", t.as_secs_f64())).collect();
@@ -2899,6 +2967,7 @@ impl Ledger {
             ("assumed", J::strs(self.assumed.iter().cloned())),
             ("tool", J::strs(self.tool.iter().cloned())),
             ("performance", J::strs(self.performance.iter().cloned())),
+            ("run_details", J::strs(self.run_details.iter().cloned())),
             ("timing_ms", J::Obj(self.timing.iter().map(|(p, t)| (p.to_string(), J::Num(t.as_millis() as u64))).collect())),
             (
                 "extensions",

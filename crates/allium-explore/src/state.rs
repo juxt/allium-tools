@@ -104,9 +104,8 @@ pub struct Codec {
     offsets: Vec<usize>,
     width: usize,
     atoms: Atoms,
-    /// Remembered step outcomes for the current exploration (speed spike, off by default;
-    /// [`crate::spike`]).
-    pub(crate) memo: Option<crate::spike::Memo>,
+    /// Remembered outcomes of steps and claims for the current exploration ([`crate::memo`]).
+    pub(crate) memo: Option<crate::memo::Memo>,
 }
 
 impl Codec {

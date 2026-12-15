@@ -9,12 +9,18 @@
 //! **Symmetry reduction.** The spec cannot name an element of an open type, so renaming the
 //! elements of any carrier maps runs to runs and verdicts to verdicts. Of every class of
 //! instances that differ only by such a renaming, only the least (in a fixed order on
-//! interpretations) is explored. Nothing else is merged: two instances that differ in any value
-//! are both explored.
+//! interpretations) is explored.
+//!
+//! **Givens nothing reads** ([`unread_classes`], 2026-12-14). A given that no step, claim, start
+//! state, rely or state type names (through any definition) cannot change a run: the machine
+//! never evaluates it. Instances that differ only in such givens are explored once, and the
+//! result stands for each of them, shown with its own instance. Nothing else is merged: two
+//! instances that differ in a given that is read, even one only compared, are both explored.
 
-use crate::exec::{Data, Machine, Purpose, V};
+use crate::exec::{Cid, Data, Entry, Machine, Purpose, V};
 use crate::model::Model;
-use std::collections::BTreeMap;
+use allium_kernel::{Term, TermKind};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 /// Engine configuration, kept apart from the spec.
@@ -44,9 +50,21 @@ pub struct Scope {
     /// reported separately, never as a bounded verdict. None by default.
     pub random_runs: u64,
     pub random_depth: u32,
-    /// The speed spike's measurements and prototype ([`crate::spike`]); all off by default.
+    /// The memo of steps and claims ([`crate::memo`]): on by default; `--memo-check` also runs
+    /// every remembered outcome again and compares, `--no-memo` runs every step.
+    pub memo: crate::memo::MemoMode,
+    /// Explore once the instances that differ only in givens nothing run reads
+    /// ([`unread_classes`]; on by default, off only to check it).
+    pub merge_unread: bool,
+    /// Threads exploring instances at once (`--jobs`); `None` is one per core, up to
+    /// [`MAX_JOBS`]. The ledger is the same whatever the number.
+    pub jobs: Option<usize>,
+    /// What remains of the speed spike's measurements ([`crate::spike`]); all off by default.
     pub spike: crate::spike::Spike,
 }
+
+/// The most threads used where `--jobs` is not given.
+pub const MAX_JOBS: usize = 32;
 
 /// The default scope: 2 of each open type, numbers up to 1, runs up to 6 steps. Chosen on
 /// evidence (2026-12-11): the smallest uniform scope that reproduces every verdict and every
@@ -67,6 +85,9 @@ impl Default for Scope {
             por: false,
             random_runs: 0,
             random_depth: 0,
+            memo: crate::memo::MemoMode::On,
+            merge_unread: true,
+            jobs: None,
             spike: crate::spike::Spike::default(),
         }
     }
@@ -107,7 +128,21 @@ impl Scope {
         if self.random_runs > 0 {
             out.push(format!("--random-runs {} --depth {}", self.random_runs, self.random_depth));
         }
+        // How the search runs, where asked for: never what it finds.
+        match self.memo {
+            crate::memo::MemoMode::On => {}
+            crate::memo::MemoMode::Off => out.push("--no-memo".into()),
+            crate::memo::MemoMode::Check => out.push("--memo-check".into()),
+        }
+        if let Some(n) = self.jobs {
+            out.push(format!("--jobs {n}"));
+        }
         out
+    }
+
+    /// Threads to explore with: `--jobs`, or one per core up to [`MAX_JOBS`].
+    pub fn jobs(&self) -> usize {
+        self.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_JOBS)).max(1)
     }
 
     pub fn describe(&self, m: &Model) -> String {
@@ -369,4 +404,102 @@ pub fn coincidences(inst: &Instance) -> u32 {
         }
     }
     n
+}
+
+/// The givens anything run reads: those named, through definitions, by the steps, the claims,
+/// the start state, the relies and the state's own type, and those that name an entity in traces
+/// (a business identity, `p1 (key k1)`).
+pub fn read_givens(m: &Model) -> BTreeSet<Cid> {
+    let prog = &m.prog;
+    let mut todo: Vec<Cid> = m.steps.iter().map(|s| s.ctor).chain(m.claims.iter().map(|c| c.cid)).collect();
+    todo.push(m.state_mk);
+    for n in ["start", "relies"] {
+        if let Some(c) = prog.id(&format!("{}.{n}", m.component)) {
+            todo.push(c);
+        }
+    }
+    fn consts(t: &Term, prog: &crate::exec::Program, out: &mut Vec<Cid>) {
+        match t.kind() {
+            TermKind::Const(n, _) => {
+                if let Some(c) = prog.ids.get(n) {
+                    out.push(*c);
+                }
+            }
+            TermKind::App(f, a) => {
+                consts(f, prog, out);
+                consts(a, prog, out);
+            }
+            TermKind::Lam(_, d, b) | TermKind::Pi(_, d, b) => {
+                consts(d, prog, out);
+                consts(b, prog, out);
+            }
+            TermKind::Let(_, ty, v, b) => {
+                consts(ty, prog, out);
+                consts(v, prog, out);
+                consts(b, prog, out);
+            }
+            _ => {}
+        }
+    }
+    let mut seen: BTreeSet<Cid> = BTreeSet::new();
+    while let Some(c) = todo.pop() {
+        if !seen.insert(c) {
+            continue;
+        }
+        match &prog.entries[c as usize] {
+            Entry::Def { term, .. } => consts(term, prog, &mut todo),
+            Entry::Ctor { ty, .. } | Entry::Ind { ty, .. } | Entry::Axiom { ty } => consts(ty, prog, &mut todo),
+            Entry::Rec { rules, .. } => {
+                for (_, t) in rules {
+                    consts(t, prog, &mut todo);
+                }
+            }
+        }
+    }
+    let shown: BTreeSet<&str> = m.refinements.iter().filter_map(|r| r.name.strip_suffix(".identity")).collect();
+    m.interpreted.iter().filter(|a| seen.contains(&a.cid) || shown.contains(a.name.as_str())).map(|a| a.cid).collect()
+}
+
+/// Instances grouped by what can change a run: for each instance, the first instance of its
+/// class (itself where it is the first), and the givens set aside, as traces show them.
+pub struct UnreadClasses {
+    pub first_of: Vec<usize>,
+    pub unread: Vec<String>,
+}
+
+impl UnreadClasses {
+    /// Every instance its own class: nothing merged.
+    pub fn none(n: usize) -> UnreadClasses {
+        UnreadClasses { first_of: (0..n).collect(), unread: Vec::new() }
+    }
+
+    /// Instances whose results are another's.
+    pub fn merged(&self) -> usize {
+        self.first_of.iter().enumerate().filter(|(i, f)| i != *f).count()
+    }
+}
+
+/// Instances that differ only in givens nothing run reads ([`read_givens`]) behave identically:
+/// each class is explored once. Two instances are in one class when they have the same sizes,
+/// the same value of every given that is read, and, where states are reduced by symmetry
+/// (`symmetry`), the same automorphisms under every value of the settings `cfgs` (an unread
+/// given can still tell elements apart, and so change which states are merged).
+pub fn unread_classes(m: &Model, insts: &[Instance], cfgs: &[Data], symmetry: bool) -> UnreadClasses {
+    let read = read_givens(m);
+    let unread: Vec<String> = m.interpreted.iter().filter(|a| !read.contains(&a.cid)).map(|a| a.shown.clone()).collect();
+    if unread.is_empty() {
+        return UnreadClasses::none(insts.len());
+    }
+    type Key = (Vec<u32>, Vec<Data>, Vec<Vec<crate::symmetry::Perm>>);
+    let mut first: HashMap<Key, usize> = HashMap::new();
+    let first_of = insts
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| {
+            let kept: Vec<Data> = m.interpreted.iter().zip(&inst.values).filter(|(a, _)| read.contains(&a.cid)).map(|(_, v)| v.clone()).collect();
+            let autos = if symmetry { cfgs.iter().map(|c| crate::symmetry::automorphisms(inst, c).0).collect() } else { Vec::new() };
+            *first.entry((inst.sizes.clone(), kept, autos)).or_insert(i)
+        })
+        .collect();
+    UnreadClasses { first_of, unread }
 }

@@ -36,18 +36,22 @@ fn options() -> Options {
     if let Some(n) = std::env::var("LEDGER_04_SECONDS").ok().and_then(|v| v.parse().ok()) {
         scope.time_cap = std::time::Duration::from_secs(n);
     }
-    // The speed spike of 2026-12-14 (`allium_explore::spike`), all off unless asked for:
-    // `LEDGER_04_MEMO=1` (or `check`), `LEDGER_04_FAULT_BUDGET=1` with `LEDGER_04_FAULT_KINDS=crashes,tears`,
-    // `LEDGER_04_CENSUS=1`, `LEDGER_04_SHARD=k/n`, `LEDGER_04_STATS=1`.
+    // How the search runs, never what it finds: `LEDGER_04_MEMO=off|check` (`--no-memo`,
+    // `--memo-check`), `LEDGER_04_JOBS=n` (`--jobs n`), `LEDGER_04_MERGE=off` (every instance
+    // explored). What remains of the speed spike, all off unless asked for: `LEDGER_04_FAULT_BUDGET=1`
+    // with `LEDGER_04_FAULT_KINDS=crashes,tears`, `LEDGER_04_STATS=1`.
     let var = |k: &str| std::env::var(k).ok();
+    match var("LEDGER_04_MEMO").as_deref() {
+        Some("off") => scope.memo = allium_explore::memo::MemoMode::Off,
+        Some("check") => scope.memo = allium_explore::memo::MemoMode::Check,
+        _ => {}
+    }
+    scope.jobs = var("LEDGER_04_JOBS").and_then(|v| v.parse().ok());
+    scope.merge_unread = var("LEDGER_04_MERGE").as_deref() != Some("off");
     let sp = &mut scope.spike;
-    sp.memo = var("LEDGER_04_MEMO").is_some();
-    sp.memo_check = var("LEDGER_04_MEMO").as_deref() == Some("check");
     sp.fault_budget = var("LEDGER_04_FAULT_BUDGET").and_then(|v| v.parse().ok());
     sp.fault_kinds = var("LEDGER_04_FAULT_KINDS").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default();
-    sp.census = var("LEDGER_04_CENSUS").is_some();
     sp.stats = var("LEDGER_04_STATS").is_some();
-    sp.shard = var("LEDGER_04_SHARD").and_then(|v| v.split_once('/').and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?))));
     Options { scope, imports: Some(loaded()), ..Options::default() }
 }
 
@@ -195,4 +199,58 @@ fn the_version_printed_is_the_manifest_s_where_a_file_writes_another() {
     let l = run(spec, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(l.tool.iter().any(|t| t.contains("writes version 2 on its `library` line; its manifest says 4, which is the version run and printed")), "{:?}", l.tool);
+}
+
+/// The ledger without how the run was asked for and how it ran: everything it found.
+fn findings(l: &Ledger) -> String {
+    let h = l.human();
+    let at = h.find("== performance ==").unwrap_or(h.len());
+    let mut out: Vec<&str> = h[..at].lines().filter(|x| !x.starts_with("  asked for with:")).collect();
+    // The counts of the search, without their times.
+    let untimed: Vec<String> = l.performance.iter().map(|p| p.rsplit_once([',', ';']).map_or(p.as_str(), |(a, _)| a).to_string()).collect();
+    out.extend(untimed.iter().map(String::as_str));
+    out.join("\n")
+}
+
+fn short_with(steps: u32, how: impl Fn(&mut Scope)) -> Ledger {
+    let mut req = Request { scope: Some("fast".into()), ..Request::default() };
+    req.overrides.steps = Some(steps);
+    let mut opts = options();
+    how(&mut opts.scope);
+    run_with(SPEC, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+}
+
+#[test]
+fn how_the_search_runs_changes_nothing_it_finds() {
+    use allium_explore::memo::MemoMode;
+    let reference = findings(&short_with(5, |s| {
+        s.memo = MemoMode::Off;
+        s.jobs = Some(1);
+        s.merge_unread = false;
+    }));
+    type How = Box<dyn Fn(&mut Scope)>;
+    let runs: [(&str, How); 4] = [
+        ("the default", Box::new(|_| {})),
+        ("check mode", Box::new(|s| s.memo = MemoMode::Check)),
+        ("four threads", Box::new(|s| s.jobs = Some(4))),
+        ("one thread, every instance", Box::new(|s| {
+            s.jobs = Some(1);
+            s.merge_unread = false;
+        })),
+    ];
+    for (name, how) in runs {
+        let l = short_with(5, how);
+        assert_eq!(findings(&l), reference, "{name}");
+    }
+}
+
+#[test]
+fn the_run_details_say_which_givens_were_set_aside_and_how_often_the_memo_answered() {
+    let l = short(4);
+    let d = l.run_details.join("\n");
+    assert!(d.contains("instances merged: 48 of 72"), "{d}");
+    assert!(d.contains("`minor-digits`, `desk-site`, `server-site`"), "{d}");
+    assert!(d.contains("step lookups and") && d.contains("answered from memory"), "{d}");
+    let off = short_with(4, |s| s.memo = allium_explore::memo::MemoMode::Off);
+    assert!(off.run_details.join("\n").contains("memo: off"), "{:?}", off.run_details);
 }

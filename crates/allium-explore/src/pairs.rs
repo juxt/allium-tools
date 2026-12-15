@@ -48,17 +48,37 @@ type PartPair = (bool, usize, u32, u32, bool);
 
 #[allow(clippy::too_many_arguments)]
 pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, deadline: std::time::Instant) -> R<PairOutcome> {
+    if claims(m).is_empty() {
+        return Ok(PairOutcome::default());
+    }
+    let graph = (|| {
+        let step_choices: Vec<Vec<crate::explore::Choice>> = m
+            .steps
+            .iter()
+            .map(|s| crate::explore::choices(mach, &m.prog.type_code(s.ctor).unwrap(), s.n_params + s.n_hidden, s.n_params, cfg))
+            .collect::<R<_>>()?;
+        let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &BTreeSet::new(), deadline)?;
+        Ok((step_choices, g))
+    })();
+    search_in(m, mach, codec, inst, cfg, settings, instance, &graph, deadline)
+}
+
+/// The two-run claims that read something of each run.
+fn claims(m: &Model) -> Vec<usize> {
+    m.claims.iter().enumerate().filter(|(_, c)| c.role == allium_elab::ClaimRole::TwoRun && !c.pairs.is_empty()).map(|(i, _)| i).collect()
+}
+
+/// [`search`] over a graph already built (by [`crate::liveness::reachable`], shared with the
+/// search for loops: which actions are fair changes no state or edge, only how they are grouped).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, graph: &R<(Vec<Vec<crate::explore::Choice>>, Graph)>, deadline: std::time::Instant) -> R<PairOutcome> {
     let mut out = PairOutcome::default();
-    let claims: Vec<usize> = m.claims.iter().enumerate().filter(|(_, c)| c.role == allium_elab::ClaimRole::TwoRun && !c.pairs.is_empty()).map(|(i, _)| i).collect();
+    let claims = claims(m);
     if claims.is_empty() {
         return Ok(out);
     }
-    let step_choices: Vec<Vec<crate::explore::Choice>> = m
-        .steps
-        .iter()
-        .map(|s| crate::explore::choices(mach, &m.prog.type_code(s.ctor).unwrap(), s.n_params + s.n_hidden, s.n_params, cfg))
-        .collect::<R<_>>()?;
-    let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &BTreeSet::new(), deadline)?;
+    let (step_choices, g) = graph.as_ref().map_err(Clone::clone)?;
+    let (step_choices, g) = (step_choices.as_slice(), g);
     out.states = g.rows.len();
     out.capped = g.capped;
     let keys = render::business_keys(m, inst);
@@ -148,19 +168,19 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
             }
         }
         if let Some((_, a, b)) = best {
-            let mut t = pair_trace(m, &g, codec, &step_choices, a, b, settings, instance, &keys);
+            let mut t = pair_trace(m, g, codec, step_choices, a, b, settings, instance, &keys);
             t.note = format!("run A ({} steps) and run B ({} steps) are two runs of the same system; the claim fails on the pair", g.depth[a as usize], g.depth[b as usize]);
             out.violation.insert(ci, t);
         }
         if let Some((_, a, b)) = covered {
-            let mut t = pair_trace(m, &g, codec, &step_choices, a, b, settings, instance, &keys);
+            let mut t = pair_trace(m, g, codec, step_choices, a, b, settings, instance, &keys);
             t.note = format!("run A ({} steps) and run B ({} steps): every part of the condition holds", g.depth[a as usize], g.depth[b as usize]);
             out.exercised.insert(ci, t);
         }
         let mut shown = Vec::new();
         for (k, found) in conds.iter().zip(np) {
             let Some((alone, _, a, b, concl)) = found else { continue };
-            let mut t = pair_trace(m, &g, codec, &step_choices, a, b, settings, instance, &keys);
+            let mut t = pair_trace(m, g, codec, step_choices, a, b, settings, instance, &keys);
             t.note = format!(
                 "run A ({} steps) and run B ({} steps): this part of the condition fails{}, so the claim says nothing about the pair; its conclusion {} there",
                 g.depth[a as usize],

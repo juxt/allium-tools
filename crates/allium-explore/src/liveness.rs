@@ -90,6 +90,7 @@ struct Live {
 }
 
 /// The outcome of the search for every liveness promise of the model in one exploration.
+#[derive(Clone, Debug)]
 pub struct Outcome {
     pub found: Vec<Found>,
     pub relied: Vec<Vec<String>>,
@@ -102,6 +103,15 @@ pub struct Outcome {
 /// on).
 #[allow(clippy::too_many_arguments)]
 pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, steps: u32, cap: usize, deadline: std::time::Instant) -> R<Outcome> {
+    let graph = reachable(m, mach, codec, cfg, steps, cap, deadline);
+    search_in(m, mach, codec, inst, cfg, settings, instance, cap, &graph)
+}
+
+/// Every step's choices under the settings `cfg`, and every state reachable within `steps` with
+/// every edge, the actions the liveness promises are fair to grouped ([`build`]). The search for
+/// loops and the search of pairs of runs read the same graph.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reachable(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps: u32, cap: usize, deadline: std::time::Instant) -> R<(Vec<Vec<Choice>>, Graph)> {
     let step_choices: Vec<Vec<Choice>> = m
         .steps
         .iter()
@@ -109,10 +119,18 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
         .collect::<R<_>>()?;
     let fair_owners: BTreeSet<&str> = m.live.iter().flat_map(|l| l.fair.iter().map(String::as_str)).collect();
     let g = build(m, mach, codec, &step_choices, cfg, steps, cap, &fair_owners, deadline)?;
+    Ok((step_choices, g))
+}
+
+/// [`search`] over a graph already built ([`reachable`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance, cfg: &V, settings: &str, instance: &str, cap: usize, graph: &R<(Vec<Vec<Choice>>, Graph)>) -> R<Outcome> {
+    let (step_choices, g) = graph.as_ref().map_err(Clone::clone)?;
+    let (step_choices, g) = (step_choices.as_slice(), g);
     let keys = render::business_keys(m, inst);
     let mut lives: Vec<Live> = Vec::new();
     for (li, l) in m.live.iter().enumerate() {
-        let (tuples, tuple_text, bits) = values(m, mach, codec, &g, cfg, l.premise, l.goal)?;
+        let (tuples, tuple_text, bits) = values(m, mach, codec, g, cfg, l.premise, l.goal)?;
 
         let mut live = Live { tuples, tuple_text, bits, found: Found::None, relied: Vec::new(), not_relied: Vec::new() };
         // The promises relied on: those of the components it relies on, checked before it, with
@@ -136,7 +154,7 @@ pub fn search(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: &Instance,
         let mut best: Option<Trace> = None;
         let mut inconclusive: Option<String> = None;
         for t in 0..live.tuples.len() {
-            match analyse(m, &g, &live.bits[t], &relied, &lives, &fair, strong, codec, &step_choices, settings, instance, &keys)? {
+            match analyse(m, g, &live.bits[t], &relied, &lives, &fair, strong, codec, step_choices, settings, instance, &keys)? {
                 Found::Loop(mut tr) => {
                     if !live.tuple_text[t].is_empty() {
                         tr.note = format!("{}; fails for {}", tr.note, live.tuple_text[t]);
@@ -210,7 +228,7 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
         // unexpanded, never as a state the run may stay in.
         let mut cut = false;
         for (si, step) in m.steps.iter().enumerate() {
-            let fs = crate::spike::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &sv, &fields).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
+            let fs = crate::memo::fire(mach, codec, si, &step_choices[si], step.n_hyps, &row, &sv, &fields).map_err(|e| format!("cannot run `{}`: {e}", step.signature))?;
             for (ci, post) in fs.into_iter().enumerate() {
                 let post = match post {
                     Ok(p) => p,
@@ -311,19 +329,19 @@ fn values(m: &Model, mach: &mut Machine, codec: &mut Codec, g: &Graph, cfg: &V, 
     let mut bits: Vec<Bits> = tuples.iter().map(|_| Bits { premise: Vec::with_capacity(g.rows.len()), goal: Vec::with_capacity(g.rows.len()) }).collect();
     for row in &g.rows {
         let (sv, _) = codec.decode(row);
-        // Applied to the state only where some value of the binders is not remembered (the
-        // speed spike's memo; without it, always).
+        // Applied to the state only where some value of the binders is not remembered
+        // ([`crate::memo`]; without it, always).
         let mut p: Option<V> = None;
         let mut q: Option<V> = None;
         for (ti, (t, b)) in tuples.iter().zip(bits.iter_mut()).enumerate() {
-            let pb = crate::spike::claim_holds(mach, codec, premise, ti, row, &mut |mach| {
+            let pb = crate::memo::claim_holds(mach, codec, premise, ti as u32, row, &mut |mach| {
                 let pv = p.get_or_insert_with(|| mach.apply(p_cfg.clone(), sv.clone())).clone();
                 holds(mach, &pv, t)
-            })?;
-            let qb = crate::spike::claim_holds(mach, codec, goal, ti, row, &mut |mach| {
+            })??;
+            let qb = crate::memo::claim_holds(mach, codec, goal, ti as u32, row, &mut |mach| {
                 let qv = q.get_or_insert_with(|| mach.apply(q_cfg.clone(), sv.clone())).clone();
                 holds(mach, &qv, t)
-            })?;
+            })??;
             b.premise.push(pb);
             b.goal.push(qb);
         }

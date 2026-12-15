@@ -50,6 +50,45 @@ pub struct Symmetry {
     best: Vec<u32>,
 }
 
+/// The renamings other than the identity that fix every given of the instance and the settings,
+/// and whether the search for them was cut short ([`TRIES`]).
+pub fn automorphisms(inst: &Instance, cfg: &Data) -> (Vec<Perm>, bool) {
+    let mut elems = Vec::new();
+    let per: Vec<Vec<Vec<u32>>> = inst.sizes.iter().map(|n| permutations(*n)).collect();
+    if per.iter().all(|p| p.len() <= 1) {
+        return (elems, false);
+    }
+    let mut idx = vec![0usize; per.len()];
+    let mut tries = 0;
+    loop {
+        let perm: Perm = per.iter().zip(&idx).map(|(ps, i)| ps[*i].clone()).collect();
+        let identity = perm.iter().all(|p| p.iter().enumerate().all(|(i, x)| *x == i as u32));
+        if !identity && inst.values.iter().all(|d| rename(d, &perm) == *d) && rename(cfg, &perm) == *cfg {
+            elems.push(perm);
+        }
+        tries += 1;
+        if tries >= TRIES {
+            return (elems, true);
+        }
+        // The next tuple of permutations.
+        let mut j = 0;
+        loop {
+            if j == per.len() {
+                break;
+            }
+            idx[j] += 1;
+            if idx[j] < per[j].len() {
+                break;
+            }
+            idx[j] = 0;
+            j += 1;
+        }
+        if j == per.len() {
+            return (elems, false);
+        }
+    }
+}
+
 impl Symmetry {
     /// No reduction.
     pub fn none() -> Symmetry {
@@ -59,40 +98,7 @@ impl Symmetry {
     /// The automorphisms of an instance under some settings, acting on the rows of `codec`.
     pub fn of(codec: &Codec, inst: &Instance, cfg: &Data) -> Symmetry {
         let mut s = Symmetry::none();
-        let per: Vec<Vec<Vec<u32>>> = inst.sizes.iter().map(|n| permutations(*n)).collect();
-        if per.iter().all(|p| p.len() <= 1) {
-            return s;
-        }
-        let mut idx = vec![0usize; per.len()];
-        let mut tries = 0;
-        loop {
-            let perm: Perm = per.iter().zip(&idx).map(|(ps, i)| ps[*i].clone()).collect();
-            let identity = perm.iter().all(|p| p.iter().enumerate().all(|(i, x)| *x == i as u32));
-            if !identity && inst.values.iter().all(|d| rename(d, &perm) == *d) && rename(cfg, &perm) == *cfg {
-                s.elems.push(perm);
-            }
-            tries += 1;
-            if tries >= TRIES {
-                s.partial = true;
-                break;
-            }
-            // The next tuple of permutations.
-            let mut j = 0;
-            loop {
-                if j == per.len() {
-                    break;
-                }
-                idx[j] += 1;
-                if idx[j] < per[j].len() {
-                    break;
-                }
-                idx[j] = 0;
-                j += 1;
-            }
-            if j == per.len() {
-                break;
-            }
-        }
+        (s.elems, s.partial) = automorphisms(inst, cfg);
         if s.elems.is_empty() {
             return s;
         }

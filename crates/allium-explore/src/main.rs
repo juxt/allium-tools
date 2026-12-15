@@ -98,6 +98,13 @@ Reductions (the ledger's scope line records any that differs from the default):
                      it costs more than it saves
   --no-por           no partial-order reduction (the default)
 
+How the search runs (never what it finds; the ledger's run details say how it ran):
+  --jobs N           explore instances on up to N threads (default: one per core, at most 32;
+                     `--jobs 1` keeps to one). The ledger is the same whatever N is
+  --memo-check       run every step and claim the memo answers again, and stop on any
+                     disagreement (a check of the footprints the memo rests on; slower)
+  --no-memo          run every step and claim by the machine, remembering none
+
 Random runs (reported separately, never as a verdict within the scope):
   --random-runs N    after the search, make N runs from the start in every instance, each step
                      chosen at random among those enabled, checking every claim at every state
@@ -132,7 +139,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -190,6 +197,12 @@ fn main() -> ExitCode {
                 opts.scope.state_symmetry = false;
             }
             "--no-por" => opts.scope.por = false,
+            "--memo-check" => opts.scope.memo = allium_explore::memo::MemoMode::Check,
+            "--no-memo" => opts.scope.memo = allium_explore::memo::MemoMode::Off,
+            "--jobs" => {
+                let Some(n) = value().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) else { return usage() };
+                opts.scope.jobs = Some(n);
+            }
             "--por" => opts.scope.por = true,
             "--library" => {
                 let Some(p) = value() else { return usage() };
@@ -304,10 +317,13 @@ fn main() -> ExitCode {
     if req.scope.is_none() && req.cell.is_empty() && !req.derive {
         req.asked.clear();
     }
-    for f in ["--no-symmetry", "--por"] {
+    for f in ["--no-symmetry", "--por", "--memo-check", "--no-memo"] {
         if args.iter().any(|a| a == f) && !req.asked.is_empty() {
             req.asked.push(f.to_string());
         }
+    }
+    if let (Some(n), false) = (opts.scope.jobs, req.asked.is_empty()) {
+        req.asked.push(format!("--jobs {n}"));
     }
     let src = match std::fs::read_to_string(&spec) {
         Ok(s) => s,

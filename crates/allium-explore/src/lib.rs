@@ -28,8 +28,9 @@
 //!   JSON.
 //! * [`state`]: states as flat rows of small integers, one layout per instance.
 //! * [`fx`]: the fast hasher for the explorer's tables.
-//! * [`spike`]: the speed spike of 2026-12-14 (measurements and a prototype memo of steps), off
-//!   by default.
+//! * [`memo`]: each step's outcome and each claim's truth remembered by the atoms its footprint
+//!   reads (on by default; `--memo-check` checks every remembered outcome).
+//! * [`spike`]: what remains of the speed spike of 2026-12-14 (measurements), off by default.
 //! * [`render`]: values, instances and steps in the spec's terms.
 //! * [`imports`]: `import ... refer ...`, read through a project's lock file.
 //! * [`scopes`]: scopes as values in the spec (`def quick = scope(...)`), checked against its
@@ -51,6 +52,7 @@ pub mod instance;
 pub mod json;
 pub mod ledger;
 pub mod liveness;
+pub mod memo;
 pub mod model;
 pub mod pairs;
 pub mod por;

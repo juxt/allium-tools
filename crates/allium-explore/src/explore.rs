@@ -60,6 +60,8 @@ use allium_elab::compose::Trailing;
 use allium_kernel::TermKind;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -225,6 +227,8 @@ pub struct Exploration {
     pub timed_out: Option<String>,
     pub elapsed: Duration,
     pub errors: Vec<String>,
+    /// How the search ran (threads, instances merged, the memo): the ledger's run details.
+    pub run: RunInfo,
 }
 
 struct Ctx<'a> {
@@ -552,7 +556,7 @@ fn trace_to(
 
 /// A successor: step, choice, the state after as computed and as a row, its canonical row and
 /// the renaming that gives it.
-type Successor = (usize, usize, crate::spike::Post, Row, Row, u32);
+type Successor = (usize, usize, crate::memo::Post, Row, Row, u32);
 
 /// Shorter first; among equally short runs, the instance with fewer coincidences.
 fn better(old: &Option<Trace>, len: usize, rank: u32) -> bool {
@@ -578,8 +582,149 @@ fn rely_is_true(m: &Model) -> bool {
 
 /// Explore every instance in scope, every value of the settings, and fold the results into one
 /// outcome per cell (a choice of alternative for each setting). Claims `proved` covers are
-/// searched only for a run that exercises them.
+/// searched only for a run that exercises them. On this thread alone; [`explore_with`] uses
+/// helper threads.
 pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
+    explore_with(m, scope, proved, None)
+}
+
+/// Threads that help explore, each with a model of its own. The machine's values and the
+/// kernel's terms are reference-counted without atomics (`Rc`), so a model cannot be shared
+/// between threads: each helper rebuilds it from the spec (`rebuild`), and its fingerprint must
+/// match ([`Model::fingerprint`]) before it explores anything. `cost` is about what a rebuild
+/// takes (the run's elaboration): helpers start rebuilding only once the search has run that
+/// long with instances still waiting, so a small search never waits for them.
+pub struct Helpers<'a> {
+    pub rebuild: &'a (dyn Fn() -> Result<Model, String> + Sync),
+    pub cost: Duration,
+}
+
+/// How a search ran, for the ledger's run details: never what it found.
+#[derive(Clone, Debug, Default)]
+pub struct RunInfo {
+    /// Threads allowed (asked for with `--jobs`, or one per core), and those that explored at
+    /// least one instance.
+    pub jobs: usize,
+    pub jobs_asked: bool,
+    pub threads: usize,
+    /// Instances explored, and instances whose results are an explored one's because they differ
+    /// from it only in givens nothing run reads (named in `unread`).
+    pub explored: usize,
+    pub merged: usize,
+    pub unread: Vec<String>,
+    pub memo: crate::memo::MemoMode,
+    pub memo_stats: crate::memo::MemoStats,
+}
+
+/// What the explorations of one instance found, one per value of the settings, before they are
+/// folded into the cells.
+#[derive(Clone)]
+struct InstanceResult {
+    per_cfg: Vec<CfgResult>,
+}
+
+#[derive(Clone)]
+struct CfgResult {
+    /// What the safety search and the random runs found, as a cell of its own.
+    found: CellOutcome,
+    /// The renamings used within the instance: how many, and a few in the spec's terms.
+    symmetry: Option<(usize, Vec<String>)>,
+    live: Option<R<crate::liveness::Outcome>>,
+    pairs: Option<R<crate::pairs::PairOutcome>>,
+    prob: Option<R<(Vec<crate::prob::Range>, usize)>>,
+    memo: crate::memo::MemoStats,
+    elapsed: Duration,
+}
+
+/// What every thread reads and none writes.
+struct Plan<'a> {
+    scope: &'a Scope,
+    proved: &'a Proved,
+    insts: &'a [Instance],
+    cfgs: &'a [(Data, Vec<String>)],
+    passes: &'a [(Vec<bool>, Vec<bool>)],
+    deadline: Instant,
+    /// Per value of the settings: the values before it that fold into the same cell, and how many
+    /// fold there in all (the random runs' seeds count the cell's explorations before them).
+    seeds: Vec<(u64, u64)>,
+}
+
+/// One thread's machine and what it read off its own model.
+struct Worker<'m> {
+    cx: Ctx<'m>,
+    mach: Machine<'m>,
+}
+
+impl<'m> Worker<'m> {
+    fn new(m: &'m Model, scope: &Scope) -> Worker<'m> {
+        Worker { cx: Ctx::new(m), mach: Machine::new(&m.prog, scope.numbers) }
+    }
+}
+
+impl<'a> Ctx<'a> {
+    fn new(m: &'a Model) -> Ctx<'a> {
+        let step_codes: Vec<Rc<Code>> = m.steps.iter().map(|s| m.prog.type_code(s.ctor).unwrap()).collect();
+        // What each step reads and writes, and each claim reads, read off the kernel terms once.
+        let analyser = Analyser::new(&m.prog, m.state_mk, m.fields.len());
+        let footprints: Vec<StepFootprint> = m
+            .steps
+            .iter()
+            .map(|s| match &m.prog.entries[s.ctor as usize] {
+                Entry::Ctor { ty, .. } => analyser.step(ty, 1 + s.n_params + s.n_hidden, s.n_hyps),
+                _ => StepFootprint::default(),
+            })
+            .collect();
+        let claim_reads: Vec<Vec<SymLoc>> = m
+            .claims
+            .iter()
+            .map(|c| match &m.prog.entries[c.cid as usize] {
+                Entry::Def { term, .. } => analyser.claim(term),
+                _ => Vec::new(),
+            })
+            .collect();
+        let por_unusable = if !rely_is_true(m) {
+            Some("the rely is not `True`, and partial-order reduction does not read it".to_string())
+        } else if m.steps.iter().any(|s| s.hazard) {
+            Some("a step is a hazard".to_string())
+        } else {
+            None
+        };
+        Ctx { m, step_codes, footprints, claim_reads, por_unusable }
+    }
+}
+
+impl CellOutcome {
+    fn empty(m: &Model, alts: &[String]) -> CellOutcome {
+        CellOutcome {
+            alts: alts.to_vec(),
+            claims: vec![ClaimOutcome::default(); m.claims.len()],
+            fired: vec![0; m.steps.len()],
+            hazards: vec![HazardOutcome::default(); m.steps.len()],
+            explorations: 0,
+            states: 0,
+            transitions: 0,
+            restricted_states: 0,
+            bounded: false,
+            capped: Vec::new(),
+            errors: BTreeSet::new(),
+            elapsed: Duration::ZERO,
+            not_run: 0,
+            reductions: ReductionStats::default(),
+            random_runs: 0,
+            random_steps: 0,
+            deadlock: None,
+            liveness: vec![LiveCell::default(); m.live.len()],
+            probability: vec![ProbCell::default(); m.probs.len()],
+            pairs: PairStats::default(),
+            not_promised: std::collections::HashMap::new(),
+        }
+    }
+}
+
+/// [`explore`], with helper threads where `helpers` gives a way to rebuild the model and the scope
+/// allows more than one job. The ledger is the same whatever the number of threads: every
+/// instance's result is folded in the order of the instances, as one thread would.
+pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&Helpers>) -> Exploration {
     let started = Instant::now();
     let deadline = started + scope.time_cap;
     let mut mach = Machine::new(&m.prog, scope.numbers);
@@ -624,60 +769,79 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     let mut cells: Vec<CellOutcome> = Vec::new();
     for (_, alts) in &cfgs {
         if !cells.iter().any(|c| &c.alts == alts) {
-            cells.push(CellOutcome {
-                alts: alts.clone(),
-                claims: vec![ClaimOutcome::default(); m.claims.len()],
-                fired: vec![0; m.steps.len()],
-                hazards: vec![HazardOutcome::default(); m.steps.len()],
-                explorations: 0,
-                states: 0,
-                transitions: 0,
-                restricted_states: 0,
-                bounded: false,
-                capped: Vec::new(),
-                errors: BTreeSet::new(),
-                elapsed: Duration::ZERO,
-                not_run: 0,
-                reductions: ReductionStats::default(),
-                random_runs: 0,
-                random_steps: 0,
-                deadlock: None,
-                liveness: vec![LiveCell::default(); m.live.len()],
-                probability: vec![ProbCell::default(); m.probs.len()],
-                pairs: PairStats::default(),
-                not_promised: std::collections::HashMap::new(),
-            });
+            cells.push(CellOutcome::empty(m, alts));
         }
     }
-    let step_codes: Vec<Rc<Code>> = m.steps.iter().map(|s| m.prog.type_code(s.ctor).unwrap()).collect();
-    // What each step reads and writes, and each claim reads, read off the kernel terms once.
-    let analyser = Analyser::new(&m.prog, m.state_mk, m.fields.len());
-    let footprints: Vec<StepFootprint> = m
-        .steps
+    let mut main = Worker { cx: Ctx::new(m), mach };
+    let passes = passes(&main.cx, scope);
+    let seeds = cfgs
         .iter()
-        .map(|s| match &m.prog.entries[s.ctor as usize] {
-            Entry::Ctor { ty, .. } => analyser.step(ty, 1 + s.n_params + s.n_hidden, s.n_hyps),
-            _ => StepFootprint::default(),
+        .enumerate()
+        .map(|(k, (_, alts))| {
+            let same = |c: &&(Data, Vec<String>)| &c.1 == alts;
+            (cfgs[..k].iter().filter(same).count() as u64, cfgs.iter().filter(same).count() as u64)
         })
         .collect();
-    let claim_reads: Vec<Vec<SymLoc>> = m
-        .claims
-        .iter()
-        .map(|c| match &m.prog.entries[c.cid as usize] {
-            Entry::Def { term, .. } => analyser.claim(term),
-            _ => Vec::new(),
-        })
-        .collect();
-    let por_unusable = if !rely_is_true(m) {
-        Some("the rely is not `True`, and partial-order reduction does not read it".to_string())
-    } else if m.steps.iter().any(|s| s.hazard) {
-        Some("a step is a hazard".to_string())
+    // Instances that differ only in givens nothing run reads are explored once. Random runs are
+    // seeded by the instance's place, so with them every instance is explored.
+    let classes = if scope.merge_unread && scope.random_runs == 0 {
+        let symmetry = scope.state_symmetry && scope.spike.fault_budget.is_none();
+        crate::instance::unread_classes(m, &insts, &cfgs.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(), symmetry)
     } else {
-        None
+        crate::instance::UnreadClasses::none(insts.len())
     };
-    // The runs each guarantee is claimed for (decision 6, provisional): the whole system, and
-    // once more for each set of hazards some guarantee does not tolerate, without them. The
-    // first pass also counts the steps and the hazards' effects.
+    let firsts: Vec<usize> = (0..insts.len()).filter(|i| classes.first_of[*i] == *i).collect();
+    let plan = Plan { scope, proved, insts: &insts, cfgs: &cfgs, passes: &passes, deadline, seeds };
+    let memo = scope.memo.effective();
+    let (results, threads) = run_all(&mut main, &plan, &firsts, helpers, &mut errors);
+    // Fold every instance's result into its cells, in the order of the instances.
+    let mut slot = vec![usize::MAX; insts.len()];
+    for (k, f) in firsts.iter().enumerate() {
+        slot[*f] = k;
+    }
+    let mut memo_stats = crate::memo::MemoStats::default();
+    let mut explored = 0;
+    for (ii, inst) in insts.iter().enumerate() {
+        let first = classes.first_of[ii];
+        let Some(res) = &results[slot[first]] else {
+            for (_, alts) in &cfgs {
+                cells.iter_mut().find(|c| &c.alts == alts).unwrap().not_run += 1;
+            }
+            continue;
+        };
+        explored += 1;
+        for ((_, alts), r) in cfgs.iter().zip(&res.per_cfg) {
+            let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
+            let mut r = r.clone();
+            if ii == first {
+                memo_stats.add(&r.memo);
+            } else {
+                // Explored as the first of its class: the same runs, shown in this instance.
+                relabel(&mut r, &render::instance(m, inst), crate::instance::coincidences(inst));
+                r.elapsed = Duration::ZERO;
+            }
+            fold(m, cell, r);
+        }
+    }
+    let timed_out = (explored < insts.len()).then(|| format!("the time cap ({} s) was hit after {explored} of {} instances", scope.time_cap.as_secs(), insts.len()));
+    let run = RunInfo {
+        jobs: if helpers.is_some() { scope.jobs() } else { 1 },
+        jobs_asked: scope.jobs.is_some(),
+        threads,
+        explored: firsts.iter().filter(|f| results[slot[**f]].is_some()).count(),
+        merged: classes.merged(),
+        unread: classes.unread,
+        memo,
+        memo_stats,
+    };
+    Exploration { cells, census, instances: insts.len(), timed_out, elapsed: started.elapsed(), errors, run }
+}
+
+/// The runs each guarantee is claimed for (decision 6, provisional): the whole system, and once
+/// more for each set of hazards some guarantee does not tolerate, without them. The first pass
+/// also counts the steps and the hazards' effects.
+fn passes(cx: &Ctx, scope: &Scope) -> Vec<(Vec<bool>, Vec<bool>)> {
+    let m = cx.m;
     let mut passes: Vec<(Vec<bool>, Vec<bool>)> = vec![(vec![false; m.steps.len()], vec![false; m.claims.len()])];
     for (i, c) in m.claims.iter().enumerate() {
         // The parts of a liveness promise are read by the search for a loop, never checked alone.
@@ -697,10 +861,10 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
     // that changes what any claim checked reads is never put off. So claims that read different
     // fields are searched apart, each group with only its own reads visible (a claim about the
     // published log is not held back by steps that only move the source's consumer position).
-    if scope.por && por_unusable.is_none() {
+    if scope.por && cx.por_unusable.is_none() {
         let fields_of = |i: usize| -> BTreeSet<usize> {
             let c = &m.claims[i];
-            let mut f: BTreeSet<usize> = claim_reads[i].iter().map(|l| l.field).collect();
+            let mut f: BTreeSet<usize> = cx.claim_reads[i].iter().map(|l| l.field).collect();
             f.extend(c.witness);
             if let Some(a) = c.after {
                 // A claim checked after a step is grouped by that step too.
@@ -731,201 +895,348 @@ pub fn explore(m: &Model, scope: &Scope, proved: &Proved) -> Exploration {
         }
         passes = split;
     }
-    let cx = Ctx { m, step_codes, footprints, claim_reads, por_unusable };
-    let mut timed_out = None;
-    if scope.spike.census {
-        eprintln!("{}", crate::spike::census(m, &insts));
-    }
-    for (ii, inst) in insts.iter().enumerate() {
-        if scope.spike.shard.is_some_and(|(k, n)| ii % n != k) {
-            continue;
-        }
-        if Instant::now() > deadline {
-            timed_out = Some(format!(
-                "the time cap ({} s) was hit after {ii} of {} instances",
-                scope.time_cap.as_secs(),
-                insts.len()
-            ));
-            for (_, alts) in &cfgs {
-                let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
-                cell.not_run += (insts.len() - ii) as u64;
-            }
-            break;
-        }
-        install(m, &mut mach, inst);
-        // The layout of this instance's states, from the types of the fields.
-        let field_tys = {
-            let code = m.prog.type_code(m.state_mk).unwrap();
-            let mut t = mach.eval_in(&code, &[]);
-            let mut tys = Vec::new();
-            while let V::Pi(d, clo) = t {
-                tys.push((*d).clone());
-                t = mach.inst(&clo, V::stuck("a field"));
-            }
-            tys
-        };
-        let mut codec = Codec::new(&mut mach, m.state_mk, &field_tys);
-        let inst_text = render::instance(m, inst);
-        for (cfg_d, alts) in &cfgs {
-            let cell = cells.iter_mut().find(|c| &c.alts == alts).unwrap();
-            let none = vec![false; m.claims.len()];
-            let proved_here = proved.iter().find(|(a, _)| a == alts).map_or(&none, |(_, p)| p);
-            let t0 = Instant::now();
-            let cfg = mach.from_data(cfg_d);
-            let settings_text = render::settings(m, cfg_d);
-            let mut sym = if scope.state_symmetry && scope.spike.fault_budget.is_none() { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
-            if scope.spike.memo {
-                let all: Vec<R<Vec<Choice>>> = m.steps.iter().enumerate().map(|(si, s)| choices(&mut mach, &cx.step_codes[si], s.n_params + s.n_hidden, s.n_params, &cfg)).collect();
-                codec.memo = Some(crate::spike::Memo::new(&mut mach, &codec, &cx.footprints, &all, &cx.claim_reads, &cfg, scope.spike.memo_check));
-            }
-            let mut spent = [Duration::ZERO; 3];
-            let mut lap = Instant::now();
-            if !sym.is_trivial() {
-                let r = &mut cell.reductions;
-                r.symmetric_explorations += 1;
-                r.largest_group = r.largest_group.max(sym.order());
-                for d in sym.describe(m) {
-                    if r.renamings.len() < 6 {
-                        r.renamings.insert(d);
+    passes
+}
+
+/// The instances `items` (by index), explored by this thread and, where there are helpers, by
+/// others: each result in its instance's place (none where the time cap passed before it was
+/// started), and how many threads explored at least one.
+fn run_all(main: &mut Worker, plan: &Plan, items: &[usize], helpers: Option<&Helpers>, errors: &mut Vec<String>) -> (Vec<Option<InstanceResult>>, usize) {
+    let jobs = plan.scope.jobs();
+    let Some(helpers) = helpers.filter(|_| jobs > 1 && items.len() > 1) else {
+        return (items.iter().map(|ii| explore_instance(main, plan, *ii)).collect(), 1);
+    };
+    let next = AtomicUsize::new(0);
+    let take = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|k| *k < items.len());
+    let slots: Mutex<Vec<Option<InstanceResult>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    // Set once this thread has taken the last instance: a helper still waiting gives up.
+    let done = (Mutex::new(false), Condvar::new());
+    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let fingerprint = main.cx.m.fingerprint();
+    let threads = AtomicUsize::new(1);
+    std::thread::scope(|s| {
+        for _ in 1..jobs {
+            s.spawn(|| {
+                let (lock, cv) = &done;
+                let waited = cv.wait_timeout_while(lock.lock().unwrap(), helpers.cost, |d| !*d).unwrap().0;
+                if *waited {
+                    return;
+                }
+                drop(waited);
+                let model = match (helpers.rebuild)() {
+                    Ok(model) if model.fingerprint() == fingerprint => model,
+                    Ok(_) => {
+                        failures.lock().unwrap().push("a helper thread built a different model from the spec (an explorer bug); the other threads explored its share".into());
+                        return;
                     }
-                }
-            }
-            for (k, (excluded, check)) in passes.iter().enumerate() {
-                let pass = Pass { deadline, excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
-                if let Err(e) = bfs(&cx, &mut mach, &mut codec, &mut sym, inst, &cfg, &settings_text, &inst_text, scope, cell, &pass) {
-                    cell.errors.insert(e);
-                }
-            }
-            spent[0] = lap.elapsed();
-            lap = Instant::now();
-            // Liveness promises: a run ending in a loop (2026-12-13), searched without symmetry.
-            if !m.live.is_empty() {
-                let ls = crate::liveness::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline);
-                for (li, lc) in cell.liveness.iter_mut().enumerate() {
-                    lc.explorations += 1;
-                    match &ls {
-                        Err(e) => {
-                            lc.errors.insert(e.clone());
-                        }
-                        Ok(o) => {
-                            lc.states += o.states as u64;
-                            lc.relied.extend(o.relied[li].iter().cloned());
-                            lc.not_relied.extend(o.not_relied[li].iter().cloned());
-                            match &o.found[li] {
-                                crate::liveness::Found::Loop(t) => {
-                                    if lc.lasso.as_ref().is_none_or(|b| t.len < b.len) {
-                                        lc.lasso = Some(t.clone());
-                                    }
-                                }
-                                crate::liveness::Found::Inconclusive(w) => {
-                                    lc.inconclusive.get_or_insert(w.clone());
-                                }
-                                crate::liveness::Found::None => {}
-                            }
-                        }
-                    }
-                }
-            }
-            spent[1] = lap.elapsed();
-            lap = Instant::now();
-            // Claims across two runs (2026-12-14): pairs of runs, searched without symmetry.
-            if m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun) {
-                match crate::pairs::search(m, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, deadline) {
                     Err(e) => {
-                        cell.errors.insert(e);
+                        failures.lock().unwrap().push(format!("a helper thread could not build the model ({e}); the other threads explored its share"));
+                        return;
                     }
-                    Ok(o) => {
-                        cell.pairs.states += o.states as u64;
-                        cell.pairs.classes = cell.pairs.classes.max(o.classes as u64);
-                        cell.pairs.pairs += o.pairs;
-                        cell.pairs.capped |= o.capped;
-                        for (i, c) in m.claims.iter().enumerate() {
-                            if c.role == allium_elab::ClaimRole::TwoRun {
-                                cell.claims[i].claimed += 1;
-                            }
-                        }
-                        for (i, t) in o.exercised {
-                            if cell.claims[i].exercised.as_ref().is_none_or(|v| t.len < v.len) {
-                                cell.claims[i].exercised = Some(t);
-                            }
-                        }
-                        for (i, t) in o.violation {
-                            if cell.claims[i].violation.as_ref().is_none_or(|v| t.len < v.len) {
-                                cell.claims[i].violation = Some(t.clone());
-                            }
-                            cell.claims[i].exercised.get_or_insert(t);
-                        }
-                        for (i, ts) in o.not_promised {
-                            let e = cell.not_promised.entry(i).or_default();
-                            for (part, t, concl) in ts {
-                                match e.iter_mut().find(|(p, _, _)| p == &part) {
-                                    Some(x) if t.len < x.1.len => *x = (part, t, concl),
-                                    Some(_) => {}
-                                    None => e.push((part, t, concl)),
-                                }
-                            }
-                        }
+                };
+                let mut w = Worker::new(&model, plan.scope);
+                let mut joined = false;
+                while let Some(k) = take() {
+                    if !joined {
+                        joined = true;
+                        threads.fetch_add(1, Ordering::Relaxed);
                     }
+                    let r = explore_instance(&mut w, plan, items[k]);
+                    slots.lock().unwrap()[k] = r;
                 }
+            });
+        }
+        while let Some(k) = take() {
+            let r = explore_instance(main, plan, items[k]);
+            slots.lock().unwrap()[k] = r;
+        }
+        *done.0.lock().unwrap() = true;
+        done.1.notify_all();
+    });
+    errors.extend(failures.into_inner().unwrap());
+    (slots.into_inner().unwrap(), threads.into_inner())
+}
+
+/// Every value of the settings in one instance, on one thread: none where the time cap has passed.
+fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceResult> {
+    if Instant::now() > plan.deadline {
+        return None;
+    }
+    let (cx, mach) = (&w.cx, &mut w.mach);
+    let m = cx.m;
+    let scope = plan.scope;
+    let inst = &plan.insts[ii];
+    install(m, mach, inst);
+    // The layout of this instance's states, from the types of the fields.
+    let field_tys = {
+        let code = m.prog.type_code(m.state_mk).unwrap();
+        let mut t = mach.eval_in(&code, &[]);
+        let mut tys = Vec::new();
+        while let V::Pi(d, clo) = t {
+            tys.push((*d).clone());
+            t = mach.inst(&clo, V::stuck("a field"));
+        }
+        tys
+    };
+    let mut codec = Codec::new(mach, m.state_mk, &field_tys);
+    let inst_text = render::instance(m, inst);
+    let mut per_cfg = Vec::with_capacity(plan.cfgs.len());
+    for (k, (cfg_d, alts)) in plan.cfgs.iter().enumerate() {
+        let mut found = CellOutcome::empty(m, alts);
+        let none = vec![false; m.claims.len()];
+        let proved_here = plan.proved.iter().find(|(a, _)| a == alts).map_or(&none, |(_, p)| p);
+        let t0 = Instant::now();
+        let cfg = mach.from_data(cfg_d);
+        let settings_text = render::settings(m, cfg_d);
+        let mut sym = if scope.state_symmetry && scope.spike.fault_budget.is_none() { Symmetry::of(&codec, inst, cfg_d) } else { Symmetry::none() };
+        let symmetry = (!sym.is_trivial()).then(|| (sym.order(), sym.describe(m)));
+        let memo_mode = scope.memo.effective();
+        if memo_mode != crate::memo::MemoMode::Off {
+            let all: Vec<R<Vec<Choice>>> = m.steps.iter().enumerate().map(|(si, s)| choices(mach, &cx.step_codes[si], s.n_params + s.n_hidden, s.n_params, &cfg)).collect();
+            codec.memo = Some(crate::memo::Memo::new(m, mach, &codec, &cx.footprints, &all, &cx.claim_reads, &cfg, memo_mode == crate::memo::MemoMode::Check));
+        }
+        let mut spent = [Duration::ZERO; 3];
+        let mut lap = Instant::now();
+        for (k, (excluded, check)) in plan.passes.iter().enumerate() {
+            let pass = Pass { deadline: plan.deadline, excluded, check, proved: proved_here, stats: k == 0, por: scope.por };
+            if let Err(e) = bfs(cx, mach, &mut codec, &mut sym, inst, &cfg, &settings_text, &inst_text, scope, &mut found, &pass) {
+                found.errors.insert(e);
             }
-            spent[2] = lap.elapsed();
-            if scope.spike.stats {
-                let memo = codec.memo.as_ref().map_or(String::new(), |mm| {
-                    format!(
-                        "; memo {} hits, {} misses, {:.1} positions of {} per transition; claims {:?} (hits, misses)",
-                        mm.hits,
-                        mm.misses,
-                        mm.dep_positions as f64 / mm.transitions.max(1) as f64,
-                        mm.width,
-                        crate::spike::claim_counts(&codec).unwrap_or_default()
-                    )
-                });
-                eprintln!(
-                    "spike: instance {ii} [{inst_text}]: safety {:.3} s, loops {:.3} s, pairs {:.3} s; row width {}, atoms {}{memo}",
-                    spent[0].as_secs_f64(),
-                    spent[1].as_secs_f64(),
-                    spent[2].as_secs_f64(),
-                    codec.width(),
-                    codec.atom_count()
-                );
+        }
+        spent[0] = lap.elapsed();
+        lap = Instant::now();
+        // Liveness promises: a run ending in a loop (2026-12-13), and claims across two runs
+        // (2026-12-14): pairs of runs. Both searched without symmetry, over one graph of every
+        // reachable state where both are asked for.
+        let two_run = m.claims.iter().any(|c| c.role == allium_elab::ClaimRole::TwoRun);
+        let shared = (!m.live.is_empty() && two_run).then(|| crate::liveness::reachable(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, plan.deadline));
+        let live = (!m.live.is_empty()).then(|| match &shared {
+            Some(graph) => crate::liveness::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.state_cap, graph),
+            None => crate::liveness::search(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, plan.deadline),
+        });
+        spent[1] = lap.elapsed();
+        lap = Instant::now();
+        let pairs = two_run.then(|| match &shared {
+            Some(graph) => crate::pairs::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, graph, plan.deadline),
+            None => crate::pairs::search(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.steps, scope.state_cap, plan.deadline),
+        });
+        drop(shared);
+        spent[2] = lap.elapsed();
+        let memo = codec.memo.take().map(|mm| mm.stats).unwrap_or_default();
+        if scope.spike.stats {
+            eprintln!(
+                "spike: instance {ii} [{inst_text}]: safety {:.3} s, loops {:.3} s, pairs {:.3} s; row width {}, atoms {}; memo {memo:?}",
+                spent[0].as_secs_f64(),
+                spent[1].as_secs_f64(),
+                spent[2].as_secs_f64(),
+                codec.width(),
+                codec.atom_count()
+            );
+        }
+        // Exact probabilities over schedulers (2026-12-13), searched without symmetry.
+        let prob = (!m.probs.is_empty()).then(|| crate::prob::compute(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, plan.deadline));
+        if scope.random_runs > 0 {
+            let (before, per) = plan.seeds[k];
+            let seed = (ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (ii as u64 * per + before);
+            if let Err(e) = random_runs(cx, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, &mut found, proved_here, seed) {
+                found.errors.insert(e);
             }
-            codec.memo = None;
-            // Exact probabilities over schedulers (2026-12-13), searched without symmetry.
-            if !m.probs.is_empty() {
-                match crate::prob::compute(m, &mut mach, &mut codec, &cfg, scope.steps, scope.state_cap, deadline) {
-                    Err(e) => {
-                        for pc in cell.probability.iter_mut() {
-                            pc.errors.insert(e.clone());
-                        }
-                    }
-                    Ok((ranges, n)) => {
-                        for (pc, r) in cell.probability.iter_mut().zip(ranges) {
-                            pc.explorations += 1;
-                            pc.states += n as u64;
-                            pc.min = Some(pc.min.map_or(r.min, |x| x.min(r.min)));
-                            pc.max = Some(pc.max.map_or(r.max, |x| x.max(r.max)));
-                        }
-                    }
-                }
-            }
-            if scope.random_runs > 0 {
-                let seed = (ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cell.explorations;
-                if let Err(e) = random_runs(&cx, &mut mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope, cell, proved_here, seed) {
-                    cell.errors.insert(e);
-                }
-            }
-            cell.explorations += 1;
-            cell.elapsed += t0.elapsed();
+        }
+        per_cfg.push(CfgResult { found, symmetry, live, pairs, prob, memo, elapsed: t0.elapsed() });
+    }
+    Some(InstanceResult { per_cfg })
+}
+
+/// A result explored for another instance of the same class, shown in this one: its own instance
+/// line, and its own rank among runs of equal length.
+fn relabel(r: &mut CfgResult, instance: &str, rank: u32) {
+    let bfs_trace = |t: &mut Option<Trace>| {
+        if let Some(t) = t {
+            t.instance = instance.to_string();
+            t.coincidences = rank;
+        }
+    };
+    let f = &mut r.found;
+    for c in &mut f.claims {
+        for t in [&mut c.violation, &mut c.exercised, &mut c.random, &mut c.beyond] {
+            bfs_trace(t);
         }
     }
-    Exploration {
-        cells,
-        census,
-        instances: insts.len(),
-        timed_out,
-        elapsed: started.elapsed(),
-        errors,
+    for h in &mut f.hazards {
+        for t in [&mut h.example_unchanged, &mut h.example_kept, &mut h.example_changing, &mut h.example_refused] {
+            bfs_trace(t);
+        }
     }
+    bfs_trace(&mut f.deadlock);
+    // The search for loops and of pairs rank no instance.
+    if let Some(Ok(o)) = &mut r.live {
+        for found in &mut o.found {
+            if let crate::liveness::Found::Loop(t) = found {
+                t.instance = instance.to_string();
+            }
+        }
+    }
+    if let Some(Ok(o)) = &mut r.pairs {
+        for t in o.violation.values_mut().chain(o.exercised.values_mut()).chain(o.not_promised.values_mut().flat_map(|v| v.iter_mut().map(|x| &mut x.1))) {
+            t.instance = instance.to_string();
+        }
+    }
+}
+
+/// `new` where it is better than `old` ([`better`]): of equally good runs, the one met first is
+/// kept, as when one search runs after another.
+fn keep_better(old: &mut Option<Trace>, new: Option<Trace>) {
+    if let Some(t) = new {
+        if better(old, t.len, t.coincidences) {
+            *old = Some(t);
+        }
+    }
+}
+
+/// What a cap message is about (one found where a step's write was cut keeps its first run).
+fn capped_key(msg: &str) -> &str {
+    msg.split(" (first after ").next().unwrap_or(msg)
+}
+
+/// Fold one exploration's result into its cell, as if it had been searched into the cell
+/// directly after every exploration before it.
+fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
+    if let Some((order, described)) = r.symmetry {
+        let red = &mut cell.reductions;
+        red.symmetric_explorations += 1;
+        red.largest_group = red.largest_group.max(order);
+        for d in described {
+            if red.renamings.len() < 6 {
+                red.renamings.insert(d);
+            }
+        }
+    }
+    // The safety search and the random runs.
+    let f = r.found;
+    for (c, n) in cell.claims.iter_mut().zip(f.claims) {
+        c.claimed += n.claimed;
+        c.not_claimed += n.not_claimed;
+        c.errors.extend(n.errors);
+        keep_better(&mut c.violation, n.violation);
+        keep_better(&mut c.exercised, n.exercised);
+        keep_better(&mut c.random, n.random);
+        keep_better(&mut c.beyond, n.beyond);
+    }
+    for (a, b) in cell.fired.iter_mut().zip(f.fired) {
+        *a += b;
+    }
+    for (h, n) in cell.hazards.iter_mut().zip(f.hazards) {
+        h.changing += n.changing;
+        h.unchanged += n.unchanged;
+        h.refused += n.refused;
+        keep_better(&mut h.example_unchanged, n.example_unchanged);
+        keep_better(&mut h.example_kept, n.example_kept);
+        keep_better(&mut h.example_changing, n.example_changing);
+        keep_better(&mut h.example_refused, n.example_refused);
+    }
+    cell.states += f.states;
+    cell.transitions += f.transitions;
+    cell.restricted_states += f.restricted_states;
+    cell.bounded |= f.bounded;
+    for c in f.capped {
+        if !cell.capped.iter().any(|x| capped_key(x) == capped_key(&c)) {
+            cell.capped.push(c);
+        }
+    }
+    cell.errors.extend(f.errors);
+    let (red, n) = (&mut cell.reductions, f.reductions);
+    red.reduced += n.reduced;
+    red.full += n.full;
+    red.renamed += n.renamed;
+    red.por_off.extend(n.por_off);
+    cell.random_runs += f.random_runs;
+    cell.random_steps += f.random_steps;
+    keep_better(&mut cell.deadlock, f.deadlock);
+    // The search for loops.
+    if let Some(ls) = r.live {
+        for (li, lc) in cell.liveness.iter_mut().enumerate() {
+            lc.explorations += 1;
+            match &ls {
+                Err(e) => {
+                    lc.errors.insert(e.clone());
+                }
+                Ok(o) => {
+                    lc.states += o.states as u64;
+                    lc.relied.extend(o.relied[li].iter().cloned());
+                    lc.not_relied.extend(o.not_relied[li].iter().cloned());
+                    match &o.found[li] {
+                        crate::liveness::Found::Loop(t) => {
+                            if lc.lasso.as_ref().is_none_or(|b| t.len < b.len) {
+                                lc.lasso = Some(t.clone());
+                            }
+                        }
+                        crate::liveness::Found::Inconclusive(w) => {
+                            lc.inconclusive.get_or_insert(w.clone());
+                        }
+                        crate::liveness::Found::None => {}
+                    }
+                }
+            }
+        }
+    }
+    // The search of pairs of runs.
+    match r.pairs {
+        None => {}
+        Some(Err(e)) => {
+            cell.errors.insert(e);
+        }
+        Some(Ok(o)) => {
+            cell.pairs.states += o.states as u64;
+            cell.pairs.classes = cell.pairs.classes.max(o.classes as u64);
+            cell.pairs.pairs += o.pairs;
+            cell.pairs.capped |= o.capped;
+            for (i, c) in m.claims.iter().enumerate() {
+                if c.role == allium_elab::ClaimRole::TwoRun {
+                    cell.claims[i].claimed += 1;
+                }
+            }
+            for (i, t) in o.exercised {
+                if cell.claims[i].exercised.as_ref().is_none_or(|v| t.len < v.len) {
+                    cell.claims[i].exercised = Some(t);
+                }
+            }
+            for (i, t) in o.violation {
+                if cell.claims[i].violation.as_ref().is_none_or(|v| t.len < v.len) {
+                    cell.claims[i].violation = Some(t.clone());
+                }
+                cell.claims[i].exercised.get_or_insert(t);
+            }
+            for (i, ts) in o.not_promised {
+                let e = cell.not_promised.entry(i).or_default();
+                for (part, t, concl) in ts {
+                    match e.iter_mut().find(|(p, _, _)| p == &part) {
+                        Some(x) if t.len < x.1.len => *x = (part, t, concl),
+                        Some(_) => {}
+                        None => e.push((part, t, concl)),
+                    }
+                }
+            }
+        }
+    }
+    // Exact probabilities over schedulers.
+    match r.prob {
+        None => {}
+        Some(Err(e)) => {
+            for pc in cell.probability.iter_mut() {
+                pc.errors.insert(e.clone());
+            }
+        }
+        Some(Ok((ranges, n))) => {
+            for (pc, r) in cell.probability.iter_mut().zip(ranges) {
+                pc.explorations += 1;
+                pc.states += n as u64;
+                pc.min = Some(pc.min.map_or(r.min, |x| x.min(r.min)));
+                pc.max = Some(pc.max.map_or(r.max, |x| x.max(r.max)));
+            }
+        }
+    }
+    cell.explorations += 1;
+    cell.elapsed += r.elapsed;
 }
 
 /// One search of an instance: the steps left out, the guarantees checked, those a proof covers
@@ -1129,14 +1440,15 @@ fn bfs(
             if !claimed[i] || done(i, &found, &exer) || c.after.is_some() {
                 continue;
             }
-            // Speed spike: where the memo knows the claim holds and it is exercised already,
-            // there is nothing to do.
+            // Where the memo knows the claim holds and it is exercised already, there is nothing
+            // to do.
             if exer[i] && codec.memo.is_some() {
                 let f = claims_cfg[i].clone();
-                let holds = crate::spike::claim_holds(mach, codec, i, 0, &row, &mut |mach| {
+                let holds = crate::memo::claim_holds(mach, codec, i, crate::memo::WHOLE, &row, &mut |mach| {
                     let p = mach.apply(f.clone(), sv.clone());
                     mach.decide(&p)
-                });
+                })?;
+                // Where the machine cannot decide it, the claim's error is reported below.
                 if holds == Ok(true) {
                     continue;
                 }
@@ -1193,14 +1505,14 @@ fn bfs(
             continue;
         }
         // Every choice of every step: the state after, or the guard that fails.
-        let mut fs: Vec<(usize, Vec<Result<crate::spike::Post, u16>>)> = Vec::new();
+        let mut fs: Vec<(usize, Vec<Result<crate::memo::Post, u16>>)> = Vec::new();
         for (si, step) in m.steps.iter().enumerate() {
             if pass.excluded[si] {
                 continue;
             }
             let cannot = |e: &String| format!("cannot run `{}`: {e}", step.signature);
             let step_choices = step_choices[si].as_ref().map_err(cannot)?;
-            fs.push((si, crate::spike::fire(mach, codec, si, step_choices, step.n_hyps, &row, &sv, &fields).map_err(|e| cannot(&e))?));
+            fs.push((si, crate::memo::fire(mach, codec, si, step_choices, step.n_hyps, &row, &sv, &fields).map_err(|e| cannot(&e))?));
         }
         // A deadlock (PRIN-12): some send waits for a take, and nothing of the design can happen.
         if pass.stats {

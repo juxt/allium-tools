@@ -204,6 +204,40 @@ fn prefix_of(name: &str) -> String {
 }
 
 impl Model {
+    /// A hash of everything the explorer reads: every constant's name and kernel term, and the
+    /// model's own lists. Two models built from one spec must agree on it before one stands in
+    /// for the other (a helper thread's, [`crate::explore::Helpers`]).
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.prog.names.hash(&mut h);
+        for e in &self.prog.entries {
+            match e {
+                Entry::Def { term, .. } => term.hash(&mut h),
+                Entry::Ind { ty, ctors, .. } => (ty, ctors).hash(&mut h),
+                Entry::Ctor { ind, ty, .. } => (ind, ty).hash(&mut h),
+                Entry::Rec { ind, rules, .. } => (ind, rules).hash(&mut h),
+                Entry::Axiom { ty } => ty.hash(&mut h),
+            }
+        }
+        self.component.hash(&mut h);
+        self.fields.hash(&mut h);
+        for s in &self.steps {
+            (s.ctor, &s.name, &s.signature, s.n_params, s.n_hidden, s.n_hyps).hash(&mut h);
+        }
+        for c in &self.claims {
+            (c.cid, &c.name, &c.binders, c.after, c.witness, &c.excluded, &c.pairs).hash(&mut h);
+        }
+        for a in &self.interpreted {
+            (a.cid, &a.name).hash(&mut h);
+        }
+        for c in &self.carriers {
+            (c.cid, &c.name).hash(&mut h);
+        }
+        (&self.pinned, &self.restricted, &self.deciders, self.numbers, self.state_mk, self.settings_ty).hash(&mut h);
+        h.finish()
+    }
+
     pub fn new(e: &Elaborated) -> Result<Model, String> {
         let prog = Program::new(&e.core.env);
         let comp = e.component.clone();

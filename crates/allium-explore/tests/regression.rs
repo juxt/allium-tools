@@ -74,13 +74,32 @@ fn scopes() -> Vec<(&'static str, allium_explore::instance::Scope)> {
 
 #[test]
 fn the_search_finds_what_it_found_before() {
+    check_against_record(|s| s);
+}
+
+/// The same record with every step and claim the memo answers run again by the machine and
+/// compared (`--memo-check`): a disagreement is an error, so the record would move.
+#[test]
+fn every_remembered_step_and_claim_agrees_with_the_machine() {
+    check_against_record(|s| allium_explore::instance::Scope { memo: allium_explore::memo::MemoMode::Check, ..s });
+}
+
+/// The same record with no memo, on one thread, every instance explored: the search as it was
+/// before 2026-12-14.
+#[test]
+fn without_the_memo_threads_or_merging_the_search_finds_the_same() {
+    check_against_record(|s| allium_explore::instance::Scope { memo: allium_explore::memo::MemoMode::Off, jobs: Some(1), merge_unread: false, ..s });
+}
+
+fn check_against_record(how: impl Fn(allium_explore::instance::Scope) -> allium_explore::instance::Scope) {
     let mut got = String::new();
     for (name, scope) in scopes() {
+        let scope = how(scope);
         let _ = writeln!(got, "== {name}");
         got.push_str(&record(&ledger(TARGET, scope, true)));
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORD);
-    if std::env::var_os("ALLIUM_UPDATE_RECORD").is_some() {
+    if std::env::var_os("ALLIUM_UPDATE_RECORD").is_some() && how(allium_explore::instance::Scope::default()).memo == allium_explore::memo::MemoMode::On {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &got).unwrap();
         return;

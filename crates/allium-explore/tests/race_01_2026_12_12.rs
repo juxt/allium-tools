@@ -21,7 +21,15 @@ fn snapshot(check: &str) -> String {
     format!("SnapshotStore(requests: requests, replies: replies, changes: postings, check: {check})")
 }
 
+/// `LEDGER_01_MEMO=off|check` and `LEDGER_01_JOBS=n` change how the search runs (for timing it).
 fn options() -> Options {
+    let mut scope = Scope { state_cap: 2_000_000, ..Scope::default() };
+    match std::env::var("LEDGER_01_MEMO").as_deref() {
+        Ok("off") => scope.memo = allium_explore::memo::MemoMode::Off,
+        Ok("check") => scope.memo = allium_explore::memo::MemoMode::Check,
+        _ => {}
+    }
+    scope.jobs = std::env::var("LEDGER_01_JOBS").ok().and_then(|v| v.parse().ok());
     let libraries = ["log", "store", "kafka-3-7-1", "queue"]
         .iter()
         .map(|l| {
@@ -29,7 +37,7 @@ fn options() -> Options {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None }
+    Options { scope, proofs: vec![], libraries, imports: None, record: None }
 }
 
 fn ledger(src: &str, db: Option<&str>, steps: Option<u32>) -> Ledger {
@@ -152,4 +160,43 @@ fn the_store_s_bound_of_two_replies_is_overtaken() {
     assert_eq!(shape(&r), (Word::Fails, Some(4)));
     assert!(r.trace.as_ref().unwrap().note.contains("fails for tx = attempt(w1, first)"), "{}", r.trace.unwrap().note);
     assert_eq!(shape(&verdict(&l, "answers-every-commit", READ_COMMITTED)), (Word::Fails, Some(5)));
+}
+
+/// `LEDGER_01=1 cargo test -p allium-explore --test race_01_2026_12_12 print -- --nocapture`
+/// prints the ledgers these tests read: every isolation level as written (the `two-tellers`
+/// scope), and read committed at 12 steps.
+#[test]
+fn print() {
+    if std::env::var("LEDGER_01").is_err() {
+        return;
+    }
+    println!("{}", ledger(SPEC, None, None).human());
+    println!("{}", ledger(SPEC, Some(READ_COMMITTED), Some(12)).human());
+}
+
+/// Every isolation level as written, with every step and claim the memo answers run again by the
+/// machine (`--memo-check`), and on one thread with every instance explored: what the search
+/// finds is the same.
+#[test]
+fn how_the_search_runs_changes_nothing_it_finds() {
+    use allium_explore::memo::MemoMode;
+    let run = |how: &dyn Fn(&mut Scope)| {
+        let mut opts = options();
+        how(&mut opts.scope);
+        let req = Request { scope: Some("two-tellers".into()), ..Request::default() };
+        let l = run_with(SPEC, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+        let h = l.human();
+        let at = h.find("== performance ==").unwrap_or(h.len());
+        // How the run was asked for names the options that differ.
+        let found: Vec<&str> = h[..at].lines().filter(|x| !x.starts_with("  asked for with") && !x.starts_with("  the default scope")).collect();
+        let untimed: Vec<String> = l.performance.iter().map(|p| p.rsplit_once([',', ';']).map_or(p.as_str(), |(a, _)| a).to_string()).collect();
+        format!("{}\n{}", found.join("\n"), untimed.join("\n"))
+    };
+    let reference = run(&|s| {
+        s.memo = MemoMode::Off;
+        s.jobs = Some(1);
+        s.merge_unread = false;
+    });
+    assert_eq!(run(&|s| s.memo = MemoMode::Check), reference, "check mode");
+    assert_eq!(run(&|_| {}), reference, "the default");
 }
