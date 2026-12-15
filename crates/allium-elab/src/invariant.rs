@@ -393,9 +393,27 @@ impl Elaborated {
         }
         self.core.set_proof_moves(Some(lemmas.to_vec()));
         let facts = self.world_facts_pub();
+        let tr = std::env::var("ALLIUM_TRACE_SEARCH").is_ok_and(|v| ob.headline.contains(&v));
         let found = self.core.auto_with(&facts, &target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+        // Then with the extended moves (2026-12-15), only where the search without them fails.
+        let found = match found {
+            Some(p) => Some(p),
+            None => {
+                crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
+                self.core.set_extended(true);
+                let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
+                let r = self.core.auto_with(&facts, &target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+                self.core.set_extended(false);
+                crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
+                r
+            }
+        };
         let used = self.core.trail.clone();
         self.core.set_proof_moves(None);
+        if found.is_none() && std::env::var("ALLIUM_DEBUG_PROOF").is_ok() {
+            let w = self.core.whnf(&target);
+            eprintln!("OPEN {}\n  {}", ob.headline, self.core.shown_term(&w));
+        }
         match found {
             Some(p) => Ok((p, How::Search { used: tidy(used) })),
             None => Err("the search found no proof".into()),
@@ -407,6 +425,16 @@ impl Elaborated {
         self.core.set_proof_moves(Some(lemmas.to_vec()));
         let facts = self.world_facts_pub();
         let found = self.core.auto_with(&facts, target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+        let found = match found {
+            Some(p) => Some(p),
+            None => {
+                self.core.set_extended(true);
+                let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
+                let r = self.core.auto_with(&facts, target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+                self.core.set_extended(false);
+                r
+            }
+        };
         let used = self.core.trail.clone();
         self.core.set_proof_moves(None);
         match found {

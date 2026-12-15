@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 pub mod budget;
+pub mod cti;
 pub mod exec;
 pub mod explore;
 pub mod footprint;

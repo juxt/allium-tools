@@ -55,12 +55,37 @@ pub const LEMMAS: &[&str] = &["List.all-filter-none"];
 /// `List.agree-all-equal` is applied by the move "the value a claim pins" (below).
 pub const PROOF_LEMMAS: &[&str] = &["List.all-filter-none", "List.any-concat-left", "List.any-weaken-concat", "List.agree-all-equal"];
 
+/// The facts the extended moves (2026-12-15) chain forward from, as hypotheses: each a fact of the
+/// prelude (checked when it loads; none an axiom) whose premises are found among the hypotheses.
+pub const FORWARD_LEMMAS: &[&str] = &["Nat.ble-past", "List.take-while-all"];
+
+/// The facts the extended moves apply to the goal, besides the proof moves' own.
+pub const EXTENDED_LEMMAS: &[&str] = &["Nat.le-step"];
+
+/// [`FORWARD_LEMMAS`] as hypotheses: each fact and its statement.
+pub(crate) fn forward_facts(core: &mut Core) -> Vec<(Ex, Ex)> {
+    let mut out = Vec::new();
+    for l in FORWARD_LEMMAS {
+        if let Some(info) = core.env.get(&Name::new(l)) {
+            let ty = info.ty.clone();
+            let ty = core.from_kernel(&ty);
+            out.push((core::cnst(l), ty));
+        }
+    }
+    out
+}
+
 /// The most facts forward chaining adds at one goal.
 const FORWARD_FACTS: usize = 12;
 
 /// The most cases on a stuck choice along one path of the search: each multiplies the work, and
 /// the arguments the intake needs take up to four.
 const SPLITS: u32 = 4;
+
+/// The same, in a proof that satisfies `Invariant` (2026-12-15): a step of a component nested in
+/// a composition reads the key it updates, the payment it filters by and the maybe it matches,
+/// each a choice of its own.
+const PROOF_SPLITS: u32 = 12;
 
 /// The moves that work out normal forms (case splits, applying a fact, forward chaining) are
 /// costly on claims over logs, so each search has a separate allowance for them: small for a
@@ -72,7 +97,11 @@ pub const ARGUMENT_ALLOWANCE: u64 = 4000;
 /// may take (2026-12-12): each such obligation is the whole step at once, not split by the
 /// prefix of a queue, so it carries the argument of every case.
 pub const PROOF_STEPS: u64 = 5_000;
+pub const PROOF_DEPTH: u32 = 24;
 pub const PROOF_ALLOWANCE: u64 = 10_000;
+
+/// Debugging only: print every goal the search tries (set around one obligation).
+pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Hyp {
@@ -87,6 +116,10 @@ struct Hyp {
     norm: Option<Ex>,
     /// Its statement in weak head normal form.
     w: Ex,
+    /// For an every-value statement: the values it has been instantiated at (by local).
+    inst: Vec<Vec<u32>>,
+    /// For a condition on a statement about every value: whether its condition was searched for.
+    mp_tried: bool,
 }
 
 impl Core {
@@ -94,6 +127,24 @@ impl Core {
     /// after [`SEARCH_STEPS`] goals: past that, an obligation is left open, never guessed.
     pub fn auto(&mut self, goal: &Ex, depth: u32) -> Option<Ex> {
         self.auto_with(&[], goal, depth, SEARCH_STEPS, PLAIN_ALLOWANCE)
+    }
+
+    /// The normal form the search reads: in a proof that satisfies `Invariant`, with comparisons
+    /// of numbers kept whole ([`Core::normalise_arith`]).
+    pub(crate) fn nf(&mut self, e: &Ex) -> Ex {
+        if self.extended {
+            self.normalise_arith(e)
+        } else {
+            self.normalise(e)
+        }
+    }
+
+    /// Turn the extended moves (2026-12-15) on or off; the facts applied change with them.
+    pub(crate) fn set_extended(&mut self, on: bool) {
+        if self.extended != on {
+            self.extended = on;
+            self.lemmas = None;
+        }
     }
 
     /// Take one costly move from the allowance, if any is left.
@@ -134,7 +185,7 @@ impl Core {
         if let Some(n) = &hyps[i].norm {
             return n.clone();
         }
-        let n = self.normalise(&hyps[i].ty);
+        let n = self.nf(&hyps[i].ty);
         hyps[i].norm = Some(n.clone());
         n
     }
@@ -144,10 +195,13 @@ impl Core {
     fn lemma_statements(&mut self) -> Vec<(String, Ex)> {
         if self.lemmas.is_none() {
             let mut out = Vec::new();
-            let names: Vec<String> = match &self.proof_moves {
+            let mut names: Vec<String> = match &self.proof_moves {
                 Some(ls) => ls.iter().filter(|l| l.as_str() != "List.agree-all-equal").cloned().collect(),
                 None => LEMMAS.iter().map(|l| l.to_string()).collect(),
             };
+            if self.extended {
+                names.extend(EXTENDED_LEMMAS.iter().map(|l| l.to_string()));
+            }
             for l in &names {
                 if let Some(info) = self.env.get(&Name::new(l)) {
                     let ty = info.ty.clone();
@@ -169,7 +223,7 @@ impl Core {
     fn push_hyp(&mut self, hyps: &mut Vec<Hyp>, proof: Ex, ty: Ex) {
         let w = self.whnf(&ty);
         let born = self.tick();
-        hyps.push(Hyp { proof: proof.clone(), ty, used: false, born, norm: None, w: w.clone() });
+        hyps.push(Hyp { proof: proof.clone(), ty, used: false, born, norm: None, w: w.clone(), inst: Vec::new(), mp_tried: false });
         let (head, args) = core::spine(&w);
         if core::const_name(&head) == Some("And") && args.len() == 2 {
             let (a, b) = (args[0].clone(), args[1].clone());
@@ -267,7 +321,7 @@ impl Core {
         let lemma = Name::new("List.agree-all-equal");
         self.env.get(&lemma)?;
         let mut in_scope = Vec::new();
-        free_locals(&self.normalise(goal), &mut Vec::new(), &mut in_scope);
+        free_locals(&self.nf(goal), &mut Vec::new(), &mut in_scope);
         for h in hyps.iter() {
             free_locals(&h.ty, &mut Vec::new(), &mut in_scope);
         }
@@ -327,6 +381,38 @@ impl Core {
         None
     }
 
+    /// Debugging only: a term with each projection of the state (`State.rec ... field s`) shown
+    /// as `field s`.
+    pub(crate) fn pretty(&self, e: &Ex) -> String {
+        fn fold(e: &Ex) -> Ex {
+            let (head, args) = core::spine(e);
+            if core::const_name(&head).is_some_and(|n| n.ends_with("State.rec")) && args.len() >= 3 {
+                let mut body = args[1].clone();
+                let mut names = Vec::new();
+                while let E::Lam(x, _, b) = &*body.clone() {
+                    names.push(*x);
+                    body = b.clone();
+                }
+                if let E::Local(f) = &*body {
+                    if names.contains(f) {
+                        let mut out = core::local(*f);
+                        for a in &args[2..] {
+                            out = core::app(out, fold(a));
+                        }
+                        return out;
+                    }
+                }
+            }
+            match &**e {
+                E::App(f, a) => core::app(fold(f), fold(a)),
+                E::Lam(x, t, b) => Rc::new(E::Lam(*x, fold(t), fold(b))),
+                E::Pi(x, t, b) => Rc::new(E::Pi(*x, fold(t), fold(b))),
+                _ => e.clone(),
+            }
+        }
+        self.shown_term(&fold(e))
+    }
+
     /// A term as the proof record shows it: the kernel's form, with the component's prefix off.
     pub(crate) fn shown_term(&self, e: &Ex) -> String {
         // Locals by their names.
@@ -359,6 +445,10 @@ impl Core {
         }
         self.search_steps -= 1;
         let g = self.whnf(goal);
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            let hs: Vec<String> = hyps.iter().map(|h| self.shown_term(&h.ty)).collect();
+            eprintln!("GOAL d{depth} {}\n   HYPS {}", self.shown_term(&g), hs.join("\n        "));
+        }
         for h in hyps.iter().rev() {
             // Two statements headed by different rigid names (after computing at the head)
             // are not the same: skip the full comparison.
@@ -410,6 +500,12 @@ impl Core {
         if let Some(r) = self.substitute(hyps, &g, depth) {
             return r;
         }
+        // A stuck value known to be an alternative: put the alternative in its place (proofs).
+        if self.extended {
+            if let Some(r) = self.rewrite(hyps, &g, depth, chained) {
+                return r;
+            }
+        }
         // Apply an implication whose conclusion is the goal (or false).
         for i in (0..hyps.len()).rev() {
             let h = hyps[i].clone();
@@ -430,9 +526,47 @@ impl Core {
                 }
             }
         }
-        // What the hypotheses give together (forward chaining), then the search goes on with it.
+        // A hypothesis `(every x. P(x)) implies Q` (an invariant with a condition): its condition
+        // searched for once, from what is at hand (proofs only); with it, `Q` joins.
+        if self.extended && self.search_costly > 0 {
+            for i in 0..hyps.len() {
+                if hyps[i].mp_tried {
+                    continue;
+                }
+                let w = hyps[i].w.clone();
+                let E::Pi(x, dom, cod) = &*w else { continue };
+                if !self.is_prop(dom) || mentions_local(cod, *x) || !matches!(&*self.whnf(dom), E::Pi(..)) {
+                    continue;
+                }
+                hyps[i].mp_tried = true;
+                self.costly();
+                let mark = hyps.len();
+                if let Some(pd) = self.search(hyps, dom, depth - 1, chained) {
+                    hyps.truncate(mark);
+                    let p = core::app(hyps[i].proof.clone(), pd);
+                    let t = cod.clone();
+                    if !hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
+                        self.push_hyp(hyps, p, t);
+                        let r = self.search(hyps, goal, depth, chained);
+                        hyps.truncate(mark);
+                        hyps[i].mp_tried = false;
+                        return r;
+                    }
+                }
+                hyps.truncate(mark);
+            }
+        }
+        // An every-value hypothesis with no premise at the values in scope (proofs only), then
+        // the search goes on with what it gives.
         let now = self.search_clock;
         let mark = hyps.len();
+        if self.extended && self.search_costly > 0 && self.instantiate(hyps, &g) {
+            self.costly();
+            let r = self.search(hyps, goal, depth, now);
+            hyps.truncate(mark);
+            return r;
+        }
+        // What the hypotheses give together (forward chaining), then the search goes on with it.
         if self.search_costly > 0 && self.forward(hyps, chained) {
             self.costly();
             let r = self.search(hyps, goal, depth, now);
@@ -637,7 +771,7 @@ impl Core {
             // from a case split, say): replacing `x` would leave it ill-typed.
             // Normal forms: a proof the goal or a hypothesis mentions only before it computes
             // (the evidence of a case already taken) does not count.
-            let gn = self.normalise(goal);
+            let gn = self.nf(goal);
             let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
             let mut free = Vec::new();
             free_locals(&gn, &mut Vec::new(), &mut free);
@@ -668,7 +802,7 @@ impl Core {
                 let t = self.subst(&norms[j], x, &r);
                 let born = self.tick();
                 let w = self.whnf(&t);
-                next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w });
+                next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w, inst: h.inst.clone(), mp_tried: h.mp_tried });
             }
             let g2 = self.subst(&gn, x, &r);
             let res = self.search(&mut next, &g2, depth, 0).map(|pf| {
@@ -677,6 +811,78 @@ impl Core {
                 let motive = self.lam(z, self.subst(&gn, x, &core::local(z)));
                 core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, r.clone(), core::local(x), r_x.clone(), pf])
             });
+            return Some(res);
+        }
+        None
+    }
+
+    /// Where a hypothesis says a value that does not compute is an alternative (`v = C(xs)`, a
+    /// case's equation, a guard), carry on with the alternative in its place, in the goal and
+    /// every other hypothesis that mentions it (a move for proofs, 2026-12-15). `None` if there is
+    /// no such hypothesis with anything to rewrite; otherwise the result of the search that
+    /// follows (no backtracking).
+    fn rewrite(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Option<Ex>> {
+        // Equations with an alternative or a number on the right first, then any other whose
+        // right side does not contain its left (`taken = count(delivered)`).
+        for general in [false, true] {
+            if let Some(r) = self.rewrite_pass(hyps, goal, depth, chained, general) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn rewrite_pass(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64, general: bool) -> Option<Option<Ex>> {
+        for i in (0..hyps.len()).rev() {
+            let (head, args) = core::spine(&hyps[i].w);
+            if core::const_name(&head) != Some("Eq") || args.len() != 3 {
+                continue;
+            }
+            let (ty, a, b) = (args[0].clone(), args[1].clone(), args[2].clone());
+            if self.is_prop(&ty) || matches!(&*self.whnf(&ty), E::Pi(..)) || matches!(&*a, E::Local(_)) {
+                continue;
+            }
+            let value = |this: &mut Self, e: &Ex| this.ctor_of(e).is_some() || matches!(&*this.whnf(e), E::Nat(_));
+            if value(self, &a) || (!general && !value(self, &b)) {
+                continue;
+            }
+            let a = self.nf(&a);
+            if general {
+                let bn = self.nf(&b);
+                if contains_alpha(&bn, &a) || core::alpha_eq(&a, &bn) {
+                    continue;
+                }
+            }
+            let gn = self.nf(goal);
+            let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
+            let in_goal = contains_alpha(&gn, &a);
+            let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| *j != i && contains_alpha(&norms[*j], &a)).collect();
+            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("REWRITE? {} in_goal={in_goal} in_hyps={in_hyps:?}", self.shown_term(&a).chars().take(100).collect::<String>());
+            }
+            if !in_goal && in_hyps.is_empty() {
+                continue;
+            }
+            let e = hyps[i].proof.clone();
+            let b_a = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), b.clone(), e.clone()]);
+            let mut next = Vec::new();
+            for (j, h) in hyps.iter().enumerate() {
+                if !in_hyps.contains(&j) {
+                    next.push(h.clone());
+                    continue;
+                }
+                let z = self.fresh_local("z", ty.clone());
+                let motive = self.lam(z, self.abstract_term_alpha(&norms[j], &a, z));
+                let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive.clone(), a.clone(), b.clone(), e.clone(), h.proof.clone()]);
+                let t = self.whnf(&core::app(motive, b.clone()));
+                let born = self.tick();
+                let w = self.whnf(&t);
+                next.push(Hyp { proof: p, ty: t, used: false, born, norm: None, w, inst: h.inst.clone(), mp_tried: h.mp_tried });
+            }
+            let z = self.fresh_local("z", ty.clone());
+            let gmotive = self.lam(z, self.abstract_term_alpha(&gn, &a, z));
+            let g2 = self.whnf(&core::app(gmotive.clone(), b.clone()));
+            let res = self.search(&mut next, &g2, depth, chained).map(|pf| core::apps(core::cnst("Eq.subst"), [ty.clone(), gmotive, b.clone(), a.clone(), b_a.clone(), pf]));
             return Some(res);
         }
         None
@@ -723,7 +929,24 @@ impl Core {
                 self.restore(snap);
                 continue;
             };
-            let want = self.normalise(&dom);
+            // A rule with no every-value parameter whose premise is itself a statement about
+            // every value (`(every p. ...) implies ...`, an invariant with a condition): its
+            // premise is matched against every hypothesis, as stated (proofs only).
+            if self.extended && Rc::ptr_eq(&proof, &rule.proof) && matches!(&*self.whnf(&dom), E::Pi(..)) {
+                let found = (0..n).filter(|j| *j != r).find(|j| self.defeq(&hyps[*j].ty, &dom));
+                self.restore(snap);
+                if let Some(j) = found {
+                    let fp = hyps[j].proof.clone();
+                    if let Some((p, t)) = self.finish_chain(core::app(proof.clone(), fp.clone()), self.subst(&cod, x, &fp), hyps) {
+                        if !hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
+                            self.push_hyp(hyps, p, t);
+                            added += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            let want = self.nf(&dom);
             for f in &facts {
                 if *f == r || (hyps[*f].born <= chained && rule.born <= chained) {
                     continue;
@@ -749,6 +972,72 @@ impl Core {
                 }
             }
             self.restore(snap);
+        }
+        added > 0
+    }
+
+    /// An every-value hypothesis with no premise (`every p. Q(p)`: the invariant before the step)
+    /// at each value in scope of its binders' types (a move for proofs, 2026-12-15: instantiation
+    /// over the names in scope, as provers for the effectively propositional fragment do). Each
+    /// instance is added once. Whether anything new was added.
+    fn instantiate(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex) -> bool {
+        let mut in_scope = Vec::new();
+        free_locals(&self.nf(goal), &mut Vec::new(), &mut in_scope);
+        for h in hyps.iter() {
+            free_locals(&h.ty, &mut Vec::new(), &mut in_scope);
+        }
+        in_scope.retain(|x| self.is_value_local(*x));
+        let mut added = 0;
+        let n = hyps.len();
+        for i in 0..n {
+            let (proof, w) = (hyps[i].proof.clone(), hyps[i].w.clone());
+            // Its value binders, up to the body; a premise anywhere among them is forward
+            // chaining's.
+            let mut binders: Vec<(u32, Ex)> = Vec::new();
+            let mut t = w.clone();
+            let mut premise = false;
+            while let E::Pi(x, dom, cod) = &*t.clone() {
+                if self.is_prop(dom) {
+                    premise = true;
+                    break;
+                }
+                if matches!(&*self.whnf(dom), E::Pi(..) | E::Sort(_)) {
+                    premise = true;
+                    break;
+                }
+                binders.push((*x, dom.clone()));
+                t = cod.clone();
+            }
+            if premise || binders.is_empty() {
+                continue;
+            }
+            let mut choices: Vec<Vec<u32>> = vec![vec![]];
+            for (_, ty) in &binders {
+                let fits: Vec<u32> = in_scope.iter().filter(|y| self.defeq(&self.local_info(**y).ty.clone(), ty)).copied().collect();
+                choices = choices.iter().flat_map(|c| fits.iter().map(move |f| { let mut c = c.clone(); c.push(*f); c })).take(16).collect();
+            }
+            for choice in choices {
+                if choice.len() != binders.len() || hyps[i].inst.contains(&choice) {
+                    continue;
+                }
+                hyps[i].inst.push(choice.clone());
+                let mut body = t.clone();
+                for ((x, _), v) in binders.iter().zip(&choice) {
+                    body = self.subst(&body, *x, &core::local(*v));
+                }
+                if hyps.iter().any(|h| self.defeq(&h.ty, &body)) {
+                    continue;
+                }
+                let p = core::apps(proof.clone(), choice.iter().map(|v| core::local(*v)));
+                self.push_hyp(hyps, p, body);
+                added += 1;
+            }
+        }
+        if added > 0 && TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("INSTANTIATED {added}");
+        }
+        if added > 0 {
+            self.trail.push("an every-value fact at the values in scope".into());
         }
         added > 0
     }
@@ -802,8 +1091,8 @@ impl Core {
                 t = self.whnf(&self.subst(cod, *x, &m));
             }
         }
-        let concl = self.normalise(&t);
-        let target = self.normalise(goal);
+        let concl = self.nf(&t);
+        let target = self.nf(goal);
         if !self.unify_normal(&concl, &target) {
             self.restore(snap);
             return None;
@@ -823,7 +1112,7 @@ impl Core {
                     self.restore(snap);
                     return None;
                 }
-                let pn = self.normalise(&pty);
+                let pn = self.nf(&pty);
                 let mut found = None;
                 for j in (0..hyps.len()).rev() {
                     let hn = self.norm_of(hyps, j);
@@ -869,7 +1158,8 @@ impl Core {
     /// truth value, a maybe): in each case it computes. The hypotheses that mention it go with
     /// the goal into each case.
     fn split(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        if self.search_splits >= SPLITS || !self.costly() {
+        let limit = if self.extended { PROOF_SPLITS } else { SPLITS };
+        if self.search_splits >= limit || !self.costly() {
             return None;
         }
         self.search_splits += 1;
@@ -879,16 +1169,43 @@ impl Core {
     }
 
     fn split_in(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        let gn = self.normalise(goal);
+        let gn = self.nf(goal);
         let mut cands = Vec::new();
         self.stuck_in(&gn, &mut Vec::new(), &mut cands);
         let hn: Vec<Ex> = (0..hyps.len()).map(|i| self.norm_of(hyps, i)).collect();
         for t in &hn {
             self.stuck_in(t, &mut Vec::new(), &mut cands);
         }
-        // A decision first (it carries its evidence), then any other choice.
-        cands.sort_by_key(|(_, decision)| !*decision);
-        let (scrut, _) = cands.into_iter().next()?;
+        // A decision first (it carries its evidence), then any other choice; in a proof, a
+        // decision whether a value equals itself before any (one case is at once contradictory,
+        // so it is not counted against the cases a path may take).
+        let refl = |this: &mut Self, e: &Ex| -> bool {
+            let (h, a) = core::spine(e);
+            this.extended && core::const_name(&h).is_some_and(|n| n.ends_with(".decide")) && a.len() == 2 && this.defeq(&a[0], &a[1])
+        };
+        let mut keyed: Vec<(u8, Ex)> = Vec::new();
+        for (c, decision) in cands {
+            let k = if refl(self, &c) { 0 } else if decision { 1 } else { 2 };
+            keyed.push((k, c));
+        }
+        keyed.sort_by_key(|(k, _)| *k);
+        let (rank, scrut) = keyed.into_iter().next()?;
+        let free = rank == 0;
+        if free {
+            self.search_splits -= 1;
+        }
+        let r = self.split_on(hyps, &gn, &hn, scrut, depth, chained);
+        if free {
+            self.search_splits += 1;
+        }
+        r
+    }
+
+    fn split_on(&mut self, hyps: &mut [Hyp], gn: &Ex, hn: &[Ex], scrut: Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let gn = gn.clone();
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("SPLIT d{depth} on {}", self.shown_term(&scrut));
+        }
         let sty = self.infer(&scrut).ok()?;
         let sty = self.whnf(&sty);
         let (ihead, iparams) = core::spine(&sty);
@@ -900,20 +1217,33 @@ impl Core {
         // Revert the hypotheses that mention it.
         let mut reverted = Vec::new();
         let mut kept = Vec::new();
-        for (h, n) in hyps.iter().zip(&hn) {
-            if contains(n, &scrut) {
+        for (h, n) in hyps.iter().zip(hn) {
+            if (self.extended && contains_alpha(n, &scrut)) || contains(n, &scrut) {
                 reverted.push((h.clone(), n.clone()));
             } else {
                 kept.push(h.clone());
             }
         }
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  reverted {} of {}", reverted.len(), hyps.len());
+        }
         let o = self.fresh_local("o", sty.clone());
-        let mut body = self.abstract_term(&gn, &scrut, o);
+        let mut body = if self.extended { self.abstract_term_alpha(&gn, &scrut, o) } else { self.abstract_term(&gn, &scrut, o) };
         let mut rlocals = Vec::new();
         for (_, n) in reverted.iter().rev() {
-            let r = self.fresh_local("h", self.abstract_term(n, &scrut, o));
+            let abs = if self.extended { self.abstract_term_alpha(n, &scrut, o) } else { self.abstract_term(n, &scrut, o) };
+            let r = self.fresh_local("h", abs);
             body = self.pi(r, body);
             rlocals.push(r);
+        }
+        // In a proof (2026-12-15), a case on a value that is not a name keeps what the value is in
+        // that case, `v = C(fields)`, as a hypothesis: a later case or substitution may need it
+        // (cases with an equation, as Lean's `cases h : v`).
+        let keep_eq = self.extended && !matches!(&*scrut, E::Local(_)) && iname.as_str() != "Decision";
+        if keep_eq {
+            let eq = core::apps(core::cnst("Eq"), [sty.clone(), scrut.clone(), core::local(o)]);
+            let e = self.fresh_local("case", eq);
+            body = self.pi(e, body);
         }
         let motive = self.lam(o, body);
         let mut term = core::apps(rec, iparams.iter().cloned());
@@ -937,13 +1267,28 @@ impl Core {
                     self.push_hyp(&mut sub, core::local(*f), fty);
                 }
             }
-            let case = self.search(&mut sub, &mt, depth - 1, chained)?;
+            let case = self.search(&mut sub, &mt, depth - 1, chained);
+            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("CASE d{depth} {} -> {}", self.shown_term(&mt).chars().take(200).collect::<String>(), case.is_some());
+                if case.is_none() {
+                    for h in sub.iter() {
+                        let t = self.nf(&h.ty);
+                        eprintln!("      H {}", self.pretty(&t).chars().take(3000).collect::<String>());
+                    }
+                    let t = self.nf(&mt);
+                    eprintln!("      G {}", self.pretty(&t).chars().take(6000).collect::<String>());
+                }
+            }
+            let case = case?;
             let minor = self.lams(&fields, case);
             term = core::app(term, minor.clone());
             tty = self.subst(cod, *y, &minor);
         }
         let shown = self.split_words(&scrut, &sty);
-        term = core::app(term, scrut);
+        term = core::app(term, scrut.clone());
+        if keep_eq {
+            term = core::app(term, core::apps(core::cnst("Eq.refl"), [sty.clone(), scrut]));
+        }
         for (h, _) in &reverted {
             term = core::app(term, h.proof.clone());
         }
@@ -1053,6 +1398,18 @@ fn contains(e: &Ex, target: &Ex) -> bool {
     match &**e {
         E::App(f, a) => contains(f, target) || contains(a, target),
         E::Lam(_, t, b) | E::Pi(_, t, b) => contains(t, target) || contains(b, target),
+        _ => false,
+    }
+}
+
+/// [`contains`] up to the names of bound variables (the extended moves, 2026-12-15).
+fn contains_alpha(e: &Ex, target: &Ex) -> bool {
+    if core::alpha_eq(e, target) {
+        return true;
+    }
+    match &**e {
+        E::App(f, a) => contains_alpha(f, target) || contains_alpha(a, target),
+        E::Lam(_, t, b) | E::Pi(_, t, b) => contains_alpha(t, target) || contains_alpha(b, target),
         _ => false,
     }
 }

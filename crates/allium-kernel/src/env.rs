@@ -135,6 +135,26 @@ impl Environment {
         self.constants.get(name)
     }
 
+    /// A copy in which the named definitions do not unfold: each is kept as a constant of its
+    /// type, as an axiom is. For a proof search that reads `Nat.le a b` as one comparison
+    /// rather than as its unfolding (allium-elab, 2026-12-15). Reduction in the copy unfolds
+    /// less, so any two terms it finds convertible are convertible here too. Nothing is ever
+    /// checked against the copy: every term the search builds is checked against `self`.
+    pub fn with_opaque(&self, names: &[&str]) -> Environment {
+        let mut constants = self.constants.clone();
+        for n in names {
+            let name = Name::new(n);
+            if let Some(info) = constants.get(&name) {
+                if matches!(info.kind, ConstantKind::Definition { .. }) {
+                    let mut c = (**info).clone();
+                    c.kind = ConstantKind::Axiom;
+                    constants.insert(name, Rc::new(c));
+                }
+            }
+        }
+        Environment { constants, order: self.order.clone(), prop_rule: self.prop_rule, recognised: self.recognised.clone() }
+    }
+
     /// Declared names, in the order they were added.
     pub fn names(&self) -> &[Name] {
         &self.order

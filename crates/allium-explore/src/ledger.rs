@@ -1163,7 +1163,7 @@ fn record_lines(notes: &[allium_elab::record::Note]) -> Vec<String> {
 /// search found for its `holds` (the last step of the shortest run that falsifies it: every state
 /// before is one where `holds` is true), or that none was found. The search reaches only reachable
 /// states, so a counterexample from an unreachable state cannot be found this way; the text says so.
-fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::InvariantUsed) -> String {
+fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::InvariantUsed, scope: &crate::instance::Scope) -> String {
     let holds = i.proof.as_str();
     let Some(hi) = d.model.claims.iter().position(|c| c.name == holds) else {
         return format!("\n        counterexample to induction: not searched (`{holds}` is not a claim the explorer reads here)");
@@ -1186,10 +1186,44 @@ fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::In
             out.push_str(&format!("\n          in short: {}", t.summary));
             out
         }
-        None if co.complete() => format!(
-            "\n        counterexample to induction: none among the reachable states within the scope ({} explorations); only reachable states could be searched, so a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
-            co.explorations
-        ),
+        None if co.complete() => {
+            // Beyond the reachable states (2026-12-15): reachable states with the numbers the open
+            // step's guard reads changed, each checked by running the model.
+            let open: Vec<usize> = d.model.steps.iter().enumerate().filter(|(_, s)| i.open_steps.iter().any(|o| o == &s.name)).map(|(k, _)| k).collect();
+            let beyond = if open.is_empty() { None } else { Some(crate::cti::search(&d.model, scope, hi, &open)) };
+            match beyond {
+                Some(Ok(crate::cti::Outcome::Found(c))) => {
+                    let mut out = format!(
+                        "\n        counterexample to induction (checked by running the model; a state need not be reachable to show `{holds}` is not inductive): `{holds}` is true in the state below and `{}` makes it false.",
+                        c.step
+                    );
+                    out.push_str(&format!("\n          settings: {}\n          instance: {}", c.settings, c.instance));
+                    if c.run.is_empty() {
+                        out.push_str("\n          from the start state");
+                    } else {
+                        out.push_str("\n          a state the search reached:");
+                        for (k, s) in c.run.iter().enumerate() {
+                            out.push_str(&format!("\n            {}. {s}", k + 1));
+                        }
+                    }
+                    if !c.changed.is_empty() {
+                        out.push_str(&format!("\n          then changed, outside any run (a number the step's guard reads, beyond what the scope reached): {}", c.changed.join(", ")));
+                    }
+                    out.push_str(&format!("\n          `{holds}` is true there; the step `{}` changes {}, and `{holds}` is false after it", c.step, if c.step_changes.is_empty() { "nothing".to_string() } else { c.step_changes.join(", ") }));
+                    out
+                }
+                Some(Ok(crate::cti::Outcome::None { seeds, tried, range })) => format!(
+                    "\n        counterexample to induction: none among the reachable states within the scope ({} explorations), nor among {seeds} of them where `{holds}` holds with the numbers the open step reads changed (0 to {range}; {tried} tries{}); a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
+                    co.explorations,
+                    if tried >= crate::cti::MAX_TRIES { ", the most it tries" } else { "" }
+                ),
+                Some(Err(e)) => format!("\n        counterexample to induction: none among the reachable states within the scope ({} explorations); the search beyond them failed: {e}", co.explorations),
+                None => format!(
+                    "\n        counterexample to induction: none among the reachable states within the scope ({} explorations); only reachable states could be searched, so a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
+                    co.explorations
+                ),
+            }
+        }
         None => "\n        counterexample to induction: none found, but the search was cut short".into(),
     }
 }
@@ -1383,7 +1417,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                         open.len(),
                         shown.join("; ")
                     );
-                    text.push_str(&cti_text(d, asg, i));
+                    text.push_str(&cti_text(d, asg, i, &opts.scope));
                     text
                 }
                 (None, Some((_, open, src)), _) => {

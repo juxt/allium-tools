@@ -1071,3 +1071,89 @@
           ih
           (Bool.and (List.has A d x (List.snoc A (List.nil A) y)) (Bool.not (List.has A d x t)))))
       l)))
+
+;; ---- Facts about numbers and sequences for proofs that satisfy `Invariant` (2026-12-15) -----------
+; What the windowed proof of race-gallery specimen 04 needs beyond the search's own moves: a bound that
+; holds for a count holds once the count grows; a comparison computed true and its opposite cannot
+; both hold; a sequence whose every message passes `p` is all of its own `take-while(p)`. Each is
+; checked here; none is an axiom.
+
+; `m <= n` gives `m <= n + 1`.
+(def Nat.le-step (pi ((m Nat) (n Nat)) (-> (Nat.le m n) (Nat.le m (Nat.succ n))))
+  (fun ((m0 Nat))
+    ((const Nat.rec 0) (fun ((m Nat)) (pi ((n Nat)) (-> (Nat.le m n) (Nat.le m (Nat.succ n)))))
+      (fun ((n Nat) (h (Nat.le Nat.zero n))) True.intro)
+      (fun ((k Nat) (ih (pi ((n Nat)) (-> (Nat.le k n) (Nat.le k (Nat.succ n))))) (n0 Nat))
+        ((const Nat.rec 0) (fun ((n Nat)) (-> (Nat.le (Nat.succ k) n) (Nat.le (Nat.succ k) (Nat.succ n))))
+          (fun ((h (Nat.le (Nat.succ k) Nat.zero))) (impossible (Nat.le (Nat.succ k) (Nat.succ Nat.zero)) h))
+          (fun ((j Nat) (u (-> (Nat.le (Nat.succ k) j) (Nat.le (Nat.succ k) (Nat.succ j)))) (h (Nat.le (Nat.succ k) (Nat.succ j))))
+            (ih j h))
+          n0))
+      m0)))
+
+; `(a + 1) - b`, less one, is `a - b` (truncated subtraction).
+(def Nat.pred-sub-succ (pi ((a Nat) (b Nat)) (Eq Nat (Nat.pred (Nat.sub (Nat.succ a) b)) (Nat.sub a b)))
+  (fun ((a Nat) (b0 Nat))
+    ((const Nat.rec 0) (fun ((b Nat)) (Eq Nat (Nat.pred (Nat.sub (Nat.succ a) b)) (Nat.sub a b)))
+      (Eq.refl Nat a)
+      (fun ((b Nat) (ih (Eq Nat (Nat.pred (Nat.sub (Nat.succ a) b)) (Nat.sub a b))))
+        (Eq.congr Nat Nat Nat.pred (Nat.pred (Nat.sub (Nat.succ a) b)) (Nat.sub a b) ih))
+      b0)))
+
+; `b + 1 <= a` gives `a <= b` computed false.
+(def Nat.ble-false-of-lt (pi ((b Nat) (a Nat)) (-> (Nat.le (Nat.succ b) a) (Eq Bool (Nat.ble a b) Bool.false)))
+  (fun ((b0 Nat))
+    ((const Nat.rec 0) (fun ((b Nat)) (pi ((a Nat)) (-> (Nat.le (Nat.succ b) a) (Eq Bool (Nat.ble a b) Bool.false))))
+      (fun ((a0 Nat))
+        ((const Nat.rec 0) (fun ((a Nat)) (-> (Nat.le (Nat.succ Nat.zero) a) (Eq Bool (Nat.ble a Nat.zero) Bool.false)))
+          (fun ((h (Nat.le (Nat.succ Nat.zero) Nat.zero))) (impossible (Eq Bool (Nat.ble Nat.zero Nat.zero) Bool.false) h))
+          (fun ((a Nat) (u (-> (Nat.le (Nat.succ Nat.zero) a) (Eq Bool (Nat.ble a Nat.zero) Bool.false))) (h (Nat.le (Nat.succ Nat.zero) (Nat.succ a))))
+            (Eq.refl Bool Bool.false))
+          a0))
+      (fun ((b Nat) (ih (pi ((a Nat)) (-> (Nat.le (Nat.succ b) a) (Eq Bool (Nat.ble a b) Bool.false)))) (a0 Nat))
+        ((const Nat.rec 0) (fun ((a Nat)) (-> (Nat.le (Nat.succ (Nat.succ b)) a) (Eq Bool (Nat.ble a (Nat.succ b)) Bool.false)))
+          (fun ((h (Nat.le (Nat.succ (Nat.succ b)) Nat.zero))) (impossible (Eq Bool (Nat.ble Nat.zero (Nat.succ b)) Bool.false) h))
+          (fun ((a Nat) (u (-> (Nat.le (Nat.succ (Nat.succ b)) a) (Eq Bool (Nat.ble a (Nat.succ b)) Bool.false))) (h (Nat.le (Nat.succ (Nat.succ b)) (Nat.succ a))))
+            (Eq.subst Nat
+              (fun ((x Nat)) (Eq Bool ((const Nat.rec 1) (fun ((_ Nat)) Bool) Bool.true (fun ((k Nat) (r Bool)) Bool.false) x) Bool.false))
+              (Nat.sub a b) (Nat.pred (Nat.sub (Nat.succ a) b))
+              (Eq.symm Nat (Nat.pred (Nat.sub (Nat.succ a) b)) (Nat.sub a b) (Nat.pred-sub-succ a b))
+              (ih a h)))
+          a0))
+      b0)))
+
+; `a <= b` computed true and `b + 1 <= a` cannot both hold.
+(def Nat.ble-past (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  (fun ((a Nat) (b Nat) (t (Eq Bool (Nat.ble a b) Bool.true)) (h (Nat.le (Nat.succ b) a)))
+    (Eq.subst Bool (fun ((x Bool)) ((const Bool.rec 1) (fun ((_ Bool)) Prop) False True x)) Bool.true Bool.false
+      (Eq.trans Bool Bool.true (Nat.ble a b) Bool.false (Eq.symm Bool (Nat.ble a b) Bool.true t) (Nat.ble-false-of-lt b a h))
+      True.intro)))
+
+; `a and b` computed true gives `a` true.
+(def Bool.and-true-left (pi ((a Bool) (b Bool)) (-> (Eq Bool (Bool.and a b) Bool.true) (Eq Bool a Bool.true)))
+  (fun ((a0 Bool) (b Bool))
+    ((const Bool.rec 0) (fun ((a Bool)) (-> (Eq Bool (Bool.and a b) Bool.true) (Eq Bool a Bool.true)))
+      (fun ((h (Eq Bool Bool.false Bool.true))) h)
+      (fun ((h (Eq Bool b Bool.true))) (Eq.refl Bool Bool.true))
+      a0)))
+
+; Every message of `l` passes `p`: `l |> take-while(p)` is `l`.
+(def List.take-while-all
+  (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  (fun ((A (Type 0)) (p (-> A Bool)) (l0 (List A)))
+    ((const List.rec 0) A
+      (fun ((l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+      (fun ((h (Eq Bool Bool.true Bool.true))) (Eq.refl (List A) (List.nil A)))
+      (fun ((t (List A)) (x A)
+            (ih (-> (Eq Bool (List.all-b A p t) Bool.true) (Eq (List A) (List.take-while A p t) t)))
+            (h (Eq Bool (Bool.and (List.all-b A p t) (p x)) Bool.true)))
+        (Eq.subst Bool
+          (fun ((y Bool))
+            (Eq (List A)
+              ((const Bool.rec 1) (fun ((_ Bool)) (List A)) (List.take-while A p t) (List.snoc A (List.take-while A p t) x) y)
+              (List.snoc A t x)))
+          Bool.true (Bool.and (List.all-b A p t) (p x))
+          (Eq.symm Bool (Bool.and (List.all-b A p t) (p x)) Bool.true h)
+          (Eq.congr (List A) (List A) (fun ((z (List A))) (List.snoc A z x)) (List.take-while A p t) t
+            (ih (Bool.and-true-left (List.all-b A p t) (p x) h)))))
+      l0)))

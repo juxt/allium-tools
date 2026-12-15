@@ -132,7 +132,20 @@ pub struct Core {
     pub(crate) proof_moves: Option<Vec<String>>,
     /// What the current search's proof used, as it stands (moves on abandoned paths removed).
     pub(crate) trail: Vec<String>,
+    /// The environment the proof search normalises in where comparisons of numbers stay whole
+    /// ([`Core::normalise_arith`]), with the number of constants it was made from.
+    opaque_env: Option<(usize, Rc<Environment>)>,
+    /// The proof search's extended moves for proofs that satisfy `Invariant` (2026-12-15):
+    /// instantiating every-value hypotheses at the values in scope, rewriting by equations,
+    /// cases that keep their equation, comparisons of numbers kept whole, a statement's
+    /// condition searched for. Tried only after the search without them fails, so every proof
+    /// found before is found the same way.
+    pub(crate) extended: bool,
 }
+
+/// Comparisons of numbers the proof search reads as one comparison, not as their unfolding
+/// (2026-12-15): `Nat.le a b` stays `Nat.le a b` in its normal forms unless both are numbers.
+pub const ARITH_OPAQUE: &[&str] = &["Nat.le", "Nat.lt", "Nat.ble"];
 
 const LOCAL_PREFIX: &str = "$l";
 const META_PREFIX: &str = "?m";
@@ -151,6 +164,8 @@ impl Core {
             lemmas: None,
             proof_moves: None,
             trail: Vec::new(),
+            opaque_env: None,
+            extended: false,
         }
     }
 
@@ -342,6 +357,21 @@ impl Core {
         }
     }
 
+    /// [`Core::abstract_term`] up to the names of bound variables: each normalisation names the
+    /// binders inside a term afresh, so two normal forms of one term differ only there (the
+    /// proof search's extended moves, 2026-12-15).
+    pub fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
+        if alpha_eq(e, target) {
+            return local(x);
+        }
+        match &**e {
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+            E::App(f, a) => app(self.abstract_term_alpha(f, target, x), self.abstract_term_alpha(a, target, x)),
+            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.abstract_term_alpha(t, target, x), self.abstract_term_alpha(b, target, x))),
+            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.abstract_term_alpha(t, target, x), self.abstract_term_alpha(b, target, x))),
+        }
+    }
+
     // ---- Conversion to and from kernel terms ---------------------------------------------
 
     /// The kernel term for `e`. Free locals and unsolved metavariables become constants that
@@ -458,6 +488,45 @@ impl Core {
 
     pub fn whnf(&mut self, e: &Ex) -> Ex {
         self.whnf_changed(e).0
+    }
+
+    /// Full normal form, unfolding every definition but the comparisons of numbers
+    /// ([`ARITH_OPAQUE`]) applied to anything but numbers: the form the proof search reads
+    /// comparisons in. Defeq to [`Core::normalise`]'s (it only unfolds less).
+    pub fn normalise_arith(&mut self, e: &Ex) -> Ex {
+        let n = self.env.names().len();
+        if self.opaque_env.as_ref().is_none_or(|(k, _)| *k != n) {
+            self.opaque_env = Some((n, Rc::new(self.env.with_opaque(ARITH_OPAQUE))));
+        }
+        let env = self.opaque_env.as_ref().unwrap().1.clone();
+        let t = self.to_kernel(e);
+        let q = conv::quote(&env, 0, &eval(&Env::empty(), &t), true);
+        let r = self.from_kernel(&q);
+        self.compute_closed_comparisons(&r)
+    }
+
+    /// A comparison of two closed numbers, computed.
+    fn compute_closed_comparisons(&mut self, e: &Ex) -> Ex {
+        let (head, args) = spine(e);
+        if let Some(n) = const_name(&head) {
+            if ARITH_OPAQUE.contains(&n) && args.len() == 2 {
+                let mut free = Vec::new();
+                let closed = args.iter().all(|a| {
+                    free.clear();
+                    crate::core::free_locals_of(a, &mut free);
+                    free.is_empty() && self.has_unsolved(a).is_none()
+                });
+                if closed {
+                    return self.normalise(e);
+                }
+            }
+        }
+        match &**e {
+            E::App(f, a) => app(self.compute_closed_comparisons(f), self.compute_closed_comparisons(a)),
+            E::Lam(x, t, b) => Rc::new(E::Lam(*x, self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
+            E::Pi(x, t, b) => Rc::new(E::Pi(*x, self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
+            _ => e.clone(),
+        }
     }
 
     /// Full normal form, unfolding definitions.
@@ -723,4 +792,57 @@ impl Core {
         }
         true
     }
+}
+
+/// Syntactic equality up to the names of bound variables.
+pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
+    fn go(a: &Ex, b: &Ex, map: &mut Vec<(u32, u32)>) -> bool {
+        if Rc::ptr_eq(a, b) && map.is_empty() {
+            return true;
+        }
+        match (&**a, &**b) {
+            (E::Local(x), E::Local(y)) => match map.iter().rev().find(|(p, q)| p == x || q == y) {
+                Some((p, q)) => p == x && q == y,
+                None => x == y,
+            },
+            (E::App(f, x), E::App(g, y)) => go(f, g, map) && go(x, y, map),
+            (E::Lam(x, t, b1), E::Lam(y, u, b2)) | (E::Pi(x, t, b1), E::Pi(y, u, b2)) => {
+                if !go(t, u, map) {
+                    return false;
+                }
+                map.push((*x, *y));
+                let r = go(b1, b2, map);
+                map.pop();
+                r
+            }
+            (E::Lam(..), _) | (E::Pi(..), _) | (E::App(..), _) | (E::Local(_), _) => false,
+            _ => a == b,
+        }
+    }
+    go(a, b, &mut Vec::new())
+}
+
+/// The locals free in `e` (binders inside `e` excluded).
+pub fn free_locals_of(e: &Ex, out: &mut Vec<u32>) {
+    fn go(e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<u32>) {
+        match &**e {
+            E::Local(x) => {
+                if !bound.contains(x) && !out.contains(x) {
+                    out.push(*x);
+                }
+            }
+            E::App(f, a) => {
+                go(f, bound, out);
+                go(a, bound, out);
+            }
+            E::Lam(x, t, b) | E::Pi(x, t, b) => {
+                go(t, bound, out);
+                bound.push(*x);
+                go(b, bound, out);
+                bound.pop();
+            }
+            _ => {}
+        }
+    }
+    go(e, &mut Vec::new(), out)
 }

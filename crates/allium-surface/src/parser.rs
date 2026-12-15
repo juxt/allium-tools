@@ -252,9 +252,12 @@ impl Parser {
         matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym("="))
     }
 
-    /// `promise by proof`: a promise linked to its proof (2026-12-12).
+    /// `promise by proof`: a promise linked to its proof (2026-12-12). The promise may be named
+    /// through the contract that states it (`PaymentService.debited-at-most-once by ...`).
     fn at_link(&self) -> bool {
-        matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Ident(s) if s == "by")
+        let word = |t: &Tok| matches!(t, Tok::Ident(s) if !is_keyword(s));
+        let by = |t: &Tok| matches!(t, Tok::Ident(s) if s == "by");
+        word(self.tok()) && (by(self.tok_at(1)) || (matches!(self.tok_at(1), Tok::Sym(".")) && word(self.tok_at(2)) && by(self.tok_at(3))))
     }
 
     fn at_container_boundary(&self) -> bool {
@@ -752,7 +755,7 @@ impl Parser {
     /// `promise by proof`.
     fn link(&mut self) -> PResult<Link> {
         let start = self.span();
-        let promise = self.name("a promise")?;
+        let promise = self.qualified_name("a promise")?;
         self.decl = Some(format!("`{} by`", promise.text));
         self.advance(); // `by`
         let proof = self.name(&format!("the name of a proof after `{} by`", promise.text))?;
