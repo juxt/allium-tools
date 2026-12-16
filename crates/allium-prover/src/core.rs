@@ -123,7 +123,18 @@ pub struct Core {
     /// The environment folds stay whole in ([`Transparency::FoldsOpaque`]), with the number of
     /// constants it was made from.
     fold_env: Option<(usize, Rc<Environment>)>,
+    /// Normal forms already computed (step 5d), keyed on the kernel term (de Bruijn, so the same
+    /// for alpha-equal terms whose binders print alike), which environment, and its size. The
+    /// value is the kernel normal form; it is read back fresh by each caller, so no two callers
+    /// share binder ids. Terms with unsolved metavariables are never cached.
+    nf_cache: HashMap<(Term, u8, usize), Term>,
+    /// How many normal forms the cache answered, and how many it computed.
+    pub nf_hits: u64,
+    pub nf_misses: u64,
 }
+
+/// The most normal forms the cache keeps before it starts again.
+const NF_CACHE_LIMIT: usize = 200_000;
 
 /// Which definitions computing at the head unfolds: every one, or every one but the folds of
 /// [`FOLD_OPAQUE`] (what the proof search's extended moves read, 2026-12-15). Head computation,
@@ -133,6 +144,10 @@ pub struct Core {
 pub enum Transparency {
     All,
     FoldsOpaque,
+    /// The folds of [`FOLD_OPAQUE`] and the comparisons of [`ARITH_OPAQUE`] kept whole (on
+    /// anything but numbers): the normal form the extended moves read. At the head, the same as
+    /// [`Transparency::FoldsOpaque`] (step 5c).
+    ComparisonsAndFoldsOpaque,
 }
 
 /// Comparisons of numbers the proof search reads as one comparison, not as their unfolding
@@ -158,7 +173,33 @@ impl Core {
             opaque_env: None,
             readable_env: None,
             fold_env: None,
+            nf_cache: HashMap::new(),
+            nf_hits: 0,
+            nf_misses: 0,
         }
+    }
+
+    /// The kernel normal form of `t` (the kernel term of `e`) in `env`, the environment `which`
+    /// names (0 all, 1 comparisons and folds whole, 2 folds whole, 3 readable), from the cache
+    /// where it can be.
+    fn cached_nf(&mut self, t: Term, which: u8, env: Option<&Environment>, e: &Ex) -> Term {
+        let quote = |this: &Self, t: &Term| conv::quote(env.unwrap_or(&this.env), 0, &eval(&Env::empty(), t), true);
+        if self.has_unsolved(e).is_some() {
+            self.nf_misses += 1;
+            return quote(self, &t);
+        }
+        let key = (t, which, self.env.names().len());
+        if let Some(q) = self.nf_cache.get(&key) {
+            self.nf_hits += 1;
+            return q.clone();
+        }
+        self.nf_misses += 1;
+        let q = quote(self, &key.0);
+        if self.nf_cache.len() >= NF_CACHE_LIMIT {
+            self.nf_cache.clear();
+        }
+        self.nf_cache.insert(key, q.clone());
+        q
     }
 
     // ---- Locals and metavariables ------------------------------------------------------
@@ -287,14 +328,15 @@ impl Core {
         }
     }
 
-    /// Replace the local `x` by `v`. Binder ids are unique, so this cannot capture.
+    /// Replace the free local `x` by `v`. A binder of `x` inside `e` hides it (its occurrences
+    /// are its own); binder ids are otherwise unique, so this cannot capture (step 5b).
     pub fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
         match &**e {
             E::Local(y) if *y == x => v.clone(),
             E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(self.subst(f, x, v), self.subst(a, x, v)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.subst(t, x, v), self.subst(b, x, v))),
-            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.subst(t, x, v), self.subst(b, x, v))),
+            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.subst(t, x, v), if *y == x { b.clone() } else { self.subst(b, x, v) })),
+            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.subst(t, x, v), if *y == x { b.clone() } else { self.subst(b, x, v) })),
         }
     }
 
@@ -312,56 +354,38 @@ impl Core {
                 }
             }
             E::App(f, a) => app(self.replace_locals(f, map), self.replace_locals(a, map)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(
-                *y,
-                self.replace_locals(t, map),
-                self.replace_locals(b, map),
-            )),
-            E::Pi(y, t, b) => Rc::new(E::Pi(
-                *y,
-                self.replace_locals(t, map),
-                self.replace_locals(b, map),
-            )),
+            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.replace_locals(t, map), self.replace_locals_under(b, *y, map))),
+            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.replace_locals(t, map), self.replace_locals_under(b, *y, map))),
+        }
+    }
+
+    /// [`Core::replace_locals`] in the body of a binder of `y`, which hides `y` (step 5b).
+    fn replace_locals_under(&self, b: &Ex, y: u32, map: &HashMap<u32, Ex>) -> Ex {
+        if map.contains_key(&y) {
+            let mut inner = map.clone();
+            inner.remove(&y);
+            self.replace_locals(b, &inner)
+        } else {
+            self.replace_locals(b, map)
         }
     }
 
     /// Replace every occurrence of `target` (syntactically, after zonking) by the local `x`.
+    /// Under a binder of a local `target` mentions, `target` means something else there and is
+    /// left alone (step 5b).
     pub fn abstract_term(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        if e == target {
-            return local(x);
-        }
-        match &**e {
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
-            E::App(f, a) => app(
-                self.abstract_term(f, target, x),
-                self.abstract_term(a, target, x),
-            ),
-            E::Lam(y, t, b) => Rc::new(E::Lam(
-                *y,
-                self.abstract_term(t, target, x),
-                self.abstract_term(b, target, x),
-            )),
-            E::Pi(y, t, b) => Rc::new(E::Pi(
-                *y,
-                self.abstract_term(t, target, x),
-                self.abstract_term(b, target, x),
-            )),
-        }
+        let mut free = Vec::new();
+        free_locals_of(target, &mut free);
+        abstract_in(e, target, x, &free, &|a, b| a == b)
     }
 
     /// [`Core::abstract_term`] up to the names of bound variables: each normalisation names the
     /// binders inside a term afresh, so two normal forms of one term differ only there (the
     /// proof search's extended moves, 2026-12-15).
     pub fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        if alpha_eq(e, target) {
-            return local(x);
-        }
-        match &**e {
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
-            E::App(f, a) => app(self.abstract_term_alpha(f, target, x), self.abstract_term_alpha(a, target, x)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.abstract_term_alpha(t, target, x), self.abstract_term_alpha(b, target, x))),
-            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.abstract_term_alpha(t, target, x), self.abstract_term_alpha(b, target, x))),
-        }
+        let mut free = Vec::new();
+        free_locals_of(target, &mut free);
+        abstract_in(e, target, x, &free, &alpha_eq)
     }
 
     // ---- Conversion to and from kernel terms ---------------------------------------------
@@ -473,7 +497,7 @@ impl Core {
 
     fn whnf_changed_in(&mut self, e: &Ex, tr: Transparency) -> (Ex, bool) {
         let t = self.to_kernel(e);
-        let q = if tr == Transparency::FoldsOpaque {
+        let q = if tr != Transparency::All {
             let env = self.fold_env();
             let v = conv::whnf(&env, &eval(&Env::empty(), &t));
             conv::quote(&env, 0, &v, false)
@@ -517,7 +541,7 @@ impl Core {
         }
         let env = self.opaque_env.as_ref().unwrap().1.clone();
         let t = self.to_kernel(e);
-        let q = conv::quote(&env, 0, &eval(&Env::empty(), &t), true);
+        let q = self.cached_nf(t, 1, Some(&env), e);
         let r = self.from_kernel(&q);
         self.compute_closed_comparisons(&r)
     }
@@ -565,14 +589,29 @@ impl Core {
         }
         let env = self.readable_env.as_ref().unwrap().1.clone();
         let t = self.to_kernel(e);
-        let q = conv::quote(&env, 0, &eval(&Env::empty(), &t), true);
+        let q = self.cached_nf(t, 3, Some(&env), e);
         let r = self.from_kernel(&q);
         self.compute_closed_comparisons(&r)
     }
 
+    /// The normal form, unfolding as `tr` says: the one entry point the search reads normal forms
+    /// through (step 5c).
+    pub fn normalise_in(&mut self, e: &Ex, tr: Transparency) -> Ex {
+        match tr {
+            Transparency::All => self.normalise(e),
+            Transparency::ComparisonsAndFoldsOpaque => self.normalise_arith(e),
+            Transparency::FoldsOpaque => {
+                let env = self.fold_env();
+                let t = self.to_kernel(e);
+                let q = self.cached_nf(t, 2, Some(&env), e);
+                self.from_kernel(&q)
+            }
+        }
+    }
+
     pub fn normalise(&mut self, e: &Ex) -> Ex {
         let t = self.to_kernel(e);
-        let q = conv::quote(&self.env, 0, &eval(&Env::empty(), &t), true);
+        let q = self.cached_nf(t, 0, None, e);
         self.from_kernel(&q)
     }
 
@@ -883,6 +922,28 @@ pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
 }
 
 /// Does the local `x` occur in `e`?
+/// `target` replaced by the local `x` in `e`, where `same` finds it; never below a binder of a
+/// local `target` mentions (`free`), where `target` would mean something else.
+fn abstract_in(e: &Ex, target: &Ex, x: u32, free: &[u32], same: &dyn Fn(&Ex, &Ex) -> bool) -> Ex {
+    if same(e, target) {
+        return local(x);
+    }
+    match &**e {
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::App(f, a) => app(abstract_in(f, target, x, free, same), abstract_in(a, target, x, free, same)),
+        E::Lam(y, t, b) | E::Pi(y, t, b) => {
+            let t = abstract_in(t, target, x, free, same);
+            let b = if free.contains(y) { b.clone() } else { abstract_in(b, target, x, free, same) };
+            if matches!(&**e, E::Lam(..)) {
+                Rc::new(E::Lam(*y, t, b))
+            } else {
+                Rc::new(E::Pi(*y, t, b))
+            }
+        }
+    }
+}
+
+/// Is the local `x` free in `e` (a binder of `x` hides it)?
 pub fn mentions_local_pub(e: &Ex, x: u32) -> bool {
     let mut out = Vec::new();
     free_locals_of(e, &mut out);

@@ -206,13 +206,17 @@ pub struct Options {
     /// of these. `None`: every fact its moves allow.
     pub only: Option<Vec<String>>,
     pub trace: Trace,
+    /// How far computing at the head unfolds (step 5c: declared, not derived from `extended`).
+    pub head: Transparency,
+    /// How far the normal forms the search reads unfold.
+    pub normal: Transparency,
 }
 
 impl Options {
     /// A bookkeeping obligation: at most [`SEARCH_STEPS`] goals and [`PLAIN_ALLOWANCE`] costly
     /// moves.
     pub fn plain(depth: u32) -> Options {
-        Options { depth, steps: SEARCH_STEPS, splits: SPLITS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, only: None, trace: Trace::default() }
+        Options { depth, steps: SEARCH_STEPS, splits: SPLITS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, only: None, trace: Trace::default(), head: Transparency::All, normal: Transparency::All }
     }
 
     /// A case of a step of a stronger claim (allium-elab src/pending.rs), where the argument is.
@@ -228,7 +232,7 @@ impl Options {
 
     /// The same search with the extended moves, deeper ([`PROOF_DEPTH`]).
     pub fn extended(self) -> Options {
-        Options { depth: PROOF_DEPTH, splits: PROOF_SPLITS, extended: true, ..self }
+        Options { depth: PROOF_DEPTH, splits: PROOF_SPLITS, extended: true, head: Transparency::FoldsOpaque, normal: Transparency::ComparisonsAndFoldsOpaque, ..self }
     }
 
     /// The same search, applying only the facts `facts` (replay).
@@ -279,6 +283,8 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
         fits: Vec::new(),
         trail: Vec::new(),
         extended: opts.extended,
+        head: opts.head,
+        normal: opts.normal,
         trace: opts.trace,
     };
     let mut hyps = Vec::new();
@@ -336,6 +342,9 @@ pub(crate) struct Search<'c> {
     trail: Vec<Used>,
     /// See [`Options::extended`].
     extended: bool,
+    /// See [`Options::head`] and [`Options::normal`].
+    head: Transparency,
+    normal: Transparency,
     trace: Trace,
 }
 
@@ -363,11 +372,7 @@ struct Hyp {
 /// moves); the rest are the core's own.
 impl Search<'_> {
     fn transparency(&self) -> Transparency {
-        if self.extended {
-            Transparency::FoldsOpaque
-        } else {
-            Transparency::All
-        }
+        self.head
     }
     fn whnf(&mut self, e: &Ex) -> Ex {
         let t = self.transparency();
@@ -387,12 +392,6 @@ impl Search<'_> {
     }
     fn defeq(&self, a: &Ex, b: &Ex) -> bool {
         self.core.defeq(a, b)
-    }
-    fn normalise(&mut self, e: &Ex) -> Ex {
-        self.core.normalise(e)
-    }
-    fn normalise_arith(&mut self, e: &Ex) -> Ex {
-        self.core.normalise_arith(e)
     }
     fn fresh_local(&mut self, name: &str, ty: Ex) -> u32 {
         self.core.fresh_local(name, ty)
@@ -448,11 +447,8 @@ impl Search<'_> {
     /// The normal form the search reads: in a proof that satisfies `Invariant`, with comparisons
     /// of numbers kept whole ([`Core::normalise_arith`]).
     fn nf(&mut self, e: &Ex) -> Ex {
-        if self.extended {
-            self.normalise_arith(e)
-        } else {
-            self.normalise(e)
-        }
+        let tr = self.normal;
+        self.core.normalise_in(e, tr)
     }
 
     /// Keep the goal no move applied to, or where the argument got too deep (`hyps` and `goal`),
@@ -623,9 +619,9 @@ impl Search<'_> {
         let lemma = Name::new("List.agree-all-equal");
         self.core.env.get(&lemma)?;
         let mut in_scope = Vec::new();
-        free_locals(&self.nf(goal), &mut Vec::new(), &mut in_scope);
+        free_locals(&self.nf(goal), &[], &mut in_scope);
         for h in hyps.iter() {
-            free_locals(&h.ty, &mut Vec::new(), &mut in_scope);
+            free_locals(&h.ty, &[], &mut in_scope);
         }
         in_scope.retain(|x| self.is_value_local(*x));
         let cands: Vec<(Ex, Ex)> = hyps.iter().map(|h| (h.proof.clone(), h.w.clone())).collect();
@@ -1182,10 +1178,10 @@ impl Search<'_> {
             let gn = self.nf(goal);
             let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
             let mut free = Vec::new();
-            free_locals(&gn, &mut Vec::new(), &mut free);
+            free_locals(&gn, &[], &mut free);
             for (j, n) in norms.iter().enumerate() {
                 if j != i {
-                    free_locals(n, &mut Vec::new(), &mut free);
+                    free_locals(n, &[], &mut free);
                 }
             }
             if free.iter().any(|y| *y != x && mentions_local(&self.local_info(*y).ty.clone(), x)) {
@@ -1511,9 +1507,9 @@ impl Search<'_> {
     /// instance is added once. Whether anything new was added.
     fn instantiate(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex) -> bool {
         let mut in_scope = Vec::new();
-        free_locals(&self.nf(goal), &mut Vec::new(), &mut in_scope);
+        free_locals(&self.nf(goal), &[], &mut in_scope);
         for h in hyps.iter() {
-            free_locals(&h.ty, &mut Vec::new(), &mut in_scope);
+            free_locals(&h.ty, &[], &mut in_scope);
         }
         in_scope.retain(|x| self.is_value_local(*x));
         let mut added = 0;
@@ -1944,7 +1940,7 @@ pub fn pretty(core: &Core, e: &Ex) -> String {
 pub fn shown_term(core: &Core, e: &Ex) -> String {
     // Locals by their names.
     let mut free = Vec::new();
-    free_locals(e, &mut Vec::new(), &mut free);
+    free_locals(e, &[], &mut free);
     let mut e = e.clone();
     for x in free {
         let name = core.local_info(x).name.clone();
@@ -2038,26 +2034,30 @@ fn find_fold(e: &Ex) -> Option<(Ex, Vec<Ex>, Ex)> {
 }
 
 fn contains(e: &Ex, target: &Ex) -> bool {
-    if e == target {
-        return true;
-    }
-    match &**e {
-        E::App(f, a) => contains(f, target) || contains(a, target),
-        E::Lam(_, t, b) | E::Pi(_, t, b) => contains(t, target) || contains(b, target),
-        _ => false,
-    }
+    contains_by(e, target, &|a, b| a == b)
 }
 
 /// [`contains`] up to the names of bound variables (the extended moves, 2026-12-15).
 fn contains_alpha(e: &Ex, target: &Ex) -> bool {
-    if core::alpha_eq(e, target) {
-        return true;
+    contains_by(e, target, &core::alpha_eq)
+}
+
+/// Does `target` occur in `e`, where `same` finds it? Never below a binder of a local `target`
+/// mentions, where it would mean something else (step 5b).
+fn contains_by(e: &Ex, target: &Ex, same: &dyn Fn(&Ex, &Ex) -> bool) -> bool {
+    let mut free = Vec::new();
+    core::free_locals_of(target, &mut free);
+    fn go(e: &Ex, target: &Ex, free: &[u32], same: &dyn Fn(&Ex, &Ex) -> bool) -> bool {
+        if same(e, target) {
+            return true;
+        }
+        match &**e {
+            E::App(f, a) => go(f, target, free, same) || go(a, target, free, same),
+            E::Lam(y, t, b) | E::Pi(y, t, b) => go(t, target, free, same) || (!free.contains(y) && go(b, target, free, same)),
+            _ => false,
+        }
     }
-    match &**e {
-        E::App(f, a) => contains_alpha(f, target) || contains_alpha(a, target),
-        E::Lam(_, t, b) | E::Pi(_, t, b) => contains_alpha(t, target) || contains_alpha(b, target),
-        _ => false,
-    }
+    go(e, target, &free, same)
 }
 
 /// Both heads are constants and they differ, and neither is a function or a recursor that
@@ -2077,25 +2077,14 @@ fn rigid_clash(a: &Ex, b: &Ex) -> bool {
     }
 }
 
-/// The locals free in `e`.
-fn free_locals(e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<u32>) {
-    match &**e {
-        E::Local(x) => {
-            if !bound.contains(x) && !out.contains(x) {
-                out.push(*x);
-            }
+/// The locals free in `e` (step 5b: one walk, `core`'s, which respects shadowing).
+fn free_locals(e: &Ex, bound: &[u32], out: &mut Vec<u32>) {
+    let mut all = Vec::new();
+    core::free_locals_of(e, &mut all);
+    for x in all {
+        if !bound.contains(&x) && !out.contains(&x) {
+            out.push(x);
         }
-        E::App(f, a) => {
-            free_locals(f, bound, out);
-            free_locals(a, bound, out);
-        }
-        E::Lam(x, t, b) | E::Pi(x, t, b) => {
-            free_locals(t, bound, out);
-            bound.push(*x);
-            free_locals(b, bound, out);
-            bound.pop();
-        }
-        _ => {}
     }
 }
 
@@ -2103,11 +2092,12 @@ fn mentions_any(e: &Ex, xs: &[u32]) -> bool {
     xs.iter().any(|x| mentions_local(e, *x))
 }
 
+/// Is the local `x` free in `e`? A binder of `x` hides it (step 5b; it was counted before).
 fn mentions_local(e: &Ex, x: u32) -> bool {
     match &**e {
         E::Local(y) => *y == x,
         E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
         E::App(f, a) => mentions_local(f, x) || mentions_local(a, x),
-        E::Lam(_, t, b) | E::Pi(_, t, b) => mentions_local(t, x) || mentions_local(b, x),
+        E::Lam(y, t, b) | E::Pi(y, t, b) => mentions_local(t, x) || (*y != x && mentions_local(b, x)),
     }
 }
