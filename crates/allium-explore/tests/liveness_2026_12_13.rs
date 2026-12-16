@@ -112,16 +112,16 @@ type X = want-x(j : Job) | x(j : Job)
 type Y = want-y(j : Job) | y(j : Job)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
 contract SendsX(xs : AppendLog(X))
-  guarantee sends-x : every j. emitted(xs) |> responds(want-x(j), x(j), within(_, 2))
+  guarantee sends-x : every j. emitted(xs) |> responds(want-x(i) -> i = j, x(i) -> i = j, within(_, 2))
 end
 
 contract SendsY(ys : AppendLog(Y))
-  guarantee sends-y : every j. emitted(ys) |> responds(want-y(j), y(j), within(_, 2))
+  guarantee sends-y : every j. emitted(ys) |> responds(want-y(i) -> i = j, y(i) -> i = j, within(_, 2))
 end
 
 component P(peer : SendsY, xs : AppendLog(X)) satisfies SendsX(xs)
@@ -196,8 +196,8 @@ fn safety(l: &Ledger, claim: &str) -> CellVerdict {
 #[test]
 fn eventually_is_an_error_pointing_to_responds() {
     let src = RESPONDS.replace(
-        "every j. emitted(out) |> responds(started(j), done(j) | gave-up(j), within(_, 3))",
-        "every j. emitted(out) |> contains(started(j)) implies eventually(emitted(out) |> contains(done(j)))",
+        "every j. emitted(out) |> responds(started(x) -> x = j, (done(x) | gave-up(x)) -> x = j, within(_, 3))",
+        "every j. emitted(out) |> contains(started(x) -> x = j) implies eventually(emitted(out) |> contains(done(x) -> x = j))",
     );
     assert_ne!(src, RESPONDS);
     let errs = run(&src).map(|_| ()).unwrap_err().join("\n");

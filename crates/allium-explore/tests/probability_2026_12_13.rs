@@ -75,11 +75,11 @@ fn the_likeliest_token_is_computed_exactly_by_the_explorer() {
     assert_eq!(i.bound, "1/1296 (claimed <= 1/1296: holds under every scheduler)");
 }
 
-const COIN: &str = r#"
+const COIN: &str = r#"import core exclude Event
 type Event = heads | tails
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
