@@ -1,0 +1,71 @@
+design as written
+  action `desk.send / requests takes it(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  action `desk.send / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  action `server.forget [none](k)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-machine.crashes` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-machine.recovers` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.lose(m)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.lose(m)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `server-machine.crashes` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `server-machine.recovers` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-lands-desk.sends(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.process-restarts` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-fails-desk.step(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-fails-desk.sends(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.disk-loses-desk.step(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  environment step `ledger.process-restarts` preserves `recorded-means-debited-once`: not a log taking a pending message; remains: the whole obligation
+  action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  action `server.forget [some(t)](k)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  action `server.forget [none](k)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-machine.crashes` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-machine.recovers` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.lose(m)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.lose(m)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `server-machine.crashes` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `server-machine.recovers` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-lands-desk.sends(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.process-restarts` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-fails-desk.step(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.write-fails-desk.sends(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.disk-loses-desk.step(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation
+  environment step `ledger.process-restarts` preserves `debits-follow-the-window`: not a log taking a pending message; remains: the whole obligation

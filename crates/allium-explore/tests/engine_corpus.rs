@@ -193,6 +193,7 @@ fn check_against_corpus(name: &str) {
     let s = specimen(name);
     let designs = prove(&s, &EngineSettings::default());
     let text = corpus_text(name, &designs);
+    check_analyses(name, &designs);
     let path = Path::new(CORPUS).join(format!("{name}.txt"));
     if std::env::var_os("ALLIUM_BLESS_CORPUS").is_some() {
         std::fs::create_dir_all(CORPUS).unwrap();
@@ -212,6 +213,57 @@ fn check_against_corpus(name: &str) {
             show(&a),
             show(&b)
         );
+    }
+}
+
+/// What the log-and-queue analysis found for every step it read, by design.
+fn analyses_text(designs: &[ProvedDesign]) -> String {
+    let mut out = String::new();
+    for d in designs {
+        let lines = &d.e.engine.dump.as_ref().expect("the dump is on").analyses;
+        if lines.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("design {}\n", d.tag));
+        for l in lines {
+            out.push_str(&format!("  {l}\n"));
+        }
+    }
+    out
+}
+
+/// The log-and-queue analysis (how a step changes a log and a queue pending for it, and what that
+/// leaves to prove) as pinned in `tests/corpus/NAME.analysis.txt`, where the specimen has any.
+fn check_analyses(name: &str, designs: &[ProvedDesign]) {
+    let text = analyses_text(designs);
+    let path = Path::new(CORPUS).join(format!("{name}.analysis.txt"));
+    if std::env::var_os("ALLIUM_BLESS_CORPUS").is_some() {
+        if text.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            std::fs::write(&path, &text).unwrap();
+        }
+        return;
+    }
+    let pinned = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(pinned == text, "{name}: the log-and-queue analysis differs from {}\n--- pinned\n{pinned}\n--- now\n{text}", path.display());
+}
+
+/// The pins of the log-and-queue analysis exist and cover what they are for: on the intake of
+/// 2026-12-11, the rule for a log taking a pending message (in its proof that satisfies
+/// `Invariant`) and every shape proof first reads (unchanged, taken, emptied, added to, other);
+/// on specimen 04, which has no log with a queue, the rule declining every step. The corpus tests
+/// compare them, specimen by specimen, with each run.
+#[test]
+fn the_log_and_queue_analysis_is_pinned_for_the_intake_and_04() {
+    let read = |n: &str| std::fs::read_to_string(Path::new(CORPUS).join(format!("{n}.analysis.txt"))).unwrap_or_default();
+    let intake = read("intake-2026-12-11");
+    for kind in ["the log takes the first message of", "neither changes", "the log takes the queue's first message", "the queue is emptied", "at the queue's end", "other: "] {
+        assert!(intake.contains(kind), "the intake's pin has no `{kind}`");
+    }
+    for n in ["race-04-proofs", "race-04-folds"] {
+        let r = read(n);
+        assert!(r.contains("not a log taking a pending message") && !r.contains("the log takes"), "{n}: {r}");
     }
 }
 
@@ -298,6 +350,9 @@ fn every_discharge_that_is_not_open_names_a_kernel_declaration() {
 fn the_kernel_rejects_no_proof_in_the_corpus() {
     for entry in std::fs::read_dir(CORPUS).unwrap() {
         let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".analysis.txt") {
+            continue;
+        }
         let text = read(&path);
         let rejected: Vec<&str> = text.lines().filter(|l| l.starts_with("declare ") && l.contains(": REJECTED;")).collect();
         assert!(rejected.is_empty(), "{}: {}", path.display(), rejected.join("\n"));

@@ -28,6 +28,7 @@ use crate::compose::ClaimOwner;
 use crate::core::{self, Ex, E};
 use allium_prover::build::{self, Arg};
 use crate::elab::Elab;
+use crate::obligations::{log_step, LogStep};
 use crate::system::Obligation;
 use crate::Elaborated;
 
@@ -152,7 +153,7 @@ impl<'s> Elab<'s> {
         let s = self.core.fresh_local("s", state.clone());
         let proj = |this: &Self, n: &str| core::app(core::cnst(&this.k(n)), core::local(s));
         let cs = proj(self, contents);
-        let m = entry_type(&mut self.core, &cs)?;
+        let m = crate::obligations::entry_type(&mut self.core, &cs)?;
         let v = self.core.fresh_local("v", core::app(core::cnst("List"), m.clone()));
         let fields: Vec<Ex> = self
             .states
@@ -193,28 +194,6 @@ impl<'s> Elab<'s> {
             witness: None,
         })
     }
-}
-
-/// `M`, where `l : List M`.
-fn entry_type(core: &mut crate::core::Core, l: &Ex) -> Option<Ex> {
-    let ty = core.infer(l).ok()?;
-    let ty = core.whnf(&ty);
-    let (head, args) = core::spine(&ty);
-    (core::const_name(&head) == Some("List") && args.len() == 1).then(|| args[0].clone())
-}
-
-/// What a step does to the log and to one of its queues.
-enum Shape {
-    /// Neither changes.
-    Unchanged,
-    /// The log takes the queue's first message `m`, by the guard `first(queue) = some(m)`.
-    Append { m: Ex, guard: Ex },
-    /// The queue is emptied; the log is unchanged.
-    Drop,
-    /// Messages are added at the end of the queue; the log is unchanged.
-    Extend { added: Vec<Ex> },
-    /// Anything else, with why the stronger claim does not carry over by the rules above.
-    Other(String),
 }
 
 impl Elaborated {
@@ -295,7 +274,7 @@ impl Elaborated {
                 for g in &guards {
                     common.push((core::local(*g), self.core.local_info(*g).ty.clone()));
                 }
-                self.pending_step(&route, t, &cfg_here, s, &after, h, &by_hyps, &guards, &common)?
+                self.pending_step(&ob.headline, &route, t, &cfg_here, s, &after, h, &by_hyps, &guards, &common)?
             }
         };
         Ok(self.core.lams(&binders, proof))
@@ -323,7 +302,7 @@ impl Elaborated {
         let ic = self.index_of(&route.contents)?;
         let c0 = self.proj(&route.contents, start);
         let q0 = self.proj(&route.queue, start);
-        let m = entry_type(&mut self.core, &c0).ok_or("internal error: a log's contents are not a sequence")?;
+        let m = crate::obligations::entry_type(&mut self.core, &c0).ok_or("internal error: a log's contents are not a sequence")?;
         let nil = core::app(core::cnst("List.nil"), m.clone());
         if !self.core.defeq(&q0, &nil) {
             return Err(format!("`{}` does not start empty", route.queue));
@@ -347,79 +326,17 @@ impl Elaborated {
         Ok(self.core.lams(&[v, hv], body))
     }
 
-    fn shape(&mut self, route: &PendingRoute, m: &Ex, s: &Ex, after_fields: &[Ex], guards: &[u32]) -> Result<Shape, String> {
+    /// How the step changes the route's log and queue: the state `s` before, `after_fields` after.
+    fn log_step(&mut self, route: &PendingRoute, m: &Ex, s: &Ex, after_fields: &[Ex], guards: &[u32]) -> Result<LogStep, String> {
         let (ic, iq) = (self.index_of(&route.contents)?, self.index_of(&route.queue)?);
         let (c, q) = (self.proj(&route.contents, s), self.proj(&route.queue, s));
-        let (c2, q2) = (after_fields[ic].clone(), after_fields[iq].clone());
-        let c_same = self.core.defeq(&c2, &c);
-        let q_same = self.core.defeq(&q2, &q);
-        if c_same && q_same {
-            return Ok(Shape::Unchanged);
-        }
-        let nil = core::app(core::cnst("List.nil"), m.clone());
-        let tail = core::apps(core::cnst("List.tail"), [m.clone(), q.clone()]);
-        // The log takes one message.
-        let taken = {
-            let w = self.core.whnf(&c2);
-            let (head, args) = core::spine(&w);
-            (core::const_name(&head) == Some("List.snoc") && args.len() == 3 && self.core.defeq(&args[1], &c)).then(|| args[2].clone())
-        };
-        if let Some(x) = taken {
-            let first = core::apps(core::cnst("Eq"), [
-                core::app(core::cnst("Maybe"), m.clone()),
-                core::apps(core::cnst("List.first"), [m.clone(), q.clone()]),
-                core::apps(core::cnst("Maybe.some"), [m.clone(), x.clone()]),
-            ]);
-            let guard = guards.iter().find(|g| {
-                let ty = self.core.local_info(**g).ty.clone();
-                self.core.defeq(&ty, &first)
-            });
-            return Ok(match guard {
-                Some(g) if self.core.defeq(&q2, &tail) => Shape::Append { m: x, guard: core::local(*g) },
-                Some(_) if q_same => Shape::Other(format!(
-                    "the log takes the first message of `{}` and it stays there, so it may be taken again (an outbox relays at least once): the stronger claim does not carry over unless the claim tolerates the repeat",
-                    route.queue
-                )),
-                _ => Shape::Other(format!(
-                    "the log takes a message that is not the first of `{}` (one from another queue for the same log): the stronger claim over `{}` alone does not carry over",
-                    route.queue, route.queue
-                )),
-            });
-        }
-        if !c_same {
-            return Ok(Shape::Other("the step changes the log other than by appending one message".into()));
-        }
-        if self.core.defeq(&q2, &nil) {
-            return Ok(Shape::Drop);
-        }
-        // Messages added at the end of the queue.
-        let mut added = Vec::new();
-        let mut cur = q2.clone();
-        for _ in 0..8 {
-            if self.core.defeq(&cur, &q) {
-                added.reverse();
-                return Ok(if added.is_empty() { Shape::Unchanged } else { Shape::Extend { added } });
-            }
-            let w = self.core.whnf(&cur);
-            let (head, args) = core::spine(&w);
-            if core::const_name(&head) != Some("List.snoc") || args.len() != 3 {
-                break;
-            }
-            added.push(args[2].clone());
-            cur = args[1].clone();
-        }
-        if self.core.defeq(&q2, &tail) {
-            return Ok(Shape::Other(format!(
-                "`{}` loses its first message while the log does not take it (marked relayed after an earlier relay): the stronger claim does not carry over without knowing the log already holds it",
-                route.queue
-            )));
-        }
-        Ok(Shape::Other(format!("the step changes `{}` other than by adding messages at its end, emptying it, or the log taking its first message", route.queue)))
+        Ok(log_step(&mut self.core, &route.queue, (&c, &q), (&after_fields[ic], &after_fields[iq]), m, guards))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn pending_step(
         &mut self,
+        headline: &str,
         route: &PendingRoute,
         t: &Transition,
         cfg: &Ex,
@@ -434,7 +351,7 @@ impl Elaborated {
         let se = core::local(s);
         let c = self.proj(&route.contents, &se);
         let q = self.proj(&route.queue, &se);
-        let m = entry_type(&mut self.core, &c).ok_or("internal error: a log's contents are not a sequence")?;
+        let m = crate::obligations::entry_type(&mut self.core, &c).ok_or("internal error: a log's contents are not a sequence")?;
         let list = core::app(core::cnst("List"), m.clone());
         let wa = self.core.whnf(after);
         let (_, after_fields) = core::spine(&wa);
@@ -471,18 +388,21 @@ impl Elaborated {
             }
             out
         };
-        match self.shape(route, &m, &se, &after_fields, guards)? {
-            Shape::Append { m: x, guard } => {
+        let shape = self.log_step(route, &m, &se, &after_fields, guards)?;
+        let words = shape.words(&self.core);
+        self.record_analysis(format!("{headline}: {words}"));
+        match shape {
+            LogStep::Takes { message: x, guard, .. } => {
                 let fr = frame(self)?;
-                let args = [Arg::Value(m.clone()), Arg::Value(p), Arg::Value(qf), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(x), Arg::Value(guard), Arg::Value(core::local(h)), fr];
+                let args = [Arg::Value(m.clone()), Arg::Value(p), Arg::Value(qf), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(x), Arg::Value(core::local(guard)), Arg::Value(core::local(h)), fr];
                 Ok(build::ok("the log takes a pending message", build::fact(&mut self.core, "List.queue-append", &args)))
             }
-            Shape::Drop => {
+            LogStep::Empties => {
                 let fr = frame(self)?;
                 let args = [Arg::Value(m.clone()), Arg::Value(p), Arg::Value(qf), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(core::local(h)), fr];
                 Ok(build::ok("the queue emptied", build::fact(&mut self.core, "List.queue-drop", &args)))
             }
-            Shape::Unchanged => {
+            LogStep::Unchanged => {
                 let v = self.core.fresh_local("v", list.clone());
                 let hv = self.core.fresh_local("pending", core::apps(core::cnst("List.prefix"), [m.clone(), core::local(v), q.clone()]));
                 let mut hyps = common.to_vec();
@@ -493,7 +413,7 @@ impl Elaborated {
                     .ok_or_else(|| format!("{what} changes what `{}` reads: the search found no proof it keeps the claim, whichever part of `{}` the log takes", route.claim, route.queue))?;
                 Ok(self.core.lams(&[v, hv], pf))
             }
-            Shape::Extend { added } => {
+            LogStep::Adds { added } => {
                 // w0 = queue, wj = snoc(w(j-1), xj).
                 let mut ws = vec![q.clone()];
                 for x in &added {
@@ -559,7 +479,7 @@ impl Elaborated {
                 }
                 Ok(self.core.lam(v, proof))
             }
-            Shape::Other(why) => {
+            LogStep::Other(why) => {
                 let why = format!("{SHAPE}{why}");
                 // Still try the whole obligation, with the claim before the step at hand.
                 let mut hyps = common.to_vec();

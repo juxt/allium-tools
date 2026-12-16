@@ -53,6 +53,7 @@ pub mod implicits;
 pub mod invariant;
 mod sequences;
 pub mod pending;
+pub(crate) mod obligations;
 pub mod preterm;
 mod probability;
 pub mod proofs;

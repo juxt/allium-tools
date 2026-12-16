@@ -43,6 +43,7 @@
 
 use crate::compose::call::LogInstance;
 use crate::core::{self, Ex, E};
+use crate::obligations::{log_step, LogStep};
 use allium_prover::build::{self, Arg};
 use crate::error::ElabError;
 use crate::proofs::{Discharge, ProofFile, Verdict};
@@ -308,25 +309,10 @@ impl Elaborated {
             if !same {
                 continue;
             }
-            let w = self.core.whnf(&fields[ic]);
-            let (head, args) = core::spine(&w);
-            if core::const_name(&head) != Some("List.snoc") || args.len() != 3 || !self.core.defeq(&args[1], &c) {
-                continue;
-            }
-            let (m_ty, m) = (args[0].clone(), args[2].clone());
+            let Some(entry) = crate::obligations::entry_type(&mut self.core, &c) else { continue };
+            let LogStep::Takes { entry: m_ty, message: m, guard: g } = log_step(&mut self.core, queue, (&c, &q), (&fields[ic], &fields[iq]), &entry, guards) else { continue };
+            let g = &g;
             let tail = core::apps(core::cnst("List.tail"), [m_ty.clone(), q.clone()]);
-            if !self.core.defeq(&fields[iq], &tail) {
-                continue;
-            }
-            let first = core::apps(core::cnst("Eq"), [
-                core::app(core::cnst("Maybe"), m_ty.clone()),
-                core::apps(core::cnst("List.first"), [m_ty.clone(), q.clone()]),
-                core::apps(core::cnst("Maybe.some"), [m_ty.clone(), m.clone()]),
-            ]);
-            let Some(g) = guards.iter().find(|g| {
-                let ty = self.core.local_info(**g).ty.clone();
-                self.core.defeq(&ty, &first)
-            }) else { continue };
             // H l = holds(cfg, the state with contents := l and queue := []).
             let list = core::app(core::cnst("List"), m_ty.clone());
             let l = self.core.fresh_local("l", list.clone());
@@ -388,7 +374,12 @@ impl Elaborated {
                 let (_, args) = core::spine(&goal);
                 let pairs = self.composition.as_ref().map(|c| log_pairs(&c.logs)).unwrap_or_default();
                 if let Some(after) = args.get(1).cloned() {
-                    if let Some((pf, contents, queue)) = self.take_rule(&ob.claim, cfg, s, &after, h, &guards, &pairs, only) {
+                    let taken = self.take_rule(&ob.claim, cfg, s, &after, h, &guards, &pairs, only);
+                    self.record_analysis(match &taken {
+                        Some((_, c, q)) => format!("{}: the log takes the first message of `{q}` into `{c}`, and nothing else changes; remains: nothing (the claim reads them as `{c} ++ {q}`)", ob.headline),
+                        None => format!("{}: not a log taking a pending message; remains: the whole obligation", ob.headline),
+                    });
+                    if let Some((pf, contents, queue)) = taken {
                         return Ok((self.core.lams(&binders, pf), How { script: vec![Used::Take { contents, queue }] }));
                     }
                 }

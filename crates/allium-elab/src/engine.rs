@@ -59,6 +59,9 @@ impl TraceRequest {
 #[derive(Clone, Debug, Default)]
 pub struct Dump {
     pub records: Vec<String>,
+    /// What the log-and-queue analysis found for each step it read, and what it left to prove
+    /// (pinned by the corpus tests; not part of [`Dump::text`]).
+    pub analyses: Vec<String>,
 }
 
 impl Dump {
@@ -126,6 +129,13 @@ impl Elaborated {
             }
         }
         out
+    }
+
+    /// Record what the log-and-queue analysis found for an obligation.
+    pub(crate) fn record_analysis(&mut self, line: String) {
+        if let Some(d) = self.engine.dump.as_mut() {
+            d.analyses.push(line);
+        }
     }
 
     /// Record a declaration of a proof handed to the kernel, and whether it was accepted.
