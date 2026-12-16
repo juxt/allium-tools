@@ -25,6 +25,10 @@ pub struct EngineSettings {
     pub reverse_facts: bool,
     /// What to print while proving, for developers.
     pub trace: TraceRequest,
+    /// A test hook: every proof the search finds is replaced by `True.intro`, which proves only
+    /// `True`. The gate must refuse each one, and nothing may be reported proved through them.
+    #[doc(hidden)]
+    pub wrong_proofs: bool,
 }
 
 /// What a developer asks to see of the search, for the obligations of proofs that satisfy
@@ -111,7 +115,10 @@ impl Elaborated {
                 ls.reverse();
             }
         }
-        let out = search::run(&mut self.core, &given, goal, &opts);
+        let mut out = search::run(&mut self.core, &given, goal, &opts);
+        if self.engine.wrong_proofs && out.proof.is_some() {
+            out.proof = Some(core::cnst("True.intro"));
+        }
         if self.engine.dump.is_some() {
             let text = search_record(&self.core, &given, goal, &opts, &out);
             if let Some(d) = self.engine.dump.as_mut() {

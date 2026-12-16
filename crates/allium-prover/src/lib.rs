@@ -12,8 +12,13 @@
 //!   unification.
 //! * [`search`]: the proof search for obligations; its state is a value of its own, never the
 //!   core's.
+//! * [`build`]: every proof term the engine makes, built by typed builders that check their own
+//!   applications in debug builds.
+//! * [`gate`]: the only way a proof becomes a result: the kernel's check.
 
 #![forbid(unsafe_code)]
 
+pub mod build;
 pub mod core;
+pub mod gate;
 pub mod search;

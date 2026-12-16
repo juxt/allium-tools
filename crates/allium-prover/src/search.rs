@@ -40,6 +40,7 @@
 //! survives the call. Before 2026-12-16 this state lived in fields of [`Core`], and a mode flag
 //! there changed what head computation meant for every caller while it was set.
 
+use crate::build::{self, Arg};
 use crate::core::{self, Core, Ex, LocalInfo, Transparency, E};
 use allium_kernel::env::ConstantKind;
 use allium_kernel::Name;
@@ -399,12 +400,12 @@ impl Search<'_> {
         let (head, args) = core::spine(&w);
         if core::const_name(&head) == Some("And") && args.len() == 2 {
             let (a, b) = (args[0].clone(), args[1].clone());
-            let l = core::apps(core::cnst("And.left"), [a.clone(), b.clone(), proof.clone()]);
-            let r = core::apps(core::cnst("And.right"), [a.clone(), b.clone(), proof]);
+            let l = build::ok("the left of a conjunction", build::and_left(self.core, &a, &b, (&proof, &w)));
+            let r = build::ok("the right of a conjunction", build::and_right(self.core, &a, &b, (&proof, &w)));
             self.push_hyp(hyps, l, a);
             self.push_hyp(hyps, r, b);
         } else if core::const_name(&head) == Some("Eq") && args.len() == 3 && self.proof_moves.is_some() {
-            for (p, t) in self.injection(&args[0], &args[1], &args[2], &proof) {
+            for (p, t) in self.injection(&args[0], &args[1], &args[2], (&proof, &w)) {
                 self.push_hyp(hyps, p, t);
             }
         }
@@ -413,7 +414,7 @@ impl Search<'_> {
     /// Equal alternatives have equal fields (a move for proofs): from `h : C(xs) = C(ys)`, each
     /// `xi = yi` whose type does not depend on an earlier field, proved by applying to `h` the
     /// function that reads field `i` (`xi` where the value is another alternative).
-    fn injection(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: &Ex) -> Vec<(Ex, Ex)> {
+    fn injection(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: build::Pf) -> Vec<(Ex, Ex)> {
         let mut out = Vec::new();
         let (wa, wb) = (self.whnf(a), self.whnf(b));
         let (ha, xs) = core::spine(&wa);
@@ -442,38 +443,29 @@ impl Search<'_> {
             if xs[nparams..nparams + i].iter().any(|e| contains(&fty, e)) {
                 continue;
             }
-            let rec = Rc::new(E::Const(ind.recursor.clone(), vec![allium_kernel::Level::of_nat(1)]));
             let o = self.fresh_local("o", ty.clone());
             let m = self.fresh_local("_", ty.clone());
             let motive = self.lam(m, fty.clone());
-            let mut f = core::apps(rec, params.iter().cloned());
-            f = core::app(f, motive);
-            let Ok(mut fty_all) = self.infer(&f) else { continue };
+            let tr = self.transparency();
+            let Ok((mut f, mut fty_all)) = build::eliminator(self.core, &ind.recursor, Some(1), params, &motive, tr) else { continue };
             let mut ok = true;
             for k in 0..ind.ctors.len() {
-                let E::Pi(z, dom, cod) = &*self.whnf(&fty_all) else {
+                let Some(case) = build::next_case(self.core, &fty_all, tr) else {
                     ok = false;
                     break;
                 };
                 // The minor: its fields, then field `i` of this alternative, or `x` for another.
-                let mut fields = Vec::new();
-                let mut mt = dom.clone();
-                while let E::Pi(v, vdom, vcod) = &*self.whnf(&mt) {
-                    let id = self.fresh_local(&self.local_info(*v).name.clone(), vdom.clone());
-                    fields.push(id);
-                    mt = self.subst(vcod, *v, &core::local(id));
-                }
+                let (fields, _) = build::case_fields(self.core, &case.dom, tr);
                 let body = if k == index { core::local(fields[i]) } else { x.clone() };
                 let minor = self.lams(&fields, body);
-                f = core::app(f, minor.clone());
-                fty_all = self.subst(cod, *z, &minor);
+                (f, fty_all) = build::add_case(self.core, &f, &case, &minor);
             }
             if !ok {
                 continue;
             }
             let read = self.lam(o, core::app(f, core::local(o)));
-            let p = core::apps(core::cnst("Eq.congr"), [ty.clone(), fty.clone(), read, a.clone(), b.clone(), h.clone()]);
-            let t = core::apps(core::cnst("Eq"), [fty, x, y]);
+            let p = build::ok("equal alternatives have equal fields", build::eq_congr(self.core, ty, &fty, &read, a, b, h));
+            let t = build::eq(&fty, &x, &y);
             self.trail.push("equal alternatives have equal fields".into());
             out.push((p, t));
         }
@@ -539,7 +531,7 @@ impl Search<'_> {
                 if mentions_local(&k, *last) || others.iter().any(|(x, _)| mentions_local(&k, *x)) {
                     continue;
                 }
-                let f = core::apps(core::cnst("List.agree-all-equal"), [bty.clone(), k.clone()]);
+                let f = build::ok("the value a claim pins", build::fact(self.core, "List.agree-all-equal", &[Arg::Value(bty.clone()), Arg::Value(k.clone())]));
                 let Ok(fty) = self.infer(&f) else { continue };
                 let fw = self.whnf(&fty);
                 let mark = self.trail.len();
@@ -601,34 +593,34 @@ impl Search<'_> {
         }
         let (head, args) = core::spine(&g);
         match (core::const_name(&head), args.len()) {
-            (Some("True"), 0) => return Some(core::cnst("True.intro")),
+            (Some("True"), 0) => return Some(build::true_intro()),
             (Some("And"), 2) => {
                 let pa = self.search(hyps, &args[0], depth - 1, chained)?;
                 let pb = self.search(hyps, &args[1], depth - 1, chained)?;
-                return Some(core::apps(core::cnst("And.intro"), [args[0].clone(), args[1].clone(), pa, pb]));
+                return Some(build::ok("both sides of `and`", build::and_intro(self.core, &args[0], &args[1], (&pa, &args[0]), (&pb, &args[1]))));
             }
             (Some("Eq"), 3) if self.defeq(&args[1], &args[2]) => {
-                return Some(core::apps(core::cnst("Eq.refl"), [args[0].clone(), args[1].clone()]));
+                return Some(build::ok("reflexivity", build::eq_refl(self.core, &args[0], &args[1])));
             }
             (Some("Or"), 2) => {
                 if let Some(pa) = self.search(hyps, &args[0], depth - 1, chained) {
-                    return Some(core::apps(core::cnst("Or.inl"), [args[0].clone(), args[1].clone(), pa]));
+                    return Some(build::ok("the left of `or`", build::or_inl(self.core, &args[0], &args[1], (&pa, &args[0]))));
                 }
                 if let Some(pb) = self.search(hyps, &args[1], depth - 1, chained) {
-                    return Some(core::apps(core::cnst("Or.inr"), [args[0].clone(), args[1].clone(), pb]));
+                    return Some(build::ok("the right of `or`", build::or_inr(self.core, &args[0], &args[1], (&pb, &args[1]))));
                 }
             }
             _ => {}
         }
         // Contradictions among the hypotheses.
         if let Some(f) = self.contradiction_in(hyps) {
-            return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
+            return Some(build::ok("a contradiction", build::impossible(self.core, goal, (&f, &core::cnst("False")))));
         }
         // Comparisons of numbers that chain to a number above itself (proofs, 2026-12-15).
         if self.extended {
             if let Some(f) = self.comparisons_contradict(hyps) {
                 self.trail.push("comparisons that chain to a number above itself (facts `Nat.le-trans`, `Nat.lt-irrefl`)".into());
-                return Some(core::apps(core::cnst("impossible"), [goal.clone(), f]));
+                return Some(build::ok("comparisons that chain", build::impossible(self.core, goal, (&f, &core::cnst("False")))));
             }
         }
         // A fold over a log one message longer (or over no message): one step of it, by the
@@ -676,9 +668,9 @@ impl Search<'_> {
                             self.search(hyps, dom, depth - 1, chained)
                         };
                         if let Some(pa) = found {
-                            let p = core::app(h.proof.clone(), pa);
+                            let p = build::ok("an implication applied", build::app_proof(self.core, &h.proof, &h.w, Arg::Proof(pa, dom.clone())));
                             return Some(if concl_is_false && !self.defeq(cod, goal) {
-                                core::apps(core::cnst("impossible"), [goal.clone(), p])
+                                build::ok("an implication to `False`", build::impossible(self.core, goal, (&p, cod)))
                             } else {
                                 p
                             });
@@ -704,7 +696,7 @@ impl Search<'_> {
                 let mark = hyps.len();
                 if let Some(pd) = self.search(hyps, dom, depth - 1, chained) {
                     hyps.truncate(mark);
-                    let p = core::app(hyps[i].proof.clone(), pd);
+                    let p = build::ok("an invariant's condition", build::app_proof(self.core, &hyps[i].proof, &w, Arg::Proof(pd, dom.clone())));
                     let t = cod.clone();
                     if !hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
                         self.push_hyp(hyps, p, t);
@@ -750,7 +742,7 @@ impl Search<'_> {
             let (head, args) = core::spine(&hyps[i].w);
             if core::const_name(&head) == Some("Or") && args.len() == 2 {
                 hyps[i].used = true;
-                let proof = hyps[i].proof.clone();
+                let (proof, stated) = (hyps[i].proof.clone(), hyps[i].w.clone());
                 let mut branches = Vec::new();
                 for side in &args {
                     let id = self.fresh_local("case", side.clone());
@@ -759,18 +751,16 @@ impl Search<'_> {
                     let r = self.search(hyps, goal, depth - 1, chained);
                     hyps.truncate(mark);
                     match r {
-                        Some(b) => branches.push(self.lam(id, b)),
+                        // Each case, and what it proves: the goal, from the case's side.
+                        Some(b) => branches.push((self.lam(id, b), self.pi(id, goal.clone()))),
                         None => break,
                     }
                 }
                 hyps[i].used = false;
                 if branches.len() == 2 {
-                    let r = branches.pop().unwrap();
-                    let l = branches.pop().unwrap();
-                    return Some(core::apps(
-                        core::cnst("Or.elim"),
-                        [args[0].clone(), args[1].clone(), goal.clone(), proof, l, r],
-                    ));
+                    let (r, rt) = branches.pop().unwrap();
+                    let (l, lt) = branches.pop().unwrap();
+                    return Some(build::ok("cases on `or`", build::or_elim(self.core, &args[0], &args[1], goal, (&proof, &stated), (&l, &lt), (&r, &rt))));
                 }
                 // Cases are taken without backtracking: if one fails, so does the goal.
                 return None;
@@ -820,8 +810,8 @@ impl Search<'_> {
         let w = self.whnf(p);
         let (head, args) = core::spine(&w);
         match (core::const_name(&head), args.len()) {
-            (Some("True"), 0) => Some(core::cnst("True.intro")),
-            (Some("Eq"), 3) if self.defeq(&args[1], &args[2]) => Some(core::apps(core::cnst("Eq.refl"), [args[0].clone(), args[1].clone()])),
+            (Some("True"), 0) => Some(build::true_intro()),
+            (Some("Eq"), 3) if self.defeq(&args[1], &args[2]) => Some(build::ok("reflexivity", build::eq_refl(self.core, &args[0], &args[1]))),
             _ => None,
         }
     }
@@ -836,29 +826,32 @@ impl Search<'_> {
             self.core.env.get(&Name::new(l))?;
         }
         // Each comparison `a <= b` (or `a < b`, which is `a + 1 <= b`) with its proof.
-        let mut edges: Vec<(Ex, Ex, Ex)> = Vec::new();
+        // Each edge: `a <= b`, its proof, and the statement its proof is known by.
+        let mut edges: Vec<(Ex, Ex, Ex, Ex)> = Vec::new();
         for i in 0..hyps.len() {
             let n = self.norm_of(hyps, i);
             let (head, args) = core::spine(&n);
             match (core::const_name(&head), args.len()) {
-                (Some("Nat.le"), 2) => edges.push((args[0].clone(), args[1].clone(), hyps[i].proof.clone())),
-                (Some("Nat.lt"), 2) => edges.push((core::app(core::cnst("Nat.succ"), args[0].clone()), args[1].clone(), hyps[i].proof.clone())),
+                (Some("Nat.le"), 2) => edges.push((args[0].clone(), args[1].clone(), hyps[i].proof.clone(), n.clone())),
+                (Some("Nat.lt"), 2) => edges.push((core::app(core::cnst("Nat.succ"), args[0].clone()), args[1].clone(), hyps[i].proof.clone(), n.clone())),
                 _ => {}
             }
         }
         if edges.is_empty() || edges.len() > 40 {
             return None;
         }
-        // Paths of up to three comparisons, each from the start of an edge.
-        let mut paths: Vec<(Ex, Ex, Ex)> = edges.clone();
-        let mut frontier = edges.clone();
+        // Paths of up to three comparisons, each from the start of an edge, by their edges (the
+        // proof is built only for the path used).
+        let mut paths: Vec<(Ex, Ex, Vec<usize>)> = edges.iter().enumerate().map(|(k, (a, b, _, _))| (a.clone(), b.clone(), vec![k])).collect();
+        let mut frontier = paths.clone();
         for _ in 0..2 {
             let mut next = Vec::new();
-            for (a, b, p) in &frontier {
-                for (b2, c, q) in &edges {
+            for (a, b, via) in &frontier {
+                for (k, (b2, c, _, _)) in edges.iter().enumerate() {
                     if core::alpha_eq(b, b2) {
-                        let pr = core::apps(core::cnst("Nat.le-trans"), [a.clone(), b.clone(), c.clone(), p.clone(), q.clone()]);
-                        next.push((a.clone(), c.clone(), pr));
+                        let mut via = via.clone();
+                        via.push(k);
+                        next.push((a.clone(), c.clone(), via));
                     }
                 }
             }
@@ -868,22 +861,30 @@ impl Search<'_> {
             paths.extend(next.iter().cloned());
             frontier = next;
         }
-        for (a, c, p) in paths {
+        for (a, c, via) in paths {
             let (ba, ka) = succs(&a);
             let (bc, kc) = succs(&c);
             if ka <= kc || !core::alpha_eq(&ba, &bc) {
                 continue;
             }
+            // The chain `a <= ... <= c`, along `Nat.le-trans`.
+            let (_, mut to, mut proof, mut stated) = edges[via[0]].clone();
+            for k in &via[1..] {
+                let (_, c2, q, qs) = edges[*k].clone();
+                proof = build::ok("comparisons chained", build::le_trans(self.core, &a, &to, &c2, (&proof, &stated), (&q, &qs)));
+                stated = build::le(&a, &c2);
+                to = c2;
+            }
             // `x + k <= x + j`, `k > j`: down to `x + j + 1 <= x + j`, then no number is below itself.
             let x = nat_plus(&bc, kc);
-            let mut proof = p;
             let mut m = ka;
             while m > kc + 1 {
                 let lower = nat_plus(&ba, m - 1);
-                proof = core::apps(core::cnst("Nat.le-of-succ-le"), [lower, c.clone(), proof]);
+                proof = build::ok("a comparison weakened", build::fact(self.core, "Nat.le-of-succ-le", &[Arg::Value(lower.clone()), Arg::Value(c.clone()), Arg::Proof(proof, stated)]));
+                stated = build::le(&lower, &c);
                 m -= 1;
             }
-            return Some(core::apps(core::cnst("Nat.lt-irrefl"), [x, proof]));
+            return Some(build::ok("no number is below itself", build::fact(self.core, "Nat.lt-irrefl", &[Arg::Value(x), Arg::Proof(proof, stated)])));
         }
         None
     }
@@ -896,25 +897,25 @@ impl Search<'_> {
             }
         }
         // Two equations giving one value two different alternatives: `a = x`, `a = y`.
-        let eqs: Vec<(Ex, Ex, Ex, Ex)> = hyps
+        let eqs: Vec<(Ex, Ex, Ex, Ex, Ex)> = hyps
             .iter()
             .filter_map(|h| {
                 let (head, args) = core::spine(&h.w);
                 (core::const_name(&head) == Some("Eq") && args.len() == 3)
-                    .then(|| (args[0].clone(), args[1].clone(), args[2].clone(), h.proof.clone()))
+                    .then(|| (args[0].clone(), args[1].clone(), args[2].clone(), h.proof.clone(), h.w.clone()))
             })
             .collect();
         for i in 0..eqs.len() {
             for j in (i + 1)..eqs.len() {
-                let (ty, a, x, hx) = &eqs[i];
-                let (_, b, y, hy) = &eqs[j];
+                let (ty, a, x, hx, hxs) = &eqs[i];
+                let (_, b, y, hy, hys) = &eqs[j];
                 if !self.defeq(a, b) || !self.defeq(&eqs[i].0, &eqs[j].0) {
                     continue;
                 }
                 // x = a = y.
-                let xa = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), x.clone(), hx.clone()]);
-                let xy = core::apps(core::cnst("Eq.trans"), [ty.clone(), x.clone(), a.clone(), y.clone(), xa, hy.clone()]);
-                if let Some(f) = self.discriminate(ty, x, y, &xy) {
+                let xa = build::ok("an equation turned round", build::eq_symm(self.core, ty, a, x, (hx, hxs)));
+                let xy = build::ok("two equations chained", build::eq_trans(self.core, ty, x, a, y, (&xa, &build::eq(ty, x, a)), (hy, hys)));
+                if let Some(f) = self.discriminate(ty, x, y, (&xy, &build::eq(ty, x, y))) {
                     return Some(f);
                 }
             }
@@ -927,14 +928,14 @@ impl Search<'_> {
         let (head, args) = core::spine(&h.w);
         match (core::const_name(&head), args.len()) {
             (Some("False"), 0) => Some(h.proof.clone()),
-            (Some("Eq"), 3) => self.discriminate(&args[0], &args[1], &args[2], &h.proof),
+            (Some("Eq"), 3) => self.discriminate(&args[0], &args[1], &args[2], (&h.proof, &h.w)),
             _ => None,
         }
     }
 
     /// From `h : a = b`, where `a` and `b` are different alternatives of the same choice,
     /// a proof of `False`.
-    fn discriminate(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: &Ex) -> Option<Ex> {
+    fn discriminate(&mut self, ty: &Ex, a: &Ex, b: &Ex, h: build::Pf) -> Option<Ex> {
         let (_, ia) = self.ctor_of(a)?;
         let (_, ib) = self.ctor_of(b)?;
         if ia == ib {
@@ -950,27 +951,20 @@ impl Search<'_> {
             return None;
         }
         let nctors = ind.ctors.len();
-        let rec = Rc::new(E::Const(ind.recursor.clone(), vec![allium_kernel::Level::of_nat(1)]));
+        let recursor = ind.recursor.clone();
         // The discriminator: true on `a`'s alternative, false on every other.
         let x = self.fresh_local("x", ty.clone());
         let motive_x = self.fresh_local("_", ty.clone());
         let motive = self.lam(motive_x, core::prop());
-        let mut d = core::apps(rec.clone(), dparams.iter().cloned());
-        d = core::app(d, motive.clone());
-        let mut dty = self.infer(&d).ok()?;
+        let tr = self.transparency();
+        let (mut d, mut dty) = build::eliminator(self.core, &recursor, Some(1), &dparams, &motive, tr).ok()?;
         for k in 0..nctors {
-            let E::Pi(y, dom, cod) = &*self.whnf(&dty) else {
-                return None;
-            };
-            let minor = self.constant_minor(dom, if k == ia { "True" } else { "False" });
-            d = core::app(d, minor.clone());
-            dty = self.subst(cod, *y, &minor);
+            let case = build::next_case(self.core, &dty, tr)?;
+            let minor = self.constant_minor(&case.dom, if k == ia { "True" } else { "False" });
+            (d, dty) = build::add_case(self.core, &d, &case, &minor);
         }
         let disc = self.lam(x, core::app(d, core::local(x)));
-        Some(core::apps(
-            core::cnst("Eq.subst"),
-            [ty.clone(), disc, a.clone(), b.clone(), h.clone(), core::cnst("True.intro")],
-        ))
+        Some(build::ok("different alternatives", build::eq_subst(self.core, ty, &disc, a, b, h, (&build::true_intro(), &core::cnst("True")))))
     }
 
     /// The alternative a value computes to, if it computes to one.
@@ -1041,8 +1035,12 @@ impl Search<'_> {
                 continue;
             }
             // A proof of `x = r`, and of `r = x`.
-            let x_r = if forward { e.clone() } else { core::apps(core::cnst("Eq.symm"), [ty.clone(), r.clone(), core::local(x), e.clone()]) };
-            let r_x = if forward { core::apps(core::cnst("Eq.symm"), [ty.clone(), core::local(x), r.clone(), e.clone()]) } else { e.clone() };
+            let xe = core::local(x);
+            let stated = hyps[i].w.clone();
+            let x_r = if forward { e.clone() } else { build::ok("an equation turned round", build::eq_symm(self.core, &ty, &r, &xe, (&e, &stated))) };
+            let r_x = if forward { build::ok("an equation turned round", build::eq_symm(self.core, &ty, &xe, &r, (&e, &stated))) } else { e.clone() };
+            // What each proves: the hypothesis's own statement, or the turned equation's.
+            let (x_r_is, r_x_is) = if forward { (stated.clone(), build::eq(&ty, &r, &xe)) } else { (build::eq(&ty, &xe, &r), stated.clone()) };
             let mut next = Vec::new();
             for (j, h) in hyps.iter().enumerate() {
                 if j == i {
@@ -1053,9 +1051,8 @@ impl Search<'_> {
                     continue;
                 }
                 // h : H(x) gives H(r).
-                let z = self.fresh_local("z", ty.clone());
-                let motive = self.lam(z, self.subst(&norms[j], x, &core::local(z)));
-                let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, core::local(x), r.clone(), x_r.clone(), h.proof.clone()]);
+                let motive = build::motive_of_local(self.core, &ty, &norms[j], x);
+                let p = build::ok("a name replaced by its value", build::eq_subst(self.core, &ty, &motive, &xe, &r, (&x_r, &x_r_is), (&h.proof, &h.ty)));
                 let t = self.subst(&norms[j], x, &r);
                 if self.extended {
                     // Taken apart as any new hypothesis is (proofs, 2026-12-15).
@@ -1072,9 +1069,8 @@ impl Search<'_> {
             let g2 = self.subst(&gn, x, &r);
             let res = self.search(&mut next, &g2, depth, 0).map(|pf| {
                 // From G(r), G(x).
-                let z = self.fresh_local("z", ty.clone());
-                let motive = self.lam(z, self.subst(&gn, x, &core::local(z)));
-                core::apps(core::cnst("Eq.subst"), [ty.clone(), motive, r.clone(), core::local(x), r_x.clone(), pf])
+                let motive = build::motive_of_local(self.core, &ty, &gn, x);
+                build::ok("a name replaced by its value", build::eq_subst(self.core, &ty, &motive, &r, &xe, (&r_x, &r_x_is), (&pf, &g2)))
             });
             return Some(res);
         }
@@ -1129,7 +1125,8 @@ impl Search<'_> {
                 continue;
             }
             let e = hyps[i].proof.clone();
-            return Some(self.rewrite_with(hyps, &gn, &norms, &in_hyps, &ty, &a, &b, &e, depth, chained));
+            let stated = hyps[i].w.clone();
+            return Some(self.rewrite_with(hyps, &gn, &norms, &in_hyps, &ty, &a, &b, (&e, &stated), depth, chained));
         }
         None
     }
@@ -1137,17 +1134,17 @@ impl Search<'_> {
     /// Carry on with `b` in place of `a` in the goal (in normal form, `gn`) and in the hypotheses
     /// `in_hyps` (with normal forms `norms`), along `e : a = b`.
     #[allow(clippy::too_many_arguments)]
-    fn rewrite_with(&mut self, hyps: &mut [Hyp], gn: &Ex, norms: &[Ex], in_hyps: &[usize], ty: &Ex, a: &Ex, b: &Ex, e: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        let b_a = core::apps(core::cnst("Eq.symm"), [ty.clone(), a.clone(), b.clone(), e.clone()]);
+    fn rewrite_with(&mut self, hyps: &mut [Hyp], gn: &Ex, norms: &[Ex], in_hyps: &[usize], ty: &Ex, a: &Ex, b: &Ex, e: build::Pf, depth: u32, chained: u64) -> Option<Ex> {
+        let b_a = build::ok("an equation turned round", build::eq_symm(self.core, ty, a, b, e));
+        let b_a_is = build::eq(ty, b, a);
         let mut next = Vec::new();
         for (j, h) in hyps.iter().enumerate() {
             if !in_hyps.contains(&j) {
                 next.push(h.clone());
                 continue;
             }
-            let z = self.fresh_local("z", ty.clone());
-            let motive = self.lam(z, self.abstract_term_alpha(&norms[j], a, z));
-            let p = core::apps(core::cnst("Eq.subst"), [ty.clone(), motive.clone(), a.clone(), b.clone(), e.clone(), h.proof.clone()]);
+            let motive = build::motive(self.core, ty, &norms[j], a, true);
+            let p = build::ok("a value rewritten", build::eq_subst(self.core, ty, &motive, a, b, e, (&h.proof, &h.ty)));
             // In normal form, not weak head normal form: a comparison of numbers stays whole.
             let t = self.nf(&core::app(motive, b.clone()));
             // What it now says is taken apart as any new hypothesis is (its conjuncts, the fields
@@ -1157,10 +1154,10 @@ impl Search<'_> {
             next[at].inst = h.inst.clone();
             next[at].mp_tried = h.mp_tried;
         }
-        let z = self.fresh_local("z", ty.clone());
-        let gmotive = self.lam(z, self.abstract_term_alpha(gn, a, z));
+        let gmotive = build::motive(self.core, ty, gn, a, true);
         let g2 = self.nf(&core::app(gmotive.clone(), b.clone()));
-        self.search(&mut next, &g2, depth, chained).map(|pf| core::apps(core::cnst("Eq.subst"), [ty.clone(), gmotive, b.clone(), a.clone(), b_a, pf]))
+        let pf = self.search(&mut next, &g2, depth, chained)?;
+        Some(build::ok("a value rewritten", build::eq_subst(self.core, ty, &gmotive, b, a, (&b_a, &b_a_is), (&pf, &g2))))
     }
 
     // ---- Folds -------------------------------------------------------------------------------
@@ -1188,18 +1185,21 @@ impl Search<'_> {
                 let (h, e) = (largs[1].clone(), largs[2].clone());
                 let before = core::apps(core::cnst("List.reduce"), [a.clone(), b_ty.clone(), z.clone(), f.clone(), h.clone()]);
                 let rhs = self.nf(&core::apps(f.clone(), [before, e.clone()]));
-                ("List.reduce-snoc", core::apps(core::cnst("List.reduce-snoc"), [a, b_ty.clone(), z, f, h, e]), rhs)
+                ("List.reduce-snoc", vec![a, b_ty.clone(), z, f, h, e], rhs)
             }
-            (Some("List.nil"), 1) => ("List.reduce-nil", core::apps(core::cnst("List.reduce-nil"), [a, b_ty.clone(), z.clone(), f]), z),
+            (Some("List.nil"), 1) => ("List.reduce-nil", vec![a, b_ty.clone(), z.clone(), f], z),
             _ => return None,
         };
         self.core.env.get(&Name::new(lemma))?;
+        let eq_args: Vec<Arg> = eq_proof.into_iter().map(Arg::Value).collect();
+        let eq_proof = build::ok("a step of a fold", build::fact(self.core, lemma, &eq_args));
         let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains_alpha(&norms[*j], &fold)).collect();
         if self.trace.goals {
             eprintln!("FOLD {lemma} in_goal={} in_hyps={in_hyps:?}", contains_alpha(&gn, &fold));
         }
         let mark = self.trail.len();
-        let r = self.rewrite_with(hyps, &gn, &norms, &in_hyps, &b_ty, &fold, &rhs, &eq_proof, depth, chained);
+        let stated = build::statement(self.core, &eq_proof, || build::eq(&b_ty, &fold, &rhs));
+        let r = self.rewrite_with(hyps, &gn, &norms, &in_hyps, &b_ty, &fold, &rhs, (&eq_proof, &stated), depth, chained);
         if r.is_some() {
             self.trail.insert(mark, format!("a step of a fold (fact `{lemma}`)"));
         }
@@ -1290,7 +1290,7 @@ impl Search<'_> {
                     break;
                 }
                 let m = self.new_meta(dom.clone(), "a value forward chaining works out");
-                proof = core::app(proof, m.clone());
+                proof = build::ok("a rule at an unknown", build::app_proof(self.core, &proof, &ty, Arg::Value(m.clone())));
                 ty = self.whnf(&self.subst(cod, *x, &m));
             }
             let Some((x, dom, cod)) = first else {
@@ -1305,7 +1305,8 @@ impl Search<'_> {
                 self.restore(snap);
                 if let Some(j) = found {
                     let fp = hyps[j].proof.clone();
-                    if let Some((p, t)) = self.finish_chain(core::app(proof.clone(), fp.clone()), self.subst(&cod, x, &fp), hyps) {
+                    let applied = build::ok("a rule's premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(fp.clone(), dom.clone())));
+                    if let Some((p, t)) = self.finish_chain(applied, self.subst(&cod, x, &fp), hyps) {
                         if !hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
                             self.push_hyp(hyps, p, t);
                             added += 1;
@@ -1325,7 +1326,8 @@ impl Search<'_> {
                     continue;
                 }
                 let fp = hyps[*f].proof.clone();
-                let got = self.finish_chain(core::app(proof.clone(), fp.clone()), self.subst(&cod, x, &fp), hyps);
+                let applied = build::ok("a rule's premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(fp.clone(), dom.clone())));
+                let got = self.finish_chain(applied, self.subst(&cod, x, &fp), hyps);
                 self.restore(inner);
                 if let Some((p, t)) = got {
                     if hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
@@ -1396,7 +1398,8 @@ impl Search<'_> {
                 if hyps.iter().any(|h| self.defeq(&h.ty, &body)) {
                     continue;
                 }
-                let p = core::apps(proof.clone(), choice.iter().map(|v| core::local(*v)));
+                let at: Vec<Arg> = choice.iter().map(|v| Arg::Value(core::local(*v))).collect();
+                let p = build::ok("an every-value fact instantiated", build::apply_typed(self.core, &proof, &w, &at));
                 self.push_hyp(hyps, p, body);
                 added += 1;
             }
@@ -1424,7 +1427,7 @@ impl Search<'_> {
                 return None;
             }
             let found = hyps.iter().find(|h| self.defeq(&h.ty, &want)).map(|h| h.proof.clone())?;
-            proof = core::app(proof, found.clone());
+            proof = build::ok("a rule's further premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(found.clone(), want.clone())));
             stated = self.subst(cod, *x, &found);
             ty = self.whnf(&stated);
         }
@@ -1443,6 +1446,7 @@ impl Search<'_> {
     /// out by matching `C` against the goal, its premises searched for.
     /// `w`: the fact's statement in weak head normal form.
     fn apply_fact(&mut self, hyps: &mut Vec<Hyp>, proof: &Ex, w: &Ex, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
+        let w0 = w.clone();
         let w = w.clone();
         // Only facts with an every-value parameter: plain implications are applied above.
         let E::Pi(_, dom0, _) = &*w else { return None };
@@ -1479,11 +1483,11 @@ impl Search<'_> {
         // Premises, in order, with every parameter known; for proofs, a premise whose
         // parameters are still unknown is matched against the hypotheses first.
         let mark = self.trail.len();
-        let mut premise_map: Vec<(u32, Ex)> = Vec::new();
+        let mut premise_map: Vec<(u32, Ex, Ex)> = Vec::new();
         for (a, prem) in &args {
             let Some(pty) = prem else { continue };
             let mut pty = self.zonk(pty);
-            for (hole, pf) in &premise_map {
+            for (hole, pf, _) in &premise_map {
                 pty = self.subst(&pty, *hole, pf);
             }
             let pf = if self.has_unsolved(&pty).is_some() {
@@ -1510,15 +1514,15 @@ impl Search<'_> {
                 return None;
             };
             let E::Local(hole) = &**a else { unreachable!() };
-            premise_map.push((*hole, pf));
+            premise_map.push((*hole, pf, pty));
         }
-        let mut applied = proof.clone();
+        let mut at = Vec::new();
         for (a, prem) in &args {
             let v = match prem {
                 None => self.zonk(a),
                 Some(_) => {
                     let E::Local(hole) = &**a else { unreachable!() };
-                    premise_map.iter().find(|(h, _)| h == hole).map(|(_, p)| p.clone()).unwrap()
+                    premise_map.iter().find(|(h, _, _)| h == hole).map(|(_, p, _)| p.clone()).unwrap()
                 }
             };
             if self.has_unsolved(&v).is_some() {
@@ -1526,9 +1530,17 @@ impl Search<'_> {
                 self.trail.truncate(mark);
                 return None;
             }
-            applied = core::app(applied, v);
+            at.push(match prem {
+                None => Arg::Value(v),
+                Some(_) => {
+                    let E::Local(hole) = &**a else { unreachable!() };
+                    let pty = premise_map.iter().find(|(h, _, _)| h == hole).map(|(_, _, t)| self.zonk(t)).unwrap();
+                    Arg::Proof(v, pty)
+                }
+            });
         }
-        Some(self.zonk(&applied))
+        let (proof, w) = (self.zonk(proof), self.zonk(&w0));
+        Some(build::ok("a fact applied", build::apply_typed(self.core, &proof, &w, &at)))
     }
 
     // ---- Cases on a stuck choice -----------------------------------------------------------
@@ -1592,7 +1604,7 @@ impl Search<'_> {
         let ConstantKind::Inductive(ind) = &self.core.env.get(iname)?.kind else { return None };
         let ind = ind.clone();
         let rec_info = self.core.env.get(&ind.recursor)?.clone();
-        let rec = if rec_info.level_params.is_empty() { Rc::new(E::Const(ind.recursor.clone(), vec![])) } else { core::cnst_l(ind.recursor.as_str(), 0) };
+        let level = if rec_info.level_params.is_empty() { None } else { Some(0) };
         // Revert the hypotheses that mention it.
         let mut reverted = Vec::new();
         let mut kept = Vec::new();
@@ -1620,24 +1632,17 @@ impl Search<'_> {
         // (cases with an equation, as Lean's `cases h : v`).
         let keep_eq = self.extended && !matches!(&*scrut, E::Local(_)) && iname.as_str() != "Decision";
         if keep_eq {
-            let eq = core::apps(core::cnst("Eq"), [sty.clone(), scrut.clone(), core::local(o)]);
+            let eq = build::eq(&sty, &scrut, &core::local(o));
             let e = self.fresh_local("case", eq);
             body = self.pi(e, body);
         }
         let motive = self.lam(o, body);
-        let mut term = core::apps(rec, iparams.iter().cloned());
-        term = core::app(term, motive.clone());
-        let mut tty = self.infer(&term).ok()?;
+        let tr = self.transparency();
+        let (mut term, mut tty) = build::eliminator(self.core, &ind.recursor, level, &iparams, &motive, tr).ok()?;
         for _ in 0..ind.ctors.len() {
-            let E::Pi(y, dom, cod) = &*self.whnf(&tty) else { return None };
+            let case_ty = build::next_case(self.core, &tty, tr)?;
             // The minor premise: its fields, then the case's goal.
-            let mut fields = Vec::new();
-            let mut mt = dom.clone();
-            while let E::Pi(f, fdom, fcod) = &*self.whnf(&mt) {
-                let id = self.fresh_local(&self.local_info(*f).name.clone(), fdom.clone());
-                fields.push(id);
-                mt = self.subst(fcod, *f, &core::local(id));
-            }
+            let (fields, mt) = build::case_fields(self.core, &case_ty.dom, tr);
             let mut sub = kept.clone();
             // The case's evidence (`a = b`, or that it is not so) is a hypothesis in it.
             for f in &fields {
@@ -1660,17 +1665,18 @@ impl Search<'_> {
             }
             let case = case?;
             let minor = self.lams(&fields, case);
-            term = core::app(term, minor.clone());
-            tty = self.subst(cod, *y, &minor);
+            (term, tty) = build::add_case(self.core, &term, &case_ty, &minor);
         }
         let shown = self.split_words(&scrut, &sty);
-        term = core::app(term, scrut.clone());
+        let mut rest = vec![Arg::Value(scrut.clone())];
         if keep_eq {
-            term = core::app(term, core::apps(core::cnst("Eq.refl"), [sty.clone(), scrut]));
+            let refl = build::ok("a case's equation", build::eq_refl(self.core, &sty, &scrut));
+            rest.push(Arg::Proof(refl, build::eq(&sty, &scrut, &scrut)));
         }
         for (h, _) in &reverted {
-            term = core::app(term, h.proof.clone());
+            rest.push(Arg::Proof(h.proof.clone(), h.ty.clone()));
         }
+        let term = build::ok("cases on a value", build::apply_typed(self.core, &term, &tty, &rest));
         self.trail.push(shown);
         Some(term)
     }

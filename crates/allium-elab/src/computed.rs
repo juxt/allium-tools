@@ -15,7 +15,7 @@
 use crate::core::{self, Ex, E};
 use crate::Elaborated;
 use allium_kernel::env::ConstantKind;
-use allium_kernel::{Decl, Name};
+use allium_kernel::Name;
 
 /// What computing a claim gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,15 +68,14 @@ impl Elaborated {
                 Decided::No(r, at) => (format!("{name}.$refuted"), core::app(core::cnst("Not"), body.clone()), r, Computed::Refuted { at }),
             };
             let (kty, kvalue) = (self.core.to_kernel(&ty), self.core.to_kernel(&value));
-            let decl_k = Decl::Definition { name: Name::new(&decl), ty: kty.clone(), value: kvalue.clone() };
-            let added = self.core.env.add(decl_k);
+            let added = allium_prover::gate::gate(&mut self.core.env, &decl, kty.clone(), kvalue.clone());
             self.record_declaration(&decl, &kty, &kvalue, added.is_ok());
             match added {
-                Ok(()) => {
-                    let axioms = self.core.env.axioms_of(&Name::new(&decl)).map(|v| v.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
-                    out.push(ComputedVerdict { claim: name, outcome, declaration: decl, axioms });
+                Ok(proved) => {
+                    let axioms = proved.rests_on(&self.core.env).map(|v| v.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
+                    out.push(ComputedVerdict { claim: name, outcome, declaration: proved.decl().to_string(), axioms });
                 }
-                Err(e) => self.internal.push(format!("{decl}: the kernel rejected a proof by computation: {e}")),
+                Err(r) => self.internal.push(format!("engine bug: {}: the kernel rejected a proof by computation: {}", r.decl, r.kernel)),
             }
         }
         out

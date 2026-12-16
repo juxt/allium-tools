@@ -20,7 +20,12 @@ use crate::preterm::{read_sexps, to_pre, Elaborate, Pre, Scope, Sexp};
 use crate::pending::PendingRoute;
 use crate::system::GuaranteeInfo;
 use crate::Elaborated;
-use allium_kernel::{Decl, Name};
+use allium_kernel::Name;
+use allium_prover::build::{self, Arg};
+use allium_prover::gate::{gate, Proved, Rejected};
+
+/// What an author reads where the kernel rejected a proof the tool built: a bug in the tool.
+pub const ENGINE_REJECTED: &str = "internal error: the proof checker rejected a proof the tool built (a bug in the tool's proof engine, not a fault in the spec)";
 use std::collections::HashMap;
 
 pub struct ProofFile {
@@ -196,19 +201,29 @@ impl Elaborated {
         Ok((mk, opens, covers.join(", ")))
     }
 
-    pub(crate) fn add_def(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<(), String> {
+    /// Hand `name : ty := value` to the kernel through the gate, recording it in the dump.
+    fn gated(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<Proved, Rejected> {
         let (kty, kvalue) = (self.core.to_kernel(ty), self.core.to_kernel(value));
-        let decl = Decl::Definition {
-            name: Name::new(name),
-            ty: kty.clone(),
-            value: kvalue.clone(),
-        };
-        let r = self.core.env.add(decl);
+        let r = gate(&mut self.core.env, name, kty.clone(), kvalue.clone());
         self.record_declaration(name, &kty, &kvalue, r.is_ok());
-        r.map_err(|e| {
-            // The checker's own words stay out of what an author reads (METHOD-1a); they are
-            // kept for developers.
-            self.internal.push(format!("{name}: {e}"));
+        r
+    }
+
+    /// Add a proof the tool built (the engine's, or an assembly of proofs the kernel checked):
+    /// proved only where the kernel accepts it. A rejection is a bug in the tool, never a fault
+    /// in the spec; the checker's own words stay out of what an author reads (METHOD-1a) and are
+    /// kept for developers.
+    pub(crate) fn add_def(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<Proved, String> {
+        self.gated(name, ty, value).map_err(|r| {
+            self.internal.push(format!("engine bug: the kernel rejected a proof the tool built: {}: {}", r.decl, r.kernel));
+            ENGINE_REJECTED.to_string()
+        })
+    }
+
+    /// Add a proof an author wrote: a rejection is an error in that proof.
+    fn add_given(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<Proved, String> {
+        self.gated(name, ty, value).map_err(|r| {
+            self.internal.push(format!("{}: {}", r.decl, r.kernel));
             "the proof checker rejected it".to_string()
         })
     }
@@ -224,7 +239,7 @@ impl Elaborated {
         if let Some(m) = self.core.has_unsolved(&term) {
             return Err(format!("cannot work out {}", self.core.meta_info(m).what));
         }
-        self.add_def(name, target, &term)
+        self.add_given(name, target, &term).map(|_| ())
     }
 
     /// Discharge every obligation of the named guarantees for the settings the file covers,
@@ -373,7 +388,7 @@ impl Elaborated {
                             Ok((p, how)) => {
                                 self.proof_hows.insert(*o, how);
                                 match self.add_def(&name, &target, &p) {
-                                    Ok(()) => Discharge::Search,
+                                    Ok(_) => Discharge::Search,
                                     Err(e) => Discharge::Open(e),
                                 }
                             }
@@ -382,14 +397,14 @@ impl Elaborated {
                     }
                     None if crate::pending::strengthens(&ob.claim).is_some() => match self.prove_pending(&ob, cfg, opens) {
                         Ok(p) => match self.add_def(&name, &target, &p) {
-                            Ok(()) => Discharge::Search,
+                            Ok(_) => Discharge::Search,
                             Err(e) => Discharge::Open(e),
                         },
                         Err(why) => Discharge::Open(why),
                     },
                     None => match self.attempt(&[], &target, &crate::search::Options::plain(12)).proof {
                         Some(p) => match self.add_def(&name, &target, &p) {
-                            Ok(()) => Discharge::Search,
+                            Ok(_) => Discharge::Search,
                             Err(e) => Discharge::Open(e),
                         },
                         None => Discharge::Open("no proof given, and the search found none".into()),
@@ -417,7 +432,7 @@ impl Elaborated {
             let name = format!("{}.proof.{tag}.assuming.{c}.{i}", self.component);
             let how = match self.attempt(&[], &target, &crate::search::Options::plain(6)).proof {
                 Some(p) => match self.add_def(&name, &target, &p) {
-                    Ok(()) => Discharge::Search,
+                    Ok(_) => Discharge::Search,
                     Err(e) => Discharge::Open(e),
                 },
                 None => Discharge::Open(format!("these settings do not meet its condition `{}`", claim.assuming_text[*i])),
@@ -443,7 +458,9 @@ impl Elaborated {
         let mut args = vec![cfg.clone()];
         args.extend(a.asm_proofs.iter().cloned());
         args.extend(a.proofs.iter().cloned());
-        let value = self.core.lams(opens, core::apps(core::cnst(&info.holds_if), args));
+        let args: Vec<Arg> = args.into_iter().map(Arg::Value).collect();
+        let holds = build::ok("a verdict", build::fact(&mut self.core, &info.holds_if, &args));
+        let value = self.core.lams(opens, holds);
         self.add_def(&name, &ty, &value)?;
         Ok(name)
     }
@@ -461,7 +478,8 @@ impl Elaborated {
         let mut args = vec![cfg.clone()];
         args.extend(a.asm_proofs.iter().cloned());
         args.extend(a.proofs.iter().cloned());
-        let holds = core::apps(core::cnst(&rinfo.holds_if), args);
+        let args: Vec<Arg> = args.into_iter().map(Arg::Value).collect();
+        let holds = build::ok("a stronger claim's verdict", build::fact(&mut self.core, &rinfo.holds_if, &args));
         // implies: every s. inv s implies g s, by taking nothing of what is pending.
         let state = core::cnst(&k("State"));
         let s = self.core.fresh_local("s", state);
@@ -475,9 +493,10 @@ impl Elaborated {
         let l = self.core.fresh_local("l", core::app(core::cnst("List"), m.clone()));
         let fields: Vec<Ex> = self.state.clone().iter().map(|n| if n == &r.contents { core::local(l) } else { proj(n) }).collect();
         let at = self.core.lam(l, core::app(pred.clone(), core::apps(core::cnst(&k("State.mk")), fields)));
-        let now = core::apps(core::cnst("List.queue-now"), [m, at, c, proj(&r.queue), core::local(hs)]);
-        let imp = self.core.lams(&[s, hs], now);
-        let proof = core::apps(core::cnst("always_implies"), [sys.clone(), inv, pred.clone(), holds, imp]);
+        let now = build::fact(&mut self.core, "List.queue-now", &[Arg::Value(m), Arg::Value(at), Arg::Value(c), Arg::Value(proj(&r.queue)), Arg::Value(core::local(hs))]);
+        let imp = self.core.lams(&[s, hs], build::ok("nothing pending taken", now));
+        let proof = build::fact(&mut self.core, "always_implies", &[Arg::Value(sys.clone()), Arg::Value(inv), Arg::Value(pred.clone()), Arg::Value(holds), Arg::Value(imp)]);
+        let proof = build::ok("a verdict through a stronger claim", proof);
         let ty = self.core.pis(opens, core::apps(core::cnst("always"), [sys, pred]));
         let value = self.core.lams(opens, proof);
         self.add_def(&name, &ty, &value)?;

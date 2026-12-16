@@ -43,6 +43,7 @@
 
 use crate::compose::call::LogInstance;
 use crate::core::{self, Ex, E};
+use allium_prover::build::{self, Arg};
 use crate::error::ElabError;
 use crate::proofs::{Discharge, ProofFile, Verdict};
 use crate::record::{fingerprint, Entry, Kind};
@@ -345,8 +346,11 @@ impl Elaborated {
             if !self.core.defeq(&h_ty, &want_before) {
                 continue;
             }
-            let eq = core::apps(core::cnst("List.concat-take"), [m_ty.clone(), c.clone(), q.clone(), m.clone(), core::local(*g)]);
-            let pf = core::apps(core::cnst("Eq.subst"), [list, motive, before, after_l, eq, core::local(h)]);
+            let eq = build::fact(&mut self.core, "List.concat-take", &[Arg::Value(m_ty.clone()), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(m.clone()), Arg::Value(core::local(*g))]);
+            let eq = build::ok("the log takes a pending message", eq);
+            let eq_is = build::statement(&mut self.core, &eq, || build::eq(&list, &before, &after_l));
+            let pf = build::eq_subst(&mut self.core, &list, &motive, &before, &after_l, (&eq, &eq_is), (&core::local(h), &h_ty));
+            let pf = build::ok("the log takes a pending message", pf);
             return Some((pf, contents.clone(), queue.clone()));
         }
         None
@@ -679,7 +683,7 @@ impl Elaborated {
         let cname = format!("{}.proof.{tag}.{}.complete", self.component, p.name);
         let complete = match self.recorded(&p.name, &headline, &mut |this: &mut Elaborated, lemmas: &[String]| this.prove_complete(&ctarget, lemmas)) {
             Ok((pf, how)) => match self.add_def(&cname, &ctarget, &pf) {
-                Ok(()) => {
+                Ok(_) => {
                     used.used.push((headline.clone(), Some(how.used())));
                     a.report.push((headline.clone(), Discharge::Search));
                     a.decls.push((headline.clone(), cname.clone()));
@@ -704,13 +708,16 @@ impl Elaborated {
             let mut args = vec![cfg.clone()];
             args.extend(a.asm_proofs.iter().cloned());
             args.extend(a.proofs.iter().cloned());
-            let parts = core::apps(core::cnst(&format!("{}.parts", hinfo.holds_if)), args);
+            let args: Vec<Arg> = args.into_iter().map(Arg::Value).collect();
+            let parts = build::ok("the parts of `holds`", build::fact(&mut self.core, &format!("{}.parts", hinfo.holds_if), &args));
             let ia = core::apps(core::cnst("holds_initially"), [sys.clone(), inv.clone()]);
             let ib = core::apps(core::cnst("preserved_by_every_step"), [sys.clone(), inv.clone()]);
-            let init = core::apps(core::cnst("And.left"), [ia.clone(), ib.clone(), parts.clone()]);
-            let keep = core::apps(core::cnst("And.right"), [ia, ib, parts]);
+            let parts_is = build::statement(&mut self.core, &parts, || core::apps(core::cnst("And"), [ia.clone(), ib.clone()]));
+            let init = build::ok("`init`", build::and_left(&mut self.core, &ia, &ib, (&parts, &parts_is)));
+            let keep = build::ok("`step`", build::and_right(&mut self.core, &ia, &ib, (&parts, &parts_is)));
             let comp = core::apps(core::cnst(&cname), opens.iter().map(|x| core::local(*x)));
-            let value = core::apps(core::cnst("Invariant.mk"), [sys.clone(), gpred.clone(), inv.clone(), init, keep, comp]);
+            let value = build::fact(&mut self.core, "Invariant.mk", &[Arg::Value(sys.clone()), Arg::Value(gpred.clone()), Arg::Value(inv.clone()), Arg::Value(init), Arg::Value(keep), Arg::Value(comp)]);
+            let value = build::ok("the proof's value", value);
             let ity = core::apps(core::cnst("Invariant"), [sys.clone(), gpred.clone()]);
             let pname = format!("{}.proof.{tag}.{}", self.component, p.name);
             let (pty, pval) = (self.core.pis(opens, ity), self.core.lams(opens, value));
@@ -718,7 +725,9 @@ impl Elaborated {
             used.value = Some(pname.clone());
             // The promise, from `Invariant.gives`.
             let vname = format!("{}.{g}.verdict.{tag}.by.{}", self.component, p.name);
-            let proof = core::apps(core::cnst("Invariant.gives"), [sys.clone(), gpred.clone(), core::apps(core::cnst(&pname), opens.iter().map(|x| core::local(*x)))]);
+            let given = core::apps(core::cnst(&pname), opens.iter().map(|x| core::local(*x)));
+            let proof = build::fact(&mut self.core, "Invariant.gives", &[Arg::Value(sys.clone()), Arg::Value(gpred.clone()), Arg::Value(given)]);
+            let proof = build::ok("the promise from its proof", proof);
             let vty = self.core.pis(opens, core::apps(core::cnst("always"), [sys, gpred]));
             let vval = self.core.lams(opens, proof);
             self.add_def(&vname, &vty, &vval)?;

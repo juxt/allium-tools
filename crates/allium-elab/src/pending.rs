@@ -26,6 +26,7 @@
 use crate::behaviour::{ClaimInfo, ClaimRole, Origin, Transition};
 use crate::compose::ClaimOwner;
 use crate::core::{self, Ex, E};
+use allium_prover::build::{self, Arg};
 use crate::elab::Elab;
 use crate::system::Obligation;
 use crate::Elaborated;
@@ -339,8 +340,10 @@ impl Elaborated {
         let hv = self.core.fresh_local("pending", core::apps(core::cnst("Eq"), [list.clone(), core::local(v), nil.clone()]));
         let z = self.core.fresh_local("z", list.clone());
         let motive = self.core.lam(z, core::app(at, core::apps(core::cnst("List.concat"), [m.clone(), c0, core::local(z)])));
-        let back = core::apps(core::cnst("Eq.symm"), [list.clone(), core::local(v), nil.clone(), core::local(hv)]);
-        let body = core::apps(core::cnst("Eq.subst"), [list, motive, nil, core::local(v), back, pf]);
+        let hv_is = self.core.local_info(hv).ty.clone();
+        let back = build::ok("an empty queue", build::eq_symm(&mut self.core, &list, &core::local(v), &nil, (&core::local(hv), &hv_is)));
+        let back_is = build::eq(&list, &nil, &core::local(v));
+        let body = build::ok("an empty queue", build::eq_subst(&mut self.core, &list, &motive, &nil, &core::local(v), (&back, &back_is), (&pf, &target)));
         Ok(self.core.lams(&[v, hv], body))
     }
 
@@ -447,13 +450,15 @@ impl Elaborated {
             Origin::Action | Origin::With(_) => format!("action `{}`", t.signature),
             Origin::Environment(_) => format!("environment step `{}`", t.signature),
         };
-        let frame = |this: &mut Self| -> Result<Ex, String> {
+        // A proof that the step keeps the claim for any log, and what it proves.
+        let frame = |this: &mut Self| -> Result<Arg, String> {
             let l = this.core.fresh_local("l", list.clone());
             let imp = this.core.arrow(core::app(p.clone(), core::local(l)), core::app(qf.clone(), core::local(l)));
             let goal = this.core.pi(l, imp);
-            this
+            let pf = this
                 .attempt(common, &goal, &crate::search::Options::argument()).proof
-                .ok_or_else(|| format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))
+                .ok_or_else(|| format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))?;
+            Ok(Arg::Proof(pf, goal))
         };
         // The claim before the step, and each proof step, over the log with prefix `v` appended.
         let before_at = |this: &mut Self, v: &Ex, hv: &Ex| -> Vec<(Ex, Ex)> {
@@ -469,11 +474,13 @@ impl Elaborated {
         match self.shape(route, &m, &se, &after_fields, guards)? {
             Shape::Append { m: x, guard } => {
                 let fr = frame(self)?;
-                Ok(core::apps(core::cnst("List.queue-append"), [m.clone(), p, qf, c.clone(), q.clone(), x, guard, core::local(h), fr]))
+                let args = [Arg::Value(m.clone()), Arg::Value(p), Arg::Value(qf), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(x), Arg::Value(guard), Arg::Value(core::local(h)), fr];
+                Ok(build::ok("the log takes a pending message", build::fact(&mut self.core, "List.queue-append", &args)))
             }
             Shape::Drop => {
                 let fr = frame(self)?;
-                Ok(core::apps(core::cnst("List.queue-drop"), [m.clone(), p, qf, c.clone(), q.clone(), core::local(h), fr]))
+                let args = [Arg::Value(m.clone()), Arg::Value(p), Arg::Value(qf), Arg::Value(c.clone()), Arg::Value(q.clone()), Arg::Value(core::local(h)), fr];
+                Ok(build::ok("the queue emptied", build::fact(&mut self.core, "List.queue-drop", &args)))
             }
             Shape::Unchanged => {
                 let v = self.core.fresh_local("v", list.clone());
@@ -510,7 +517,7 @@ impl Elaborated {
                             if j == added.len() { "everything pending, these included".to_string() } else { format!("everything pending and the first {j} of these") }
                         )
                     })?;
-                    cases.push(pf);
+                    cases.push((pf, goal));
                 }
                 // Case 0: the log takes only messages pending before the step.
                 let v = self.core.fresh_local("v", list.clone());
@@ -525,8 +532,9 @@ impl Elaborated {
                     )
                 })?;
                 let mut proof = self.core.lam(hv0, pf0);
+                let mut proof_ty = self.core.pi(hv0, goal_v.clone());
                 // Build up: from a proof for prefixes of w(j-1), one for prefixes of wj.
-                for (j, pf) in cases.into_iter().enumerate() {
+                for (j, (pf, pf_ty)) in cases.into_iter().enumerate() {
                     let wj = ws[j + 1].clone();
                     let wprev = ws[j].clone();
                     let eq_ty = core::apps(core::cnst("Eq"), [list.clone(), core::local(v), wj.clone()]);
@@ -535,12 +543,19 @@ impl Elaborated {
                     let e = self.core.fresh_local("e", eq_ty.clone());
                     let z = self.core.fresh_local("z", list.clone());
                     let motive = self.core.lam(z, core::app(qf.clone(), concat(&core::local(z))));
-                    let back = core::apps(core::cnst("Eq.symm"), [list.clone(), core::local(v), wj.clone(), core::local(e)]);
-                    let left = self.core.lam(e, core::apps(core::cnst("Eq.subst"), [list.clone(), motive, wj.clone(), core::local(v), back, pf]));
+                    let back = build::ok("a prefix of the queue", build::eq_symm(&mut self.core, &list, &core::local(v), &wj, (&core::local(e), &eq_ty)));
+                    let back_is = build::eq(&list, &wj, &core::local(v));
+                    let at_v = build::ok("a prefix of the queue", build::eq_subst(&mut self.core, &list, &motive, &wj, &core::local(v), (&back, &back_is), (&pf, &pf_ty)));
+                    let left = self.core.lam(e, at_v);
                     let pv = self.core.fresh_local("p", pre_ty.clone());
-                    let right = self.core.lam(pv, core::app(proof.clone(), core::local(pv)));
-                    let body = core::apps(core::cnst("Or.elim"), [eq_ty, pre_ty, goal_v.clone(), core::local(hv), left, right]);
+                    let earlier = build::ok("a shorter prefix of the queue", build::app_proof(&mut self.core, &proof, &proof_ty, Arg::Proof(core::local(pv), pre_ty.clone())));
+                    let right = self.core.lam(pv, earlier);
+                    let hv_is = self.core.local_info(hv).ty.clone();
+                    let (left_is, right_is) = (self.core.pi(e, goal_v.clone()), self.core.pi(pv, goal_v.clone()));
+                    let body = build::or_elim(&mut self.core, &eq_ty, &pre_ty, &goal_v, (&core::local(hv), &hv_is), (&left, &left_is), (&right, &right_is));
+                    let body = build::ok("cases on a prefix of the queue", body);
                     proof = self.core.lam(hv, body);
+                    proof_ty = self.core.pi(hv, goal_v.clone());
                 }
                 Ok(self.core.lam(v, proof))
             }
