@@ -118,35 +118,34 @@ component Writer(
   state scratch.hlc-high : Stamp = 0                -- the highest stamp seen, from the clock or from the store
 
   -- The clock is a provider, not a queue: every reading it publishes reaches the writer, which cannot ask for one.
-  on clock.reads(v) then
-    now := <placeholder: as-stamp(v)>
+  on clock.reads
+    v ->
+      now := <placeholder: as-stamp(v)>
 
-  on <placeholder: delivery from from-desk>(m) then
-    match m
-      ask(s, p) ->
-        match ordering
-          wall-timestamp ->
-            to-store.send(put(me, s, p, now))
-          hybrid-logical-clock ->
-            hlc-high := later(now, hlc-high + 1),
-            to-store.send(put(me, s, p, later(now, hlc-high + 1)))
-          single-sequencer ->
-            to-store.send(put(me, s, p, 0))         -- the store assigns the stamp; 0 is ignored
-      look(s) ->
-        to-store.send(read(me, s))
+  on <placeholder: delivery from from-desk>
+    ask(s, p) ->
+      match ordering
+        wall-timestamp ->
+          to-store.send(put(me, s, p, now))
+        hybrid-logical-clock ->
+          hlc-high := later(now, hlc-high + 1),
+          to-store.send(put(me, s, p, later(now, hlc-high + 1)))
+        single-sequencer ->
+          to-store.send(put(me, s, p, 0))         -- the store assigns the stamp; 0 is ignored
+    look(s) ->
+      to-store.send(read(me, s))
 
   -- Every reply on this queue is mine: the store addressed it. The high-water mark is kept under every ordering and
   -- read only under HLC.
-  on <placeholder: delivery from from-store>(m) then
-    match m
-      ack(s, p, k) ->
-        hlc-high := later(hlc-high, k),
-        to-desk.send(confirmed-at(s, p))
-      shows(s, p, k) ->
-        hlc-high := later(hlc-high, k),
-        to-desk.send(showed-at(s, p))
-      empty(s) ->
-        to-desk.send(showed-empty(s))
+  on <placeholder: delivery from from-store>
+    ack(s, p, k) ->
+      hlc-high := later(hlc-high, k),
+      to-desk.send(confirmed-at(s, p))
+    shows(s, p, k) ->
+      hlc-high := later(hlc-high, k),
+      to-desk.send(showed-at(s, p))
+    empty(s) ->
+      to-desk.send(showed-empty(s))
 end
 
 -- ── THE STORE ──────────────────────────────────────────────────────────────────────────────────────────
@@ -177,31 +176,30 @@ component LwwStore(
   state db.stamp(s : StandingOrder) : Stamp = 0
   state db.sequence : Stamp = 0
 
-  on <placeholder: delivery from inbox>(m) then
-    match m
-      put(t, s, p, k) ->
-        match wins(ordering, k, stamp(s))
-          true ->
-            value(s) := some(p),
-            stamp(s) := stamp-given(ordering, k, sequence),
-            sequence := sequence + 1,
-            match t
-              terminal-a -> to-a.send(ack(s, p, stamp-given(ordering, k, sequence)))
-              terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence)))
-          false ->                                  -- silently keeps the old value; still acknowledges
-            match t
-              terminal-a -> to-a.send(ack(s, p, stamp(s)))
-              terminal-b -> to-b.send(ack(s, p, stamp(s)))
-      read(t, s) ->
-        match value(s)
-          some(p) ->
-            match t
-              terminal-a -> to-a.send(shows(s, p, stamp(s)))
-              terminal-b -> to-b.send(shows(s, p, stamp(s)))
-          none ->
-            match t
-              terminal-a -> to-a.send(empty(s))
-              terminal-b -> to-b.send(empty(s))
+  on <placeholder: delivery from inbox>
+    put(t, s, p, k) ->
+      match wins(ordering, k, stamp(s))
+        true ->
+          value(s) := some(p),
+          stamp(s) := stamp-given(ordering, k, sequence),
+          sequence := sequence + 1,
+          match t
+            terminal-a -> to-a.send(ack(s, p, stamp-given(ordering, k, sequence)))
+            terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence)))
+        false ->                                  -- silently keeps the old value; still acknowledges
+          match t
+            terminal-a -> to-a.send(ack(s, p, stamp(s)))
+            terminal-b -> to-b.send(ack(s, p, stamp(s)))
+    read(t, s) ->
+      match value(s)
+        some(p) ->
+          match t
+            terminal-a -> to-a.send(shows(s, p, stamp(s)))
+            terminal-b -> to-b.send(shows(s, p, stamp(s)))
+        none ->
+          match t
+            terminal-a -> to-a.send(empty(s))
+            terminal-b -> to-b.send(empty(s))
   -- Six sends, each inside `match t`: the reply goes back on the queue of the terminal that asked, and the only way
   -- from a terminal to its queue is to spell out both.
 end
@@ -236,18 +234,17 @@ component Operator(
       terminal-b -> to-b.send(look(s))
 
   -- Late reports are ordinary here: a confirmation of a change asked long ago is written down when it arrives.
-  on <placeholder: delivery from reports>(m) then
-    match m
-      confirmed-at(s, p) ->
-        seen-confirmed(s) := true,
-        looked(s) := false,
-        desk.append(confirmed(s, p))
-      showed-at(s, p) ->
-        looked(s) := true,
-        desk.append(showed(s, p))
-      showed-empty(s) ->
-        looked(s) := true,
-        desk.append(showed-nothing(s))
+  on <placeholder: delivery from reports>
+    confirmed-at(s, p) ->
+      seen-confirmed(s) := true,
+      looked(s) := false,
+      desk.append(confirmed(s, p))
+    showed-at(s, p) ->
+      looked(s) := true,
+      desk.append(showed(s, p))
+    showed-empty(s) ->
+      looked(s) := true,
+      desk.append(showed-nothing(s))
 end
 
 -- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────

@@ -9,13 +9,13 @@ contract OrderedLog
   type Consumer
   given partition-of(r : Record) : Partition
 
-  on append(r : Record)
-  action acknowledged(r : Record, o : Offset)
-  action refused(r : Record)
-  action hand(c : Consumer, r : Record, o : Offset)
-  on commit(c : Consumer, p : Partition, o : Offset)
-  on replay(c : Consumer, p : Partition)
-  action resumes(c : Consumer, p : Partition, o : Offset)
+  on append : Record
+  action acknowledged : (r : Record, o : Offset)
+  action refused : Record
+  action hand : (c : Consumer, r : Record, o : Offset)
+  on commit : (c : Consumer, p : Partition, o : Offset)
+  on replay : (c : Consumer, p : Partition)
+  action resumes : (c : Consumer, p : Partition, o : Offset)
 
   guarantee nothing-invented :
     <placeholder: every hand(c, r, o) has the identity of an append in emitted(this log) that came before it>
@@ -38,8 +38,8 @@ end
 
 -- A log typed by its entries and its readers' order; it promises nothing about keeping what it was given.
 contract AppendLog(Entry : Type, order : Order)
-  on append(e : Entry)
-  action acknowledged(e : Entry)
+  on append : Entry
+  action acknowledged : Entry
 
   guarantee nothing-invented :
     <placeholder: every entry of this log (readers' view) has the identity of an entry of emitted(this log)>

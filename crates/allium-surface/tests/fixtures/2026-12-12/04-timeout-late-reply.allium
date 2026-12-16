@@ -69,8 +69,8 @@ type Dedup = off | keep-for(n : Natural)
 -- Under PRIN-10: `append` is the sender's event, `deliver` the channel's, and `duplicate` and `lose` the channel's
 -- own faults, which fire on their own whenever their guards hold.
 contract Channel(T : Type)
-  action append(m : T)
-  action deliver(m : T)
+  action append : T
+  action deliver : T
   guarantee delivers-only-what-was-sent :
     <placeholder: every m delivered carries the identity of some append>
 end
@@ -78,11 +78,11 @@ end
 -- The two ends of a channel, as a sender and a receiver are given them (FIXTURE: written for the evening forms; the
 -- events of the end a component holds that it does not emit are the inputs it must handle).
 contract ChannelIn(T : Type)
-  action append(m : T)
+  action append : T
 end
 
 contract ChannelOut(T : Type)
-  action deliver(m : T)
+  action deliver : T
 end
 
 -- It still claims `AppendLog(T)`, whose in-order promise it breaks (R04-5, unchanged): the contract below reads the
@@ -94,8 +94,8 @@ component LossyChannel(T : Type, duplicates : Boolean)
   -- sealed: the model
   state in-flight(m : T) : Natural = 0
 
-  on append(m)                                     -- the sender's event; the channel takes part
-    then in-flight(m) := in-flight(m) + 1
+  on append
+    m -> in-flight(m) := in-flight(m) + 1
 
   action deliver(m)                                -- any message in flight, at any time: delay and reordering
     when in-flight(m) > 0
@@ -113,9 +113,9 @@ end
 -- A timer: once started, it may fire at any point until cancelled. The `time` library's `AnyTimeTimeout` is the
 -- same model under another name (`set` for `start`; C6); kept local for the same reason as the channel.
 contract Timer(K : Type)
-  action start(k : K)
-  action cancel(k : K)
-  action fires(k : K)
+  action start : K
+  action cancel : K
+  action fires : K
   guarantee fires-only-when-started :
     <placeholder: fires(k) only after start(k) with no cancel(k) or fires(k) since>
 end
@@ -126,11 +126,11 @@ component Countdown(K : Type) satisfies Timer(K)
   -- sealed: the model
   state armed(k : K) : Boolean = false
 
-  on start(k)
-    then armed(k) := true
+  on start
+    k -> armed(k) := true
 
-  on cancel(k)
-    then armed(k) := false
+  on cancel
+    k -> armed(k) := false
 
   action fires(k)
     when armed(k)
@@ -187,15 +187,15 @@ component PaymentDesk(
          tries(p) := 1
 
   -- A reply (formerly `hear`). A late or repeated reply after the desk has moved on is ignored (F4-05).
-  on replies.deliver(answered(p, a))
-    then match step(p)
-      waiting -> step(p) := answered-with(a),
-                 timer.cancel(p)
-      _       -> ()
+  on replies.deliver
+    answered(p, a) -> match step(p)
+                   waiting -> step(p) := answered-with(a),
+                              timer.cancel(p)
+                   _       -> ()
 
   -- The timeout stops the waiting, not the request (formerly `time-out`, whose guard is now the match).
-  on timer.fires(p)
-    then match step(p)
+  on timer.fires
+    p -> match step(p)
       waiting ->
         match tries(p) < max-tries
           true  -> requests.append(pay(p)),
@@ -225,33 +225,33 @@ component PaymentServer(
   -- belong to (PRIN-10), so the replay arm binds `a` and the record is not written when dedup is off; the price is
   -- the processing branch written twice (F4-06, clumsy rather than blocking). The record's age counts from after
   -- this request: every assignment reads the state before the action.
-  on requests.deliver(pay(p))                            -- formerly `handle`
-    then taken := taken + 1,
-         match dedup
-           off ->
-             match balance(from(p)) >= amount(p)
-               true ->
-                 balance(from(p)) := balance(from(p)) - amount(p),
-                 postings.append(debited(p, from(p), amount(p))),
-                 replies.append(answered(p, paid))
-               false ->
-                 replies.append(answered(p, declined))
-           keep-for(_) ->
-             match answer(key(p))
-               some(a) ->
-                 replies.append(answered(p, a))
-               none ->
-                 match balance(from(p)) >= amount(p)
-                   true ->
-                     balance(from(p)) := balance(from(p)) - amount(p),
-                     answer(key(p)) := some(paid),
-                     recorded-at(key(p)) := some(taken + 1),
-                     postings.append(debited(p, from(p), amount(p))),
-                     replies.append(answered(p, paid))
-                   false ->
-                     answer(key(p)) := some(declined),
-                     recorded-at(key(p)) := some(taken + 1),
-                     replies.append(answered(p, declined))
+  on requests.deliver
+    pay(p) -> taken := taken + 1,
+              match dedup
+                off ->
+                  match balance(from(p)) >= amount(p)
+                    true ->
+                      balance(from(p)) := balance(from(p)) - amount(p),
+                      postings.append(debited(p, from(p), amount(p))),
+                      replies.append(answered(p, paid))
+                    false ->
+                      replies.append(answered(p, declined))
+                keep-for(_) ->
+                  match answer(key(p))
+                    some(a) ->
+                      replies.append(answered(p, a))
+                    none ->
+                      match balance(from(p)) >= amount(p)
+                        true ->
+                          balance(from(p)) := balance(from(p)) - amount(p),
+                          answer(key(p)) := some(paid),
+                          recorded-at(key(p)) := some(taken + 1),
+                          postings.append(debited(p, from(p), amount(p))),
+                          replies.append(answered(p, paid))
+                        false ->
+                          answer(key(p)) := some(declined),
+                          recorded-at(key(p)) := some(taken + 1),
+                          replies.append(answered(p, declined))
 
   -- The record expires once the server has taken n more requests.
   action forget(k)

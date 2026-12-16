@@ -8,8 +8,8 @@ type Ask = ask(j : Job)
 type Answer = done(j : Job) | gave-up(j : Job)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract Answers(asks : AppendLog(Ask), answers : AppendLog(Answer))

@@ -26,7 +26,7 @@ fn before_and_by_as_names_and_a_bare_placeholder() {
 
 #[test]
 fn a_placeholder_event_head_and_extends_with_arguments() {
-    let s = spec("component C(r : QueueOut(T)) extends B(T, o)\n  on <placeholder: delivery from r>(t) then ()\nend\n");
+    let s = spec("component C(r : QueueOut(T)) extends B(T, o)\n  on <placeholder: delivery from r>\n    t -> ()\nend\n");
     let Item::Component(c) = &s.items[0] else { panic!() };
     assert_eq!(c.extends_args[0].len(), 2);
     let Member::Action(a) = &c.members[0] else { panic!() };

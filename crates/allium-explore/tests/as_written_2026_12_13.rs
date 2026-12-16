@@ -386,13 +386,14 @@ type Paint = matt | gloss
 
 contract Shelf
   type Slot
-  on put(n : Natural)
+  on put : Natural
 end
 
 component PaintedShelf(paint : Paint) satisfies Shelf
   state used(s : Slot) : Boolean = false
   state count : Natural = 0
-  on put(n) then count := count + 1
+  on put
+    _ -> count := count + 1
   guarantee counted : count <= 5
   action wears(s)
     when used(s) = false, paint = matt

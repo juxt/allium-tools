@@ -65,8 +65,8 @@ type Retry = none | fixed(n : Natural)
 -- `on`; `duplicate` and `lose` the channel's own faults, which fire on their own whenever their guards hold. It no
 -- longer claims `AppendLog(T)` (R04-5): claims read what was sent as `emitted(requests)` (E-7).
 contract Channel(T : Type)
-  on send(m : T)
-  action deliver(m : T)
+  on send : T
+  action deliver : T
   guarantee delivers-only-what-was-sent :
     <placeholder: every m delivered carries the identity of some send>
 end
@@ -74,8 +74,8 @@ end
 component LossyChannel(T : Type, duplicates : Boolean) satisfies Channel(T)
   state in-flight(m : T) : Natural = 0
 
-  on send(m)
-    then in-flight(m) := in-flight(m) + 1
+  on send
+    m -> in-flight(m) := in-flight(m) + 1
 
   action deliver(m)                                -- any message in flight, at any time: delay and reordering
     when in-flight(m) > 0
@@ -99,9 +99,9 @@ end
 -- A timer: once started, it may fire at any point until cancelled. The `time` library's `AnyTimeTimeout` is the
 -- same model under another name (C6, V04-5); kept local. A provider inside the desk's process, so not a queue (E-17).
 contract Timer(K : Type)
-  on start(k : K)
-  on cancel(k : K)
-  action fires(k : K)
+  on start : K
+  on cancel : K
+  action fires : K
   guarantee fires-only-when-started :
     <placeholder: fires(k) only after start(k) with no cancel(k) or fires(k) since>
 end
@@ -109,11 +109,11 @@ end
 component Countdown(K : Type) satisfies Timer(K)
   state armed(k : K) : Boolean = false
 
-  on start(k)
-    then armed(k) := true
+  on start
+    k -> armed(k) := true
 
-  on cancel(k)
-    then armed(k) := false
+  on cancel
+    k -> armed(k) := false
 
   action fires(k)
     when armed(k)
@@ -166,28 +166,28 @@ component PaymentDesk(
          tries(p) := 1
 
   -- A late or repeated reply after the desk has moved on is ignored, and the ledger says so (F4-05 resolved by `()`).
-  on replies.deliver(m) then
-    match m
-      answered(p, a) ->
-        match step(p)
-          waiting -> step(p) := answered-with(a),
-                     timer.cancel(p)
-          _       -> ()
+  on replies.deliver
+    answered(p, a) ->
+      match step(p)
+        waiting -> step(p) := answered-with(a),
+                   timer.cancel(p)
+        _       -> ()
 
   -- The timeout stops the waiting, not the request. A firing the desk is not waiting for (after a restart) is ignored;
   -- at noon the guard kept the timer from firing at all then (E04-1).
-  on timer.fires(p) then
-    match step(p)
-      waiting ->
-        match retry
-          none     -> step(p) := gave-up
-          fixed(n) ->
-            match tries(p) <= n
-              true  -> requests.send(pay(p)),
-                       timer.start(p),
-                       tries(p) := tries(p) + 1
-              false -> step(p) := gave-up
-      _ -> ()
+  on timer.fires
+    p ->
+      match step(p)
+        waiting ->
+          match retry
+            none     -> step(p) := gave-up
+            fixed(n) ->
+              match tries(p) <= n
+                true  -> requests.send(pay(p)),
+                         timer.start(p),
+                         tries(p) := tries(p) + 1
+                false -> step(p) := gave-up
+        _ -> ()
 end
 
 -- ── THE PAYMENT SERVER ─────────────────────────────────────────────────────────────────────────────────
@@ -208,38 +208,38 @@ component PaymentServer(
 
   -- One handler, run to completion: check the record, debit, record, reply. The processing branch is still written
   -- twice (F4-06). The record's age counts from after this request: every assignment reads the state before.
-  on requests.deliver(m) then
-    match m
-      pay(p) ->
-        taken := taken + 1,
-        match dedup
-          off ->
-            match balance(from(p)) >= amount(p)
-              true ->
-                balance(from(p)) := balance(from(p)) - amount(p),
-                postings.append(debited(p, from(p), amount(p))),
-                replies.send(answered(p, paid))
-              false ->
-                replies.send(answered(p, declined))
-          keep-for(_) ->
-            match answer(key(p))
-              some(a) ->
-                replies.send(answered(p, a))
-              none ->
-                match balance(from(p)) >= amount(p)
-                  true ->
-                    balance(from(p)) := balance(from(p)) - amount(p),
-                    answer(key(p)) := some(paid),
-                    recorded-at(key(p)) := some(taken + 1),
-                    postings.append(debited(p, from(p), amount(p))),
-                    replies.send(answered(p, paid))
-                  false ->
-                    answer(key(p)) := some(declined),
-                    recorded-at(key(p)) := some(taken + 1),
-                    replies.send(answered(p, declined))
+  on requests.deliver
+    pay(p) ->
+      taken := taken + 1,
+      match dedup
+        off ->
+          match balance(from(p)) >= amount(p)
+            true ->
+              balance(from(p)) := balance(from(p)) - amount(p),
+              postings.append(debited(p, from(p), amount(p))),
+              replies.send(answered(p, paid))
+            false ->
+              replies.send(answered(p, declined))
+        keep-for(_) ->
+          match answer(key(p))
+            some(a) ->
+              replies.send(answered(p, a))
+            none ->
+              match balance(from(p)) >= amount(p)
+                true ->
+                  balance(from(p)) := balance(from(p)) - amount(p),
+                  answer(key(p)) := some(paid),
+                  recorded-at(key(p)) := some(taken + 1),
+                  postings.append(debited(p, from(p), amount(p))),
+                  replies.send(answered(p, paid))
+                false ->
+                  answer(key(p)) := some(declined),
+                  recorded-at(key(p)) := some(taken + 1),
+                  replies.send(answered(p, declined))
 
   -- The server appends and does not wait for Kafka; the acknowledgement is an input it must handle, and ignores.
-  on postings.acknowledged(e) then ()
+  on postings.acknowledged
+    e -> ()
 
   -- The record expires once the server has taken n more requests.
   action forget(k)

@@ -551,6 +551,9 @@ struct Design<'a> {
     /// How many arms have had the names their patterns bind renamed apart (each gets its own
     /// suffix, so that handlers chained into one step never share a name).
     renamed_arms: usize,
+    /// Where the action whose body is being read starts: a handler's arms are a `match` with
+    /// the handler's own span (2026-12-16), which no written match has.
+    body_start: usize,
     /// Stores already reported as bound into several components (FR-08).
     shared_reported: BTreeSet<String>,
     /// Per provider instance: its actions a written `asserts` says never happen
@@ -710,6 +713,7 @@ impl<'a> Design<'a> {
             contracts: Vec::new(),
             handlers: Vec::new(),
             renamed_arms: 0,
+            body_start: usize::MAX,
             shared_reported: BTreeSet::new(),
             narrowed: HashMap::new(),
             needs_numbers: false,
@@ -1190,7 +1194,7 @@ impl<'a> Design<'a> {
                 let Member::Action(a) = m else { continue };
                 let decl = format!("action `{}` of `{cname}`", a.name.text);
                 if a.with.is_some() {
-                    self.error(a.span, &decl, "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`, `on source.hand(r) then ...`; a component's own step is `action name when ... then ...`");
+                    self.error(a.span, &decl, "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`, `on source.hand` with its arms (`r -> ...`); a component's own step is `action name when ... then ...`");
                     continue;
                 }
                 let Some(on) = &a.on else { continue };
@@ -1211,7 +1215,7 @@ impl<'a> Design<'a> {
                         // `on pay(p)`: a request sent to the component, through whichever of its
                         // connections delivers a message of that kind.
                         let Some(c) = head_name(on).map(str::to_string) else {
-                            self.error(a.span, &decl, "expected an event: `on source.hand(r)` or `on pay(p)`");
+                            self.error(a.span, &decl, "expected an event: `on source.hand` or `on pay`");
                             continue;
                         };
                         let found: Vec<(String, String)> = accepts
@@ -1221,11 +1225,11 @@ impl<'a> Design<'a> {
                         match found.as_slice() {
                             [(x, y)] => (x.clone(), y.clone(), vec![on.clone()]),
                             [] => {
-                                self.error(a.span, &decl, format!("`on {c}(...)`: nothing `{cname}` is given delivers a `{c}`; name the event it comes as (`on requests.deliver({c}(...))`), or connect `{cname}` to a queue that carries it"));
+                                self.error(a.span, &decl, format!("`on {c}`: nothing `{cname}` is given delivers a `{c}`; name the event it comes as (`on requests.deliver` with the arm `{c}(...) -> ...`), or connect `{cname}` to a queue that carries it"));
                                 continue;
                             }
                             many => {
-                                self.error(a.span, &decl, format!("`on {c}(...)`: {} each deliver a `{c}`; name the one meant (`on {}.{}({c}(...))`)", crate::system::and_list(&many.iter().map(|(x, y)| format!("`{x}.{y}`")).collect::<Vec<_>>()), many[0].0, many[0].1));
+                                self.error(a.span, &decl, format!("`on {c}`: {} each deliver a `{c}`; name the one meant (`on {}.{}` with the arm `{c}(...) -> ...`)", crate::system::and_list(&many.iter().map(|(x, y)| format!("`{x}.{y}`")).collect::<Vec<_>>()), many[0].0, many[0].1));
                                 continue;
                             }
                         }
@@ -1261,10 +1265,13 @@ impl<'a> Design<'a> {
                     let hs: Vec<&Handler> = mine.iter().filter(|h| &h.via == x && &h.event == y).collect();
                     let decl = format!("component `{cname}`");
                     if hs.is_empty() {
-                        let blanks = vec!["m"; tys.len()].join(", ");
-                        let args = if tys.is_empty() { String::new() } else { format!("({blanks})") };
+                        let arm = match tys.len() {
+                            0 => "()".to_string(),
+                            1 => "m".to_string(),
+                            n => format!("({})", vec!["_"; n].join(", ")),
+                        };
                         self.error(inst.comp.span, &decl, format!(
-                            "`{cname}` has no handler for its input `{x}.{y}` (`{x}` : {k}, whose events `{cname}` does not emit are inputs it accepts): every input a component accepts must be handled (decided 2026-12-12). Write `on {x}.{y}{args} then ...`, with `()` where it is ignored"
+                            "`{cname}` has no handler for its input `{x}.{y}` (`{x}` : {k}, whose events `{cname}` does not emit are inputs it accepts): every input a component accepts must be handled (decided 2026-12-12). Write `on {x}.{y}` and its arms (`{arm} -> ...`), with `()` where it is ignored"
                         ));
                         continue;
                     }
@@ -3456,7 +3463,10 @@ impl<'a> Design<'a> {
             self.note(NoteKind::Assumed, a.span, format!("{decl} is left out where its guard is false with the design's settings"));
             return Ok(Vec::new());
         };
-        let paths = self.expand(inst, a.effect_list(), params, decl)?;
+        let outer = std::mem::replace(&mut self.body_start, a.span.start);
+        let paths = self.expand(inst, a.effect_list(), params, decl);
+        self.body_start = outer;
+        let paths = paths?;
         let mut out = Vec::new();
         for mut p in paths {
             let mut g = guards.clone();
@@ -3991,7 +4001,13 @@ impl<'a> Design<'a> {
         };
         let missing: Vec<&String> = all.iter().filter(|c| !heads.contains(c)).collect();
         if !missing.is_empty() {
-            return Err(err(m.span, decl, format!("the match on `{}` does not cover {}: a match must cover every case", printer::expr(&m.scrutinee), missing.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "))));
+            let shown = missing.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+            // A handler's arms (2026-12-16) are a match on its payload, which the spec does not
+            // name: the parser gives that match the handler's own span.
+            if m.span.start == self.body_start {
+                return Err(err(m.span, decl, format!("its arms do not cover {shown}: a handler's arms must cover every case of its event, as a match must")));
+            }
+            return Err(err(m.span, decl, format!("the match on `{}` does not cover {shown}: a match must cover every case", printer::expr(&m.scrutinee))));
         }
         Ok(())
     }

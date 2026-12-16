@@ -44,7 +44,7 @@ fn how<'a>(obs: &'a [(String, String, Discharge)], design: &str, headline: &str)
 }
 
 const INITIALLY: &str = "`q.sends-only-with-room` holds initially";
-const DELIVER: &str = "environment step `q.deliver / consumer(o)` preserves `each-at-most-once`";
+const DELIVER: &str = "environment step `q.deliver / consumer(m')` preserves `each-at-most-once`";
 
 /// An obligation the budget closes, given too little of it: the message says the budget ran
 /// out, and which (here cut short before anything was left to show); with the usual budget the same obligation closes. A tool

@@ -28,13 +28,13 @@ contract OrderedLog
   type Consumer
   given partition-of(r : Record) : Partition        -- chosen by the writer (a key, hashed)
 
-  action append(r : Record)                         -- the writer's event; the log takes part as receiver
-  action acknowledged(r : Record, o : Offset)       -- the log's reply: r is held at offset o
-  action refused(r : Record)                        -- the log's reply: r is not held, or not as safely as asked
-  action hand(c : Consumer, r : Record, o : Offset) -- the log's event; the consumer takes part
-  action commit(c : Consumer, p : Partition, o : Offset)    -- the consumer's event: resume from o after a restart
-  action replay(c : Consumer, p : Partition)                -- the consumer's event: start p again from the beginning
-  action resumes(c : Consumer, p : Partition, o : Offset)   -- the log's event: c will next be handed offset o in p
+  action append : Record                         -- the writer's event; the log takes part as receiver
+  action acknowledged : (r : Record, o : Offset)       -- the log's reply: r is held at offset o
+  action refused : Record                        -- the log's reply: r is not held, or not as safely as asked
+  action hand : (c : Consumer, r : Record, o : Offset) -- the log's event; the consumer takes part
+  action commit : (c : Consumer, p : Partition, o : Offset)    -- the consumer's event: resume from o after a restart
+  action replay : (c : Consumer, p : Partition)                -- the consumer's event: start p again from the beginning
+  action resumes : (c : Consumer, p : Partition, o : Offset)   -- the log's event: c will next be handed offset o in p
 
   -- Nothing is invented: a consumer is handed only records some writer appended.
   guarantee nothing-invented :
@@ -69,7 +69,7 @@ end
 -- and claims about duplicates say `distinct-by(id)`. A writer that sends equal content twice makes two identities.
 -- Written without arguments (`AppendLog`), a log of any entries in its own order.
 contract AppendLog(Entry : Type, order : Order)
-  action append(e : Entry)                          -- the writer's event; the log takes part as receiver
+  action append : Entry                          -- the writer's event; the log takes part as receiver
 
   guarantee in-order :
     <placeholder: readers see every append, once per append, in `order`, each entry with the identity it was

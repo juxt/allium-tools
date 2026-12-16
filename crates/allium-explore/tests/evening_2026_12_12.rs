@@ -93,7 +93,7 @@ fn a_rejecting_queue_s_rejections_must_be_handled() {
 fn a_queue_that_drops_when_full_drops_and_unbounded_is_a_declared_simplification() {
     let src = PIPELINE
         .replace("component Producer(out : BlockingQueueIn(Msg))", "component Producer(out : QueueIn(Msg))")
-        .replace("  on out.room\n    then holding := true\n", "")
+        .replace("  on out.room\n    () -> holding := true\n", "")
         .replace("    when holding = true, sent(o) = false", "    when sent(o) = false")
         .replace("capacity: 1 | 0, full: block", "capacity: 1 | unbounded, full: drop-newest");
     let l = ledger(&src);
@@ -110,25 +110,26 @@ fn a_queue_that_drops_when_full_drops_and_unbounded_is_a_declared_simplification
 
 #[test]
 fn an_input_with_no_handler_is_a_compile_time_error() {
-    let e = refused(&PIPELINE.replace("  on inbox.deliver(order(o))\n    then done.append(order(o))\n", ""));
-    assert!(e.contains("`Consumer` has no handler for its input `inbox.deliver` (`inbox` : QueueOut, whose events `Consumer` does not emit are inputs it accepts): every input a component accepts must be handled (decided 2026-12-12). Write `on inbox.deliver(m) then ...`, with `()` where it is ignored"), "{e}");
+    let e = refused(&PIPELINE.replace("  on inbox.deliver\n    order(o) -> done.append(order(o))\n", ""));
+    assert!(e.contains("`Consumer` has no handler for its input `inbox.deliver` (`inbox` : QueueOut, whose events `Consumer` does not emit are inputs it accepts): every input a component accepts must be handled (decided 2026-12-12). Write `on inbox.deliver` and its arms (`m -> ...`), with `()` where it is ignored"), "{e}");
 }
 
 #[test]
 fn handlers_must_cover_every_message_an_input_carries() {
     let e = refused(&PIPELINE.replace("type Msg = order(o : Order)", "type Msg = order(o : Order) | cancel(o : Order)"));
-    assert!(e.contains("`Consumer` handles `inbox.deliver` but not `inbox.deliver(cancel(_))`"), "{e}");
-    // A second handler covers it; `()` ignores it.
+    // The arms of one handler cover every message, as a `match` must (2026-12-16).
+    assert!(e.contains("in `on inbox.deliver` of `consumer`: its arms do not cover `cancel`: a handler's arms must cover every case of its event, as a match must"), "{e}");
+    // A second arm covers it; `()` ignores it.
     let src = PIPELINE
         .replace("type Msg = order(o : Order)", "type Msg = order(o : Order) | cancel(o : Order)")
-        .replace("    then done.append(order(o))\n", "    then done.append(order(o))\n\n  on inbox.deliver(cancel(_))\n    then ()\n");
+        .replace("    order(o) -> done.append(order(o))\n", "    order(o) -> done.append(order(o))\n    cancel(_) -> ()\n");
     let l = ledger(&src);
     assert!(l.steps.iter().any(|s| s.step.contains("q.deliver / consumer ignores it")), "{:?}", l.steps.iter().map(|s| &s.step).collect::<Vec<_>>());
 }
 
 #[test]
 fn an_event_a_component_emits_is_not_an_input_it_may_handle() {
-    let src = PIPELINE.replace("  on out.room\n", "  on out.send(_)\n    then ()\n\n  on out.room\n");
+    let src = PIPELINE.replace("  on out.room\n", "  on out.send\n    _ -> ()\n\n  on out.room\n");
     let e = refused(&src);
     assert!(e.contains("`send` is not an event `Producer` receives through `out`"), "{e}");
 }

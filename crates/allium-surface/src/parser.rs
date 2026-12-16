@@ -98,6 +98,31 @@ fn declared_surface(src: &str) -> Option<u32> {
     })
 }
 
+thread_local! {
+    /// Is the withdrawn handler form (`on e(m) then ...`) read? Only for the migration aid.
+    static OLD_HANDLERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` reading the handler form withdrawn on 2026-12-16 (`on e(m) then ...`, and a contract's
+/// `on send(m : T)`, `action deliver(m : T)`), as it was read before. Only the migration aid
+/// ([`crate::migrate`]) asks for this: everywhere else the old form is an error showing the new.
+pub fn reading_old_handlers<R>(f: impl FnOnce() -> R) -> R {
+    let before = OLD_HANDLERS.with(|c| c.replace(true));
+    let out = f();
+    OLD_HANDLERS.with(|c| c.set(before));
+    out
+}
+
+fn reading_old_handlers_now() -> bool {
+    OLD_HANDLERS.with(|c| c.get())
+}
+
+/// The head of the pattern `(a, b)` over an event's parts in a handler's arm (internal).
+pub const HANDLER_PARTS: &str = "$parts";
+
+/// The handler form decided 2026-12-16, for messages.
+pub const HANDLERS_DECIDED: &str = "handlers are functions of their event (decided 2026-12-16)";
+
 fn surface_now() -> Option<u32> {
     Some(SURFACE.with(|c| c.get())).filter(|d| *d != 0)
 }
@@ -127,6 +152,64 @@ fn pattern_binders(p: &Expr) -> Vec<Name> {
         ExprKind::Apply { args, .. } => args.iter().flat_map(|a| pattern_binders(&a.value)).collect(),
         ExprKind::Choice(alts) => alts.first().map(pattern_binders).unwrap_or_default(),
         _ => Vec::new(),
+    }
+}
+
+/// Do these arms need a `match` on the payload (anything but a single arm that only names the
+/// payload's parts)?
+pub(crate) fn arms_need_match(arms: &[Arm]) -> bool {
+    !matches!(arms, [arm] if parts_named(&arm.pattern).is_some())
+}
+
+/// The parts a pattern names, when it only names them: `p`, `_`, `()`, `(s, v)`.
+fn parts_named(p: &Expr) -> Option<Vec<Expr>> {
+    match &p.kind {
+        ExprKind::Name(_) => Some(vec![p.clone()]),
+        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == HANDLER_PARTS) => {
+            args.iter().all(|a| matches!(&a.value.kind, ExprKind::Name(_))).then(|| args.iter().map(|a| a.value.clone()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// A handler read from its arms into the record every later stage reads: a single arm that only
+/// names the payload's parts gives the event those patterns (`on timer.fires` with `p -> ...` is
+/// the event `timer.fires(p)`); otherwise the body is a `match` on the payload, named `binder`.
+pub(crate) fn handler_from_arms(head: Name, head_expr: Expr, arms: Vec<Arm>, binder: String, span: Span) -> Action {
+    let call = |args: Vec<Expr>| Expr {
+        kind: ExprKind::Apply { function: Box::new(head_expr.clone()), args: args.into_iter().map(|value| Arg { label: None, value }).collect() },
+        span,
+    };
+    if let [arm] = arms.as_slice() {
+        if let Some(parts) = parts_named(&arm.pattern) {
+            let mut params: Vec<Param> = Vec::new();
+            for p in &parts {
+                match &p.kind {
+                    ExprKind::Name(n) if n == "_" => params.push(Param { name: Name { text: "_".into(), span: p.span }, ty: None }),
+                    _ => {
+                        for n in pattern_binders(p) {
+                            if !params.iter().any(|q| q.name.text == n.text) {
+                                params.push(Param { name: n, ty: None });
+                            }
+                        }
+                    }
+                }
+            }
+            return Action { name: head, params, on: Some(call(parts)), with: None, guard: Vec::new(), effects: Some(arm.effects.clone()), span };
+        }
+    }
+    // The match has the handler's span, which no written match has (its keyword comes first), so
+    // a message can speak of the handler's arms.
+    let m = Expr { kind: ExprKind::Name(binder.clone()), span: head.span };
+    let effects = vec![Effect::Match(Match { scrutinee: m.clone(), arms, span })];
+    Action {
+        name: head,
+        params: vec![Param { name: Name { text: binder, span: m.span }, ty: None }],
+        on: Some(call(vec![m])),
+        with: None,
+        guard: Vec::new(),
+        effects: Some(effects),
+        span,
     }
 }
 
@@ -1269,6 +1352,17 @@ impl Parser {
 
     fn action(&mut self, name: Name, start: Span) -> PResult<Action> {
         let d = self.decl_name();
+        // `action deliver : T`, `action rejected : (m : T, n : Natural)`: an action a contract
+        // publishes, stated by the type of its event (decided 2026-12-16).
+        if self.eat_sym(":") {
+            let params = if self.at_sym("(") {
+                self.params()?
+            } else {
+                let ty = self.type_expr(&format!("the type of the event of {d} after `:`"))?;
+                vec![Param { name: Name { text: "_".into(), span: ty.span }, ty: Some(ty) }]
+            };
+            return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+        }
         let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
         if self.at_sym("=") {
             return Err(self.fail(format!(
@@ -1290,11 +1384,21 @@ impl Parser {
                 if !reading_withdrawn_with_now() {
                     let after = self.pos;
                     self.pos = at;
+                    // `source.hand(r)`: the event `source.hand`, its arm `r -> ...`.
+                    let (event, arm) = match &w.kind {
+                        ExprKind::Apply { function, args } => (
+                            crate::printer::expr(function),
+                            match args.as_slice() {
+                                [a] => crate::printer::expr(&a.value),
+                                many => format!("({})", many.iter().map(|a| crate::printer::expr(&a.value)).collect::<Vec<_>>().join(", ")),
+                            },
+                        ),
+                        _ => (crate::printer::expr(&w), "()".to_string()),
+                    };
                     let f = self.fail(format!(
                         "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write \
-                         `on {} then ...` in place of `action {} ... with {}`. A component's own step stays \
+                         `on {event}` with the arm `{arm} -> ...` in place of `action {} ... with {}`. A component's own step stays \
                          `action name when ... then ...`, and its outputs are effects in `then`",
-                        crate::printer::expr(&w),
                         name.text,
                         crate::printer::expr(&w)
                     ));
@@ -1320,7 +1424,19 @@ impl Parser {
         let effects = if self.eat_kw("then") {
             Some(self.then_effects(&d)?)
         } else if with.is_some() || self.at_member_start() || self.at_container_boundary() {
-            // No clauses: an action a contract publishes by name and parameters only.
+            // No clauses: an action a contract publishes, by its event's type (`action deliver :
+            // T`); the form with typed names is withdrawn (2026-12-16).
+            if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) && !reading_old_handlers_now() {
+                let ty = |p: &Param| crate::printer::type_expr(p.ty.as_ref().unwrap());
+                let shown = match params.as_slice() {
+                    [p] => ty(p),
+                    many => format!("({})", many.iter().map(|p| format!("{} : {}", p.name.text, ty(p))).collect::<Vec<_>>().join(", ")),
+                };
+                return Err(self.fail_at(start, format!(
+                    "`action {}(...)` with typed names and no clauses is withdrawn: a contract states an event's type, not a name ({HANDLERS_DECIDED}). Write `action {} : {shown}`",
+                    name.text, name.text
+                )));
+            }
             None
         } else {
             return Err(self.expected(&format!("`when` or `then` after the name of {d}")));
@@ -1342,21 +1458,34 @@ impl Parser {
         Ok(Expr { kind: ExprKind::Apply { function: Box::new(f), args: vec![Arg { label: None, value: e }, Arg { label: None, value }] }, span })
     }
 
-    /// `on event(args) then effects` (decided 2026-12-12, PRIN-10): an input. The event is a name
-    /// (`pay`, a request sent to the component) or an action of something the component is given
-    /// (`source.hand`, `timer.fires`); its arguments are patterns over the event's content. No
-    /// guard: an input cannot be refused, so the handler decides inside with `match`.
+    /// `on event` and its arms (decided 2026-12-16: handlers are functions of their event; one
+    /// form only): an input. The event is a name (`pay`, a request sent to the component) or an
+    /// action of something the component is given (`source.hand`, `timer.fires`). Its body is a
+    /// list of arms, as in `match`, on the lines below, each `pattern -> effects`: `p -> ...`
+    /// (a plain name binds the payload), `answered(p, _) -> ...`, `_ -> ()`, `() -> ...` for an
+    /// event with no payload and `(s, v) -> ...` for one with several parts. No guard: an input
+    /// cannot be refused.
+    ///
+    /// In a contract, an input is declared by its type: `on send : T`, `on write : (s : Slot,
+    /// v : Value(s))` (several parts, a later one's type may name an earlier part), or `on take`
+    /// (no payload).
+    ///
+    /// Read into the same record as before: a single arm whose pattern only names parts (`p`,
+    /// `_`, `()`, `(s, v)`) gives the event those patterns; any other body is a `match` on the
+    /// payload, given a name of its own (`m`, or the first of `m1`, `m2`, ... the component does
+    /// not use).
     fn input(&mut self) -> PResult<Action> {
         let start = self.advance().span; // `on`
+        let at = self.pos - 1;
         self.decl = Some("`on`".into());
-        // `on <placeholder: delivery from requests>(t)`: an event the surface cannot yet name, read
+        // `on <placeholder: delivery from requests>`: an event the surface cannot yet name, read
         // as an input that never happens (2026-12-12, for the authority).
         let (head, head_expr) = if matches!(self.tok(), Tok::Placeholder(_)) {
             let p = self.placeholder();
             let head = Name { text: format!("<placeholder: {}>", p.text), span: p.span };
             (head, Expr { kind: ExprKind::Placeholder(p.text), span: p.span })
         } else {
-            let head = self.qualified_name("the event after `on` (`on source.hand(r)`, `on pay(p)`)")?;
+            let head = self.qualified_name("the event after `on` (`on source.hand`, `on pay`)")?;
             let head_expr = Expr { kind: ExprKind::Name(head.text.clone()), span: head.span };
             // `source.hand` is field access on `source`, as everywhere else.
             let head_expr = match head.text.split_once('.') {
@@ -1370,6 +1499,149 @@ impl Parser {
         };
         self.decl = Some(format!("input `on {}`", head.text));
         let d = self.decl_name();
+        // `on e(m)`: the withdrawn form (a `(` on a later line starts an arm, `() ->`).
+        if (self.at_sym("(") && self.span().line == head.span.line) || self.at_kw("then") {
+            return self.old_input(start, head, head_expr);
+        }
+        if self.at_kw("when") {
+            return Err(self.fail(format!(
+                "an input takes no `when` (decided 2026-12-12): an input cannot be refused, so a guard on it \
+                 would read as refusal. Decide inside its arms (`on {}` then `p -> match ...`), and write `()` \
+                 for an arm that ignores it",
+                head.text
+            )));
+        }
+        if self.at_kw("with") {
+            return Err(self.fail("`with` is withdrawn (decided 2026-12-12): `on` names the event itself".to_string()));
+        }
+        let call = |args: Vec<Expr>, span: Span| Expr {
+            kind: ExprKind::Apply { function: Box::new(head_expr.clone()), args: args.into_iter().map(|value| Arg { label: None, value }).collect() },
+            span,
+        };
+        // `on send : T`, `on write : (s : Slot, v : Value(s))`: an input a contract declares, by
+        // its type (its satisfier handles it).
+        if self.eat_sym(":") {
+            let params = if self.at_sym("(") {
+                self.params()?
+            } else {
+                let ty = self.type_expr(&format!("the type of the event's payload after `:` in {d}"))?;
+                vec![Param { name: Name { text: "_".into(), span: ty.span }, ty: Some(ty) }]
+            };
+            let args = params.iter().map(|p| Expr { kind: ExprKind::Name(p.name.text.clone()), span: p.name.span }).collect();
+            let span = self.span_from(start);
+            return Ok(Action { name: head, params, on: Some(call(args, span)), with: None, guard: Vec::new(), effects: None, span });
+        }
+        // `on take`: an input with no payload, declared.
+        let next = self.span();
+        let arms_follow = next.line > start.line && next.column > start.column && !self.at_member_start() && !self.at_container_boundary();
+        if !arms_follow {
+            if self.at_member_start() || self.at_container_boundary() {
+                let span = self.span_from(start);
+                return Ok(Action { name: head, params: Vec::new(), on: Some(call(Vec::new(), span)), with: None, guard: Vec::new(), effects: None, span });
+            }
+            return Err(self.expected(&format!(
+                "the arms of {d} on the lines below, each `pattern -> effects` (`p -> ...`, `_ -> ()`); {HANDLERS_DECIDED}"
+            )));
+        }
+        let first = self.pos;
+        let arms = self.handler_arms(&d)?;
+        let last = self.pos;
+        let span = self.span_from(start);
+        if arms.iter().any(|a| matches!(&a.pattern.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(n) if n == HANDLER_PARTS))) && arms_need_match(&arms) {
+            return Err(self.fail_at(start, format!(
+                "{d}: arms over several parts of an event (`(a, pay(p)) -> ...`) are not yet read; name the parts in one arm, `(a, x) ->`, and `match` inside"
+            )));
+        }
+        let binder = self.payload_name(at, first, last);
+        Ok(handler_from_arms(head, head_expr, arms, binder, span))
+    }
+
+    /// Record an error at `at`.
+    fn fail_at(&mut self, at: Span, message: String) -> Failed {
+        self.errors.push(ParseError { line: at.line, column: at.column, declaration: self.decl.clone(), message });
+        Failed
+    }
+
+    /// The name a handler's payload is matched under: `m`, or the first of `m1`, `m2`, ... that
+    /// no token of the enclosing declaration uses (from the last line starting at column 1
+    /// before the handler to the next). Never written; it shows only in a step's name.
+    fn payload_name(&self, at: usize, _first: usize, _last: usize) -> String {
+        let mut lo = at;
+        while lo > 0 && self.toks[lo].span.column != 1 {
+            lo -= 1;
+        }
+        let mut hi = at + 1;
+        while hi < self.toks.len() && self.toks[hi].span.column != 1 && self.toks[hi].tok != Tok::Eof {
+            hi += 1;
+        }
+        let used: std::collections::HashSet<&str> = self.toks[lo..hi].iter().filter_map(|t| match &t.tok {
+            Tok::Ident(s) => Some(s.as_str()),
+            _ => None,
+        }).collect();
+        let mut i = 0;
+        loop {
+            let n = if i == 0 { "m".to_string() } else { format!("m{i}") };
+            if !used.contains(n.as_str()) {
+                return n;
+            }
+            i += 1;
+        }
+    }
+
+    /// A handler's arms: as a `match`'s (one column, each on a line of its own), with two more
+    /// patterns: `()` (an event with no payload) and `(a, b)` (its parts).
+    fn handler_arms(&mut self, d: &str) -> PResult<Vec<Arm>> {
+        let column = self.span().column;
+        let mut arms = Vec::new();
+        loop {
+            let patterns = if self.at_sym("(") {
+                let start = self.advance().span;
+                let mut parts = Vec::new();
+                if !self.eat_sym(")") {
+                    loop {
+                        parts.push(self.pattern(&format!("a pattern for a part of the event in {d}"))?);
+                        if self.eat_sym(",") {
+                            continue;
+                        }
+                        self.expect_sym(")", &format!("`)` to close the parts of the event in {d}"))?;
+                        break;
+                    }
+                }
+                let span = self.span_from(start);
+                let f = Expr { kind: ExprKind::Name(HANDLER_PARTS.into()), span: start };
+                vec![Expr { kind: ExprKind::Apply { function: Box::new(f), args: parts.into_iter().map(|value| Arg { label: None, value }).collect() }, span }]
+            } else {
+                self.arm_patterns(&format!("an arm (`p ->`, `answered(p, _) ->`, `_ ->`, `() ->`) of {d}"))?
+            };
+            let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
+            self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
+            let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
+            while self.at_sym(",") && !self.next_line_left_of(column) {
+                self.advance();
+                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+            }
+            arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
+            let next = self.span();
+            let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
+            let is_arm = on_new_line
+                && next.column == column
+                && (matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some") || self.at_sym("("))
+                && !self.at_member_start();
+            if !is_arm {
+                if on_new_line && next.column > column && !self.at_member_start() && !self.at_container_boundary() {
+                    return Err(self.expected(&format!("a new arm at column {column} (where the arms of {d} start) or the end of {d}")));
+                }
+                break;
+            }
+        }
+        Ok(arms)
+    }
+
+    /// The handler form withdrawn on 2026-12-16 (`on e(m) then ...`; a contract's `on send(m :
+    /// T)`): an error showing the new form, or, for the migration aid, read as it was.
+    fn old_input(&mut self, start: Span, head: Name, head_expr: Expr) -> PResult<Action> {
+        let d = self.decl_name();
+        let at_head = self.pos;
         let mut args = Vec::new();
         if self.eat_sym("(") && !self.eat_sym(")") {
             loop {
@@ -1391,16 +1663,32 @@ impl Parser {
                 break;
             }
         }
-        if self.at_kw("when") {
-            return Err(self.fail(format!(
-                "an input takes no `when` (decided 2026-12-12): an input cannot be refused, so a guard on it \
-                 would read as refusal. Decide inside with `match` (`on {}(...) then match ...`), and write `()` \
-                 for an arm that ignores it",
-                head.text
-            )));
-        }
-        if self.at_kw("with") {
-            return Err(self.fail("`with` is withdrawn (decided 2026-12-12): `on` names the event itself".to_string()));
+        if !reading_old_handlers_now() {
+            let typed = !args.is_empty() && args.iter().all(|(_, t)| t.is_some());
+            let message = if typed && !self.at_kw("then") {
+                let ty = |p: &Param| p.ty.as_ref().map(crate::printer::type_expr).unwrap_or_default();
+                let shown = match args.as_slice() {
+                    [(_, Some(p))] => ty(p),
+                    _ => format!("({})", args.iter().map(|(_, p)| format!("{} : {}", p.as_ref().unwrap().name.text, ty(p.as_ref().unwrap()))).collect::<Vec<_>>().join(", ")),
+                };
+                format!(
+                    "`on {}(...)` with typed names is withdrawn: a contract states an event's type, not a name ({HANDLERS_DECIDED}). Write `on {} : {shown}`",
+                    head.text, head.text
+                )
+            } else {
+                let pattern = match args.as_slice() {
+                    [] => "()".to_string(),
+                    [(p, _)] => crate::printer::expr(p),
+                    many => format!("({})", many.iter().map(|(p, _)| crate::printer::expr(p)).collect::<Vec<_>>().join(", ")),
+                };
+                let written = if args.is_empty() { format!("on {}", head.text) } else { format!("on {}({})", head.text, args.iter().map(|(p, _)| crate::printer::expr(p)).collect::<Vec<_>>().join(", ")) };
+                format!(
+                    "`{written} then ...` is withdrawn: {HANDLERS_DECIDED}, so a handler is a list of arms, as in `match`. Write `on {}` and, on the lines below, its arms: `{pattern} -> ...` (a `match` on the payload becomes the arms themselves: `pay(p) -> ...`). `allium-explore --migrate FILE` rewrites a spec",
+                    head.text
+                )
+            };
+            let _ = at_head;
+            return Err(self.fail_at(start, message));
         }
         // `on send(m : T)` with no `then`: an input a contract declares (its satisfier handles it).
         let effects = if self.eat_kw("then") {

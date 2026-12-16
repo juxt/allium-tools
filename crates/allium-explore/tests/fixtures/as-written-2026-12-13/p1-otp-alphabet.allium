@@ -98,11 +98,12 @@ component RandomOtpGenerator(
             NoLikelyToken(otp-token(alphabet, length), length),
             MonitoredOtp(to-user)
 
-  on requests.deliver(rq) then
-    do
-      tk <- otp-token(alphabet, length)
-      to-user.send(sms(rq, tk))
-    end
+  on requests.deliver
+    rq ->
+      do
+        tk <- otp-token(alphabet, length)
+        to-user.send(sms(rq, tk))
+      end
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────

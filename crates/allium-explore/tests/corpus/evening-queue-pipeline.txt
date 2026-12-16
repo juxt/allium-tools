@@ -15,7 +15,7 @@ search: depth 12, 1000 goals, 40 costly, moves plain
 declare Pipeline.proof.281.2: accepted; type a7b912764ae28423 (62 chars); value e3e6095cdf93dd10 (275 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (Pipeline.obligation.each-at-most-once.4 Pipeline.Settings.mk)
-  open: 8 goals, 6 costly; no rule applied
+  open: 11 goals, 6 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (Pipeline.obligation.each-at-most-once.5 Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof 683502d6c9d3ef76 (215 chars)
@@ -33,8 +33,8 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (Pipeline.obligation.q.sends-only-with-room.4 Pipeline.Settings.mk)
-  proved: 5 goals, 0 costly; proof d13760e38952df4f (279 chars)
-declare Pipeline.proof.281.8: accepted; type cbd90d2ce5be6d99 (67 chars); value d13760e38952df4f (279 chars)
+  proved: 7 goals, 0 costly; proof 4f5fdf69e94c3f40 (333 chars)
+declare Pipeline.proof.281.8: accepted; type cbd90d2ce5be6d99 (67 chars); value 4f5fdf69e94c3f40 (333 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (Pipeline.obligation.q.sends-only-with-room.5 Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof 642857e4d9bf621d (230 chars)
@@ -44,13 +44,13 @@ run the elaborator's search alone []
     `each-at-most-once` holds initially: search
     action `producer.send / q takes it(o)` preserves `each-at-most-once`: search
     action `producer.send / q takes it, with no room held(o)` preserves `each-at-most-once`: search
-    environment step `q.deliver / consumer(o)` preserves `each-at-most-once`: open (no proof given, and the search found none: no rule applied; left to prove after the step `q.deliver / consumer`, for `each-at-most-once`: `(match (a fold over (a fold over s.done.contents)) ...)`, given `(a fold over s.q.held) = some(order(o))`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
+    environment step `q.deliver / consumer(m')` preserves `each-at-most-once`: open (no proof given, and the search found none: no rule applied; left to prove after the step `q.deliver / consumer`, for `each-at-most-once`: `(match (a fold over (a fold over s.done.contents)) ...)`, given `(a fold over s.q.held) = some(order(o))`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
     environment step `q.room / producer` preserves `each-at-most-once`: search
   verdict q.sends-only-with-room (): open; rests on []
     `q.sends-only-with-room` holds initially: search
     action `producer.send / q takes it(o)` preserves `q.sends-only-with-room`: search
     action `producer.send / q takes it, with no room held(o)` preserves `q.sends-only-with-room`: open (no proof given, and the search found none: the budget ran out (goals tried (1000), depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q takes it, with no room held`, for `q.sends-only-with-room`: `s.q.sent-without-room`, given `s.producer.holding`, `not s.producer.sent(o)`, `s.q.granted = 0`, `not s.q.sent-without-room`)
-    environment step `q.deliver / consumer(o)` preserves `q.sends-only-with-room`: search
+    environment step `q.deliver / consumer(m')` preserves `q.sends-only-with-room`: search
     environment step `q.room / producer` preserves `q.sends-only-with-room`: search
 
 == design q.capacity = 0
@@ -86,11 +86,11 @@ declare Pipeline.proof.275.7: accepted; type cbd90d2ce5be6d99 (67 chars); value 
 run the elaborator's search alone []
   verdict each-at-most-once (): open; rests on []
     `each-at-most-once` holds initially: search
-    action `producer.send / q hands it over / consumer(o)` preserves `each-at-most-once`: open (no proof given, and the search found none: the budget ran out (depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over / consumer`, for `each-at-most-once`: `s.producer.sent(o)`, given `s.producer.holding`, `not s.producer.sent(o)`, `0 < s.q.granted`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
-    action `producer.send / q hands it over, with no room held / consumer(o)` preserves `each-at-most-once`: open (no proof given, and the search found none: the budget ran out (depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over, with no room held / consumer`, for `each-at-most-once`: `s.producer.sent(o)`, given `s.producer.holding`, `not s.producer.sent(o)`, `s.q.granted = 0`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
+    action `producer.send / q hands it over / consumer [order(o)](o)` preserves `each-at-most-once`: open (no proof given, and the search found none: the budget ran out (depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over / consumer [order(o)]`, for `each-at-most-once`: `s.producer.sent(o)`, given `s.producer.holding`, `not s.producer.sent(o)`, `0 < s.q.granted`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
+    action `producer.send / q hands it over, with no room held / consumer [order(o)](o)` preserves `each-at-most-once`: open (no proof given, and the search found none: the budget ran out (depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over, with no room held / consumer [order(o)]`, for `each-at-most-once`: `s.producer.sent(o)`, given `s.producer.holding`, `not s.producer.sent(o)`, `s.q.granted = 0`, `every o : Order. reduce(0, (n -> (m -> n + 1)), filter((m -> (match m ...)), s.done.contents)) <= 1`)
     environment step `q.room / producer` preserves `each-at-most-once`: search
   verdict q.sends-only-with-room (): open; rests on []
     `q.sends-only-with-room` holds initially: search
-    action `producer.send / q hands it over / consumer(o)` preserves `q.sends-only-with-room`: search
-    action `producer.send / q hands it over, with no room held / consumer(o)` preserves `q.sends-only-with-room`: open (no proof given, and the search found none: the budget ran out (goals tried (1000), depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over, with no room held / consumer`, for `q.sends-only-with-room`: `s.q.sent-without-room`, given `s.producer.holding`, `not s.producer.sent(o)`, `s.q.granted = 0`, `not s.q.sent-without-room`)
+    action `producer.send / q hands it over / consumer [order(o)](o)` preserves `q.sends-only-with-room`: search
+    action `producer.send / q hands it over, with no room held / consumer [order(o)](o)` preserves `q.sends-only-with-room`: open (no proof given, and the search found none: the budget ran out (goals tried (1000), depth of argument (12), costly moves (40)); left to prove after the step `producer.send / q hands it over, with no room held / consumer [order(o)]`, for `q.sends-only-with-room`: `s.q.sent-without-room`, given `s.producer.holding`, `not s.producer.sent(o)`, `s.q.granted = 0`, `not s.q.sent-without-room`)
     environment step `q.room / producer` preserves `q.sends-only-with-room`: search

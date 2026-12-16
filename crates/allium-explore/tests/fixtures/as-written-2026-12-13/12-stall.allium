@@ -166,29 +166,30 @@ component PaymentConsumer(
 
   -- Kafka is a provider the consumer takes part in, not a queue: `hand` reaches every consumer, and each keeps its
   -- own.
-  on source.hand(c, r, o) then
-    match c = me
-      false ->
-        ()                                          -- a hand to another consumer
-      true ->
-        received.append(handed(r, o)),
-        match reads(version, format(r))
-          true ->
-            outcomes.append(processed(r)),
-            source.commit(me, source.partition-of(r), o + 1)
-          false ->
-            match on-failure
-              retry ->
-                source.replay(me, source.partition-of(r))   -- back to the start: the library has no seek; the same
-                                                            -- as Spring's seek here, because r1 is at offset 0
-              skip ->
-                source.commit(me, source.partition-of(r), o + 1)
-              dead-letter ->
-                dead-letters.append(r),
-                source.commit(me, source.partition-of(r), o + 1)
-              as-output ->
-                outcomes.append(failed(r)),
-                source.commit(me, source.partition-of(r), o + 1)
+  on source.hand
+    (c, r, o) ->
+      match c = me
+        false ->
+          ()                                          -- a hand to another consumer
+        true ->
+          received.append(handed(r, o)),
+          match reads(version, format(r))
+            true ->
+              outcomes.append(processed(r)),
+              source.commit(me, source.partition-of(r), o + 1)
+            false ->
+              match on-failure
+                retry ->
+                  source.replay(me, source.partition-of(r))   -- back to the start: the library has no seek; the same
+                                                              -- as Spring's seek here, because r1 is at offset 0
+                skip ->
+                  source.commit(me, source.partition-of(r), o + 1)
+                dead-letter ->
+                  dead-letters.append(r),
+                  source.commit(me, source.partition-of(r), o + 1)
+                as-output ->
+                  outcomes.append(failed(r)),
+                  source.commit(me, source.partition-of(r), o + 1)
 end
 -- The consumer's other inputs from Kafka (`resumes`, the acknowledgements of its appends to `side`) are not
 -- handled. I do not know whether a component accepts every output of a provider it is bound to, or only those it
@@ -273,13 +274,12 @@ component WriteOnceRegister(
   state owed(by : Proposer, tx : Tx) : Boolean = false
   state up : Boolean = true
 
-  on <placeholder: delivery from inbox>(m) then      -- kept even while down
-    match m
-      propose(by, tx, d) ->
-        owed(by, tx) := true,
-        match value(tx)
-          none    -> value(tx) := some(d)
-          some(_) -> ()
+  on <placeholder: delivery from inbox>      -- kept even while down
+    propose(by, tx, d) ->
+      owed(by, tx) := true,
+      match value(tx)
+        none    -> value(tx) := some(d)
+        some(_) -> ()
 
   action answers(by, tx, d)
     when up = true, owed(by, tx) = true, value(tx) = some(d)
@@ -348,66 +348,65 @@ component Participant(
   -- A participant cannot refuse to receive `prepare`; if it cannot lock, it votes no. A decision that arrives after
   -- I decided is late: under abort-on-timeout a commit arriving after my abort is the atomicity failure itself, and
   -- I cannot undo the abort; I ignore it, and `same-decision` reports it.
-  on <placeholder: delivery from inbox>(m) then
-    match m
-      prepare(tx) ->
-        match phase(tx) = idle and locked = false
-          true ->
-            phase(tx) := voted,
-            locked := true,
-            results.append(voted-yes(tx)),
-            timer.set(tx),
-            to-coord.send(vote(me, tx, true))
-          false ->
-            phase(tx) := finished,
-            to-coord.send(vote(me, tx, false))
-      decision(tx, d) ->
-        match phase(tx)
-          voted ->
-            phase(tx) := finished,
-            locked := false,
-            timer.cancel(tx),
-            results.append(done(tx, d))
-          idle     -> ()                             -- a decision before I was asked: not reachable, handled
-          finished -> ()                             -- late
+  on <placeholder: delivery from inbox>
+    prepare(tx) ->
+      match phase(tx) = idle and locked = false
+        true ->
+          phase(tx) := voted,
+          locked := true,
+          results.append(voted-yes(tx)),
+          timer.set(tx),
+          to-coord.send(vote(me, tx, true))
+        false ->
+          phase(tx) := finished,
+          to-coord.send(vote(me, tx, false))
+    decision(tx, d) ->
+      match phase(tx)
+        voted ->
+          phase(tx) := finished,
+          locked := false,
+          timer.cancel(tx),
+          results.append(done(tx, d))
+        idle     -> ()                             -- a decision before I was asked: not reachable, handled
+        finished -> ()                             -- late
 
   -- 2026-12-13: under wait and ask-register, each firing is a published wait, and the third raises the transaction
   -- in doubt and stops the timer. ask-register proposes again on each firing (its retry policy, fixed(2)).
-  on timer.fires(tx) then
-    match phase(tx)
-      voted ->
-        match after
-          wait ->
-            waits(tx) := waits(tx) + 1,
-            match waits(tx) + 1 < most-waits
-              true  -> results.append(waited(tx)),
-                       timer.set(tx)
-              false -> results.append(in-doubt(tx))
-          abort-on-timeout ->
-            phase(tx) := finished,
-            locked := false,
-            results.append(done(tx, abort))
-          ask-register ->
-            waits(tx) := waits(tx) + 1,
-            to-reg.send(propose(proposer, tx, abort)),
-            match waits(tx) + 1 < most-waits
-              true  -> results.append(waited(tx)),
-                       timer.set(tx)
-              false -> results.append(in-doubt(tx))
-      idle     -> ()
-      finished -> ()
+  on timer.fires
+    tx ->
+      match phase(tx)
+        voted ->
+          match after
+            wait ->
+              waits(tx) := waits(tx) + 1,
+              match waits(tx) + 1 < most-waits
+                true  -> results.append(waited(tx)),
+                         timer.set(tx)
+                false -> results.append(in-doubt(tx))
+            abort-on-timeout ->
+              phase(tx) := finished,
+              locked := false,
+              results.append(done(tx, abort))
+            ask-register ->
+              waits(tx) := waits(tx) + 1,
+              to-reg.send(propose(proposer, tx, abort)),
+              match waits(tx) + 1 < most-waits
+                true  -> results.append(waited(tx)),
+                         timer.set(tx)
+                false -> results.append(in-doubt(tx))
+        idle     -> ()
+        finished -> ()
 
-  on <placeholder: delivery from from-reg>(m) then
-    match m
-      decided(tx, d) ->
-        match phase(tx)
-          voted ->
-            phase(tx) := finished,
-            locked := false,
-            timer.cancel(tx),
-            results.append(done(tx, d))
-          idle     -> ()
-          finished -> ()
+  on <placeholder: delivery from from-reg>
+    decided(tx, d) ->
+      match phase(tx)
+        voted ->
+          phase(tx) := finished,
+          locked := false,
+          timer.cancel(tx),
+          results.append(done(tx, d))
+        idle     -> ()
+        finished -> ()
 end
 
 component Coordinator(
@@ -427,23 +426,24 @@ component Coordinator(
 
   -- The host's crash cannot stop this component's actions; I copy it into `up`, guard every action on it, and drop
   -- what arrives while down by my own choice (12-6, unchanged).
-  on host.crashes then
-    up := false
+  on host.crashes
+    () ->
+      up := false
 
-  on host.recovers then
-    up := true
+  on host.recovers
+    () ->
+      up := true
 
   action starts(tx)
     when up = true, decision(tx) = none
     then to-1.send(prepare(tx)),
          to-2.send(prepare(tx))
 
-  on <placeholder: delivery from votes>(m) then
-    match m
-      vote(p, tx, yes) ->
-        match up
-          true  -> vote(tx, p) := some(yes)
-          false -> ()                               -- lost while down
+  on <placeholder: delivery from votes>
+    vote(p, tx, yes) ->
+      match up
+        true  -> vote(tx, p) := some(yes)
+        false -> ()                               -- lost while down
 
   action decides(tx, d)
     when up = true, decision(tx) = none,
@@ -462,12 +462,11 @@ component Coordinator(
     then told(tx, second) := true,
          to-2.send(decision(tx, d))
 
-  on <placeholder: delivery from from-reg>(m) then
-    match m
-      decided(tx, d) ->
-        match up
-          true  -> to-1.send(decision(tx, d)), to-2.send(decision(tx, d))
-          false -> ()
+  on <placeholder: delivery from from-reg>
+    decided(tx, d) ->
+      match up
+        true  -> to-1.send(decision(tx, d)), to-2.send(decision(tx, d))
+        false -> ()
 end
 
 -- ── THE SYSTEMS ────────────────────────────────────────────────────────────────────────────────────────

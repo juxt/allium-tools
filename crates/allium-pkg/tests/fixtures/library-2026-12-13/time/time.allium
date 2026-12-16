@@ -6,7 +6,7 @@ library time
 contract Clock
   dimension Ticks of Natural
   action ticks
-  action reads(v : Ticks)
+  action reads : Ticks
 end
 
 -- Readings never go backwards for any one reader.
@@ -78,7 +78,7 @@ component DriftingClock(reference : Clock, ppm : Natural, slack : Natural)
     then count := count + 1
 
   on reference.ticks
-    then seen := seen + 1
+    () -> seen := seen + 1
 
   action reads(v)
     when v = count
@@ -112,9 +112,9 @@ end
 
 -- A keyed timeout with no clock.
 contract Timeout(Key : Type)
-  on set(k : Key)
-  on cancel(k : Key)
-  action fires(k : Key)
+  on set : Key
+  on cancel : Key
+  action fires : Key
 
   guarantee fires-only-when-set :
     <placeholder: fires(k) happens only after a set(k), at most once per set(k)>
@@ -129,7 +129,7 @@ end
 -- A timer tied to a clock that never fires early.
 contract Timer(Key : Type, clock : Clock)
   extends Timeout(Key)
-  on set-for(k : Key, d : clock.Ticks)
+  on set-for : (k : Key, d : clock.Ticks)
 
   guarantee not-early :
     <placeholder: fires(k) happens only once `clock` has advanced by at least d since the set-for(k, d) it answers>
@@ -147,11 +147,11 @@ component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
   state armed(k : Key) : Boolean = false
   state escaped(k : Key) : Boolean = false
 
-  on set(k)
-    then armed(k) := true
+  on set
+    k -> armed(k) := true
 
-  on cancel(k)
-    then armed(k) := false
+  on cancel
+    k -> armed(k) := false
 
   action escapes-cancel(k)
     when armed(k) = true
@@ -175,17 +175,17 @@ component ClockTimer(Key : Type, clock : Clock) satisfies Timeout(Key)
   state escaped(k : Key) : Boolean = false
   state now : clock.Ticks = 0
 
-  on clock.reads(v)
-    then now := v
+  on clock.reads
+    v -> now := v
 
-  on set(k)
-    then due(k) := some(now)
+  on set
+    k -> due(k) := some(now)
 
-  on set-for(k, d)
-    then due(k) := some(now + d)
+  on set-for
+    (k, d) -> due(k) := some(now + d)
 
-  on cancel(k)
-    then due(k) := none
+  on cancel
+    k -> due(k) := none
 
   action escapes-cancel(k)
     when due(k) <> none

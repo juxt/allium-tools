@@ -70,6 +70,11 @@ Room for the search (the ledger says when either cut a search short):
   --state-cap N      most states in one exploration (default {state_cap})
   --time-cap SECS    wall-clock limit for the search of each design (default {time_cap})
 
+Migration (a tool, not language):
+  --migrate FILE...  rewrite each file into the surface of 2026-12-16 in place, printing every
+                     change (handlers as arms; contract events by type); a rewrite that does not
+                     read back the same is refused
+
 Inputs:
   --library PATH     a library file, or a directory of them (`*.allium`); any number
   --proofs FILE      a proof file; any number. Checked by the proof kernel on every run
@@ -149,12 +154,51 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 
 fn usage() -> ExitCode {
     eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--recheck-proofs] [--json]");
+    eprintln!("       allium-explore --migrate FILE...");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
 
+/// `allium-explore --migrate FILE...`: rewrite each file into the surface of 2026-12-16 in place
+/// (a tool, not language), printing every change. A file that does not read back the same is
+/// left as it was, and the run fails.
+fn migrate(files: &[String]) -> ExitCode {
+    let mut ok = true;
+    for f in files {
+        let src = match std::fs::read_to_string(f) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{f}: {e}");
+                ok = false;
+                continue;
+            }
+        };
+        match allium_surface::migrate::migrate(&src) {
+            Ok(m) => {
+                for n in &m.notes {
+                    println!("{f}:{n}");
+                }
+                if m.text != src {
+                    if let Err(e) = std::fs::write(f, &m.text) {
+                        eprintln!("{f}: {e}");
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{f}: {e}");
+                ok = false;
+            }
+        }
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--migrate") {
+        return migrate(&args[1..]);
+    }
     let mut opts = Options::default();
     let mut spec = None;
     let mut json = false;

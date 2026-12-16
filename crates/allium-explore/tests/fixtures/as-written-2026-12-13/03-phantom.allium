@@ -110,10 +110,9 @@ component PredicateSnapshotStore extends SnapshotStore
   satisfies PredicateReads(requests, replies)
   state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
 
-  on requests.deliver(m) then
-    match m
-      read-where(tx, p) -> pred-asked(tx) := some(p)
-      _                 -> <placeholder: SnapshotStore's own handler for every other request>
+  on requests.deliver
+    read-where(tx, p) -> pred-asked(tx) := some(p)
+    _                 -> <placeholder: SnapshotStore's own handler for every other request>
 
   action answer-where(tx)
     when open(tx) and pred-asked(tx) <> none
@@ -129,10 +128,9 @@ component PredicateLockingStore extends LockingStore
   satisfies PredicateReads(requests, replies)
   state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
 
-  on requests.deliver(m) then
-    match m
-      read-where(tx, p) -> pred-asked(tx) := some(p)
-      _                 -> <placeholder: LockingStore's own handler for every other request>
+  on requests.deliver
+    read-where(tx, p) -> pred-asked(tx) := some(p)
+    _                 -> <placeholder: LockingStore's own handler for every other request>
 
   action answer-where(tx)
     when open(tx) and pred-asked(tx) <> none
@@ -176,45 +174,44 @@ component Officer(
   -- where it arrives, the decision moved into the handler, written twice: once after the sum when no counter is read,
   -- once after the counter (E03-3). The counter is read, not written blind: under locking only a read takes the
   -- shared lock that makes two officers deadlock rather than both commit.
-  on replies.deliver(m) then
-    match m
-      matched(attempt(d, n), _, found) ->
-        match till(d) = me and n = tries(d) and step(d) = summing
-          true ->
-            total(d) := some(<placeholder: the sum of the values in `found`; `found` is not a log, so `reduce` may
-                              not apply (F3-03)>),
-            match touch-counter
-              true  -> requests.send(read(attempt(d, n), counter(facility(d)))),
-                       step(d) := reading-counter
-              false ->
-                match <placeholder: the sum just computed> + amount(d) <= limit(facility(d))
-                  true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
-                           requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
-                           requests.send(commit(attempt(d, n))),
-                           step(d) := committing
-                  false -> step(d) := done
-          false -> ()
-      read-value(attempt(d, n), counter(_), c) ->
-        match till(d) = me and n = tries(d) and step(d) = reading-counter and total(d) <> none
-          true ->
-            match own-or(total(d), 0) + amount(d) <= limit(facility(d))
-              true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
-                       requests.send(write(attempt(d, n), counter(facility(d)), c + 1)),
-                       requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
-                       requests.send(commit(attempt(d, n))),
-                       step(d) := committing
-              false -> step(d) := done
-          false -> ()
-      read-value(_, hold(_), _) -> ()                  -- this officer never reads a hold by its row
-      outcome(attempt(d, n), o) ->
-        match till(d) = me and n = tries(d) and step(d) = committing
-          true ->
-            match o
-              committed -> step(d) := done
-              aborted   -> step(d) := idle,
-                           tries(d) := tries(d) + 1,
-                           total(d) := none
-          false -> ()
+  on replies.deliver
+    matched(attempt(d, n), _, found) ->
+      match till(d) = me and n = tries(d) and step(d) = summing
+        true ->
+          total(d) := some(<placeholder: the sum of the values in `found`; `found` is not a log, so `reduce` may
+                            not apply (F3-03)>),
+          match touch-counter
+            true  -> requests.send(read(attempt(d, n), counter(facility(d)))),
+                     step(d) := reading-counter
+            false ->
+              match <placeholder: the sum just computed> + amount(d) <= limit(facility(d))
+                true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
+                         requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
+                         requests.send(commit(attempt(d, n))),
+                         step(d) := committing
+                false -> step(d) := done
+        false -> ()
+    read-value(attempt(d, n), counter(_), c) ->
+      match till(d) = me and n = tries(d) and step(d) = reading-counter and total(d) <> none
+        true ->
+          match own-or(total(d), 0) + amount(d) <= limit(facility(d))
+            true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
+                     requests.send(write(attempt(d, n), counter(facility(d)), c + 1)),
+                     requests.send(stage(attempt(d, n), held(d, facility(d), amount(d)))),
+                     requests.send(commit(attempt(d, n))),
+                     step(d) := committing
+            false -> step(d) := done
+        false -> ()
+    read-value(_, hold(_), _) -> ()                  -- this officer never reads a hold by its row
+    outcome(attempt(d, n), o) ->
+      match till(d) = me and n = tries(d) and step(d) = committing
+        true ->
+          match o
+            committed -> step(d) := done
+            aborted   -> step(d) := idle,
+                         tries(d) := tries(d) + 1,
+                         total(d) := none
+        false -> ()
 end
 
 component CreditSystem(

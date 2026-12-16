@@ -115,16 +115,16 @@ end
 -- The jam fires on its own whenever a dispense is pending and `may-jam` holds. A device inside the ATM, reached
 -- directly, not through a queue (E-17).
 contract Dispenser
-  on dispense(w : Withdrawal)                         -- the ATM's request
-  action presents(w : Withdrawal)                     -- the dispenser's event: cash leaves the machine
-  action jams(w : Withdrawal)                         -- the dispenser's event: it does not
+  on dispense : Withdrawal                         -- the ATM's request
+  action presents : Withdrawal                     -- the dispenser's event: cash leaves the machine
+  action jams : Withdrawal                         -- the dispenser's event: it does not
 end
 
 component JammingDispenser(may-jam : Boolean) satisfies Dispenser
   state asked(w : Withdrawal) : Boolean = false
 
-  on dispense(w)
-    then asked(w) := true
+  on dispense
+    w -> asked(w) := true
 
   action presents(w)
     when asked(w)
@@ -165,49 +165,53 @@ component Atm(
          timer.set(w)
 
   -- A late approval, after the ATM gave up or restarted, is ignored: the decision PRIN-6 asks for, made visible.
-  on from-core.deliver(m) then
-    match m
-      approved(w) ->
-        match waiting(w)
-          true  -> waiting(w) := false,
-                   paying(w) := true,
-                   timer.cancel(w),
-                   dispenser.dispense(w)
-          false -> ()
-      refused(w) ->
-        match waiting(w)
-          true  -> waiting(w) := false,
-                   timer.cancel(w)
-          false -> ()
+  on from-core.deliver
+    approved(w) ->
+      match waiting(w)
+        true  -> waiting(w) := false,
+                 paying(w) := true,
+                 timer.cancel(w),
+                 dispenser.dispense(w)
+        false -> ()
+    refused(w) ->
+      match waiting(w)
+        true  -> waiting(w) := false,
+                 timer.cancel(w)
+        false -> ()
 
   -- The dispenser's answers cannot be refused, so the ATM journals what the dispenser did even when it has forgotten
   -- asking. Cash leaving and its journal line are one step here: a model choice. A real ATM can present cash and
   -- crash before the line is written; the ATM is a component of the design, not a provider, so this cannot be
   -- declared with `asserts` (V05-2, R-5: unchanged).
-  on dispenser.presents(w) then
-    paying(w) := false,
-    journal.append(dispensed(w)),
-    to-core.send(uploaded(dispensed(w)))
+  on dispenser.presents
+    w ->
+      paying(w) := false,
+      journal.append(dispensed(w)),
+      to-core.send(uploaded(dispensed(w)))
 
-  on dispenser.jams(w) then
-    paying(w) := false,
-    journal.append(not-dispensed(w)),
-    to-core.send(uploaded(not-dispensed(w))),
-    to-core.send(reverse(w))
+  on dispenser.jams
+    w ->
+      paying(w) := false,
+      journal.append(not-dispensed(w)),
+      to-core.send(uploaded(not-dispensed(w))),
+      to-core.send(reverse(w))
 
   -- Gave up waiting: ask for a reversal, in case the core did debit. A firing after a restart finds waiting(w) false
   -- and is ignored, now by the ATM's own `match`, not a guard that read as refusal (V05-7 resolved).
-  on timer.fires(w) then
-    match waiting(w)
-      true  -> waiting(w) := false,
-               to-core.send(reverse(w))
-      false -> ()
+  on timer.fires
+    w ->
+      match waiting(w)
+        true  -> waiting(w) := false,
+                 to-core.send(reverse(w))
+        false -> ()
 
   -- The link's queue is full. Never in this scope (at most four messages in flight for one withdrawal). A real ATM
   -- keeps a reversal it could not send on disk and sends it again (ISO 8583 store-and-forward); this one drops it.
-  on to-core.rejected(m) then ()
+  on to-core.rejected
+    m -> ()
 
-  on journal.acknowledged(e) then ()
+  on journal.acknowledged
+    e -> ()
 end
 
 -- ── THE CORE BANKING SYSTEM ────────────────────────────────────────────────────────────────────────────
@@ -232,27 +236,28 @@ component Core(
   state ledger.today                          : BusinessDay = 0
   -- the balance is elided: a withdrawal is always covered in this specimen (the failure is not about funds)
 
-  on to-core.deliver(m) then
-    match m
-      authorise(w) ->
-        match debited(w)
-          some(_) -> from-core.send(approved(w))
-          none    -> debited(w) := some(today),
-                     postings.append(debit(w, today)),
-                     from-core.send(approved(w))
-      reverse(w) ->
-        match debited(w) <> none and not(reversal-guard = true and reversed(w))
-          true  -> reversed(w) := true,
-                   postings.append(reversal(w, today))
-          false -> ()                                -- never debited, or already reversed under the guard
-      uploaded(l) ->
-        match l
-          dispensed(w)     -> seen-dispensed(w) := true
-          not-dispensed(_) -> ()
+  on to-core.deliver
+    authorise(w) ->
+      match debited(w)
+        some(_) -> from-core.send(approved(w))
+        none    -> debited(w) := some(today),
+                   postings.append(debit(w, today)),
+                   from-core.send(approved(w))
+    reverse(w) ->
+      match debited(w) <> none and not(reversal-guard = true and reversed(w))
+        true  -> reversed(w) := true,
+                 postings.append(reversal(w, today))
+        false -> ()                                -- never debited, or already reversed under the guard
+    uploaded(l) ->
+      match l
+        dispensed(w)     -> seen-dispensed(w) := true
+        not-dispensed(_) -> ()
 
-  on from-core.rejected(m) then ()                    -- never in this scope; the ATM times out and reverses
+  on from-core.rejected
+    m -> ()                    -- never in this scope; the ATM times out and reverses
 
-  on postings.acknowledged(e) then ()
+  on postings.acknowledged
+    e -> ()
 
   -- The core's own step: reverse a debit from an earlier day that no upload matches. The body repeats the reverse
   -- arm above, as no form shares an arm between a handler and an action (unchanged).
@@ -273,10 +278,11 @@ component Core(
 
   -- The escape (2026-12-13). The day the timer was set for is still open: raise it. An earlier day's timer, its day
   -- since closed, is ignored.
-  on cob-timer.fires(d) then
-    match today = d
-      true  -> postings.append(cob-stuck(d))
-      false -> ()
+  on cob-timer.fires
+    d ->
+      match today = d
+        true  -> postings.append(cob-stuck(d))
+        false -> ()
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

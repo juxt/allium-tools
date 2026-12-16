@@ -88,8 +88,8 @@ component Kafka-3-7-1(
   -- The writer's append arrives. Kafka never refuses to receive it, and never looks at its content: an equal
   -- message, or the same record sent again, is stored again at the next offset. Too few replicas in sync for
   -- `acks: all` and it is not stored (NotEnoughReplicas); the answer follows as `refused`.
-  on append(r)
-    then match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
+  on append
+    r -> match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
       true ->
         turned-away(r) := true
       false ->
@@ -168,16 +168,16 @@ component Kafka-3-7-1(
     then position(c, partition-of(r)) := o + 1
 
   -- The consumer's own commit (manual). With auto-commit on, the client also commits on its own (below).
-  on commit(c, p, o)
-    then committed(c, p) := o
+  on commit
+    (c, p, o) -> committed(c, p) := o
 
   -- Auto-commit commits the position, which may be past records the application has not finished with.
   action auto-commits(c, p)
     when auto-commit = true
     then committed(c, p) := position(c, p)
 
-  on replay(c, p)
-    then position(c, p) := 0
+  on replay
+    (c, p) -> position(c, p) := 0
 
   -- The consumer resumes from its last commit: after its process restarts, after a rebalance, or after it misses
   -- the poll deadline (`max.poll.interval.ms`) and rejoins. Anything handed after that commit is handed again.

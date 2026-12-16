@@ -74,7 +74,7 @@ fn an_arm_may_list_several_patterns() {
 
 #[test]
 fn by_is_a_name_before_a_comma_a_parenthesis_or_a_colon_and_after_match() {
-    let src = "component R\n  on <placeholder: delivery from inbox>(m) then\n    match m\n      propose(by, tx, d) -> owed(by, tx) := true\n  action answers(by, tx, d)\n    when owed(by, tx) = true\n    then match by\n           p1 -> ()\n           p2 -> ()\nend\n";
+    let src = "component R\n  on <placeholder: delivery from inbox>\n    propose(by, tx, d) -> owed(by, tx) := true\n  action answers(by, tx, d)\n    when owed(by, tx) = true\n    then match by\n           p1 -> ()\n           p2 -> ()\nend\n";
     let s = spec(src);
     let a = action(component(&s, "R"), "answers");
     assert_eq!(a.params[0].name.text, "by");

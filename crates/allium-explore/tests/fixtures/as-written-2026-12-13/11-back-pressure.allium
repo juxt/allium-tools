@@ -108,19 +108,20 @@ component InMemoryQueue(Item : Type, memory : Natural)
   state tail : Natural = 0
   state up : Boolean = true
 
-  on <placeholder: a producer's send to this queue>(x) then
-    match up
-      false ->
-        ()                                          -- sent to a dead process: lost on arrival, its own choice
-      true ->
-        match tail - head < memory
-          true ->
-            held(tail) := some(x),
-            tail := tail + 1
-          false ->                                  -- memory runs out: the process dies holding everything
-            up := false,
-            head := tail,
-            <placeholder: every held(n) := none: an assignment over all keys>
+  on <placeholder: a producer's send to this queue>
+    x ->
+      match up
+        false ->
+          ()                                          -- sent to a dead process: lost on arrival, its own choice
+        true ->
+          match tail - head < memory
+            true ->
+              held(tail) := some(x),
+              tail := tail + 1
+            false ->                                  -- memory runs out: the process dies holding everything
+              up := false,
+              head := tail,
+              <placeholder: every held(n) := none: an assignment over all keys>
 
   action <placeholder: this queue's delivery to its consumer>(x)
     when up = true, held(head) = some(x)
@@ -146,17 +147,20 @@ component Worker(
   outcomes : AppendLog(Outcome, order))
   satisfies Intake(order, sent, outcomes)
 
-  on <placeholder: delivery from requests>(x) then
-    outcomes.append(processed(x)),
-    match client-of(x)
-      client-1 -> to-1.send(x)
-      client-2 -> to-2.send(x)
+  on <placeholder: delivery from requests>
+    x ->
+      outcomes.append(processed(x)),
+      match client-of(x)
+        client-1 -> to-1.send(x)
+        client-2 -> to-2.send(x)
 
-  on <placeholder: rejection by requests>(x) then
-    outcomes.append(turned-away(x))
+  on <placeholder: rejection by requests>
+    x ->
+      outcomes.append(turned-away(x))
 
-  on <placeholder: drop by requests>(x) then
-    outcomes.append(discarded(x))
+  on <placeholder: drop by requests>
+    x ->
+      outcomes.append(discarded(x))
 end
 
 -- ── A RETRYING CLIENT ──────────────────────────────────────────────────────────────────────────────────
@@ -180,8 +184,9 @@ component RetryingClient(
   state scratch.room  : Boolean = false            -- room held on a blocking queue
   state scratch.done  : Boolean = false
 
-  on <placeholder: room granted by requests to this producer> then
-    room := true
+  on <placeholder: room granted by requests to this producer>
+    () ->
+      room := true
 
   action sends
     when owed = true, done = false, full <> block or room = true
@@ -192,29 +197,32 @@ component RetryingClient(
          requests.send(x),
          timer.set(x)
 
-  on timer.fires(k) then
-    match done = false and owed = false
-      false ->
-        ()                                         -- a firing after the outcome, or while a send is still owed
-      true ->
-        match retry
-          none ->
-            done := true                           -- gives up; nothing is recorded in `outcomes`
-          fixed(n) ->
-            match tries <= n
-              true  -> owed := true
-              false -> done := true
+  on timer.fires
+    k ->
+      match done = false and owed = false
+        false ->
+          ()                                         -- a firing after the outcome, or while a send is still owed
+        true ->
+          match retry
+            none ->
+              done := true                           -- gives up; nothing is recorded in `outcomes`
+            fixed(n) ->
+              match tries <= n
+                true  -> owed := true
+                false -> done := true
 
-  on <placeholder: rejection by requests>(y) then
-    match y = x and done = false
-      true  -> done := true, timer.cancel(x)       -- turned away: an answer
-      false -> ()                                  -- another client's message, or after I gave up
+  on <placeholder: rejection by requests>
+    y ->
+      match y = x and done = false
+        true  -> done := true, timer.cancel(x)       -- turned away: an answer
+        false -> ()                                  -- another client's message, or after I gave up
 
   -- A late reply (I gave up, then the worker reached one of my messages) is ignored: useless work, not an error.
-  on <placeholder: delivery from replies>(y) then
-    match done
-      false -> done := true, timer.cancel(x)
-      true  -> ()
+  on <placeholder: delivery from replies>
+    y ->
+      match done
+        false -> done := true, timer.cancel(x)
+        true  -> ()
 end
 
 -- ── THE INTAKE ─────────────────────────────────────────────────────────────────────────────────────────
@@ -268,8 +276,9 @@ component ClerkSide(
   state scratch.given(r : ClerkRecord) : Boolean = false
   state scratch.room : Boolean = false
 
-  on <placeholder: room granted by outbound to this producer> then
-    room := true
+  on <placeholder: room granted by outbound to this producer>
+    () ->
+      room := true
 
   action hands(r)
     when given(r) = false, full <> block or room = true
@@ -285,15 +294,17 @@ component WriterThread(
   outbound : Queue(ClerkRecord, capacity: _, full: _),
   wire     : <placeholder: Channel(ClerkRecord, …), its sites, orders and logs>)
 
-  on <placeholder: delivery from outbound>(r) then
-    wire.send(r)
+  on <placeholder: delivery from outbound>
+    r ->
+      wire.send(r)
 end
 
 component DropCounter(outbound : Queue(ClerkRecord, capacity: _, full: _), scratch : RecordStore)
   state scratch.drops : Natural = 0
 
-  on <placeholder: drop by outbound>(r) then
-    drops := drops + 1
+  on <placeholder: drop by outbound>
+    r ->
+      drops := drops + 1
 end
 
 -- What FAQ.md:179-181 promises: a slow or unreachable peer never stalls the local pipeline.

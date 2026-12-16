@@ -77,8 +77,8 @@ end
 -- assumption. What a cut means for messages (nothing crosses while it lasts) is each channel's promise, since only a
 -- channel knows its messages.
 contract Link(first : Site, second : Site)
-  action cuts(d : Direction)
-  action heals(d : Direction)
+  action cuts : Direction
+  action heals : Direction
 
   guarantee alternates :
     <placeholder: in each direction, cuts(d) and heals(d) alternate, starting with cuts(d)>

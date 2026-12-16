@@ -121,30 +121,30 @@ component TokenLeaseServer(
   state db.now     : clock.Ticks = 0
   state db.token   : Natural = 0
 
-  on clock.reads(v) then
-    now := v
+  on clock.reads
+    v ->
+      now := v
 
   -- All of one handler's assignments read the state before it: the grant carries token + 1, and so does the log.
-  on <placeholder: delivery from inbox>(m) then
-    match m
-      asks(h) ->
-        match holder = none or now >= expires
-          true ->
-            holder := some(h),
-            expires := now + ttl,
-            token := token + 1,
-            grants.append(grant(h, ttl, token + 1)),
-            match h = runner-1
-              true  -> to-1.send(granted(ttl, token + 1))
-              false -> to-2.send(granted(ttl, token + 1))
-          false ->
-            match h = runner-1
-              true  -> to-1.send(refused)
-              false -> to-2.send(refused)
-      releases(h) ->
-        match holder = some(h)
-          true  -> holder := none
-          false -> ()                               -- a release from a holder whose lease has passed to another
+  on <placeholder: delivery from inbox>
+    asks(h) ->
+      match holder = none or now >= expires
+        true ->
+          holder := some(h),
+          expires := now + ttl,
+          token := token + 1,
+          grants.append(grant(h, ttl, token + 1)),
+          match h = runner-1
+            true  -> to-1.send(granted(ttl, token + 1))
+            false -> to-2.send(granted(ttl, token + 1))
+        false ->
+          match h = runner-1
+            true  -> to-1.send(refused)
+            false -> to-2.send(refused)
+    releases(h) ->
+      match holder = some(h)
+        true  -> holder := none
+        false -> ()                               -- a release from a holder whose lease has passed to another
 end
 
 -- ── THE STORE THAT TAKES THE POSTINGS ──────────────────────────────────────────────────────────────────
@@ -181,37 +181,35 @@ component InterestStore(
   state db.highest : Natural = 0
   state db.posted(d : BusinessDate) : Boolean = false
 
-  on <placeholder: delivery from from-1>(m) then
-    match m
-      is-done(d) ->
-        to-1.send(tells-done(d, posted(d)))
-      write(k, p) ->
-        match verdict(check, highest, posted(date-of(p)), k)
-          applied ->
-            highest := k,
-            posted(date-of(p)) := true,
-            applied-log.append(done(k, p)),
-            to-1.send(answers(k, p, applied))
-          stale ->
-            to-1.send(answers(k, p, stale))
-          already-done ->
-            to-1.send(answers(k, p, already-done))
+  on <placeholder: delivery from from-1>
+    is-done(d) ->
+      to-1.send(tells-done(d, posted(d)))
+    write(k, p) ->
+      match verdict(check, highest, posted(date-of(p)), k)
+        applied ->
+          highest := k,
+          posted(date-of(p)) := true,
+          applied-log.append(done(k, p)),
+          to-1.send(answers(k, p, applied))
+        stale ->
+          to-1.send(answers(k, p, stale))
+        already-done ->
+          to-1.send(answers(k, p, already-done))
 
-  on <placeholder: delivery from from-2>(m) then
-    match m
-      is-done(d) ->
-        to-2.send(tells-done(d, posted(d)))
-      write(k, p) ->
-        match verdict(check, highest, posted(date-of(p)), k)
-          applied ->
-            highest := k,
-            posted(date-of(p)) := true,
-            applied-log.append(done(k, p)),
-            to-2.send(answers(k, p, applied))
-          stale ->
-            to-2.send(answers(k, p, stale))
-          already-done ->
-            to-2.send(answers(k, p, already-done))
+  on <placeholder: delivery from from-2>
+    is-done(d) ->
+      to-2.send(tells-done(d, posted(d)))
+    write(k, p) ->
+      match verdict(check, highest, posted(date-of(p)), k)
+        applied ->
+          highest := k,
+          posted(date-of(p)) := true,
+          applied-log.append(done(k, p)),
+          to-2.send(answers(k, p, applied))
+        stale ->
+          to-2.send(answers(k, p, stale))
+        already-done ->
+          to-2.send(answers(k, p, already-done))
 end
 
 -- ── A BATCH RUNNER ─────────────────────────────────────────────────────────────────────────────────────
@@ -235,8 +233,9 @@ component InterestRunner(
   state scratch.lease-ends : clock.Ticks = 0         -- on my clock
   state scratch.now        : clock.Ticks = 0
 
-  on clock.reads(v) then
-    now := v
+  on clock.reads
+    v ->
+      now := v
 
   action start
     when step = idle
@@ -247,37 +246,35 @@ component InterestRunner(
   -- a newer grant. Replies carry no reference to the request they answer, so I cannot tell which. Decided: I ignore
   -- a grant I am not waiting for and let its lease run out. Releasing it instead could release a newer grant of
   -- mine that the lock has not yet sent.
-  on <placeholder: delivery from from-lock>(m) then
-    match m
-      granted(t, k) ->
-        match step
-          asking-lock ->
-            step := checking,
-            token := k,
-            lease-ends := now + <placeholder: t is in the server's ticks; my clock counts its own. A conversion,
-                                 less a drift margin, and the time library says on purpose that there is none>,
-            to-store.send(is-done(d))
-          _ ->
-            ()
-      refused ->
-        match step
-          asking-lock -> step := idle
-          _           -> ()
+  on <placeholder: delivery from from-lock>
+    granted(t, k) ->
+      match step
+        asking-lock ->
+          step := checking,
+          token := k,
+          lease-ends := now + <placeholder: t is in the server's ticks; my clock counts its own. A conversion,
+                               less a drift margin, and the time library says on purpose that there is none>,
+          to-store.send(is-done(d))
+        _ ->
+          ()
+    refused ->
+      match step
+        asking-lock -> step := idle
+        _           -> ()
 
-  on <placeholder: delivery from from-store>(m) then
-    match m
-      tells-done(e, b) ->
-        match step = checking and e = d
-          true ->
-            match b
-              true  -> step := finished, to-lock.send(releases(me))
-              false -> step := ready
-          false ->
-            ()                                       -- an answer to a check I made before a restart
-      answers(k, p, v) ->
-        match step = posting and k = token
-          true  -> step := finished, to-lock.send(releases(me))
-          false -> ()                                -- an answer to a write I made before a restart
+  on <placeholder: delivery from from-store>
+    tells-done(e, b) ->
+      match step = checking and e = d
+        true ->
+          match b
+            true  -> step := finished, to-lock.send(releases(me))
+            false -> step := ready
+        false ->
+          ()                                       -- an answer to a check I made before a restart
+    answers(k, p, v) ->
+      match step = posting and k = token
+        true  -> step := finished, to-lock.send(releases(me))
+        false -> ()                                -- an answer to a write I made before a restart
 
   action posts
     when step = ready, now < lease-ends

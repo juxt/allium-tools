@@ -4,11 +4,11 @@ library endpoint
 
 -- A call as a request event and a reply event, each carrying the send's identity.
 contract Endpoint(Request : Type)
-  on send(q : Request)
-  action arrives(q : Request)
-  on responds(q : Request)
-  action succeeded(q : Request)
-  action timed-out(q : Request)
+  on send : Request
+  action arrives : Request
+  on responds : Request
+  action succeeded : Request
+  action timed-out : Request
 
   guarantee success-was-received :
     <placeholder: every succeeded(q) comes after an arrives with q's identity, and after a responds to it>
@@ -29,8 +29,8 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
   state responded(n : Natural) : Boolean = false
   state waiting(n : Natural) : Boolean = false
 
-  on send(q)
-    then request(next) := some(q),
+  on send
+    q -> request(next) := some(q),
          waiting(next) := true,
          next := next + 1
 
@@ -42,8 +42,8 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
     when arrived(n) = true, waiting(n) = true
     then arrived(n) := false
 
-  on responds(q)
-    then <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
+  on responds
+    q -> <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
           earlier event by identity, which a handler's parameters cannot bind>
 
   action succeeded(q, n)

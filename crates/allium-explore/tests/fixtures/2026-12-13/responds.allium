@@ -7,8 +7,8 @@ type Event = started(j : Job) | done(j : Job) | gave-up(j : Job)
 
 -- A log nobody reads from: what the worker appends is kept for the claims.
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract Finishes(out : AppendLog(Event))

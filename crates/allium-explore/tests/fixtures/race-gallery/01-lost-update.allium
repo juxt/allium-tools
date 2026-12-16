@@ -205,13 +205,12 @@ component ReadCommittedStore(requests : QueueOut(Request), replies : QueueIn(DbR
   state staged(tx : Attempt) : Posting? = none
   state closing(tx : Attempt) : Boolean = false                -- commit requested
 
-  on requests.deliver(m) then
-    match m
-      begin(tx)       -> open(tx) := true
-      read(tx, s)     -> asked(tx, s) := true
-      write(tx, s, v) -> wrote(tx, s) := some(v)
-      stage(tx, p)    -> staged(tx) := some(p)
-      commit(tx)      -> closing(tx) := true
+  on requests.deliver
+    begin(tx)       -> open(tx) := true
+    read(tx, s)     -> asked(tx, s) := true
+    write(tx, s, v) -> wrote(tx, s) := some(v)
+    stage(tx, p)    -> staged(tx) := some(p)
+    commit(tx)      -> closing(tx) := true
 
 
   action answer-read(tx, s)
@@ -267,14 +266,13 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
   state open(tx : Attempt)    : Boolean = false
   state closing(tx : Attempt) : Boolean = false
 
-  on requests.deliver(m) then
-    match m
-      begin(tx)       -> open(tx) := true,
-                         began-at(tx) := commits
-      read(tx, s)     -> asked(tx, s) := true
-      write(tx, s, v) -> wrote(tx, s) := some(v)
-      stage(tx, p)    -> staged(tx) := some(p)
-      commit(tx)      -> closing(tx) := true
+  on requests.deliver
+    begin(tx)       -> open(tx) := true,
+                       began-at(tx) := commits
+    read(tx, s)     -> asked(tx, s) := true
+    write(tx, s, v) -> wrote(tx, s) := some(v)
+    stage(tx, p)    -> staged(tx) := some(p)
+    commit(tx)      -> closing(tx) := true
 
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
@@ -379,26 +377,25 @@ component Teller(
          requests.send(read(attempt(w, tries(w)), balance(from(w)))),
          step(w) := reading
 
-  on replies.deliver(m) then
-    match m
-      read-value(attempt(w, n), _, b) ->
-        match till(w) = me and n = tries(w) and step(w) = reading
-          true ->
-            match b >= amount(w)
-              true  -> requests.send(write(attempt(w, n), balance(from(w)), b - amount(w))),
-                       requests.send(stage(attempt(w, n), debited(w, from(w), amount(w), b - amount(w)))),
-                       requests.send(commit(attempt(w, n))),
-                       step(w) := committing
-              false -> step(w) := done                   -- declined; the transaction is left open (F1-12)
-          false -> ()                                    -- another teller's, or a late reply
-      outcome(attempt(w, n), o) ->
-        match till(w) = me and n = tries(w) and step(w) = committing
-          true ->
-            match o
-              committed -> step(w) := done
-              aborted   -> step(w) := idle,              -- try again with a fresh transaction (HTTP 409 and the
-                           tries(w) := next-try(tries(w))  -- client retrying, as in Fineract, collapsed into the teller)
-          false -> ()
+  on replies.deliver
+    read-value(attempt(w, n), _, b) ->
+      match till(w) = me and n = tries(w) and step(w) = reading
+        true ->
+          match b >= amount(w)
+            true  -> requests.send(write(attempt(w, n), balance(from(w)), b - amount(w))),
+                     requests.send(stage(attempt(w, n), debited(w, from(w), amount(w), b - amount(w)))),
+                     requests.send(commit(attempt(w, n))),
+                     step(w) := committing
+            false -> step(w) := done                   -- declined; the transaction is left open (F1-12)
+        false -> ()                                    -- another teller's, or a late reply
+    outcome(attempt(w, n), o) ->
+      match till(w) = me and n = tries(w) and step(w) = committing
+        true ->
+          match o
+            committed -> step(w) := done
+            aborted   -> step(w) := idle,              -- try again with a fresh transaction (HTTP 409 and the
+                         tries(w) := next-try(tries(w))  -- client retrying, as in Fineract, collapsed into the teller)
+        false -> ()
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

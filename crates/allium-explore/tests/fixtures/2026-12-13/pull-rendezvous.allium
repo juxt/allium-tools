@@ -8,8 +8,8 @@ type Msg = order(o : Order)
 
 -- A log nobody reads from: what the consumer appends to it is kept for the claims.
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract Pipeline-promise(done : AppendLog(Msg))
@@ -35,9 +35,9 @@ component Consumer(inbox : PullQueueOut(Msg), done : AppendLog(Msg))
     then inbox.take,
          asking := true
 
-  on inbox.deliver(order(o))
-    then done.append(order(o)),
-         asking := false
+  on inbox.deliver
+    order(o) -> done.append(order(o)),
+                asking := false
 end
 
 component Pipeline(q : PullQueueOut(Msg), done : AppendLog(Msg))

@@ -46,31 +46,31 @@ type Capacity                                   -- a whole number, or `unbounded
 
 -- The producer's end of a queue that never refuses: unbounded, or one that drops when full.
 contract QueueIn(T : Type)
-  action send(m : T)                            -- the producer's event; the queue takes part
+  action send : T                            -- the producer's event; the queue takes part
 end
 
 -- The producer's end of a queue that blocks when full.
 contract BlockingQueueIn(T : Type)
-  action send(m : T)
+  action send : T
   action room                                   -- the queue's event: room for one more message
 end
 
 -- The producer's end of a queue that rejects when full.
 contract RejectingQueueIn(T : Type)
-  action send(m : T)
-  action rejected(m : T)                        -- the queue's event: m was not taken
+  action send : T
+  action rejected : T                        -- the queue's event: m was not taken
 end
 
 -- The consumer's end, under push delivery.
 contract QueueOut(T : Type)
-  action deliver(m : T)                         -- the queue's event; the consumer takes part
+  action deliver : T                         -- the queue's event; the consumer takes part
 end
 
 -- The consumer's end, under pull delivery: the consumer asks for its next message as its own event, and the queue
 -- delivers it (a request and a reply, as calls are).
 contract PullQueueOut(T : Type)
   action take                                   -- the consumer's event: it asks for the next message
-  action deliver(m : T)                         -- the queue's event, answering a take
+  action deliver : T                         -- the queue's event, answering a take
 end
 
 -- ── THE QUEUE ────────────────────────────────────────────────────────────────────────────────────────────
@@ -82,13 +82,13 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
   <placeholder: state held : the messages taken and not yet delivered, in order; empty at the start>
   <placeholder: state granted : room granted to the producer and not yet used (full: block); zero at the start>
 
-  on send(m)
-    then <placeholder: capacity 0: delivered in the same event. Otherwise, with room for it, m is added at the end
+  on send
+    m -> <placeholder: capacity 0: delivered in the same event. Otherwise, with room for it, m is added at the end
           of `held`; full: block takes one room granted, and a send with none breaks `sends-only-with-room`;
           reject keeps m to reject; drop-newest loses m; drop-oldest loses the first held and adds m>
 
   on take
-    then <placeholder: delivery: pull: one more message asked for>
+    () -> <placeholder: delivery: pull: one more message asked for>
 
   action deliver(m)
     then <placeholder: the first held message, m, leaves the queue; under pull, only while a take is outstanding,

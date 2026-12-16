@@ -9,9 +9,9 @@ type Answer     = accepted | refused
 -- An offer answered later; taken items recorded in `taken`.
 contract Buffer(Item : Type, capacity : Natural,
                 order : Order, taken : AppendLog(Item, order))
-  on offer(x : Item)
-  action answers(x : Item, a : Answer)
-  action take(x : Item)
+  on offer : Item
+  action answers : (x : Item, a : Answer)
+  action take : Item
 
   guarantee takes-only-accepted :
     <placeholder: every item in `emitted(taken)` was answered `accepted`, each identity at most once>
@@ -57,8 +57,8 @@ component BoundedBuffer(Item : Type, capacity : Natural, policy : FullPolicy,
   state tail : Natural = 0
   state asking(x : Item) : Boolean = false
 
-  on offer(x)
-    then asking(x) := true
+  on offer
+    x -> asking(x) := true
 
   action answers(x, a)
     when asking(x) = true,

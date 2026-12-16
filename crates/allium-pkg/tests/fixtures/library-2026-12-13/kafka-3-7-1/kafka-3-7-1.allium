@@ -44,8 +44,8 @@ component Kafka-3-7-1(
   state position(c : Consumer, p : Partition) : Offset = 0
   state committed(g : Group, p : Partition) : Offset? = none
 
-  on append(r)
-    then match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
+  on append
+    r -> match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
       true ->
         turned-away(r) := true
       false ->
@@ -156,12 +156,12 @@ component Kafka-3-7-1(
          every k. position(c, partition-of(r)) <= k and k < o implies at(partition-of(r), k) = none
     then position(c, partition-of(r)) := o + 1
 
-  on commit(c, p, o)
-    then match owner(group-of(c), p) = some(c)
-      true ->
-        committed(group-of(c), p) := some(o)
-      false ->
-        ()
+  on commit
+    (c, p, o) -> match owner(group-of(c), p) = some(c)
+              true ->
+                committed(group-of(c), p) := some(o)
+              false ->
+                ()
 
   action auto-commits(c, p)
     when auto-commit = true, owner(group-of(c), p) = some(c)
@@ -171,8 +171,8 @@ component Kafka-3-7-1(
     when committed(g, p) <> none
     then committed(g, p) := none
 
-  on replay(c, p)
-    then position(c, p) := log-start(p)
+  on replay
+    (c, p) -> position(c, p) := log-start(p)
 
   action resumes(c, p, o)
     when owner(group-of(c), p) = some(c),

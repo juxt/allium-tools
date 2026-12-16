@@ -46,7 +46,7 @@ contract RecordStore
   type Value(s : Slot)                         -- what a slot holds: money for balance(a), an answer for answer(k)
   given start(s : Slot) : Value(s)             -- the start value the component declared
 
-  action write(s : Slot, v : Value(s))
+  action write : (s : Slot, v : Value(s))
 
   guarantee reads-see-writes :
     <placeholder: while the process runs, a read of s returns the last value written to s, or start(s) if
@@ -71,8 +71,8 @@ component VolatileStore satisfies RecordStore, Volatile
   -- sealed: the model
   state held(s : Slot) : Value(s)? = none      -- a read of s returns v if held(s) = some(v), else start(s)
 
-  on write(s, v)
-    then held(s) := some(v)
+  on write
+    (s, v) -> held(s) := some(v)
 
   action restarts                                          -- the cache server's own restart
     then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
@@ -108,8 +108,8 @@ component Memory satisfies RecordStore, ProcessMemory
   -- sealed: the model
   state held(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then held(s) := some(v)
+  on write
+    (s, v) -> held(s) := some(v)
 
   action process-restarts
     then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
@@ -138,8 +138,8 @@ component DurableStore satisfies RecordStore, Durable
   state landed(s : Slot)  : Value(s)? = none   -- what a read after a restart sees
   state pending(s : Slot) : Value(s)? = none   -- written, not yet landed
 
-  on write(s, v)
-    then pending(s) := some(v)
+  on write
+    (s, v) -> pending(s) := some(v)
 
   action write-lands(s, v)
     when pending(s) = some(v)
@@ -182,8 +182,8 @@ component TransactionalStore satisfies RecordStore, Transactional
   -- model is the simplest of the four: the store is never split.
   state held(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then held(s) := some(v)
+  on write
+    (s, v) -> held(s) := some(v)
 
   action process-restarts
     then ()                                                -- changes nothing (2026-12-12)
@@ -242,8 +242,8 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
   <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
    start>
 
-  on append(m)
-    then <placeholder: m is added at the end of `waiting`>
+  on append
+    m -> <placeholder: m is added at the end of `waiting`>
 
   action relay
     then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now

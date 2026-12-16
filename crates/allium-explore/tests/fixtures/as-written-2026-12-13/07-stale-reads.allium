@@ -122,10 +122,9 @@ component Primary(
   state db.pending(p : Payment) : Boolean = false
   state db.reading(a : Account) : Boolean = false
 
-  on from-client.deliver(m) then
-    match m
-      pay(p)  -> pending(p) := true
-      read(a) -> reading(a) := true
+  on from-client.deliver
+    pay(p)  -> pending(p) := true
+    read(a) -> reading(a) := true
 
   -- The write, the replication send and the reply are one step: the reply carries where the write landed. A payment
   -- the balance cannot cover stays pending for ever: no `declined` reply. Not needed for the run.
@@ -161,14 +160,12 @@ component Replica(
   state copy.applied : Applied = 0
   state copy.reading(a : Account) : Applied? = none         -- a pending read, and the token it must wait for
 
-  on repl.deliver(c) then
-    match c
-      change(a, m, n) -> balance(a) := m,
-                         applied := n
+  on repl.deliver
+    change(a, m, n) -> balance(a) := m,
+                       applied := n
 
-  on from-client.deliver(r) then
-    match r
-      read-at(a, token) -> reading(a) := some(token)
+  on from-client.deliver
+    read-at(a, token) -> reading(a) := some(token)
 
   -- The broken reply answers at once (token 0). The fixed reply waits until the replica has applied the token.
   -- `reading(a) = some(t)` binds `t` in a guard; SYNTAX-NOW shows binding in patterns only (unchanged).
@@ -213,32 +210,31 @@ component Client(
   -- unchanged). A reply is still tied to its request only by `asking`: a reply to a read of a1 is taken as the answer
   -- to a read of a2 if one is pending. At one account in scope this cannot happen. A reply nobody is waiting for is
   -- ignored.
-  on from-primary.deliver(r) then
-    match r
-      applied(p, n) ->
-        match paying(p)
-          true  -> paying(p) := false,
-                   session.append(paid(p, n)),
-                   token := max(token, n)
-          false -> ()
-      told(a, m, n) ->
-        match asking
-          true  -> asking := false,
-                   session.append(told-balance(a, m, n)),
-                   token := max(token, n)
-          false -> ()
+  on from-primary.deliver
+    applied(p, n) ->
+      match paying(p)
+        true  -> paying(p) := false,
+                 session.append(paid(p, n)),
+                 token := max(token, n)
+        false -> ()
+    told(a, m, n) ->
+      match asking
+        true  -> asking := false,
+                 session.append(told-balance(a, m, n)),
+                 token := max(token, n)
+        false -> ()
 
-  on from-replica.deliver(r) then
-    match r
-      applied(_, _) -> ()                           -- a replica never sends it; the type allows it (E07-3)
-      told(a, m, n) ->
-        match asking
-          true  -> asking := false,
-                   session.append(told-balance(a, m, n)),
-                   token := max(token, n)
-          false -> ()
+  on from-replica.deliver
+    applied(_, _) -> ()                           -- a replica never sends it; the type allows it (E07-3)
+    told(a, m, n) ->
+      match asking
+        true  -> asking := false,
+                 session.append(told-balance(a, m, n)),
+                 token := max(token, n)
+        false -> ()
 
-  on session.acknowledged(e) then ()
+  on session.acknowledged
+    e -> ()
 end
 
 -- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────

@@ -119,7 +119,7 @@ fn a_hook_s_quantifier_named_like_the_event_s_parameter_does_not_capture_it() {
     let src = variant(
         PIPELINE,
         "component Pipeline(",
-        "component Watcher(inbox : QueueOut(Msg))\n  state last(n : Msg) : Boolean = false\n\n  on inbox.deliver(x)\n    then every m : Msg. last(m) := (m = x)\nend\n\ncomponent Pipeline(",
+        "component Watcher(inbox : QueueOut(Msg))\n  state last(n : Msg) : Boolean = false\n\n  on inbox.deliver\n    x -> every m : Msg. last(m) := (m = x)\nend\n\ncomponent Pipeline(",
     );
     let src = variant(&src, "  consumer = Consumer(inbox: q, done: done)\n", "  consumer = Consumer(inbox: q, done: done)\n  watcher = Watcher(inbox: q)\n");
     let flat = allium_surface::printer::print(&designs(&src, &PIPELINE_LIBRARIES)[0].flat);

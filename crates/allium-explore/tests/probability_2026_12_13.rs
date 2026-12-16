@@ -79,8 +79,8 @@ const COIN: &str = r#"import core exclude Event
 type Event = heads | tails
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract Flips(out : AppendLog(Event))

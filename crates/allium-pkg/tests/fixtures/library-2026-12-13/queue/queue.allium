@@ -8,30 +8,30 @@ type Capacity = <placeholder: a natural number (0 a rendezvous) or `unbounded`, 
 
 -- The producer's end of a queue that never refuses: unbounded, or one that drops when full.
 contract QueueIn(T : Type)
-  action send(m : T)
+  action send : T
 end
 
 -- The producer's end of a queue that blocks when full.
 contract BlockingQueueIn(T : Type)
-  action send(m : T)
+  action send : T
   action room
 end
 
 -- The producer's end of a queue that rejects when full.
 contract RejectingQueueIn(T : Type)
-  action send(m : T)
-  action rejected(m : T)
+  action send : T
+  action rejected : T
 end
 
 -- The consumer's end under push delivery.
 contract QueueOut(T : Type)
-  action deliver(m : T)
+  action deliver : T
 end
 
 -- The consumer's end under pull delivery.
 contract PullQueueOut(T : Type)
   action take
-  action deliver(m : T)
+  action deliver : T
 end
 
 -- A queue that can lose what it holds and deliver a message again.
@@ -51,8 +51,8 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
     <placeholder: count + granted < capacity, with capacity 0 read as one message in hand-over; true when capacity
      is unbounded>
 
-  on send(m)
-    then match full
+  on send
+    m -> match full
       block ->
         match granted >= 1
           true ->
@@ -82,11 +82,11 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
               false -> ()
 
   on take
-    then match delivery
-      pull ->
-        asked := asked + 1
-      push ->
-        ()
+    () -> match delivery
+       pull ->
+         asked := asked + 1
+       push ->
+         ()
 
   action deliver(m, n)
     when held(n) = some(m), count >= 1,

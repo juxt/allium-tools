@@ -150,10 +150,10 @@ end
 -- local provider for every pair of nodes. A cut is per direction, so partial and one-way partitions are reachable,
 -- and it may happen whenever its guard holds.
 contract Mesh(Message : Type)
-  on send(from : Node, to : Node, m : Message)
-  action deliver(from : Node, to : Node, m : Message)
-  action cuts(from : Node, to : Node)
-  action heals(from : Node, to : Node)
+  on send : (from : Node, to : Node, m : Message)
+  action deliver : (from : Node, to : Node, m : Message)
+  action cuts : (from : Node, to : Node)
+  action heals : (from : Node, to : Node)
 
   guarantee nothing-invented :
     <placeholder: deliver(f, t, m) only after a send(f, t, m) not yet delivered or lost>
@@ -169,8 +169,9 @@ component PartitionableMesh(Message : Type) satisfies Mesh(Message)
   state in-flight(from : Node, to : Node, m : Message) : Natural = 0
   state cut(from : Node, to : Node) : Boolean = false
 
-  on send(from, to, m) then
-    in-flight(from, to, m) := in-flight(from, to, m) + 1
+  on send
+    (from, to, m) ->
+      in-flight(from, to, m) := in-flight(from, to, m) + 1
 
   action deliver(from, to, m)
     when in-flight(from, to, m) >= 1, cut(from, to) = false
@@ -266,61 +267,63 @@ component Replica(
   state scratch.pending(t : Debit) : Boolean = false  -- appended as leader, not yet acknowledged
   state scratch.copied(t : Debit, n : Node) : Boolean = false
 
-  on <placeholder: delivery from requests>(t) then
-    match role
-      follower ->
-        acks.append(redirected(t))
-      leader ->
-        match balance(account(t)) >= amount(t)
-          false ->
-            acks.append(declined(t))
-          true ->
-            slot(length) := some(t),
-            length := length + 1,
-            balance(account(t)) := balance(account(t)) - amount(t),
-            mesh.send(me, left(me), append(epoch, length, t)),
-            mesh.send(me, right(me), append(epoch, length, t)),
-            match rule
-              last-one-standing ->
-                ledger.append(t),
-                acks.append(acked(t))
-              majority ->
-                pending(t) := true
+  on <placeholder: delivery from requests>
+    t ->
+      match role
+        follower ->
+          acks.append(redirected(t))
+        leader ->
+          match balance(account(t)) >= amount(t)
+            false ->
+              acks.append(declined(t))
+            true ->
+              slot(length) := some(t),
+              length := length + 1,
+              balance(account(t)) := balance(account(t)) - amount(t),
+              mesh.send(me, left(me), append(epoch, length, t)),
+              mesh.send(me, right(me), append(epoch, length, t)),
+              match rule
+                last-one-standing ->
+                  ledger.append(t),
+                  acks.append(acked(t))
+                majority ->
+                  pending(t) := true
 
   -- Every delivery on the mesh reaches every replica; each acts only on what is addressed to it. One I will not take
   -- (a stale epoch, a slot not next, a vote in an epoch I already voted in, a late vote) is dropped by my own choice.
-  on mesh.deliver(from, to, m) then
-    match to = me
-      false ->
-        ()
-      true ->
-        match m
-          append(e, i, t) ->
-            match (epochs-checked = false or e >= epoch) and i = length
-              true ->
-                slot(i) := some(t),
-                length := length + 1,
-                balance(account(t)) := balance(account(t)) - amount(t),
-                epoch := bigger(epoch, e),
-                role := role-after(e, epoch, role),
-                mesh.send(me, from, appended(e, i, t))
-              false ->
-                ()
-          appended(_, _, t) ->
-            copied(t, from) := true
-          ask-vote(e) ->
-            match e > voted-in
-              true ->
-                voted-in := e,
-                epoch := e,
-                role := follower,
-                mesh.send(me, from, vote(e))
-              false ->
-                ()
-          vote(e) ->
-            match candidate = e and epoch = e and role = follower
-              true  -> role := leader
-              false -> ()
+  on mesh.deliver
+    (from, to, m) ->
+      match to = me
+        false ->
+          ()
+        true ->
+          match m
+            append(e, i, t) ->
+              match (epochs-checked = false or e >= epoch) and i = length
+                true ->
+                  slot(i) := some(t),
+                  length := length + 1,
+                  balance(account(t)) := balance(account(t)) - amount(t),
+                  epoch := bigger(epoch, e),
+                  role := role-after(e, epoch, role),
+                  mesh.send(me, from, appended(e, i, t))
+                false ->
+                  ()
+            appended(_, _, t) ->
+              copied(t, from) := true
+            ask-vote(e) ->
+              match e > voted-in
+                true ->
+                  voted-in := e,
+                  epoch := e,
+                  role := follower,
+                  mesh.send(me, from, vote(e))
+                false ->
+                  ()
+            vote(e) ->
+              match candidate = e and epoch = e and role = follower
+                true  -> role := leader
+                false -> ()
 
   action commits(t)
     when rule = majority, role = leader, pending(t) = true,
@@ -329,22 +332,23 @@ component Replica(
          ledger.append(t),
          acks.append(acked(t))
 
-  on detector.suspects then
-    match role
-      follower ->
-        match rule
-          last-one-standing ->
-            role := leader,
-            epoch := epoch + 1,
-            voted-in := epoch + 1
-          majority ->
-            epoch := epoch + 1,
-            voted-in := epoch + 1,
-            candidate := epoch + 1,
-            mesh.send(me, left(me), ask-vote(epoch + 1)),
-            mesh.send(me, right(me), ask-vote(epoch + 1))
-      leader ->
-        ()                                          -- a leader suspects no one
+  on detector.suspects
+    () ->
+      match role
+        follower ->
+          match rule
+            last-one-standing ->
+              role := leader,
+              epoch := epoch + 1,
+              voted-in := epoch + 1
+            majority ->
+              epoch := epoch + 1,
+              voted-in := epoch + 1,
+              candidate := epoch + 1,
+              mesh.send(me, left(me), ask-vote(epoch + 1)),
+              mesh.send(me, right(me), ask-vote(epoch + 1))
+        leader ->
+          ()                                          -- a leader suspects no one
 end
 
 -- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────

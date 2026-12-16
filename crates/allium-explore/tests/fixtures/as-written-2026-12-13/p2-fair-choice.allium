@@ -132,16 +132,18 @@ component Lock(
       desk-3 -> to-3.send(ans)
   -- <placeholder: a `def` whose body is an effect, to be used in `then`; SYNTAX-NOW's defs are pure (PB-14)>
 
-  on requests.deliver(dn) then
-    waiting(dn) := true,
-    since(dn) := arrivals,
-    arrivals := arrivals + 1,
-    passed(dn) := 0,
-    events.append(asked(dn))
+  on requests.deliver
+    dn ->
+      waiting(dn) := true,
+      since(dn) := arrivals,
+      arrivals := arrivals + 1,
+      passed(dn) := 0,
+      events.append(asked(dn))
 
-  on releases.deliver(dn) then
-    holder := none,
-    events.append(released(dn))
+  on releases.deliver
+    dn ->
+      holder := none,
+      events.append(released(dn))
 
   -- Grant only while nobody has been passed over three times: the escape is taken first.
   action grants
@@ -187,10 +189,9 @@ component Desk(
     then asking := true,
          requests.send(me)
 
-  on answers.deliver(ans) then
-    match ans
-      go              -> asking := false, holding := true
-      waited-too-long -> asking := false
+  on answers.deliver
+    go              -> asking := false, holding := true
+    waited-too-long -> asking := false
 
   action releases-lock
     when holding = true

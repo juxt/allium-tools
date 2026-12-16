@@ -44,8 +44,8 @@ contract NoLikelyToken(to-user : AppendLog(Sms))
 end
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
-    then ()
+  on append
+    m -> ()
 end
 
 component RandomOtpGenerator(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))

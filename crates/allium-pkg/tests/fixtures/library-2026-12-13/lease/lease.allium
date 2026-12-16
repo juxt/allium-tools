@@ -9,10 +9,10 @@ type Holder
 
 -- Grants for a duration on the server's clock that do not overlap on that clock.
 contract Leases(clock : Clock)
-  on asks(h : Holder)
-  action granted(h : Holder, ttl : clock.Ticks)
-  action refused(h : Holder)
-  on releases(h : Holder)
+  on asks : Holder
+  action granted : (h : Holder, ttl : clock.Ticks)
+  action refused : Holder
+  on releases : Holder
 
   guarantee no-overlap-on-the-servers-clock :
     <placeholder: on `clock`, the stretch from each granted(h, ttl) to its expiry (ttl ticks later) or to
@@ -21,10 +21,10 @@ end
 
 -- Leases whose every grant carries a token larger than every token granted before.
 contract FencedLeases(clock : Clock, order : Order, grants : AppendLog(Grant, order))
-  on asks(h : Holder)
-  action granted-with-token(h : Holder, ttl : clock.Ticks, k : Natural)
-  action refused(h : Holder)
-  on releases(h : Holder)
+  on asks : Holder
+  action granted-with-token : (h : Holder, ttl : clock.Ticks, k : Natural)
+  action refused : Holder
+  on releases : Holder
 
   guarantee no-overlap-on-the-servers-clock :
     <placeholder: as in Leases, for granted-with-token>
@@ -38,8 +38,8 @@ type Verdict = applied | stale
 
 -- A resource that refuses writes whose token is below the largest it has applied.
 contract FencedResource(Item : Type, order : Order, applied-log : AppendLog(Applied(Item), order))
-  on write(k : Natural, x : Item)
-  action answers(k : Natural, x : Item, v : Verdict)
+  on write : (k : Natural, x : Item)
+  action answers : (k : Natural, x : Item, v : Verdict)
 
   guarantee tokens-never-go-back :
     emitted(applied-log) |> map(done(k, _) -> k) |> <placeholder: non-decreasing>
@@ -55,8 +55,8 @@ component TokenCheckingResource(Item : Type, order : Order, applied-log : Append
   state asking(x : Item) : Natural? = none
   state passed(x : Item) : Boolean = false
 
-  on write(k, x)
-    then asking(x) := some(k)
+  on write
+    (k, x) -> asking(x) := some(k)
 
   action checks-early(k, x)
     when asking(x) = some(k), k >= highest
@@ -97,11 +97,11 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
   state token   : Natural = 0
   state asking(h : Holder) : Boolean = false
 
-  on clock.reads(v)
-    then now := v
+  on clock.reads
+    v -> now := v
 
-  on asks(h)
-    then asking(h) := true
+  on asks
+    h -> asking(h) := true
 
   action granted(h, t)
     when asking(h) = true, t = ttl,
@@ -116,8 +116,8 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
     when asking(h) = true, holder <> none, now < expires
     then asking(h) := false
 
-  on releases(h)
-    then match holder = some(h)
+  on releases
+    h -> match holder = some(h)
       true ->
         holder := none
       false ->

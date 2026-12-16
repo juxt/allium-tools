@@ -6,8 +6,8 @@ entity Item
 type Event = kept(t : Item, at : Natural)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract Keeps(out : AppendLog(Event))

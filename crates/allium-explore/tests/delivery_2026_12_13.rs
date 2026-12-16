@@ -64,7 +64,7 @@ fn a_send_nobody_takes_is_a_deadlock() {
 #[test]
 fn one_take_then_none_deadlocks_after_the_first_order() {
     // The consumer asks once only: the first send completes, the second waits for ever.
-    let src = PULL.replace("    then done.append(order(o)),\n         asking := false", "    then done.append(order(o))");
+    let src = PULL.replace("    order(o) -> done.append(order(o)),\n                asking := false", "    order(o) -> done.append(order(o))");
     assert_ne!(src, PULL);
     let l = ledger(&src);
     let v = verdict(&l, DEADLOCK);

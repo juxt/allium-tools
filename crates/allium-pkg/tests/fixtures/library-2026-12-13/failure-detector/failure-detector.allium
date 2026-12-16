@@ -57,17 +57,17 @@ component HeartbeatDetector(
     then heartbeats.send(beat)
 
   on host.crashes
-    then up := false
+    () -> up := false
 
   on host.recovers
-    then up := true
+    () -> up := true
 
-  on heartbeats.deliver(b)
-    then heard := true,
+  on heartbeats.deliver
+    b -> heard := true,
          suspect := false
 
-  on timer.fires(b)
-    then match heard
+  on timer.fires
+    b -> match heard
       true ->
         heard := false,
         timer.set(beat)

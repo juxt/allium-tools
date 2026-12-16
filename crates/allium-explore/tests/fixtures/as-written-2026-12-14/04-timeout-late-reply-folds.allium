@@ -141,26 +141,27 @@ component PaymentDesk(
          step(p) := waiting,
          sends(p) := 1
 
-  on replies.deliver(m) then
-    match m
-      answered(p, _) ->
-        match step(p)
-          waiting -> step(p) := done,
-                     timer.cancel(p)
-          _       -> ()
+  on replies.deliver
+    answered(p, _) ->
+      match step(p)
+        waiting -> step(p) := done,
+                   timer.cancel(p)
+        _       -> ()
 
-  on timer.fires(p) then
-    match step(p)
-      waiting ->
-        match sends(p) < sends-allowed(retry)
-          true  -> requests.send(pay(p)),
-                   timer.set(p),
-                   sends(p) := sends(p) + 1
-          false -> step(p) := done,
-                   outcomes.append(gave-up(p))
-      _ -> ()
+  on timer.fires
+    p ->
+      match step(p)
+        waiting ->
+          match sends(p) < sends-allowed(retry)
+            true  -> requests.send(pay(p)),
+                     timer.set(p),
+                     sends(p) := sends(p) + 1
+            false -> step(p) := done,
+                     outcomes.append(gave-up(p))
+        _ -> ()
 
-  on outcomes.acknowledged(_) then ()
+  on outcomes.acknowledged
+    _ -> ()
 end
 
 component PaymentServer(
@@ -182,27 +183,27 @@ component PaymentServer(
   state ledger.recorded-at(k : IdempotencyKey) : Natural? = none
   state ledger.taken : Natural = 0
 
-  on requests.deliver(m) then
-    match m
-      pay(p) ->
-        taken := taken + 1,
-        match answer(key(p))
-          some(a) ->
-            replies.send(answered(p, a))
-          none ->
-            match balance(from(p)) >= amount(p)
-              true ->
-                balance(from(p)) := balance(from(p)) - amount(p),
-                answer(key(p)) := some(paid),
-                recorded-at(key(p)) := some(taken + 1),
-                postings.append(debited(p, from(p), amount(p))),
-                replies.send(answered(p, paid))
-              false ->
-                answer(key(p)) := some(declined),
-                recorded-at(key(p)) := some(taken + 1),
-                replies.send(answered(p, declined))
+  on requests.deliver
+    pay(p) ->
+      taken := taken + 1,
+      match answer(key(p))
+        some(a) ->
+          replies.send(answered(p, a))
+        none ->
+          match balance(from(p)) >= amount(p)
+            true ->
+              balance(from(p)) := balance(from(p)) - amount(p),
+              answer(key(p)) := some(paid),
+              recorded-at(key(p)) := some(taken + 1),
+              postings.append(debited(p, from(p), amount(p))),
+              replies.send(answered(p, paid))
+            false ->
+              answer(key(p)) := some(declined),
+              recorded-at(key(p)) := some(taken + 1),
+              replies.send(answered(p, declined))
 
-  on postings.acknowledged(_) then ()
+  on postings.acknowledged
+    _ -> ()
 
   action forget(k)
     when some(t) <- recorded-at(k), taken >= t + window

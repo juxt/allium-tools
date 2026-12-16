@@ -112,8 +112,8 @@ type X = want-x(j : Job) | x(j : Job)
 type Y = want-y(j : Job) | y(j : Job)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(_)
-    then ()
+  on append
+    _ -> ()
 end
 
 contract SendsX(xs : AppendLog(X))

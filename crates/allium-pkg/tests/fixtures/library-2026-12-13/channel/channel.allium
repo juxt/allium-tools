@@ -9,8 +9,8 @@ contract Channel(Message : Type, from : Site, to : Site,
                  sender-order : Order, receiver-order : Order,
                  sent : AppendLog(Message, sender-order),
                  delivered : AppendLog(Message, receiver-order))
-  on send(m : Message)
-  action deliver(m : Message)
+  on send : Message
+  action deliver : Message
 
   guarantee nothing-invented :
     emitted(delivered) |> all(m -> emitted(sent) |> map(id) |> contains(id(m)))
@@ -63,8 +63,8 @@ component UnreliableChannel(
   state lost(n : Natural) : Boolean = false
   state open : Boolean = true
 
-  on send(m)
-    then message(next) := some(m),
+  on send
+    m -> message(next) := some(m),
          next := next + 1,
          sent.append(m)
 
@@ -93,19 +93,17 @@ component UnreliableChannel(
     when message(n) <> none, times(n) = 0
     then message(n) := some(x)
 
-  on link.cuts(d)
-    then match d
-      forwards ->
-        open := false
-      backwards ->
-        ()
+  on link.cuts
+    forwards ->
+      open := false
+    backwards ->
+      ()
 
-  on link.heals(d)
-    then match d
-      forwards ->
-        open := true
-      backwards ->
-        ()
+  on link.heals
+    forwards ->
+      open := true
+    backwards ->
+      ()
 end
 
 -- One TCP connection that lasts the run: may lose what it holds when cut, never duplicates, reorders or corrupts.

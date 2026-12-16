@@ -204,92 +204,94 @@ component Ledger(
   -- One handler, run to completion: under conditional the check and the debit are one step, which is the whole fix
   -- for race 1. A repeat of a payment already answered is answered again from the record, without a debit. Every
   -- reply is routed by hand to the desk that owns the payment (L-5).
-  on requests.deliver(m) then
-    match m
-      read(p) ->
-        match interface
-          conditional -> ()                                    -- not offered
-          read-then-post | versioned ->
-            match desk-of(p)
-              desk-a -> to-a.send(balance-is(p, balance(from(p)), version(from(p))))
-              desk-b -> to-b.send(balance-is(p, balance(from(p)), version(from(p))))
+  on requests.deliver
+    read(p) ->
+      match interface
+        conditional -> ()                                    -- not offered
+        read-then-post | versioned ->
+          match desk-of(p)
+            desk-a -> to-a.send(balance-is(p, balance(from(p)), version(from(p))))
+            desk-b -> to-b.send(balance-is(p, balance(from(p)), version(from(p))))
 
-      debit(p) ->
-        match interface
-          conditional | versioned -> ()                        -- not offered
-          read-then-post ->
-            match answer(p)
-              some(x) ->
-                match desk-of(p)
-                  desk-a -> to-a.send(answered(p, x))
-                  desk-b -> to-b.send(answered(p, x))
-              none ->
-                balance(from(p)) := balance(from(p)) - amount(p),
-                version(from(p)) := version(from(p)) + 1,
-                answer(p) := remembered(dedup, paid),
-                postings.append(debited(p, from(p), amount(p))),
-                match desk-of(p)
-                  desk-a -> to-a.send(answered(p, paid))
-                  desk-b -> to-b.send(answered(p, paid))
+    debit(p) ->
+      match interface
+        conditional | versioned -> ()                        -- not offered
+        read-then-post ->
+          match answer(p)
+            some(x) ->
+              match desk-of(p)
+                desk-a -> to-a.send(answered(p, x))
+                desk-b -> to-b.send(answered(p, x))
+            none ->
+              balance(from(p)) := balance(from(p)) - amount(p),
+              version(from(p)) := version(from(p)) + 1,
+              answer(p) := remembered(dedup, paid),
+              postings.append(debited(p, from(p), amount(p))),
+              match desk-of(p)
+                desk-a -> to-a.send(answered(p, paid))
+                desk-b -> to-b.send(answered(p, paid))
 
-      debit-if-covered(p) ->
-        match interface
-          read-then-post | versioned -> ()                     -- not offered
-          conditional ->
-            match answer(p)
-              some(x) ->
-                match desk-of(p)
-                  desk-a -> to-a.send(answered(p, x))
-                  desk-b -> to-b.send(answered(p, x))
-              none ->
-                match balance(from(p)) >= amount(p)
-                  true ->
-                    balance(from(p)) := balance(from(p)) - amount(p),
-                    version(from(p)) := version(from(p)) + 1,
-                    answer(p) := remembered(dedup, paid),
-                    postings.append(debited(p, from(p), amount(p))),
-                    match desk-of(p)
-                      desk-a -> to-a.send(answered(p, paid))
-                      desk-b -> to-b.send(answered(p, paid))
-                  false ->
-                    answer(p) := remembered(dedup, declined),
-                    match desk-of(p)
-                      desk-a -> to-a.send(answered(p, declined))
-                      desk-b -> to-b.send(answered(p, declined))
+    debit-if-covered(p) ->
+      match interface
+        read-then-post | versioned -> ()                     -- not offered
+        conditional ->
+          match answer(p)
+            some(x) ->
+              match desk-of(p)
+                desk-a -> to-a.send(answered(p, x))
+                desk-b -> to-b.send(answered(p, x))
+            none ->
+              match balance(from(p)) >= amount(p)
+                true ->
+                  balance(from(p)) := balance(from(p)) - amount(p),
+                  version(from(p)) := version(from(p)) + 1,
+                  answer(p) := remembered(dedup, paid),
+                  postings.append(debited(p, from(p), amount(p))),
+                  match desk-of(p)
+                    desk-a -> to-a.send(answered(p, paid))
+                    desk-b -> to-b.send(answered(p, paid))
+                false ->
+                  answer(p) := remembered(dedup, declined),
+                  match desk-of(p)
+                    desk-a -> to-a.send(answered(p, declined))
+                    desk-b -> to-b.send(answered(p, declined))
 
-      debit-at(p, v) ->
-        match interface
-          read-then-post | conditional -> ()                   -- not offered
-          versioned ->
-            match answer(p)
-              some(x) ->
-                match desk-of(p)
-                  desk-a -> to-a.send(answered(p, x))
-                  desk-b -> to-b.send(answered(p, x))
-              none ->
-                match version(from(p)) = v
-                  true ->                                      -- no check of the balance: that was the desk's
-                    balance(from(p)) := balance(from(p)) - amount(p),
-                    version(from(p)) := version(from(p)) + 1,
-                    answer(p) := remembered(dedup, paid),
-                    postings.append(debited(p, from(p), amount(p))),
-                    match desk-of(p)
-                      desk-a -> to-a.send(answered(p, paid))
-                      desk-b -> to-b.send(answered(p, paid))
-                  false ->
-                    match desk-of(p)
-                      desk-a -> to-a.send(stale(p))
-                      desk-b -> to-b.send(stale(p))
+    debit-at(p, v) ->
+      match interface
+        read-then-post | conditional -> ()                   -- not offered
+        versioned ->
+          match answer(p)
+            some(x) ->
+              match desk-of(p)
+                desk-a -> to-a.send(answered(p, x))
+                desk-b -> to-b.send(answered(p, x))
+            none ->
+              match version(from(p)) = v
+                true ->                                      -- no check of the balance: that was the desk's
+                  balance(from(p)) := balance(from(p)) - amount(p),
+                  version(from(p)) := version(from(p)) + 1,
+                  answer(p) := remembered(dedup, paid),
+                  postings.append(debited(p, from(p), amount(p))),
+                  match desk-of(p)
+                    desk-a -> to-a.send(answered(p, paid))
+                    desk-b -> to-b.send(answered(p, paid))
+                false ->
+                  match desk-of(p)
+                    desk-a -> to-a.send(stale(p))
+                    desk-b -> to-b.send(stale(p))
 
-      credit(d) ->                                             -- offered under every interface; cannot overdraw
-        balance(into(d)) := balance(into(d)) + amount(d),
-        version(into(d)) := version(into(d)) + 1,
-        postings.append(credited(d, into(d), amount(d)))
+    credit(d) ->                                             -- offered under every interface; cannot overdraw
+      balance(into(d)) := balance(into(d)) + amount(d),
+      version(into(d)) := version(into(d)) + 1,
+      postings.append(credited(d, into(d), amount(d)))
 
   -- Inputs the Ledger must handle and has no use for (L-3). The reply queues are unbounded here, so never full.
-  on postings.acknowledged(e) then ()
-  on to-a.rejected(m) then ()
-  on to-b.rejected(m) then ()
+  on postings.acknowledged
+    e -> ()
+  on to-a.rejected
+    m -> ()
+  on to-b.rejected
+    m -> ()
 end
 
 -- ── A PAYMENT DESK ─────────────────────────────────────────────────────────────────────────────────────
@@ -329,66 +331,67 @@ component PaymentDesk(
              step(p) := reading,
              requests.send(read(p))
 
-  on replies.deliver(m) then
-    match m
-      -- Time of check: the desk decides on the balance it was told. Under versioned it posts at the version it saw.
-      balance-is(p, b, v) ->
-        match step(p)
-          reading ->
-            match b >= amount(p)
-              true ->
-                step(p) := posting(v),
-                tries(p) := 1,
-                timer.set(p),
-                match interface
-                  read-then-post -> requests.send(debit(p))
-                  versioned      -> requests.send(debit-at(p, v))
-                  conditional    -> ()                          -- a conditional desk never reads
-              false ->
-                step(p) := finished,
-                failed(p) := false,
-                timer.cancel(p),
-                outcomes.append(settled(p, declined))
-          _ -> ()                                               -- a second reading, after a retried read
+  on replies.deliver
+    -- Time of check: the desk decides on the balance it was told. Under versioned it posts at the version it saw.
+    balance-is(p, b, v) ->
+      match step(p)
+        reading ->
+          match b >= amount(p)
+            true ->
+              step(p) := posting(v),
+              tries(p) := 1,
+              timer.set(p),
+              match interface
+                read-then-post -> requests.send(debit(p))
+                versioned      -> requests.send(debit-at(p, v))
+                conditional    -> ()                          -- a conditional desk never reads
+            false ->
+              step(p) := finished,
+              failed(p) := false,
+              timer.cancel(p),
+              outcomes.append(settled(p, declined))
+        _ -> ()                                               -- a second reading, after a retried read
 
-      answered(p, x) ->
-        match step(p)
-          reading | posting(_) ->
-            step(p) := finished,
-            failed(p) := false,
-            timer.cancel(p),
-            outcomes.append(settled(p, x))
-          _ -> ()                                               -- a late reply: settled or given up already
+    answered(p, x) ->
+      match step(p)
+        reading | posting(_) ->
+          step(p) := finished,
+          failed(p) := false,
+          timer.cancel(p),
+          outcomes.append(settled(p, x))
+        _ -> ()                                               -- a late reply: settled or given up already
 
-      -- Under versioned, another posting landed between the read and the debit: read again. Not counted against the
-      -- retry policy, which is about timeouts and rejections; nothing bounds these retries.
-      stale(p) ->
-        match step(p)
-          posting(_) ->
-            step(p) := reading,
-            tries(p) := 1,
-            timer.set(p),
-            outcomes.append(retried(p)),
-            requests.send(read(p))
-          _ -> ()                                               -- a stale reply to a resend, after the first was paid
+    -- Under versioned, another posting landed between the read and the debit: read again. Not counted against the
+    -- retry policy, which is about timeouts and rejections; nothing bounds these retries.
+    stale(p) ->
+      match step(p)
+        posting(_) ->
+          step(p) := reading,
+          tries(p) := 1,
+          timer.set(p),
+          outcomes.append(retried(p)),
+          requests.send(read(p))
+        _ -> ()                                               -- a stale reply to a resend, after the first was paid
 
   -- A timeout stops the waiting, not the request. A rejection is the request queue's own event, announced to every
   -- producer on it; the desk recognises its own by the payment.
-  on timer.fires(p) then
-    match step(p)
-      reading | posting(_) -> failed(p) := true
-      _                    -> ()
+  on timer.fires
+    p ->
+      match step(p)
+        reading | posting(_) -> failed(p) := true
+        _                    -> ()
 
-  on requests.rejected(m) then
-    match about(m)
-      some(p) ->
-        match desk-of(p) = me
-          true ->
-            match step(p)
-              reading | posting(_) -> failed(p) := true, timer.cancel(p)
-              _                    -> ()
-          false -> ()                                           -- the other desk's message
-      none -> ()                                                -- the feed's
+  on requests.rejected
+    m ->
+      match about(m)
+        some(p) ->
+          match desk-of(p) = me
+            true ->
+              match step(p)
+                reading | posting(_) -> failed(p) := true, timer.cancel(p)
+                _                    -> ()
+            false -> ()                                           -- the other desk's message
+        none -> ()                                                -- the feed's
 
   -- The retry policy, written once for timeouts and rejections: resend the current request as it was.
   action retries(p)
@@ -417,7 +420,8 @@ component PaymentDesk(
                  timer.cancel(p),
                  outcomes.append(gave-up(p))
 
-  on outcomes.acknowledged(e) then ()
+  on outcomes.acknowledged
+    e -> ()
 end
 
 -- ── THE DEPOSIT FEED ───────────────────────────────────────────────────────────────────────────────────
@@ -438,12 +442,12 @@ component DepositFeed(
          outcomes.append(deposited(d)),
          requests.send(credit(d))
 
-  on requests.rejected(m) then
-    match m
-      credit(d) -> sent(d) := false                             -- not taken: owed again
-      _         -> ()                                           -- a desk's message
+  on requests.rejected
+    credit(d) -> sent(d) := false                             -- not taken: owed again
+    _         -> ()                                           -- a desk's message
 
-  on outcomes.acknowledged(e) then ()
+  on outcomes.acknowledged
+    e -> ()
 end
 
 -- ── PROVIDERS NARROWED HERE ────────────────────────────────────────────────────────────────────────────

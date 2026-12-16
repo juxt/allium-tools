@@ -261,25 +261,16 @@ fn alternatives(alts: &[Alternative]) -> String {
 }
 
 fn action(a: &Action, col: usize) -> String {
-    let mut s = match &a.on {
-        // A name given a type in the event prints with it (`on append(m : T)`).
-        Some(Expr { kind: ExprKind::Apply { function, args }, .. }) => {
-            let shown: Vec<String> = args
-                .iter()
-                .map(|x| match &x.value.kind {
-                    ExprKind::Name(n) => match a.params.iter().find(|p| &p.name.text == n).and_then(|p| p.ty.as_ref()) {
-                        Some(t) => format!("{n} : {}", type_expr(t)),
-                        None => n.clone(),
-                    },
-                    _ => expr(&x.value),
-                })
-                .collect();
-            if shown.is_empty() { format!("on {}", expr(function)) } else { format!("on {}({})", expr(function), shown.join(", ")) }
-        }
-        Some(event) => format!("on {}", expr(event)),
-        None => format!("action {}", a.name.text),
-    };
-    if a.on.is_none() && !a.params.is_empty() {
+    if let Some(on) = &a.on {
+        return handler(a, on, col);
+    }
+    let mut s = format!("action {}", a.name.text);
+    // No clauses: an action a contract publishes, by its event's type (`action deliver : T`).
+    if a.effects.is_none() && a.guard.is_empty() && a.with.is_none() && !a.params.is_empty() && a.params.iter().all(|p| p.ty.is_some()) {
+        s.push_str(&format!(" : {}", event_type(&a.params)));
+        return s;
+    }
+    if !a.params.is_empty() {
         s.push_str(&params(&a.params));
     }
     // Clauses sit at `col + 2`; the items of a clause line up after its keyword.
@@ -303,6 +294,66 @@ fn action(a: &Action, col: usize) -> String {
         }
     }
     s
+}
+
+/// The type of an event: one part's type (`T`), or its parts named (`(s : Slot, v : Value(s))`).
+fn event_type(ps: &[Param]) -> String {
+    match ps {
+        [p] if p.name.text == "_" => type_expr(p.ty.as_ref().unwrap()),
+        _ => params(ps),
+    }
+}
+
+/// `on event` and its arms (2026-12-16), or, with no body, the input a contract declares by type.
+fn handler(a: &Action, on: &Expr, col: usize) -> String {
+    let (function, args): (&Expr, Vec<&Expr>) = match &on.kind {
+        ExprKind::Apply { function, args } => (function, args.iter().map(|x| &x.value).collect()),
+        _ => (on, Vec::new()),
+    };
+    let mut s = format!("on {}", expr(function));
+    let Some(effects) = &a.effects else {
+        if !a.params.is_empty() && a.params.iter().all(|p| p.ty.is_some()) {
+            s.push_str(&format!(" : {}", event_type(&a.params)));
+        }
+        return s;
+    };
+    let arm_col = col + 2;
+    let body_col = arm_col + 2;
+    let arm = |pattern: String, effects: &[Effect]| -> String {
+        let sep = format!(",\n{}", " ".repeat(body_col));
+        let es: Vec<String> = effects.iter().map(|e| effect_at(e, body_col)).collect();
+        format!("\n{}{pattern} ->\n{}{}", " ".repeat(arm_col), " ".repeat(body_col), es.join(&sep))
+    };
+    // A `match` on the whole payload, under a name used nowhere else: its arms are the handler's.
+    if let ([Expr { kind: ExprKind::Name(x), .. }], [Effect::Match(m)]) = (args.as_slice(), effects.as_slice()) {
+        if matches!(&m.scrutinee.kind, ExprKind::Name(y) if y == x) && !m.arms.iter().any(|r| r.effects.iter().any(|e| effect_mentions(e, x))) {
+            for r in &m.arms {
+                s.push_str(&arm(expr(&r.pattern), &r.effects));
+            }
+            return s;
+        }
+    }
+    let pattern = match args.as_slice() {
+        [] => "()".to_string(),
+        [p] => expr(p),
+        many => format!("({})", many.iter().map(|p| expr(p)).collect::<Vec<_>>().join(", ")),
+    };
+    s.push_str(&arm(pattern, effects));
+    s
+}
+
+fn expr_mentions(e: &Expr, x: &str) -> bool {
+    matches!(&e.kind, ExprKind::Name(n) if n == x) || e.children().into_iter().any(|c| expr_mentions(c, x))
+}
+
+fn effect_mentions(e: &Effect, x: &str) -> bool {
+    match e {
+        Effect::Becomes { target, value } | Effect::Assign { target, value } => expr_mentions(target, x) || expr_mentions(value, x),
+        Effect::Bare(v) => expr_mentions(v, x),
+        Effect::Every { effect, .. } => effect_mentions(effect, x),
+        Effect::Match(m) => expr_mentions(&m.scrutinee, x) || m.arms.iter().any(|r| expr_mentions(&r.pattern, x) || r.effects.iter().any(|e| effect_mentions(e, x))),
+        Effect::Nothing(_) => false,
+    }
 }
 
 pub fn effect(e: &Effect) -> String {

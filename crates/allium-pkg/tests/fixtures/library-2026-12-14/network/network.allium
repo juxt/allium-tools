@@ -34,8 +34,8 @@ end
 
 -- A link between two sites, cut and healed per direction.
 contract Link(first : Site, second : Site)
-  action cuts(d : Direction)
-  action heals(d : Direction)
+  action cuts : Direction
+  action heals : Direction
 
   guarantee alternates :
     <placeholder: in each direction, cuts(d) and heals(d) alternate, starting with cuts(d)>

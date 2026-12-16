@@ -213,10 +213,11 @@ component Authoriser(
     then asked := true,
          <placeholder: ask requests for its next item>
 
-  on <placeholder: delivery from requests>(x) then
-    asked := false,
-    working := some(x),
-    work.append(took(x))
+  on <placeholder: delivery from requests>
+    x ->
+      asked := false,
+      working := some(x),
+      work.append(took(x))
 
   -- Answers whether or not anyone is still waiting: it cannot know. That is the wasted work.
   action answers(x)
@@ -282,30 +283,33 @@ component Gateway(
          pace.set-for(me, 0)
 
   -- Demand: a new authorisation every 6 ticks, whatever happened to the last. The load the bank's customers make.
-  on pace.fires(g) then
-    pace.set-for(me, 6),
-    next := next + 1,
-    match open
-      true ->
-        activity.append(gave-up(nth(me, next)))               -- fail fast: nothing sent
-      false ->
-        waiting(nth(me, next)) := true,
-        tries(nth(me, next)) := 1,
-        activity.append(sent(nth(me, next))),
-        requests.send(nth(me, next)),
-        timeout.set-for(nth(me, next), 6)
+  on pace.fires
+    g ->
+      pace.set-for(me, 6),
+      next := next + 1,
+      match open
+        true ->
+          activity.append(gave-up(nth(me, next)))               -- fail fast: nothing sent
+        false ->
+          waiting(nth(me, next)) := true,
+          tries(nth(me, next)) := 1,
+          activity.append(sent(nth(me, next))),
+          requests.send(nth(me, next)),
+          timeout.set-for(nth(me, next), 6)
 
   -- A timeout and a refusal are both failures of the latest message; both are acted on by `reacts`, so the retry
   -- policy is written once.
-  on timeout.fires(x) then
-    match waiting(x)
-      true  -> failed(x) := true
-      false -> ()                                             -- answered already, or given up
+  on timeout.fires
+    x ->
+      match waiting(x)
+        true  -> failed(x) := true
+        false -> ()                                             -- answered already, or given up
 
-  on <placeholder: rejection by requests>(x) then
-    match gateway-of(x) = me and waiting(x)
-      true  -> failed(x) := true, timeout.cancel(x)
-      false -> ()                                             -- the other gateway's message, or one I gave up on
+  on <placeholder: rejection by requests>
+    x ->
+      match gateway-of(x) = me and waiting(x)
+        true  -> failed(x) := true, timeout.cancel(x)
+        false -> ()                                             -- the other gateway's message, or one I gave up on
 
   action reacts(x)
     when failed(x) = true
@@ -363,32 +367,33 @@ component Gateway(
                true  -> open := true, cooldown.set-for(me, 6)
                false -> ()
 
-  on backoff.fires(x) then
-    match waiting(x)
-      true ->
-        activity.append(sent(x)),
-        requests.send(x),
-        timeout.set-for(x, 6)
-      false ->
-        ()
+  on backoff.fires
+    x ->
+      match waiting(x)
+        true ->
+          activity.append(sent(x)),
+          requests.send(x),
+          timeout.set-for(x, 6)
+        false ->
+          ()
 
-  on cooldown.fires(g) then
-    open := false,
-    failures := 0
+  on cooldown.fires
+    g ->
+      open := false,
+      failures := 0
 
   -- A late answer (I gave up on x) is wasted work: handled, and ignored.
-  on <placeholder: delivery from answers>(m) then
-    match m
-      authorised(x) ->
-        match waiting(x)
-          true ->
-            waiting(x) := false,
-            timeout.cancel(x),
-            failures := 0,
-            tokens := refill(retry, tokens),
-            activity.append(completed(x))
-          false ->
-            ()
+  on <placeholder: delivery from answers>
+    authorised(x) ->
+      match waiting(x)
+        true ->
+          waiting(x) := false,
+          timeout.cancel(x),
+          failures := 0,
+          tokens := refill(retry, tokens),
+          activity.append(completed(x))
+        false ->
+          ()
 end
 
 -- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────

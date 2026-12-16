@@ -110,13 +110,16 @@ component Gateway(
 
   -- A buffer full is never reached in this scope (two messages). A real gateway would tell its client the order was
   -- not accepted; this one has no client to tell (E06-1).
-  on p0.rejected(i) then ()
-  on p1.rejected(i) then ()
+  on p0.rejected
+    i -> ()
+  on p1.rejected
+    i -> ()
 
   -- The producers' callbacks (`acknowledged`, `failed`, library kafka-producer-*) are not inputs here: the parameters
   -- are typed `Channel`, which has neither, so the rule "every input is handled" never sees them (E-14).
 
-  on sent.acknowledged(e) then ()
+  on sent.acknowledged
+    e -> ()
 end
 
 -- ── THE MATCHING ENGINE ────────────────────────────────────────────────────────────────────────────────
@@ -133,37 +136,36 @@ component Engine(
 
   -- The same body for both partitions, written out twice: a handler names one input, and a `def` is pure, so it
   -- cannot carry assignments or appends (V06-2, unchanged). A duplicate open, a late cancel: ignored, visibly.
-  on p0.deliver(i) then
-    match i
-      open(o, _) ->
-        match status(o)
-          absent  -> status(o) := resting,
-                     outcomes.append(opened(o))
-          resting -> ()
-          gone    -> ()
-      cancel(o) ->
-        match status(o)
-          absent  -> outcomes.append(unknown-order(o))          -- the business decision: reject, do not remember
-          resting -> status(o) := gone,
-                     outcomes.append(cancelled(o))
-          gone    -> ()
+  on p0.deliver
+    open(o, _) ->
+      match status(o)
+        absent  -> status(o) := resting,
+                   outcomes.append(opened(o))
+        resting -> ()
+        gone    -> ()
+    cancel(o) ->
+      match status(o)
+        absent  -> outcomes.append(unknown-order(o))          -- the business decision: reject, do not remember
+        resting -> status(o) := gone,
+                   outcomes.append(cancelled(o))
+        gone    -> ()
 
-  on p1.deliver(i) then
-    match i
-      open(o, _) ->
-        match status(o)
-          absent  -> status(o) := resting,
-                     outcomes.append(opened(o))
-          resting -> ()
-          gone    -> ()
-      cancel(o) ->
-        match status(o)
-          absent  -> outcomes.append(unknown-order(o))
-          resting -> status(o) := gone,
-                     outcomes.append(cancelled(o))
-          gone    -> ()
+  on p1.deliver
+    open(o, _) ->
+      match status(o)
+        absent  -> status(o) := resting,
+                   outcomes.append(opened(o))
+        resting -> ()
+        gone    -> ()
+    cancel(o) ->
+      match status(o)
+        absent  -> outcomes.append(unknown-order(o))
+        resting -> status(o) := gone,
+                   outcomes.append(cancelled(o))
+        gone    -> ()
 
-  on outcomes.acknowledged(e) then ()
+  on outcomes.acknowledged
+    e -> ()
 
   -- The market crosses a resting order. Abstracted: any resting order may execute. No liveness promise: the engine
   -- may never execute, which no claim here minds.

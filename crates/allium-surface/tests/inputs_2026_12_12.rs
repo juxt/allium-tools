@@ -19,36 +19,37 @@ fn first_action(src: &str) -> Action {
 
 #[test]
 fn an_input_names_its_event_and_binds_what_its_patterns_bind() {
-    let a = first_action("component C\n  on replies.deliver(answered(p, a))\n    then n := 1\nend\n");
+    let a = first_action("component C\n  on replies.deliver\n    (p, a) -> n := 1\nend\n");
     assert!(a.is_input());
     assert_eq!(a.name.text, "replies.deliver");
     assert_eq!(a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>(), ["p", "a"]);
-    assert_eq!(printer::expr(a.on.as_ref().unwrap()), "replies.deliver(answered(p, a))");
+    assert_eq!(printer::expr(a.on.as_ref().unwrap()), "replies.deliver(p, a)");
     // A request sent to the component, and a typed parameter as in a provider.
-    let a = first_action("component C\n  on pay(p)\n    then n := 1\nend\n");
+    let a = first_action("component C\n  on pay\n    p -> n := 1\nend\n");
     assert_eq!((a.name.text.as_str(), a.params.len()), ("pay", 1));
-    let a = first_action("component C\n  on append(m : T)\n    then n := 1\nend\n");
+    // An input a contract declares, by its type (2026-12-16).
+    let a = first_action("contract C\n  on append : T\nend\n");
     assert_eq!(a.params[0].ty.as_ref().map(printer::type_expr).as_deref(), Some("T"));
 }
 
 #[test]
 fn unit_is_the_effect_that_changes_nothing() {
-    let a = first_action("component C\n  on timer.fires(p)\n    then match step(p)\n      waiting -> n := 1\n      _ -> ()\nend\n");
+    let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\nend\n");
     let Effect::Match(m) = &a.effect_list()[0] else { panic!() };
     assert!(matches!(m.arms[1].effects.as_slice(), [Effect::Nothing(_)]));
     let a = first_action("component C\n  action restarts\n    then ()\nend\n");
     assert!(matches!(a.effect_list(), [Effect::Nothing(_)]));
     // It prints back as written.
-    let s = parse("component C\n  on timer.fires(p)\n    then ()\nend\n").unwrap();
-    assert!(printer::print(&s).contains("on timer.fires(p)\n    then ()"), "{}", printer::print(&s));
+    let s = parse("component C\n  on timer.fires\n    p -> ()\nend\n").unwrap();
+    assert!(printer::print(&s).contains("on timer.fires\n    p ->\n      ()"), "{}", printer::print(&s));
 }
 
 #[test]
 fn an_input_takes_no_guard() {
-    let e = errors("component C\n  on source.hand(r)\n    when ready\n    then n := 1\nend\n");
+    let e = errors("component C\n  on source.hand\n    when ready\nend\n");
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("an input takes no `when` (decided 2026-12-12): an input cannot be refused"), "{e:?}");
-    assert!(e[0].contains("Decide inside with `match`"), "{e:?}");
+    assert!(e[0].contains("Decide inside its arms"), "{e:?}");
 }
 
 #[test]
@@ -56,7 +57,7 @@ fn with_is_withdrawn_and_points_to_on() {
     let src = "component C\n  action receive(r)\n    with source.hand(r)\n    then n := 1\nend\n";
     let e = errors(src);
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].starts_with("3:5: `with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write `on source.hand(r) then ...` in place of `action receive ... with source.hand(r)`"), "{e:?}");
+    assert!(e[0].starts_with("3:5: `with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write `on source.hand` with the arm `r -> ...` in place of `action receive ... with source.hand(r)`"), "{e:?}");
     // The older fixtures are read in the older surface only when asked.
     let a = allium_surface::parser::reading_withdrawn_with(|| parse(src)).unwrap();
     assert!(errors(src).len() == 1);

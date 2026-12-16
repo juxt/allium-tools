@@ -182,14 +182,13 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
   state open(tx : Attempt)    : Boolean = false
   state closing(tx : Attempt) : Boolean = false
 
-  on requests.deliver(m) then
-    match m
-      begin(tx)       -> open(tx) := true,
-                         began-at(tx) := commits
-      read(tx, s)     -> asked(tx, s) := true
-      write(tx, s, v) -> wrote(tx, s) := some(v)
-      stage(tx, p)    -> staged(tx) := some(p)
-      commit(tx)      -> closing(tx) := true
+  on requests.deliver
+    begin(tx)       -> open(tx) := true,
+                       began-at(tx) := commits
+    read(tx, s)     -> asked(tx, s) := true
+    write(tx, s, v) -> wrote(tx, s) := some(v)
+    stage(tx, p)    -> staged(tx) := some(p)
+    commit(tx)      -> closing(tx) := true
 
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
@@ -307,13 +306,12 @@ component LockingStore(requests : QueueOut(Request), replies : QueueIn(DbReply),
   state open(tx : Attempt)    : Boolean = false
   state closing(tx : Attempt) : Boolean = false
 
-  on requests.deliver(m) then
-    match m
-      begin(tx)       -> open(tx) := true
-      read(tx, s)     -> asked(tx, s) := true
-      write(tx, s, v) -> pending(tx, s) := some(v)
-      stage(tx, p)    -> staged(tx) := some(p)
-      commit(tx)      -> closing(tx) := true
+  on requests.deliver
+    begin(tx)       -> open(tx) := true
+    read(tx, s)     -> asked(tx, s) := true
+    write(tx, s, v) -> pending(tx, s) := some(v)
+    stage(tx, p)    -> staged(tx) := some(p)
+    commit(tx)      -> closing(tx) := true
 
   -- FIXTURE: no `on changes.acknowledged(e) then ()` (change 8).
 
@@ -400,40 +398,39 @@ component Teller(
   -- The materialised conflict is a blind write of the stamp. The conditional write is now `()` in one arm, no longer
   -- a placeholder; it still sits last, because nothing shows how an effect list continues after a nested match
   -- (V02-2, narrowed). All requests made in one handler reach the store in this one step (V-2, E-4).
-  on replies.deliver(m) then
-    match m
-      read-value(attempt(w, n), _, x) ->
-        match till(w) = me and n = tries(w)
-          true ->
-            match step(w)
-              reading-own ->
-                own(w) := some(x),
-                requests.send(read(attempt(w, n), balance(partner(from(w))))),
-                step(w) := reading-partner
-              reading-partner ->
-                match own(w)
-                  some(y) ->
-                    match x + y >= amount(w)
-                      true  -> requests.send(write(attempt(w, n), balance(from(w)), y - amount(w))),
-                               requests.send(stage(attempt(w, n), debited(w, from(w), amount(w)))),
-                               requests.send(commit(attempt(w, n))),
-                               step(w) := committing,
-                               match touch-holding
-                                 true  -> requests.send(write(attempt(w, n), stamp(holding(from(w))), 1))
-                                 false -> ()
-                      false -> step(w) := done
-                  none -> ()                         -- cannot happen: own(w) is set on the way to reading-partner
-              _ -> ()                                -- a late reply to a read this attempt has moved past
-          false -> ()                                -- another teller's, or a reply to an attempt this one has left
-      outcome(attempt(w, n), o) ->
-        match till(w) = me and n = tries(w) and step(w) = committing
-          true ->
-            match o
-              committed -> step(w) := done
-              aborted   -> step(w) := idle,
-                           tries(w) := next-try(tries(w)),
-                           own(w) := none
-          false -> ()
+  on replies.deliver
+    read-value(attempt(w, n), _, x) ->
+      match till(w) = me and n = tries(w)
+        true ->
+          match step(w)
+            reading-own ->
+              own(w) := some(x),
+              requests.send(read(attempt(w, n), balance(partner(from(w))))),
+              step(w) := reading-partner
+            reading-partner ->
+              match own(w)
+                some(y) ->
+                  match x + y >= amount(w)
+                    true  -> requests.send(write(attempt(w, n), balance(from(w)), y - amount(w))),
+                             requests.send(stage(attempt(w, n), debited(w, from(w), amount(w)))),
+                             requests.send(commit(attempt(w, n))),
+                             step(w) := committing,
+                             match touch-holding
+                               true  -> requests.send(write(attempt(w, n), stamp(holding(from(w))), 1))
+                               false -> ()
+                    false -> step(w) := done
+                none -> ()                         -- cannot happen: own(w) is set on the way to reading-partner
+            _ -> ()                                -- a late reply to a read this attempt has moved past
+        false -> ()                                -- another teller's, or a reply to an attempt this one has left
+    outcome(attempt(w, n), o) ->
+      match till(w) = me and n = tries(w) and step(w) = committing
+        true ->
+          match o
+            committed -> step(w) := done
+            aborted   -> step(w) := idle,
+                         tries(w) := next-try(tries(w)),
+                         own(w) := none
+        false -> ()
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

@@ -33,7 +33,7 @@ contract RecordStore
   type Value(s : Slot)                         -- what a slot holds: money for balance(a), an answer for answer(k)
   given start(s : Slot) : Value(s)             -- the start value the component declared
 
-  action write(s : Slot, v : Value(s))
+  action write : (s : Slot, v : Value(s))
 
   guarantee reads-see-writes :
     <placeholder: while the process runs, a read of s returns the last value written to s, or start(s) if

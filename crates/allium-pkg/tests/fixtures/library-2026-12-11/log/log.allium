@@ -56,7 +56,7 @@ end
 -- writes it): two logs can be merged only at one order index (PRIN-8). Written with one argument, a log in an
 -- order of its own, shared with no other. Not yet in allium-rnd frontier/library.
 contract AppendLog(Entry : Type, o : Order)
-  action append(m : Entry)
+  action append : Entry
 
   guarantees in-order :
     <placeholder: readers see every appended message, once per append, in the order the appends happened>

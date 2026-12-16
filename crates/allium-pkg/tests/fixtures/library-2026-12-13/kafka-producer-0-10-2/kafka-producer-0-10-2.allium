@@ -12,8 +12,8 @@ type Told = ok | error
 
 -- The callbacks a producer gives its application, at most one per send.
 contract ProducerReplies(Message : Type)
-  action acknowledged(m : Message)
-  action failed(m : Message)
+  action acknowledged : Message
+  action failed : Message
 
   guarantee answered-at-most-once :
     <placeholder: for each identity, at most one of acknowledged and failed, at most once>
@@ -48,8 +48,8 @@ component KafkaProducer-0-10-2(
 
   def in-order-mode : Boolean = retries = 0 or max-in-flight = 1
 
-  on send(m)
-    then message(next) := some(m),
+  on send
+    m -> message(next) := some(m),
          session-of(next) := session,
          next := next + 1,
          sent.append(m)
@@ -85,19 +85,17 @@ component KafkaProducer-0-10-2(
   action restarts
     then session := session + 1
 
-  on link.cuts(d)
-    then match d
-      forwards ->
-        open := false
-      backwards ->
-        ()
+  on link.cuts
+    forwards ->
+      open := false
+    backwards ->
+      ()
 
-  on link.heals(d)
-    then match d
-      forwards ->
-        open := true
-      backwards ->
-        ()
+  on link.heals
+    forwards ->
+      open := true
+    backwards ->
+      ()
 end
 
 -- A producer whose requests never land after the client has reported them failed.

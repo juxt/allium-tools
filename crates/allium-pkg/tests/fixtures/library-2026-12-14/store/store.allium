@@ -9,7 +9,7 @@ contract RecordStore
   type Value(s : Slot)
   given start(s : Slot) : Value(s)
 
-  on write(s : Slot, v : Value(s))
+  on write : (s : Slot, v : Value(s))
 end
 
 -- A store that forgets everything on its own restart.
@@ -26,9 +26,9 @@ component VolatileStore satisfies RecordStore, Volatile
   state held(s : Slot) : Value(s)? = none
   state previous(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then previous(s) := held(s),
-         held(s) := some(v)
+  on write
+    (s, v) -> previous(s) := held(s),
+              held(s) := some(v)
 
   action restarts
     then every s. held(s) := none
@@ -60,8 +60,8 @@ end
 component Memory satisfies RecordStore, ProcessMemory
   state held(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then held(s) := some(v)
+  on write
+    (s, v) -> held(s) := some(v)
 
   action process-restarts
     then every s. held(s) := none
@@ -85,8 +85,8 @@ component DurableStore satisfies RecordStore, Durable
   state landed(s : Slot)  : Value(s)? = none
   state pending(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then pending(s) := some(v)
+  on write
+    (s, v) -> pending(s) := some(v)
 
   action write-lands(s, v)
     when pending(s) = some(v)
@@ -133,8 +133,8 @@ end
 component TransactionalStore satisfies RecordStore, Transactional
   state held(s : Slot) : Value(s)? = none
 
-  on write(s, v)
-    then held(s) := some(v)
+  on write
+    (s, v) -> held(s) := some(v)
 
   action process-restarts
     then ()
@@ -156,8 +156,8 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
   <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
    start>
 
-  on append(m)
-    then <placeholder: m is added at the end of `waiting`>
+  on append
+    m -> <placeholder: m is added at the end of `waiting`>
 
   action acknowledged(m)
     when <placeholder: m is in `waiting` as the store would return it after a restart, and not yet acknowledged>
