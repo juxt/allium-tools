@@ -530,11 +530,6 @@ impl Core {
         abstract_in(e, target, x)
     }
 
-    /// The same as [`Core::abstract_term`] (step 5e made `==` equality up to bound names).
-    pub fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        abstract_in(e, target, x)
-    }
-
     // ---- Conversion to and from kernel terms ---------------------------------------------
 
     /// The kernel term for `e`. Free locals and unsolved metavariables become constants that
@@ -1044,11 +1039,6 @@ fn erase_binder_names(t: &Term) -> Term {
         TermKind::Pi(_, ty, b) => Term::pi("_", erase_binder_names(ty), erase_binder_names(b)),
         _ => t.clone(),
     }
-}
-
-/// Syntactic equality up to the names of bound variables: `==` (step 5e).
-pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
-    a == b
 }
 
 /// `target` replaced by the local `x` in `e`.

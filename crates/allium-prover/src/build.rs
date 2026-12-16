@@ -99,7 +99,7 @@ fn check_args(core: &mut Core, head: &Ex, ty: &Ex, args: &[Arg]) -> Result<Ex, M
         if let Some(have) = have {
             // The same statement as written needs no computation to compare.
             let known = core.has_unsolved(dom).is_none() && core.has_unsolved(&have).is_none();
-            if known && !(dom == &have || core::alpha_eq(dom, &have) || core.defeq(dom, &have)) {
+            if known && !(dom == &have || core.defeq(dom, &have)) {
                 return Err(Mismatch(format!(
                     "argument {} of {} has type {}, where {} is wanted",
                     i + 1,
@@ -262,11 +262,11 @@ pub fn eq_subst(core: &mut Core, ty: &Ex, motive: &Ex, a: &Ex, b: &Ex, h: Pf, pa
     apply(core, c("Eq.subst"), &[v(ty), v(motive), v(a), v(b), p(h), p(pa)])
 }
 
-/// `fun (z : ty) => body` with `target` abstracted in `body` as `z` (syntactically, or up to the
-/// names of bound variables when `alpha`): the motive of a rewrite of `target`.
-pub fn motive(core: &mut Core, ty: &Ex, body: &Ex, target: &Ex, alpha: bool) -> Ex {
+/// `fun (z : ty) => body` with `target` abstracted in `body` as `z` (up to the names of bound
+/// variables): the motive of a rewrite of `target`.
+pub fn motive(core: &mut Core, ty: &Ex, body: &Ex, target: &Ex) -> Ex {
     let z = core.fresh_local("z", ty.clone());
-    let abs = if alpha { core.abstract_term_alpha(body, target, z) } else { core.abstract_term(body, target, z) };
+    let abs = core.abstract_term(body, target, z);
     core.lam(z, abs)
 }
 

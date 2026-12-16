@@ -124,7 +124,7 @@ fn the_equality_builders_build_what_the_kernel_accepts_and_refuse_a_mismatched_e
     let le = |a: &Ex, b: &Ex| core::apps(c("Nat.le"), [a.clone(), b.clone()]);
     let hle = k.fresh_local("hle", le(&ex, &ez));
     let body = le(&ex, &ez);
-    let motive = build::motive(&mut k, &nat(), &body, &ex, false);
+    let motive = build::motive(&mut k, &nat(), &body, &ex);
     let t = build::eq_subst(&mut k, &nat(), &motive, &ex, &ey, (&core::local(hxy), &hxy_is), (&core::local(hle), &le(&ex, &ez))).unwrap();
     assert!(accepted(&mut k, "t.subst", &[x, y, z, hxy, hle], &le(&ey, &ez), &t));
     let motive2 = build::motive_of_local(&mut k, &nat(), &body, x);

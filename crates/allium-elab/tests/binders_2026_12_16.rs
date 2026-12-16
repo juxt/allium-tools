@@ -130,7 +130,7 @@ fn abstraction_of_a_target_containing_a_binder_finds_it_in_a_separately_normalis
     let z = c.fresh_local("z", nat_ty());
     let abs = c.abstract_term(&gn, &tn, z);
     assert_eq!(abs, eq(core::local(z), core::nat(0u64)));
-    let motive = allium_prover::build::motive(&mut c, &nat_ty(), &gn, &tn, false);
+    let motive = allium_prover::build::motive(&mut c, &nat_ty(), &gn, &tn);
     let E::Lam(_, _, body) = &*motive else { panic!() };
     assert!(core::uses_binder(&core::Binder::named("z"), body), "the motive is constant: {motive:?}");
 }

@@ -429,9 +429,6 @@ impl Search<'_> {
     fn abstract_term(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
         self.core.abstract_term(e, target, x)
     }
-    fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        self.core.abstract_term_alpha(e, target, x)
-    }
     fn read_kernel(&mut self, t: &allium_kernel::Term) -> Ex {
         self.core.from_kernel(t)
     }
@@ -990,7 +987,7 @@ impl Search<'_> {
             let mut next = Vec::new();
             for (a, b, via) in &frontier {
                 for (k, (b2, c, _, _)) in edges.iter().enumerate() {
-                    if core::alpha_eq(b, b2) {
+                    if b == b2 {
                         let mut via = via.clone();
                         via.push(k);
                         next.push((a.clone(), c.clone(), via));
@@ -1006,7 +1003,7 @@ impl Search<'_> {
         for (a, c, via) in paths {
             let (ba, ka) = succs(&a);
             let (bc, kc) = succs(&c);
-            if ka <= kc || !core::alpha_eq(&ba, &bc) || (via.len() > 1 && !chains) || (ka > kc + 1 && !weakens) {
+            if ka <= kc || ba != bc || (via.len() > 1 && !chains) || (ka > kc + 1 && !weakens) {
                 continue;
             }
             let mut facts: Vec<String> = Vec::new();
@@ -1258,14 +1255,14 @@ impl Search<'_> {
             let a = self.nf(&a);
             if general {
                 let bn = self.nf(&b);
-                if contains_alpha(&bn, &a) || core::alpha_eq(&a, &bn) {
+                if contains(&bn, &a) {
                     continue;
                 }
             }
             let gn = self.nf(goal);
             let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
-            let in_goal = contains_alpha(&gn, &a);
-            let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| *j != i && contains_alpha(&norms[*j], &a)).collect();
+            let in_goal = contains(&gn, &a);
+            let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| *j != i && contains(&norms[*j], &a)).collect();
             if self.trace.goals {
                 eprintln!("REWRITE? {} in_goal={in_goal} in_hyps={in_hyps:?}", self.shown_term(&a).chars().take(100).collect::<String>());
             }
@@ -1291,7 +1288,7 @@ impl Search<'_> {
                 next.push(h.clone());
                 continue;
             }
-            let motive = build::motive(self.core, ty, &norms[j], a, true);
+            let motive = build::motive(self.core, ty, &norms[j], a);
             let p = build::ok("a value rewritten", build::eq_subst(self.core, ty, &motive, a, b, e, (&h.proof, &h.ty)));
             // In normal form, not weak head normal form: a comparison of numbers stays whole.
             let t = self.nf(&core::app(motive, b.clone()));
@@ -1302,7 +1299,7 @@ impl Search<'_> {
             next[at].inst = h.inst.clone();
             next[at].mp_tried = h.mp_tried;
         }
-        let gmotive = build::motive(self.core, ty, gn, a, true);
+        let gmotive = build::motive(self.core, ty, gn, a);
         let g2 = self.nf(&core::app(gmotive.clone(), b.clone()));
         let pf = self.search(&mut next, &g2, depth, chained)?;
         Some(build::ok("a value rewritten", build::eq_subst(self.core, ty, &gmotive, b, a, (&b_a, &b_a_is), (&pf, &g2))))
@@ -1343,9 +1340,9 @@ impl Search<'_> {
         }
         let eq_args: Vec<Arg> = eq_proof.into_iter().map(Arg::Value).collect();
         let eq_proof = build::ok("a step of a fold", build::fact(self.core, lemma, &eq_args));
-        let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains_alpha(&norms[*j], &fold)).collect();
+        let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains(&norms[*j], &fold)).collect();
         if self.trace.goals {
-            eprintln!("FOLD {lemma} in_goal={} in_hyps={in_hyps:?}", contains_alpha(&gn, &fold));
+            eprintln!("FOLD {lemma} in_goal={} in_hyps={in_hyps:?}", contains(&gn, &fold));
         }
         let mark = self.trail.len();
         let stated = build::statement(self.core, &eq_proof, || build::eq(&b_ty, &fold, &rhs));
@@ -1763,7 +1760,7 @@ impl Search<'_> {
         let mut reverted = Vec::new();
         let mut kept = Vec::new();
         for (h, n) in hyps.iter().zip(hn) {
-            if (self.extended && contains_alpha(n, &scrut)) || contains(n, &scrut) {
+            if contains(n, &scrut) {
                 reverted.push((h.clone(), n.clone()));
             } else {
                 kept.push(h.clone());
@@ -1773,10 +1770,10 @@ impl Search<'_> {
             eprintln!("  reverted {} of {}", reverted.len(), hyps.len());
         }
         let o = self.fresh_local("o", sty.clone());
-        let mut body = if self.extended { self.abstract_term_alpha(&gn, &scrut, o) } else { self.abstract_term(&gn, &scrut, o) };
+        let mut body = self.abstract_term(&gn, &scrut, o);
         let mut rlocals = Vec::new();
         for (_, n) in reverted.iter().rev() {
-            let abs = if self.extended { self.abstract_term_alpha(n, &scrut, o) } else { self.abstract_term(n, &scrut, o) };
+            let abs = self.abstract_term(n, &scrut, o);
             let r = self.fresh_local("h", abs);
             body = self.pi(r, body);
             rlocals.push(r);
@@ -2026,10 +2023,6 @@ fn contains(e: &Ex, target: &Ex) -> bool {
     contains_by(e, target, &|a, b| a == b)
 }
 
-/// [`contains`] up to the names of bound variables (the extended moves, 2026-12-15).
-fn contains_alpha(e: &Ex, target: &Ex) -> bool {
-    contains_by(e, target, &core::alpha_eq)
-}
 
 /// Does `target` occur in `e`, where `same` finds it? `target` has no loose bound variables, so
 /// an occurrence under a binder means what `target` means (step 5e).
