@@ -10,6 +10,7 @@ type Answer = done(j : Job) | gave-up(j : Job)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Answers(asks : AppendLog(Ask), answers : AppendLog(Answer))

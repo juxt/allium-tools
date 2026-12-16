@@ -50,8 +50,9 @@ component Kafka-3-7-1(
         turned-away(r) := true
       false ->
         at(partition-of(r), log-end(partition-of(r))) := some(r),
-        log-end(partition-of(r)) := log-end(partition-of(r)) + 1,
-        owed(partition-of(r), log-end(partition-of(r))) := true
+        owed(partition-of(r), log-end(partition-of(r))) := true,
+        log-end(partition-of(r)) := log-end(partition-of(r)) + 1
+  end
 
   action acknowledged(r, o)
     when owed(partition-of(r), o),
@@ -162,6 +163,7 @@ component Kafka-3-7-1(
                 committed(group-of(c), p) := some(o)
               false ->
                 ()
+  end
 
   action auto-commits(c, p)
     when auto-commit = true, owner(group-of(c), p) = some(c)
@@ -173,6 +175,7 @@ component Kafka-3-7-1(
 
   on replay
     (c, p) -> position(c, p) := log-start(p)
+  end
 
   action resumes(c, p, o)
     when owner(group-of(c), p) = some(c),

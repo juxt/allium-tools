@@ -76,10 +76,11 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
           true ->
             held(next) := some(m), next := next + 1, count := count + 1
           false ->
-            held(next) := some(m), next := next + 1,
             every k. match held(k) <> none and (every j. j < k implies held(j) = none)
               true -> held(k) := none
-              false -> ()
+              false -> (),
+            held(next) := some(m), next := next + 1
+  end
 
   on take
     () -> match delivery
@@ -87,6 +88,7 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
          asked := asked + 1
        push ->
          ()
+  end
 
   action deliver(m, n)
     when held(n) = some(m), count >= 1,

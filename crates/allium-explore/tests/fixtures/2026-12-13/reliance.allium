@@ -11,6 +11,7 @@ type Event = requested(j : Job) | done(j : Job)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Finishes(out : AppendLog(Event))
@@ -30,6 +31,7 @@ component Server(asks : QueueOut(Ask), answers : QueueIn(Answer))
 
   on asks.deliver
     ask(j) -> pending(j) := true
+  end
 
   action reply(j)
     when pending(j) = true
@@ -48,6 +50,7 @@ component Client(asks : QueueIn(Ask), answers : QueueOut(Answer), out : AppendLo
 
   on answers.deliver
     answer(j) -> out.append(done(j))
+  end
 end
 
 component Office(asks : QueueIn(Ask), answers : QueueOut(Answer), server : Answers(asks, answers), out : AppendLog(Event))

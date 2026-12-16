@@ -350,7 +350,7 @@ fn a_definition_matching_on_a_truth_value_runs() {
   state c : Colour = green
   action step
     when n < 2
-    then n := n + 1, c := flip(n = 0)
+    then c := flip(n = 0), n := n + 1
   guarantee red-only-after-the-first : c = red implies n = 1
 end
 ";
@@ -394,6 +394,7 @@ component PaintedShelf(paint : Paint) satisfies Shelf
   state count : Natural = 0
   on put
     _ -> count := count + 1
+  end
   guarantee counted : count <= 5
   action wears(s)
     when used(s) = false, paint = matt

@@ -218,6 +218,7 @@ component Authoriser(
       asked := false,
       working := some(x),
       work.append(took(x))
+  end
 
   -- Answers whether or not anyone is still waiting: it cannot know. That is the wasted work.
   action answers(x)
@@ -286,7 +287,6 @@ component Gateway(
   on pace.fires
     g ->
       pace.set-for(me, 6),
-      next := next + 1,
       match open
         true ->
           activity.append(gave-up(nth(me, next)))               -- fail fast: nothing sent
@@ -295,7 +295,9 @@ component Gateway(
           tries(nth(me, next)) := 1,
           activity.append(sent(nth(me, next))),
           requests.send(nth(me, next)),
-          timeout.set-for(nth(me, next), 6)
+          timeout.set-for(nth(me, next), 6),
+      next := next + 1
+  end
 
   -- A timeout and a refusal are both failures of the latest message; both are acted on by `reacts`, so the retry
   -- policy is written once.
@@ -304,12 +306,14 @@ component Gateway(
       match waiting(x)
         true  -> failed(x) := true
         false -> ()                                             -- answered already, or given up
+  end
 
   on <placeholder: rejection by requests>
     x ->
       match gateway-of(x) = me and waiting(x)
         true  -> failed(x) := true, timeout.cancel(x)
         false -> ()                                             -- the other gateway's message, or one I gave up on
+  end
 
   action reacts(x)
     when failed(x) = true
@@ -331,8 +335,8 @@ component Gateway(
            backoff(n) ->
              match tries(x) <= n
                true ->
-                 tries(x) := tries(x) + 1,
-                 backoff.set-for(x, 6 * tries(x))
+                 backoff.set-for(x, 6 * tries(x)),
+                 tries(x) := tries(x) + 1
                  -- fixed delay: the gateways' retries stay in step. Jitter is `jittered`, below (2026-12-13).
                false ->
                  waiting(x) := false,
@@ -363,7 +367,7 @@ component Gateway(
              waiting(x) := false,
              activity.append(gave-up(x)),
              failures := failures + 1,
-             match failures + 1 >= n and open = false
+             match failures >= n and open = false
                true  -> open := true, cooldown.set-for(me, 6)
                false -> ()
 
@@ -376,11 +380,13 @@ component Gateway(
           timeout.set-for(x, 6)
         false ->
           ()
+  end
 
   on cooldown.fires
     g ->
       open := false,
       failures := 0
+  end
 
   -- A late answer (I gave up on x) is wasted work: handled, and ignored.
   on <placeholder: delivery from answers>
@@ -394,6 +400,7 @@ component Gateway(
           activity.append(completed(x))
         false ->
           ()
+  end
 end
 
 -- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────

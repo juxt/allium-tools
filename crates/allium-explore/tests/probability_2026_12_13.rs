@@ -81,6 +81,7 @@ type Event = heads | tails
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Flips(out : AppendLog(Event))

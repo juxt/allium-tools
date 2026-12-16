@@ -284,14 +284,18 @@ component Ledger(
       balance(into(d)) := balance(into(d)) + amount(d),
       version(into(d)) := version(into(d)) + 1,
       postings.append(credited(d, into(d), amount(d)))
+  end
 
   -- Inputs the Ledger must handle and has no use for (L-3). The reply queues are unbounded here, so never full.
   on postings.acknowledged
     e -> ()
+  end
   on to-a.rejected
     m -> ()
+  end
   on to-b.rejected
     m -> ()
+  end
 end
 
 -- ── A PAYMENT DESK ─────────────────────────────────────────────────────────────────────────────────────
@@ -372,6 +376,7 @@ component PaymentDesk(
           outcomes.append(retried(p)),
           requests.send(read(p))
         _ -> ()                                               -- a stale reply to a resend, after the first was paid
+  end
 
   -- A timeout stops the waiting, not the request. A rejection is the request queue's own event, announced to every
   -- producer on it; the desk recognises its own by the payment.
@@ -380,6 +385,7 @@ component PaymentDesk(
       match step(p)
         reading | posting(_) -> failed(p) := true
         _                    -> ()
+  end
 
   on requests.rejected
     m ->
@@ -392,6 +398,7 @@ component PaymentDesk(
                 _                    -> ()
             false -> ()                                           -- the other desk's message
         none -> ()                                                -- the feed's
+  end
 
   -- The retry policy, written once for timeouts and rejections: resend the current request as it was.
   action retries(p)
@@ -422,6 +429,7 @@ component PaymentDesk(
 
   on outcomes.acknowledged
     e -> ()
+  end
 end
 
 -- ── THE DEPOSIT FEED ───────────────────────────────────────────────────────────────────────────────────
@@ -445,9 +453,11 @@ component DepositFeed(
   on requests.rejected
     credit(d) -> sent(d) := false                             -- not taken: owed again
     _         -> ()                                           -- a desk's message
+  end
 
   on outcomes.acknowledged
     e -> ()
+  end
 end
 
 -- ── PROVIDERS NARROWED HERE ────────────────────────────────────────────────────────────────────────────

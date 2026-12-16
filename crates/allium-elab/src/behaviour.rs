@@ -362,8 +362,10 @@ impl<'s> Elab<'s> {
         })
     }
 
-    /// The new value of every state component after the effects, all evaluated in the state
-    /// before the step.
+    /// The new value of every state component after the effects, read in order (decided
+    /// 2026-12-16): each effect sees what the effects before it set. A composed spec arrives with
+    /// that already done (every read in terms of the state before the step, see
+    /// `compose::system`), so here only a spec read on its own needs it.
     fn effects(&mut self, cx: &mut Cx, effects: &[Effect], span: Span) -> Option<Vec<Ex>> {
         let s = cx.state.unwrap();
         let mut fields: Vec<Ex> = self
@@ -374,8 +376,15 @@ impl<'s> Elab<'s> {
         let mut writes: Vec<Vec<String>> = vec![Vec::new(); self.states.len()];
         let mut written: Vec<Vec<Vec<Ex>>> = vec![Vec::new(); self.states.len()];
         let mut ok = true;
+        let in_order = self.info.is_none();
         for eff in effects {
-            if !self.one_effect(cx, eff, &[], &mut fields, &mut writes, &mut written) {
+            // Each read of a state an earlier effect changed reads the value it left.
+            let after: std::collections::HashMap<u32, Ex> = if in_order {
+                (0..self.states.len()).filter(|i| !writes[*i].is_empty()).map(|i| (self.states[i].stub, fields[i].clone())).collect()
+            } else {
+                Default::default()
+            };
+            if !self.one_effect(cx, eff, &[], &mut fields, &mut writes, &mut written, &after) {
                 ok = false;
             }
         }
@@ -425,7 +434,9 @@ impl<'s> Elab<'s> {
         ok.then_some(fields)
     }
 
-    /// One effect, possibly under `every` binders (locals that range over every value).
+    /// One effect, possibly under `every` binders (locals that range over every value), its
+    /// reads of states earlier effects changed taken from `after` (a spec read on its own).
+    #[allow(clippy::too_many_arguments)]
     fn one_effect(
         &mut self,
         cx: &mut Cx,
@@ -434,7 +445,10 @@ impl<'s> Elab<'s> {
         fields: &mut [Ex],
         writes: &mut [Vec<String>],
         written: &mut [Vec<Vec<Ex>>],
+        after: &std::collections::HashMap<u32, Ex>,
     ) -> bool {
+        let s = cx.state.unwrap();
+        let later = |e: Ex| if after.is_empty() { e } else { replace_reads(&e, s, after) };
         let (target, value, truth) = match eff {
             Effect::Every { binders: bs, effect } => {
                 let mark = cx.locals.len();
@@ -448,7 +462,7 @@ impl<'s> Elab<'s> {
                     cx.locals.push((b.name.text.clone(), id));
                     ids.push(id);
                 }
-                let r = self.one_effect(cx, effect, &ids, fields, writes, written);
+                let r = self.one_effect(cx, effect, &ids, fields, writes, written, after);
                 cx.locals.truncate(mark);
                 return r;
             }
@@ -507,6 +521,7 @@ impl<'s> Elab<'s> {
             let r = self.expr(cx, a).and_then(|(v, vty)| self.coerce(cx, v, &vty, &pty, a.span, a));
             match r {
                 Ok(v) => {
+                    let v = later(v);
                     result = self.core.subst(&result, *p, &v);
                     slots.push(Slot::Fixed(v));
                 }
@@ -526,7 +541,7 @@ impl<'s> Elab<'s> {
             Some(v) => {
                 let r = self.expr(cx, v).and_then(|(val, vty)| self.coerce(cx, val, &vty, &result, v.span, v));
                 match r {
-                    Ok(x) => Update::Value(x),
+                    Ok(x) => Update::Value(later(x)),
                     Err(e) => {
                         self.errors.push(e);
                         return false;

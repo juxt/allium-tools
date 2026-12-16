@@ -46,6 +46,7 @@ end
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     m -> ()
+  end
 end
 
 component RandomOtpGenerator(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))

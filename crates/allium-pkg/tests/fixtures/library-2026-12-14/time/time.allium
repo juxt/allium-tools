@@ -79,6 +79,7 @@ component DriftingClock(reference : Clock, ppm : Natural, slack : Natural)
 
   on reference.ticks
     () -> seen := seen + 1
+  end
 
   action reads(v)
     when v = count
@@ -149,9 +150,11 @@ component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
 
   on set
     k -> armed(k) := true
+  end
 
   on cancel
     k -> armed(k) := false
+  end
 
   action escapes-cancel(k)
     when armed(k) = true
@@ -177,15 +180,19 @@ component ClockTimer(Key : Type, clock : Clock) satisfies Timeout(Key)
 
   on clock.reads
     v -> now := v
+  end
 
   on set
     k -> due(k) := some(now)
+  end
 
   on set-for
     (k, d) -> due(k) := some(now + d)
+  end
 
   on cancel
     k -> due(k) := none
+  end
 
   action escapes-cancel(k)
     when due(k) <> none

@@ -208,10 +208,12 @@ component ReadCommittedStore(requests : Queue(Request), replies : Queue(DbReply)
     write(tx, s, v) -> wrote(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
   -- The database appends and never looks at the log's answer (V01-2): the acknowledgement is ignored, visibly.
   on changes.acknowledged
     e -> ()
+  end
 
   action answer-read(tx, s)
     when open(tx) and asked(tx, s)
@@ -280,9 +282,11 @@ component SnapshotStore(requests : Queue(Request), replies : Queue(DbReply), cha
     write(tx, s, v) -> wrote(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
   on changes.acknowledged
     e -> ()
+  end
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
   action answer-read(tx, s)
@@ -306,7 +310,7 @@ component SnapshotStore(requests : Queue(Request), replies : Queue(DbReply), cha
              replies.send(outcome(tx, committed)),
              every s. match wrote(tx, s)
                         some(x) -> value(s) := x,
-                                   last-commit(s) := commits + 1
+                                   last-commit(s) := commits
                         none    -> (),
              match staged(tx)
                some(p) -> changes.append(p)
@@ -388,6 +392,7 @@ component Teller(
                 false -> step(w) := done,              -- the escape: handed to a person
                          desk.append(gave-up(w))
         false -> ()
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

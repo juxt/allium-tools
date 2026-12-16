@@ -8,6 +8,7 @@ type Msg = order(o : Order)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Pipeline-promise(done : AppendLog(Msg))
@@ -21,6 +22,7 @@ component Producer(out : BlockingQueueIn(Msg))
 
   on out.room
     () -> holding := true
+  end
 
   action send(o)
     when holding = true, sent(o) = false
@@ -34,6 +36,7 @@ component Consumer(inbox : QueueOut(Msg), done : AppendLog(Msg))
 
   on inbox.deliver
     order(o) -> done.append(order(o))
+  end
 end
 
 component Pipeline(q : QueueOut(Msg), done : AppendLog(Msg))

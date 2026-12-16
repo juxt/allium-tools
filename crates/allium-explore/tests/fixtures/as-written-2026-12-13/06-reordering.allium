@@ -112,14 +112,17 @@ component Gateway(
   -- not accepted; this one has no client to tell (E06-1).
   on p0.rejected
     i -> ()
+  end
   on p1.rejected
     i -> ()
+  end
 
   -- The producers' callbacks (`acknowledged`, `failed`, library kafka-producer-*) are not inputs here: the parameters
   -- are typed `Channel`, which has neither, so the rule "every input is handled" never sees them (E-14).
 
   on sent.acknowledged
     e -> ()
+  end
 end
 
 -- ── THE MATCHING ENGINE ────────────────────────────────────────────────────────────────────────────────
@@ -149,6 +152,7 @@ component Engine(
         resting -> status(o) := gone,
                    outcomes.append(cancelled(o))
         gone    -> ()
+  end
 
   on p1.deliver
     open(o, _) ->
@@ -163,9 +167,11 @@ component Engine(
         resting -> status(o) := gone,
                    outcomes.append(cancelled(o))
         gone    -> ()
+  end
 
   on outcomes.acknowledged
     e -> ()
+  end
 
   -- The market crosses a resting order. Abstracted: any resting order may execute. No liveness promise: the engine
   -- may never execute, which no claim here minds.

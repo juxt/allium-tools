@@ -10,6 +10,7 @@ type Msg = order(o : Order)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Pipeline-promise(done : AppendLog(Msg))
@@ -38,6 +39,7 @@ component Consumer(inbox : PullQueueOut(Msg), done : AppendLog(Msg))
   on inbox.deliver
     order(o) -> done.append(order(o)),
                 asking := false
+  end
 end
 
 component Pipeline(q : PullQueueOut(Msg), done : AppendLog(Msg))

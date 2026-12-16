@@ -190,6 +190,7 @@ component PaymentConsumer(
                 as-output ->
                   outcomes.append(failed(r)),
                   source.commit(me, source.partition-of(r), o + 1)
+  end
 end
 -- The consumer's other inputs from Kafka (`resumes`, the acknowledgements of its appends to `side`) are not
 -- handled. I do not know whether a component accepts every output of a provider it is bound to, or only those it
@@ -280,6 +281,7 @@ component WriteOnceRegister(
       match value(tx)
         none    -> value(tx) := some(d)
         some(_) -> ()
+  end
 
   action answers(by, tx, d)
     when up = true, owed(by, tx) = true, value(tx) = some(d)
@@ -369,6 +371,7 @@ component Participant(
           results.append(done(tx, d))
         idle     -> ()                             -- a decision before I was asked: not reachable, handled
         finished -> ()                             -- late
+  end
 
   -- 2026-12-13: under wait and ask-register, each firing is a published wait, and the third raises the transaction
   -- in doubt and stops the timer. ask-register proposes again on each firing (its retry policy, fixed(2)).
@@ -379,7 +382,7 @@ component Participant(
           match after
             wait ->
               waits(tx) := waits(tx) + 1,
-              match waits(tx) + 1 < most-waits
+              match waits(tx) < most-waits
                 true  -> results.append(waited(tx)),
                          timer.set(tx)
                 false -> results.append(in-doubt(tx))
@@ -390,12 +393,13 @@ component Participant(
             ask-register ->
               waits(tx) := waits(tx) + 1,
               to-reg.send(propose(proposer, tx, abort)),
-              match waits(tx) + 1 < most-waits
+              match waits(tx) < most-waits
                 true  -> results.append(waited(tx)),
                          timer.set(tx)
                 false -> results.append(in-doubt(tx))
         idle     -> ()
         finished -> ()
+  end
 
   on <placeholder: delivery from from-reg>
     decided(tx, d) ->
@@ -407,6 +411,7 @@ component Participant(
           results.append(done(tx, d))
         idle     -> ()
         finished -> ()
+  end
 end
 
 component Coordinator(
@@ -429,10 +434,12 @@ component Coordinator(
   on host.crashes
     () ->
       up := false
+  end
 
   on host.recovers
     () ->
       up := true
+  end
 
   action starts(tx)
     when up = true, decision(tx) = none
@@ -444,6 +451,7 @@ component Coordinator(
       match up
         true  -> vote(tx, p) := some(yes)
         false -> ()                               -- lost while down
+  end
 
   action decides(tx, d)
     when up = true, decision(tx) = none,
@@ -467,6 +475,7 @@ component Coordinator(
       match up
         true  -> to-1.send(decision(tx, d)), to-2.send(decision(tx, d))
         false -> ()
+  end
 end
 
 -- ── THE SYSTEMS ────────────────────────────────────────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ type Event = kept(t : Item, at : Natural)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Keeps(out : AppendLog(Event))
@@ -26,9 +27,9 @@ component Keeper(out : AppendLog(Event))
   action put(t)
     when placed(t) = false
     then slot(length) := some(t),
-         length := length + 1,
          placed(t) := true,
-         out.append(kept(t, length))
+         out.append(kept(t, length)),
+         length := length + 1
 
   action takes-back(i, t)
     when slot(i) = some(t)

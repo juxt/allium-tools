@@ -113,6 +113,7 @@ component PredicateSnapshotStore extends SnapshotStore
   on requests.deliver
     read-where(tx, p) -> pred-asked(tx) := some(p)
     _                 -> <placeholder: SnapshotStore's own handler for every other request>
+  end
 
   action answer-where(tx)
     when open(tx) and pred-asked(tx) <> none
@@ -131,6 +132,7 @@ component PredicateLockingStore extends LockingStore
   on requests.deliver
     read-where(tx, p) -> pred-asked(tx) := some(p)
     _                 -> <placeholder: LockingStore's own handler for every other request>
+  end
 
   action answer-where(tx)
     when open(tx) and pred-asked(tx) <> none
@@ -212,6 +214,7 @@ component Officer(
                          tries(d) := tries(d) + 1,
                          total(d) := none
         false -> ()
+  end
 end
 
 component CreditSystem(

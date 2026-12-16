@@ -189,6 +189,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
     write(tx, s, v) -> wrote(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
@@ -211,7 +212,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
              replies.send(outcome(tx, committed)),
              every s. match wrote(tx, s)
                         some(x) -> value(s) := x,
-                                   last-commit(s) := commits + 1
+                                   last-commit(s) := commits
                         none    -> (),
              match staged(tx)
                some(p) -> changes.append(p)
@@ -223,7 +224,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
                  replies.send(outcome(tx, committed)),
                  every s. match wrote(tx, s)
                             some(x) -> value(s) := x,
-                                       last-commit(s) := commits + 1
+                                       last-commit(s) := commits
                             none    -> (),
                  match staged(tx)
                    some(p) -> changes.append(p)
@@ -238,7 +239,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
                  replies.send(outcome(tx, committed)),
                  every s. match wrote(tx, s)
                             some(x) -> value(s) := x,
-                                       last-commit(s) := commits + 1
+                                       last-commit(s) := commits
                             none    -> (),
                  match staged(tx)
                    some(p) -> changes.append(p)
@@ -312,6 +313,7 @@ component LockingStore(requests : QueueOut(Request), replies : QueueIn(DbReply),
     write(tx, s, v) -> pending(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
   -- FIXTURE: no `on changes.acknowledged(e) then ()` (change 8).
 
@@ -431,6 +433,7 @@ component Teller(
                          tries(w) := next-try(tries(w)),
                          own(w) := none
         false -> ()
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

@@ -114,6 +114,7 @@ type Y = want-y(j : Job) | y(j : Job)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract SendsX(xs : AppendLog(X))

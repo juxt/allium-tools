@@ -125,6 +125,7 @@ component Primary(
   on from-client.deliver
     pay(p)  -> pending(p) := true
     read(a) -> reading(a) := true
+  end
 
   -- The write, the replication send and the reply are one step: the reply carries where the write landed. A payment
   -- the balance cannot cover stays pending for ever: no `declined` reply. Not needed for the run.
@@ -133,8 +134,8 @@ component Primary(
     then balance(from(p)) := balance(from(p)) - amount(p),
          head := head + 1,
          pending(p) := false,
-         repl.send(change(from(p), balance(from(p)) - amount(p), head + 1)),
-         to-client.send(applied(p, head + 1))
+         repl.send(change(from(p), balance(from(p)), head)),
+         to-client.send(applied(p, head))
 
   action answer(a)
     when reading(a)
@@ -163,9 +164,11 @@ component Replica(
   on repl.deliver
     change(a, m, n) -> balance(a) := m,
                        applied := n
+  end
 
   on from-client.deliver
     read-at(a, token) -> reading(a) := some(token)
+  end
 
   -- The broken reply answers at once (token 0). The fixed reply waits until the replica has applied the token.
   -- `reading(a) = some(t)` binds `t` in a guard; SYNTAX-NOW shows binding in patterns only (unchanged).
@@ -223,6 +226,7 @@ component Client(
                  session.append(told-balance(a, m, n)),
                  token := max(token, n)
         false -> ()
+  end
 
   on from-replica.deliver
     applied(_, _) -> ()                           -- a replica never sends it; the type allows it (E07-3)
@@ -232,9 +236,11 @@ component Client(
                  session.append(told-balance(a, m, n)),
                  token := max(token, n)
         false -> ()
+  end
 
   on session.acknowledged
     e -> ()
+  end
 end
 
 -- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────

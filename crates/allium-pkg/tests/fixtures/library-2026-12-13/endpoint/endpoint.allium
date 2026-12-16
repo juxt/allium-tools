@@ -33,6 +33,7 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
     q -> request(next) := some(q),
          waiting(next) := true,
          next := next + 1
+  end
 
   action arrives(q, n)
     when request(n) = some(q), arrived(n) = false
@@ -45,6 +46,7 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
   on responds
     q -> <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
           earlier event by identity, which a handler's parameters cannot bind>
+  end
 
   action succeeded(q, n)
     when request(n) = some(q), waiting(n) = true, responded(n) = true

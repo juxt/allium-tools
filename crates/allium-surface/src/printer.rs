@@ -330,6 +330,7 @@ fn handler(a: &Action, on: &Expr, col: usize) -> String {
             for r in &m.arms {
                 s.push_str(&arm(expr(&r.pattern), &r.effects));
             }
+            s.push_str(&format!("\n{}end", " ".repeat(col)));
             return s;
         }
     }
@@ -339,6 +340,7 @@ fn handler(a: &Action, on: &Expr, col: usize) -> String {
         many => format!("({})", many.iter().map(|p| expr(p)).collect::<Vec<_>>().join(", ")),
     };
     s.push_str(&arm(pattern, effects));
+    s.push_str(&format!("\n{}end", " ".repeat(col)));
     s
 }
 

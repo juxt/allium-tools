@@ -1461,7 +1461,7 @@ impl Parser {
     /// `on event` and its arms (decided 2026-12-16: handlers are functions of their event; one
     /// form only): an input. The event is a name (`pay`, a request sent to the component) or an
     /// action of something the component is given (`source.hand`, `timer.fires`). Its body is a
-    /// list of arms, as in `match`, on the lines below, each `pattern -> effects`: `p -> ...`
+    /// list of arms, as in `match`, closed by `end` (core forms Q8), each `pattern -> effects`: `p -> ...`
     /// (a plain name binds the payload), `answered(p, _) -> ...`, `_ -> ()`, `() -> ...` for an
     /// event with no payload and `(s, v) -> ...` for one with several parts. No guard: an input
     /// cannot be refused.
@@ -1532,19 +1532,19 @@ impl Parser {
             return Ok(Action { name: head, params, on: Some(call(args, span)), with: None, guard: Vec::new(), effects: None, span });
         }
         // `on take`: an input with no payload, declared.
-        let next = self.span();
-        let arms_follow = next.line > start.line && next.column > start.column && !self.at_member_start() && !self.at_container_boundary();
+        // `on take` alone: a declaration; arms follow otherwise, up to `end`.
+        let arms_follow = !self.at_member_start() && !self.at_container_boundary();
         if !arms_follow {
             if self.at_member_start() || self.at_container_boundary() {
                 let span = self.span_from(start);
                 return Ok(Action { name: head, params: Vec::new(), on: Some(call(Vec::new(), span)), with: None, guard: Vec::new(), effects: None, span });
             }
             return Err(self.expected(&format!(
-                "the arms of {d} on the lines below, each `pattern -> effects` (`p -> ...`, `_ -> ()`); {HANDLERS_DECIDED}"
+                "the arms of {d}, each `pattern -> effects` (`p -> ...`, `_ -> ()`), then `end`; {HANDLERS_DECIDED}"
             )));
         }
         let first = self.pos;
-        let arms = self.handler_arms(&d)?;
+        let arms = self.handler_arms(&d, start)?;
         let last = self.pos;
         let span = self.span_from(start);
         if arms.iter().any(|a| matches!(&a.pattern.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(n) if n == HANDLER_PARTS))) && arms_need_match(&arms) {
@@ -1590,7 +1590,7 @@ impl Parser {
 
     /// A handler's arms: as a `match`'s (one column, each on a line of its own), with two more
     /// patterns: `()` (an event with no payload) and `(a, b)` (its parts).
-    fn handler_arms(&mut self, d: &str) -> PResult<Vec<Arm>> {
+    fn handler_arms(&mut self, d: &str, on: Span) -> PResult<Vec<Arm>> {
         let column = self.span().column;
         let mut arms = Vec::new();
         loop {
@@ -1616,25 +1616,39 @@ impl Parser {
             let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
             self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
             let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
-            while self.at_sym(",") && !self.next_line_left_of(column) {
-                self.advance();
+            // An arm's effects run to the next arm or the handler's `end` (core forms Q8,
+            // 2026-12-16): no layout decides where a handler's arms end.
+            while self.eat_sym(",") {
                 effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
             }
             arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
-            let next = self.span();
-            let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
-            let is_arm = on_new_line
-                && next.column == column
-                && (matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some") || self.at_sym("("))
-                && !self.at_member_start();
-            if !is_arm {
-                if on_new_line && next.column > column && !self.at_member_start() && !self.at_container_boundary() {
-                    return Err(self.expected(&format!("a new arm at column {column} (where the arms of {d} start) or the end of {d}")));
+            if self.at_kw("end") && !self.end_is_name() {
+                // Read without `end` only by the migration aid (handlers of the morning of
+                // 2026-12-16, ended by layout): there `end` at another column is the container's.
+                if !(reading_old_handlers_now() && self.span().column != on.column) {
+                    self.advance();
+                    return Ok(arms);
                 }
-                break;
+            }
+            if reading_old_handlers_now() {
+                let next = self.span();
+                let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
+                let is_arm = on_new_line
+                    && next.column == column
+                    && (matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some") || self.at_sym("("))
+                    && !self.at_member_start();
+                if !is_arm {
+                    return Ok(arms);
+                }
+                continue;
+            }
+            if self.at_member_start() || self.at_container_boundary() {
+                return Err(self.fail_at(on, format!(
+                    "{d}: expected `end` closing the handler opened at {}:{} (decided 2026-12-16, core forms Q8: every block that opens is closed with `end`)",
+                    on.line, on.column
+                )));
             }
         }
-        Ok(arms)
     }
 
     /// The handler form withdrawn on 2026-12-16 (`on e(m) then ...`; a contract's `on send(m :
@@ -1683,7 +1697,7 @@ impl Parser {
                 };
                 let written = if args.is_empty() { format!("on {}", head.text) } else { format!("on {}({})", head.text, args.iter().map(|(p, _)| crate::printer::expr(p)).collect::<Vec<_>>().join(", ")) };
                 format!(
-                    "`{written} then ...` is withdrawn: {HANDLERS_DECIDED}, so a handler is a list of arms, as in `match`. Write `on {}` and, on the lines below, its arms: `{pattern} -> ...` (a `match` on the payload becomes the arms themselves: `pay(p) -> ...`). `allium-explore --migrate FILE` rewrites a spec",
+                    "`{written} then ...` is withdrawn: {HANDLERS_DECIDED}, so a handler is a list of arms, as in `match`, closed by `end`. Write `on {}`, then its arms, `{pattern} -> ...` (a `match` on the payload becomes the arms themselves: `pay(p) -> ...`), then `end`. `allium-explore --migrate FILE` rewrites a spec",
                     head.text
                 )
             };

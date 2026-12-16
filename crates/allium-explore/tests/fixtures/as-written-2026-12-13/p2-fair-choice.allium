@@ -139,11 +139,13 @@ component Lock(
       arrivals := arrivals + 1,
       passed(dn) := 0,
       events.append(asked(dn))
+  end
 
   on releases.deliver
     dn ->
       holder := none,
       events.append(released(dn))
+  end
 
   -- Grant only while nobody has been passed over three times: the escape is taken first.
   action grants
@@ -192,6 +194,7 @@ component Desk(
   on answers.deliver
     go              -> asking := false, holding := true
     waited-too-long -> asking := false
+  end
 
   action releases-lock
     when holding = true

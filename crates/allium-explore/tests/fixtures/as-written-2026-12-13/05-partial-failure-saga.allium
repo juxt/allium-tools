@@ -125,6 +125,7 @@ component JammingDispenser(may-jam : Boolean) satisfies Dispenser
 
   on dispense
     w -> asked(w) := true
+  end
 
   action presents(w)
     when asked(w)
@@ -178,6 +179,7 @@ component Atm(
         true  -> waiting(w) := false,
                  timer.cancel(w)
         false -> ()
+  end
 
   -- The dispenser's answers cannot be refused, so the ATM journals what the dispenser did even when it has forgotten
   -- asking. Cash leaving and its journal line are one step here: a model choice. A real ATM can present cash and
@@ -188,6 +190,7 @@ component Atm(
       paying(w) := false,
       journal.append(dispensed(w)),
       to-core.send(uploaded(dispensed(w)))
+  end
 
   on dispenser.jams
     w ->
@@ -195,6 +198,7 @@ component Atm(
       journal.append(not-dispensed(w)),
       to-core.send(uploaded(not-dispensed(w))),
       to-core.send(reverse(w))
+  end
 
   -- Gave up waiting: ask for a reversal, in case the core did debit. A firing after a restart finds waiting(w) false
   -- and is ignored, now by the ATM's own `match`, not a guard that read as refusal (V05-7 resolved).
@@ -204,14 +208,17 @@ component Atm(
         true  -> waiting(w) := false,
                  to-core.send(reverse(w))
         false -> ()
+  end
 
   -- The link's queue is full. Never in this scope (at most four messages in flight for one withdrawal). A real ATM
   -- keeps a reversal it could not send on disk and sends it again (ISO 8583 store-and-forward); this one drops it.
   on to-core.rejected
     m -> ()
+  end
 
   on journal.acknowledged
     e -> ()
+  end
 end
 
 -- ── THE CORE BANKING SYSTEM ────────────────────────────────────────────────────────────────────────────
@@ -252,12 +259,15 @@ component Core(
       match l
         dispensed(w)     -> seen-dispensed(w) := true
         not-dispensed(_) -> ()
+  end
 
   on from-core.rejected
     m -> ()                    -- never in this scope; the ATM times out and reverses
+  end
 
   on postings.acknowledged
     e -> ()
+  end
 
   -- The core's own step: reverse a debit from an earlier day that no upload matches. The body repeats the reverse
   -- arm above, as no form shares an arm between a handler and an action (unchanged).
@@ -274,7 +284,7 @@ component Core(
          or (every w. debited(w) = none or debited(w) = some(today) or reversed(w) or seen-dispensed(w))
     then postings.append(closed(today)),
          today := today + 1,
-         cob-timer.set-for(today + 1, 24 h)
+         cob-timer.set-for(today, 24 h)
 
   -- The escape (2026-12-13). The day the timer was set for is still open: raise it. An earlier day's timer, its day
   -- since closed, is ignored.
@@ -283,6 +293,7 @@ component Core(
       match today = d
         true  -> postings.append(cob-stuck(d))
         false -> ()
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

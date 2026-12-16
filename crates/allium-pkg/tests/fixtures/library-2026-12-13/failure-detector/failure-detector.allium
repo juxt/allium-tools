@@ -58,13 +58,16 @@ component HeartbeatDetector(
 
   on host.crashes
     () -> up := false
+  end
 
   on host.recovers
     () -> up := true
+  end
 
   on heartbeats.deliver
     b -> heard := true,
          suspect := false
+  end
 
   on timer.fires
     b -> match heard
@@ -74,6 +77,7 @@ component HeartbeatDetector(
       false ->
         suspect := true,
         timer.set(beat)
+  end
 
   action suspects
     when suspect = true, told = false

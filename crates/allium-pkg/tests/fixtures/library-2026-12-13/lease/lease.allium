@@ -57,6 +57,7 @@ component TokenCheckingResource(Item : Type, order : Order, applied-log : Append
 
   on write
     (k, x) -> asking(x) := some(k)
+  end
 
   action checks-early(k, x)
     when asking(x) = some(k), k >= highest
@@ -99,9 +100,11 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
 
   on clock.reads
     v -> now := v
+  end
 
   on asks
     h -> asking(h) := true
+  end
 
   action granted(h, t)
     when asking(h) = true, t = ttl,
@@ -110,7 +113,7 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
          expires := now + ttl,
          token := token + 1,
          asking(h) := false,
-         grants.append(grant(h, ttl, token + 1))
+         grants.append(grant(h, ttl, token))
 
   action refused(h)
     when asking(h) = true, holder <> none, now < expires
@@ -122,6 +125,7 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
         holder := none
       false ->
         ()
+  end
 
   action restarts
     then holder := none,

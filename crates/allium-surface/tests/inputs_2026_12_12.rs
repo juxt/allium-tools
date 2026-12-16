@@ -19,13 +19,13 @@ fn first_action(src: &str) -> Action {
 
 #[test]
 fn an_input_names_its_event_and_binds_what_its_patterns_bind() {
-    let a = first_action("component C\n  on replies.deliver\n    (p, a) -> n := 1\nend\n");
+    let a = first_action("component C\n  on replies.deliver\n    (p, a) -> n := 1\n  end\nend\n");
     assert!(a.is_input());
     assert_eq!(a.name.text, "replies.deliver");
     assert_eq!(a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>(), ["p", "a"]);
     assert_eq!(printer::expr(a.on.as_ref().unwrap()), "replies.deliver(p, a)");
     // A request sent to the component, and a typed parameter as in a provider.
-    let a = first_action("component C\n  on pay\n    p -> n := 1\nend\n");
+    let a = first_action("component C\n  on pay\n    p -> n := 1\n  end\nend\n");
     assert_eq!((a.name.text.as_str(), a.params.len()), ("pay", 1));
     // An input a contract declares, by its type (2026-12-16).
     let a = first_action("contract C\n  on append : T\nend\n");
@@ -34,14 +34,14 @@ fn an_input_names_its_event_and_binds_what_its_patterns_bind() {
 
 #[test]
 fn unit_is_the_effect_that_changes_nothing() {
-    let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\nend\n");
+    let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\n  end\nend\n");
     let Effect::Match(m) = &a.effect_list()[0] else { panic!() };
     assert!(matches!(m.arms[1].effects.as_slice(), [Effect::Nothing(_)]));
     let a = first_action("component C\n  action restarts\n    then ()\nend\n");
     assert!(matches!(a.effect_list(), [Effect::Nothing(_)]));
     // It prints back as written.
-    let s = parse("component C\n  on timer.fires\n    p -> ()\nend\n").unwrap();
-    assert!(printer::print(&s).contains("on timer.fires\n    p ->\n      ()"), "{}", printer::print(&s));
+    let s = parse("component C\n  on timer.fires\n    p -> ()\n  end\nend\n").unwrap();
+    assert!(printer::print(&s).contains("on timer.fires\n    p ->\n      ()\n  end"), "{}", printer::print(&s));
 }
 
 #[test]

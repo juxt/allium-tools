@@ -96,6 +96,7 @@ component LossyChannel(T : Type, duplicates : Boolean)
 
   on append
     m -> in-flight(m) := in-flight(m) + 1
+  end
 
   action deliver(m)                                -- any message in flight, at any time: delay and reordering
     when in-flight(m) > 0
@@ -128,9 +129,11 @@ component Countdown(K : Type) satisfies Timer(K)
 
   on start
     k -> armed(k) := true
+  end
 
   on cancel
     k -> armed(k) := false
+  end
 
   action fires(k)
     when armed(k)
@@ -192,6 +195,7 @@ component PaymentDesk(
                    waiting -> step(p) := answered-with(a),
                               timer.cancel(p)
                    _       -> ()
+  end
 
   -- The timeout stops the waiting, not the request (formerly `time-out`, whose guard is now the match).
   on timer.fires
@@ -203,6 +207,7 @@ component PaymentDesk(
                    tries(p) := tries(p) + 1
           false -> step(p) := gave-up
       _ -> ()
+  end
 end
 
 -- ── THE PAYMENT SERVER ─────────────────────────────────────────────────────────────────────────────────
@@ -245,13 +250,14 @@ component PaymentServer(
                         true ->
                           balance(from(p)) := balance(from(p)) - amount(p),
                           answer(key(p)) := some(paid),
-                          recorded-at(key(p)) := some(taken + 1),
+                          recorded-at(key(p)) := some(taken),
                           postings.append(debited(p, from(p), amount(p))),
                           replies.append(answered(p, paid))
                         false ->
                           answer(key(p)) := some(declined),
-                          recorded-at(key(p)) := some(taken + 1),
+                          recorded-at(key(p)) := some(taken),
                           replies.append(answered(p, declined))
+  end
 
   -- The record expires once the server has taken n more requests.
   action forget(k)

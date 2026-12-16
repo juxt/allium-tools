@@ -104,6 +104,7 @@ component RandomOtpGenerator(
         tk <- otp-token(alphabet, length)
         to-user.send(sms(rq, tk))
       end
+  end
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────

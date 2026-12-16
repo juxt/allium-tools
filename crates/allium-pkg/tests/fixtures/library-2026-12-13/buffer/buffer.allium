@@ -59,6 +59,7 @@ component BoundedBuffer(Item : Type, capacity : Natural, policy : FullPolicy,
 
   on offer
     x -> asking(x) := true
+  end
 
   action answers(x, a)
     when asking(x) = true,
@@ -89,8 +90,9 @@ component BoundedBuffer(Item : Type, capacity : Natural, policy : FullPolicy,
 
   action overtakes(n)
     when head < n, n < tail
-    then held(head) := held(n),
-         held(n) := held(head)
+    then match held(head)
+           x -> held(head) := held(n),
+                held(n) := x
 
   action restarts
     then every n. held(n) := none,

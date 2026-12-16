@@ -53,6 +53,7 @@ component KafkaProducer-0-10-2(
          session-of(next) := session,
          next := next + 1,
          sent.append(m)
+  end
 
   action deliver(m, n)
     when open = true,
@@ -90,12 +91,14 @@ component KafkaProducer-0-10-2(
       open := false
     backwards ->
       ()
+  end
 
   on link.heals
     forwards ->
       open := true
     backwards ->
       ()
+  end
 end
 
 -- A producer whose requests never land after the client has reported them failed.

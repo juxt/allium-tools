@@ -138,6 +138,7 @@ component PaymentDesk(
         waiting -> step(p) := done,
                    timer.cancel(p)
         _       -> ()
+  end
 
   on timer.fires
     p ->
@@ -150,9 +151,11 @@ component PaymentDesk(
             false -> step(p) := done,
                      outcomes.append(gave-up(p))
         _ -> ()
+  end
 
   on outcomes.acknowledged
     _ -> ()
+  end
 end
 
 component PaymentServer(
@@ -185,16 +188,18 @@ component PaymentServer(
             true ->
               balance(from(p)) := balance(from(p)) - amount(p),
               answer(key(p)) := some(paid),
-              recorded-at(key(p)) := some(taken + 1),
+              recorded-at(key(p)) := some(taken),
               postings.append(debited(p, from(p), amount(p))),
               replies.send(answered(p, paid))
             false ->
               answer(key(p)) := some(declined),
-              recorded-at(key(p)) := some(taken + 1),
+              recorded-at(key(p)) := some(taken),
               replies.send(answered(p, declined))
+  end
 
   on postings.acknowledged
     _ -> ()
+  end
 
   action forget(k)
     when some(t) <- recorded-at(k), taken >= t + window

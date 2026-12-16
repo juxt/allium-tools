@@ -140,9 +140,11 @@ component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
   on begin
     t -> phase(t) := active,
          history.append(begun(t))
+  end
 
   on read
     (t, s) -> reading(t, s) := true
+  end
 
   action returns(t, s, v)
     when reading(t, s), phase(t) = active,
@@ -154,6 +156,7 @@ component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
+  end
 
   action written(t, s, v)
     when writing(t, s) = some(v), phase(t) = active,
@@ -165,9 +168,11 @@ component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
 
   on select
     t -> <placeholder: matched against `current` and t's own buffered writes>
+  end
 
   on commit
     t -> committing(t) := true
+  end
 
   action ends(t, o)
     when phase(t) = active, o = aborted or committing(t)
@@ -195,6 +200,7 @@ component SnapshotStore(order : Order, history : AppendLog(Event, order))
   on begin
     t -> phase(t) := active,
          history.append(begun(t))
+  end
 
   action takes-snapshot(t)
     when phase(t) = active, snapshot(t) = none
@@ -202,6 +208,7 @@ component SnapshotStore(order : Order, history : AppendLog(Event, order))
 
   on read
     (t, s) -> reading(t, s) := true
+  end
 
   action returns(t, s, v)
     when reading(t, s), phase(t) = active, snapshot(t) <> none,
@@ -214,6 +221,7 @@ component SnapshotStore(order : Order, history : AppendLog(Event, order))
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
+  end
 
   action written(t, s, v)
     when writing(t, s) = some(v), phase(t) = active, snapshot(t) <> none
@@ -223,9 +231,11 @@ component SnapshotStore(order : Order, history : AppendLog(Event, order))
 
   on select
     t -> <placeholder: matched against the snapshot and t's own buffered writes>
+  end
 
   on commit
     t -> committing(t) := true
+  end
 
   action ends(t, o)
     when phase(t) = active,
@@ -255,9 +265,11 @@ component LockingStore(order : Order, history : AppendLog(Event, order))
   on begin
     t -> phase(t) := active,
          history.append(begun(t))
+  end
 
   on read
     (t, s) -> reading(t, s) := true
+  end
 
   action returns(t, s, v)
     when reading(t, s), phase(t) = active,
@@ -271,6 +283,7 @@ component LockingStore(order : Order, history : AppendLog(Event, order))
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
+  end
 
   action written(t, s, v)
     when writing(t, s) = some(v), phase(t) = active,
@@ -283,9 +296,11 @@ component LockingStore(order : Order, history : AppendLog(Event, order))
 
   on select
     t -> <placeholder: matched against `current` and t's own buffered writes, taking no lock>
+  end
 
   on commit
     t -> committing(t) := true
+  end
 
   action ends(t, o)
     when phase(t) = active, o = aborted or committing(t)
@@ -320,9 +335,11 @@ component SerialStore(order : Order, history : AppendLog(Event, order))
   on begin
     t -> phase(t) := active,
          history.append(begun(t))
+  end
 
   on read
     (t, s) -> reading(t, s) := true
+  end
 
   action returns(t, s, v, n)
     when reading(t, s), phase(t) = active, n <= commits,
@@ -336,6 +353,7 @@ component SerialStore(order : Order, history : AppendLog(Event, order))
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
+  end
 
   action written(t, s, v)
     when writing(t, s) = some(v), phase(t) = active
@@ -346,9 +364,11 @@ component SerialStore(order : Order, history : AppendLog(Event, order))
   on select
     t -> <placeholder: matched against any one committed state and t's own buffered writes, recorded as a
           predicate read for the commit test>
+  end
 
   on commit
     t -> committing(t) := true
+  end
 
   action ends(t, o)
     when phase(t) = active,

@@ -73,7 +73,12 @@ Room for the search (the ledger says when either cut a search short):
 Migration (a tool, not language):
   --migrate FILE...  rewrite each file into the surface of 2026-12-16 in place, printing every
                      change (handlers as arms; contract events by type); a rewrite that does not
-                     read back the same is refused
+                     read back the same is refused. In a file still in the old surface, every
+                     effect whose meaning changes now that effects happen in order (it reads what
+                     an earlier effect of the step writes) is listed and rewritten to keep its
+                     meaning; one it cannot rewrite is listed as NOT rewritten and fails the run
+  --reads-after-writes FILE...
+                     list every effect that reads what an earlier effect of its step writes
 
 Inputs:
   --library PATH     a library file, or a directory of them (`*.allium`); any number
@@ -178,6 +183,10 @@ fn migrate(files: &[String]) -> ExitCode {
                 for n in &m.notes {
                     println!("{f}:{n}");
                 }
+                // An effect left to rewrite by hand fails the run, the file rewritten all the same.
+                if m.notes.iter().any(|n| n.contains("NOT rewritten")) {
+                    ok = false;
+                }
                 if m.text != src {
                     if let Err(e) = std::fs::write(f, &m.text) {
                         eprintln!("{f}: {e}");
@@ -198,6 +207,17 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--migrate") {
         return migrate(&args[1..]);
+    }
+    // Every effect that reads what an earlier effect of its step writes (effects in order,
+    // 2026-12-16): to review a file, changing nothing.
+    if args.first().map(String::as_str) == Some("--reads-after-writes") {
+        for f in &args[1..] {
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            for c in allium_surface::migrate::changed_effects(&src) {
+                println!("{f}:{}: `{}` reads `{}`, set by `{}` (line {}){}", c.line, c.text, c.place, c.writer, c.writer_line, if c.definite { "" } else { " on some paths" });
+            }
+        }
+        return ExitCode::SUCCESS;
     }
     let mut opts = Options::default();
     let mut spec = None;

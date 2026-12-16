@@ -51,6 +51,7 @@ end
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 component Lock(pick : Pick, events : AppendLog(LockEvent))

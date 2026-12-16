@@ -9,6 +9,7 @@ type Event = started(j : Job) | done(j : Job) | gave-up(j : Job)
 component Ledger(T : Type) satisfies AppendLog(T)
   on append
     _ -> ()
+  end
 end
 
 contract Finishes(out : AppendLog(Event))

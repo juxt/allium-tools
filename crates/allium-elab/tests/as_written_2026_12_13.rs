@@ -47,7 +47,7 @@ pub const FLIP: &str = "component C
   state c : Colour = green
   action step
     when n < 2
-    then n := n + 1, c := flip(n = 0)
+    then c := flip(n = 0), n := n + 1
   guarantee green-after-two : n = 2 implies c = green
 end
 ";

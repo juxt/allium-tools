@@ -199,7 +199,7 @@ fn the_version_printed_is_the_manifest_s_where_a_file_writes_another() {
     let dir = std::env::temp_dir().join(format!("allium-version-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("allium.library"), "library shelf\nversion 4\n").unwrap();
-    let lib = "library shelf version 2\n\ncomponent Shelf satisfies RecordStore\n  on write\n    (s, v) -> ()\nend\n";
+    let lib = "library shelf version 2\n\ncomponent Shelf satisfies RecordStore\n  on write\n    (s, v) -> ()\n  end\nend\n";
     let path = dir.join("shelf.allium");
     std::fs::write(&path, lib).unwrap();
     let opts = Options { scope: Scope { steps: 1, ..Scope::default() }, libraries: vec![LibrarySource { name: path.display().to_string(), text: lib.into() }], ..Options::default() };

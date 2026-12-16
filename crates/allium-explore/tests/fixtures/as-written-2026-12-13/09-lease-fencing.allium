@@ -124,6 +124,7 @@ component TokenLeaseServer(
   on clock.reads
     v ->
       now := v
+  end
 
   -- All of one handler's assignments read the state before it: the grant carries token + 1, and so does the log.
   on <placeholder: delivery from inbox>
@@ -133,10 +134,10 @@ component TokenLeaseServer(
           holder := some(h),
           expires := now + ttl,
           token := token + 1,
-          grants.append(grant(h, ttl, token + 1)),
+          grants.append(grant(h, ttl, token)),
           match h = runner-1
-            true  -> to-1.send(granted(ttl, token + 1))
-            false -> to-2.send(granted(ttl, token + 1))
+            true  -> to-1.send(granted(ttl, token))
+            false -> to-2.send(granted(ttl, token))
         false ->
           match h = runner-1
             true  -> to-1.send(refused)
@@ -145,6 +146,7 @@ component TokenLeaseServer(
       match holder = some(h)
         true  -> holder := none
         false -> ()                               -- a release from a holder whose lease has passed to another
+  end
 end
 
 -- ── THE STORE THAT TAKES THE POSTINGS ──────────────────────────────────────────────────────────────────
@@ -195,6 +197,7 @@ component InterestStore(
           to-1.send(answers(k, p, stale))
         already-done ->
           to-1.send(answers(k, p, already-done))
+  end
 
   on <placeholder: delivery from from-2>
     is-done(d) ->
@@ -210,6 +213,7 @@ component InterestStore(
           to-2.send(answers(k, p, stale))
         already-done ->
           to-2.send(answers(k, p, already-done))
+  end
 end
 
 -- ── A BATCH RUNNER ─────────────────────────────────────────────────────────────────────────────────────
@@ -236,6 +240,7 @@ component InterestRunner(
   on clock.reads
     v ->
       now := v
+  end
 
   action start
     when step = idle
@@ -261,6 +266,7 @@ component InterestRunner(
       match step
         asking-lock -> step := idle
         _           -> ()
+  end
 
   on <placeholder: delivery from from-store>
     tells-done(e, b) ->
@@ -275,6 +281,7 @@ component InterestRunner(
       match step = posting and k = token
         true  -> step := finished, to-lock.send(releases(me))
         false -> ()                                -- an answer to a write I made before a restart
+  end
 
   action posts
     when step = ready, now < lease-ends

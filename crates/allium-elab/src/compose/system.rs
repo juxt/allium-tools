@@ -281,8 +281,32 @@ impl Piece {
         Ok(self.join(&moved))
     }
 
-    /// This piece followed by `next`, a later part of the same action: every part of one action
-    /// reads the state before it (Event-B), so nothing is checked.
+    /// The changes this piece makes to the states in `clash`, for reading after it; an error
+    /// where one is not a change of state this reading follows.
+    fn changes_to(&self, clash: &BTreeSet<String>, decl: &str, span: Span) -> Result<Vec<&Effect>, ElabError> {
+        let changes: Vec<&Effect> = self.effects.iter().filter(|e| effect_head(e).is_some_and(|h| clash.contains(h))).collect();
+        if changes.iter().any(|e| !matches!(e, Effect::Assign { .. } | Effect::Becomes { .. } | Effect::Every { .. })) {
+            return Err(err(span, decl, format!(
+                "one step here reads {} after an earlier part of the same step changes it in a way not yet followed",
+                clash.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Ok(changes)
+    }
+
+    /// `e`, a later effect of the same step reading `reads`, with each read of a state this
+    /// piece changes replaced by the value it leaves (effects in order, decided 2026-12-16).
+    fn effect_after_parts(&self, e: &Effect, reads: &BTreeSet<String>, decl: &str) -> Result<Effect, ElabError> {
+        let clash: BTreeSet<String> = reads.intersection(&self.writes).cloned().collect();
+        if clash.is_empty() {
+            return Ok(e.clone());
+        }
+        let changes = self.changes_to(&clash, decl, Span::default())?;
+        Ok(effect_after(e, &changes, &clash))
+    }
+
+    /// This piece followed by `next`, a later part of the same action that does not read what
+    /// this piece writes (see [`Piece::then`]).
     fn join(&self, next: &Piece) -> Piece {
         let mut p = self.clone();
         p.params.extend(next.params.iter().cloned());
@@ -3647,7 +3671,7 @@ impl<'a> Design<'a> {
                     let mut next = Vec::new();
                     for inner in self.expand(inst, &arm_effects, &bound, decl)? {
                         for p in &paths {
-                            next.push(p.join(&head).join(&inner));
+                            next.push(p.then(&head, decl, m.span)?.then(&inner, decl, m.span)?);
                         }
                     }
                     paths = next;
@@ -3665,7 +3689,7 @@ impl<'a> Design<'a> {
                         let effects: Vec<Effect> = arm.effects.iter().map(|x| self.subst_effect(x, &mut Vec::new(), &f)).collect();
                         for inner in self.expand(inst, &effects, params, decl)? {
                             for p in &paths {
-                                let mut q = p.join(&inner);
+                                let mut q = p.then(&inner, decl, m.span)?;
                                 q.labels.insert(p.labels.len(), printer::expr(&arm.pattern));
                                 next.push(q);
                             }
@@ -3700,7 +3724,7 @@ impl<'a> Design<'a> {
                             if residual.is_empty() && !kept {
                                 for inner in self.expand(inst, &effects, params, decl)? {
                                     for p in &paths {
-                                        let mut q = p.join(&inner);
+                                        let mut q = p.then(&inner, decl, m.span)?;
                                         q.labels.insert(p.labels.len(), printer::expr(&arm.pattern));
                                         next.push(q);
                                     }
@@ -3733,7 +3757,7 @@ impl<'a> Design<'a> {
                             let head = Piece { guards, labels: vec![printer::expr(&arm.pattern)], reads, ..Default::default() };
                             for inner in self.expand(inst, &effects, &bound, decl)? {
                                 for p in &paths {
-                                    next.push(p.join(&head).join(&inner));
+                                    next.push(p.then(&head, decl, m.span)?.then(&inner, decl, m.span)?);
                                 }
                             }
                             continue;
@@ -3761,7 +3785,7 @@ impl<'a> Design<'a> {
                         bound.extend(pattern_names(&pattern));
                         for inner in self.expand(inst, &arm_effects, &bound, decl)? {
                             for p in &paths {
-                                next.push(p.join(&head).join(&inner));
+                                next.push(p.then(&head, decl, m.span)?.then(&inner, decl, m.span)?);
                             }
                         }
                     }
@@ -3781,15 +3805,24 @@ impl<'a> Design<'a> {
                 }
                 Effect::Bare(x) if output_of(x).is_some() => {
                     let (target, action, args) = output_of(x).unwrap();
-                    // The arguments read the state before the action, as every part of it does: an
-                    // output's content is fixed when it is sent (`freeze_message`).
-                    let args: Vec<Expr> = args.iter().map(|a| {
-                        let r = self.rename(inst, a, params);
-                        self.freeze_message(&r)
-                    }).collect();
-                    let inputs = self.input(inst, &target, &action, &args, decl, x.span)?;
+                    // The arguments read the state the earlier parts of the step leave (effects in
+                    // order, decided 2026-12-16), written in terms of the state before the step;
+                    // an output's content is fixed when it is sent (`freeze_message`).
+                    let renamed: Vec<Expr> = args.iter().map(|a| self.rename(inst, a, params)).collect();
                     let mut next = Vec::new();
+                    let mut shared: Option<Vec<Piece>> = None;
                     for p in &paths {
+                        let after: Vec<Expr> = renamed.iter().map(|r| self.read_after(p, r, decl, x.span)).collect::<Result<_, _>>()?;
+                        let inputs = if after == renamed {
+                            if shared.is_none() {
+                                let frozen: Vec<Expr> = renamed.iter().map(|r| self.freeze_message(r)).collect();
+                                shared = Some(self.input(inst, &target, &action, &frozen, decl, x.span)?);
+                            }
+                            shared.clone().unwrap()
+                        } else {
+                            let frozen: Vec<Expr> = after.iter().map(|r| self.freeze_message(r)).collect();
+                            self.input(inst, &target, &action, &frozen, decl, x.span)?
+                        };
                         for i in &inputs {
                             next.push(p.then(i, decl, x.span)?);
                         }
@@ -3818,7 +3851,9 @@ impl<'a> Design<'a> {
                         }
                         let every = Effect::Every { binders: binders.clone(), effect: Box::new(r.clone()) };
                         for p in paths.iter_mut() {
-                            p.effects.push(every.clone());
+                            // It reads what the earlier parts of the step left (in order, 2026-12-16).
+                            let e = p.effect_after_parts(&every, &reads, decl)?;
+                            p.effects.push(e);
                             p.writes.insert(h.clone());
                             p.reads.extend(reads.iter().cloned());
                         }
@@ -3849,13 +3884,13 @@ impl<'a> Design<'a> {
                             return Err(err(Span::default(), decl, format!("`{}` changes `{h}`, which is not state of `{inst}`: a component changes only its own state; another's changes through its own actions", printer::effect(other))));
                         }
                     }
-                    let piece = Piece { effects: vec![r], reads, writes, ..Default::default() };
                     for p in paths.iter_mut() {
-                        // Effects of one action all read the state before it (Event-B): no
-                        // read-after-write check within one action.
-                        p.effects.extend(piece.effects.iter().cloned());
-                        p.writes.extend(piece.writes.iter().cloned());
-                        p.reads.extend(piece.reads.iter().cloned());
+                        // Effects in one step happen in order (decided 2026-12-16): this one reads
+                        // what the earlier ones set, written in terms of the state before the step.
+                        let e = p.effect_after_parts(&r, &reads, decl)?;
+                        p.effects.push(e);
+                        p.writes.extend(writes.iter().cloned());
+                        p.reads.extend(reads.iter().cloned());
                     }
                 }
             }
@@ -4013,6 +4048,19 @@ impl<'a> Design<'a> {
     }
 
     /// The flat state an expression reads.
+    /// `e`, read after the earlier parts `p` of the same step (effects in order, decided
+    /// 2026-12-16): each read of a state `p` changes is replaced by the value `p` leaves it with.
+    fn read_after(&self, p: &Piece, e: &Expr, decl: &str, span: Span) -> Result<Expr, ElabError> {
+        let mut reads = BTreeSet::new();
+        self.state_names(e, &mut reads);
+        let clash: BTreeSet<String> = reads.intersection(&p.writes).cloned().collect();
+        if clash.is_empty() {
+            return Ok(e.clone());
+        }
+        let changes = p.changes_to(&clash, decl, span)?;
+        Ok(value_after(e, &changes, &clash))
+    }
+
     fn state_names(&self, e: &Expr, out: &mut BTreeSet<String>) {
         // What an output carries was read by its sender, before the step.
         if head_name(e) == Some("$sent") && matches!(e.kind, ExprKind::Apply { .. }) {

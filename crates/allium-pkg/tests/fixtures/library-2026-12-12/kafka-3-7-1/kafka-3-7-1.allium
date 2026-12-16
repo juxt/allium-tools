@@ -89,8 +89,8 @@ component Kafka-3-7-1(
         turned-away(r) := true
       false ->
         at(partition-of(r), end(partition-of(r))) := some(r),
-        end(partition-of(r)) := end(partition-of(r)) + 1,
-        owed(partition-of(r), end(partition-of(r))) := true
+        owed(partition-of(r), end(partition-of(r))) := true,
+        end(partition-of(r)) := end(partition-of(r)) + 1
 
   action acknowledged(r, o)
     when owed(partition-of(r), o),

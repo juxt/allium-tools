@@ -28,6 +28,7 @@ component AmountReader(source : OurKafka)
 
   on source.hand
     (c, r, o) -> counted(r) := counted(r) + 1
+  end
 
   guarantee amounts-read-correctly : every r. decoded(r) = sent-amount(r)
     by decodes-big-endian

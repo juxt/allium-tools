@@ -20,6 +20,8 @@ use crate::parser::{self, reading_old_handlers};
 #[derive(Debug, Default)]
 pub struct Migration {
     pub text: String,
+    /// Was any handler in the form withdrawn on 2026-12-16 (`on e(m) then ...`)?
+    pub old_surface: bool,
     /// One line per change, `line N: ...` (line numbers of the old text).
     pub notes: Vec<String>,
 }
@@ -52,7 +54,7 @@ pub fn handlers(src: &str) -> Result<Migration, String> {
     }
     let text = out.join("\n");
     if notes.is_empty() {
-        return Ok(Migration { text, notes });
+        return Ok(Migration { text, old_surface: notes.iter().any(|n| n.contains("` -> `")), notes });
     }
     let new_parsed = parser::parse_with_recovery(&text);
     let messages = |es: &[crate::ParseError]| es.iter().map(|e| e.message.clone()).collect::<Vec<_>>();
@@ -78,12 +80,21 @@ pub fn handlers(src: &str) -> Result<Migration, String> {
             b.lines().nth(at).unwrap_or("")
         ));
     }
-    Ok(Migration { text, notes })
+    Ok(Migration { text, old_surface: notes.iter().any(|n| n.contains("` -> `")), notes })
 }
 
 /// Every rewrite of 2026-12-16 in turn.
+///
+/// The effects are rewritten only in a file still in the old surface (one the handler rewrite
+/// changed): in a file already migrated, an effect reading an earlier write means what it says,
+/// and rewriting it again would change it. [`effects_in_order`] alone rewrites any file.
 pub fn migrate(src: &str) -> Result<Migration, String> {
-    handlers(src)
+    let h = handlers(src)?;
+    if !h.old_surface {
+        return Ok(h);
+    }
+    let e = effects_in_order(&h.text)?;
+    Ok(Migration { text: e.text, old_surface: true, notes: h.notes.into_iter().chain(e.notes).collect() })
 }
 
 /// The member lists of every container in the file.
@@ -220,7 +231,17 @@ fn rewrite_action(a: &Action, toks: &[Token], lines: &[&str], src: &str, notes: 
         t = closing(toks, t) + 1;
     }
     if !matches!(&toks[t].tok, Tok::Ident(s) if s == "then") {
-        return Ok(None);
+        // A handler of the new form ended by layout (the morning of 2026-12-16): closed with
+        // `end` (core forms Q8).
+        let last = toks.iter().rposition(|x| x.span.end <= a.span.end).unwrap_or(i0);
+        // Closed already: an `end` at the handler's column (a `do ... end` inside ends elsewhere).
+        if matches!(&toks[last].tok, Tok::Ident(s) if s == "end") && toks[last].span.column == toks[i0].span.column {
+            return Ok(None);
+        }
+        let mut new: Vec<String> = lines[lo..=hi].iter().map(|l| l.to_string()).collect();
+        new.push(format!("{indent}end"));
+        notes.push(format!("line {}: `{}` closed with `end` (line {})", lo + 1, lines[lo].trim(), hi + 2));
+        return Ok(Some((lo, hi, new)));
     }
     let head_comment = if line_of(src, toks[t].span.start) == lo { trailing_comment(lines[lo]).map(str::to_string) } else { None };
     let first = &toks[t + 1];
@@ -250,7 +271,8 @@ fn rewrite_action(a: &Action, toks: &[Token], lines: &[&str], src: &str, notes: 
         for l in &lines[from..=hi] {
             new.push(shift(l, by));
         }
-        notes.push(format!("line {}: `{}` -> `{}` with the arms of `match {}`", lo + 1, lines[lo].trim(), new[0].trim(), printer_expr(&m.scrutinee)));
+        new.push(format!("{indent}end"));
+        notes.push(format!("line {}: `{}` -> `{}` with the arms of `match {}`, and `end`", lo + 1, lines[lo].trim(), new[0].trim(), printer_expr(&m.scrutinee)));
         return Ok(Some((lo, hi, new)));
     }
     let raw = |e: &Expr| src[e.span.start..e.span.end].to_string();
@@ -283,7 +305,8 @@ fn rewrite_action(a: &Action, toks: &[Token], lines: &[&str], src: &str, notes: 
             new.push(shift(l, by));
         }
     }
-    notes.push(format!("line {}: `{}` -> `{}` with the arm `{pattern} -> ...`", lo + 1, lines[lo].trim(), new[0].trim()));
+    new.push(format!("{indent}end"));
+    notes.push(format!("line {}: `{}` -> `{}` with the arm `{pattern} -> ...`, and `end`", lo + 1, lines[lo].trim(), new[0].trim()));
     Ok(Some((lo, hi, new)))
 }
 
@@ -375,7 +398,305 @@ mod tests {
         let m = handlers(src).unwrap();
         assert_eq!(
             m.text,
-            "component C(timer : T)\n  state step(p : P) : S = idle\n\n  on timer.fires\n    p ->\n      match step(p)\n        waiting -> step(p) := done\n        _ -> ()\n\n  on replies.deliver\n    answered(p, _) -> ()\n\n  on outcomes.acknowledged\n    _ -> ()\nend\n"
+            "component C(timer : T)\n  state step(p : P) : S = idle\n\n  on timer.fires\n    p ->\n      match step(p)\n        waiting -> step(p) := done\n        _ -> ()\n  end\n\n  on replies.deliver\n    answered(p, _) -> ()\n  end\n\n  on outcomes.acknowledged\n    _ -> ()\n  end\nend\n"
         );
     }
+}
+
+// ── Effects in one step happen in order (DECISIONS 2026-12-16, core forms Q1) ──────────────────
+
+/// An effect whose meaning changes when the effects of one step are read in order: it reads a
+/// place an earlier effect of the same step writes. Before 2026-12-16 every effect read the state
+/// before the step (Event-B); now each sees what the effects before it set.
+#[derive(Clone, Debug)]
+pub struct ChangedEffect {
+    /// The 1-based line of the effect, and its text.
+    pub line: u32,
+    pub text: String,
+    /// The place it reads, and the effect before it that writes it (its line and text).
+    pub place: String,
+    pub writer_line: u32,
+    pub writer: String,
+    /// Is the earlier write made on every path to this effect (not only in some arm of an
+    /// earlier `match`)?
+    pub definite: bool,
+    /// The byte range of what reads (a change's target and value, an output, a `match`'s
+    /// scrutinee): where a rewrite edits.
+    range: (usize, usize),
+    /// The earlier writes it reads, each made on every path and a change of state (`T := V`):
+    /// their target and value as written, for the rewrite.
+    rewrites: Vec<(String, String)>,
+}
+
+/// A place an effect writes: a state's name, or `x.` for an output to `x` (which changes `x`).
+#[derive(Clone, Debug)]
+struct Write {
+    place: String,
+    line: u32,
+    text: String,
+    definite: bool,
+    /// `T := V` as written, for a change of state.
+    assign: Option<(String, String)>,
+}
+
+fn expr_reads(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Name(n) => out.push(n.clone()),
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Name(x) = &target.kind {
+                out.push(format!("{x}."));
+                out.push(format!("{x}.{field}"));
+            }
+        }
+        _ => {}
+    }
+    for c in e.children() {
+        expr_reads(c, out);
+    }
+}
+
+fn head(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n.clone()),
+        ExprKind::Apply { function, .. } => head(function),
+        ExprKind::Field { target, field } => match &target.kind {
+            ExprKind::Name(x) => Some(format!("{x}.{field}")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The output `x.f(args)` an effect is, if it is one: `x`.
+fn output_target(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Apply { function, .. } => match &function.kind {
+            ExprKind::Field { target, .. } => match &target.kind {
+                ExprKind::Name(x) => Some(x.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+        ExprKind::Field { target, .. } => match &target.kind {
+            ExprKind::Name(x) => Some(x.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn target_args(t: &Expr, out: &mut Vec<String>) {
+    if let ExprKind::Apply { args, .. } = &t.kind {
+        for a in args {
+            expr_reads(&a.value, out);
+        }
+    }
+}
+
+/// Walk one step's effects in order, recording each that reads what an earlier one wrote.
+fn walk_effects(effects: &[Effect], written: &mut Vec<Write>, src: &str, out: &mut Vec<ChangedEffect>) {
+    for e in effects {
+        let line = |at: usize| line_of(src, at) as u32 + 1;
+        // What this effect reads, where, and what it writes.
+        let (reads, range, writes): (Vec<String>, Option<(usize, usize)>, Vec<Write>) = match e {
+            Effect::Assign { target, value } | Effect::Becomes { target, value } => {
+                let mut r = Vec::new();
+                target_args(target, &mut r);
+                expr_reads(value, &mut r);
+                let text = src[target.span.start..value.span.end].to_string();
+                let place = head(target).unwrap_or_default();
+                let tgt = src[target.span.start..target.span.end].to_string();
+                let val = src[value.span.start..value.span.end].to_string();
+                (r, Some((target.span.start, value.span.end)), vec![Write { place, line: line(target.span.start), text, definite: true, assign: Some((tgt, val)) }])
+            }
+            Effect::Bare(x) => {
+                let inner = match &x.kind {
+                    ExprKind::Not(i) => i,
+                    _ => x,
+                };
+                let mut r = Vec::new();
+                let text = src[x.span.start..x.span.end].to_string();
+                let w = match output_target(inner) {
+                    Some(t) => {
+                        if let ExprKind::Apply { args, .. } = &inner.kind {
+                            for a in args {
+                                expr_reads(&a.value, &mut r);
+                            }
+                        }
+                        format!("{t}.")
+                    }
+                    None => {
+                        target_args(inner, &mut r);
+                        head(inner).unwrap_or_default()
+                    }
+                };
+                (r, Some((x.span.start, x.span.end)), vec![Write { place: w, line: line(x.span.start), text, definite: true, assign: None }])
+            }
+            Effect::Every { effect, .. } => {
+                // The binders are new names; what the inner effect reads and writes is the step's.
+                let mut inner = Vec::new();
+                let before = written.len();
+                walk_effects(std::slice::from_ref(effect), written, src, &mut inner);
+                out.extend(inner);
+                let _ = before;
+                continue;
+            }
+            Effect::Match(m) => {
+                let mut r = Vec::new();
+                expr_reads(&m.scrutinee, &mut r);
+                (r, Some((m.scrutinee.span.start, m.scrutinee.span.end)), Vec::new())
+            }
+            Effect::Nothing(_) => (Vec::new(), None, Vec::new()),
+        };
+        if let Some((a, b)) = range {
+            let hits: Vec<&Write> = written.iter().filter(|w| reads.iter().any(|r| r == &w.place || (w.place.ends_with('.') && r.starts_with(&w.place)))).collect();
+            if let Some(w) = hits.last() {
+                let text = match e {
+                    Effect::Match(_) => format!("match {}", &src[a..b]),
+                    _ => src[a..b].to_string(),
+                };
+                out.push(ChangedEffect {
+                    line: line(a),
+                    text,
+                    place: w.place.trim_end_matches('.').to_string(),
+                    writer_line: w.line,
+                    writer: w.text.clone(),
+                    definite: hits.iter().all(|w| w.definite),
+                    range: (a, b),
+                    rewrites: if hits.iter().all(|w| w.definite && w.assign.is_some()) {
+                        // The latest write of each place.
+                        let mut seen = Vec::new();
+                        let mut out = Vec::new();
+                        for w in hits.iter().rev() {
+                            if !seen.contains(&w.place) {
+                                seen.push(w.place.clone());
+                                out.push(w.assign.clone().unwrap());
+                            }
+                        }
+                        out
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        }
+        if let Effect::Match(m) = e {
+            // Each arm starts from what was written before the match; after it, what any arm
+            // wrote may have been written.
+            let mut after = Vec::new();
+            for arm in &m.arms {
+                let mut w = written.clone();
+                walk_effects(&arm.effects, &mut w, src, out);
+                after.extend(w.into_iter().skip(written.len()).map(|mut x| {
+                    x.definite = false;
+                    x
+                }));
+            }
+            written.extend(after);
+        }
+        written.extend(writes);
+    }
+}
+
+/// Every effect of every action and handler whose meaning changes when the effects of one step
+/// are read in order, in the order of the file.
+pub fn changed_effects(src: &str) -> Vec<ChangedEffect> {
+    let parsed = parser::parse_with_recovery(src);
+    let mut out = Vec::new();
+    for members in containers(&parsed.spec) {
+        for m in members {
+            let Member::Action(a) = m else { continue };
+            walk_effects(a.effect_list(), &mut Vec::new(), src, &mut out);
+        }
+    }
+    out.sort_by_key(|c| c.range.0);
+    out
+}
+
+/// List every effect whose meaning changes under in-order effects, and rewrite each to keep the
+/// meaning it had: where the earlier write is `x := x + c` on every path, a read of `x + c`
+/// becomes `x`. Any other is listed as needing a rewrite by hand (`NOT rewritten`); the rest of
+/// the file is still rewritten.
+pub fn effects_in_order(src: &str) -> Result<Migration, String> {
+    let changed = changed_effects(src);
+    let mut text = src.to_string();
+    let mut notes = Vec::new();
+    let mut by_hand = Vec::new();
+    for c in changed.iter().rev() {
+        let what = format!(
+            "line {}: `{}` reads `{}`, which `{}` (line {}) sets earlier in the same step{}",
+            c.line,
+            c.text,
+            c.place,
+            c.writer,
+            c.writer_line,
+            if c.definite { "" } else { " on some paths" }
+        );
+        let rewritten = if c.rewrites.is_empty() { None } else { rewrite_reads(&text[c.range.0..c.range.1], &c.rewrites, &c.place) };
+        match rewritten {
+            Some(new) => {
+                notes.push(format!("{what}; rewritten to `{new}`, keeping its meaning"));
+                text.replace_range(c.range.0..c.range.1, &new);
+            }
+            None => by_hand.push(format!("{what}; NOT rewritten: rewrite it by hand (move the change after the effects that read the old value, or name the old value with a `match`)")),
+        }
+    }
+    notes.reverse();
+    by_hand.reverse();
+    notes.extend(by_hand);
+    Ok(Migration { text, old_surface: false, notes })
+}
+
+
+/// The text of an effect read after the earlier writes `T := V`, rewritten to read what it read
+/// before (the state before the step): `V` as written becomes `T` (the new value is what `V` was).
+/// None where a read of the place is left that this does not cover. (`T - k` for the old value
+/// of `T := T + k` is exact but refused by the check that a count is never negative, which reads
+/// only the guard; such a read is left to be rewritten by hand, usually by moving the change
+/// after the effects that read the old value.)
+fn rewrite_reads(text: &str, writes: &[(String, String)], place: &str) -> Option<String> {
+    let mut out = text.to_string();
+    let mut marks: Vec<String> = Vec::new();
+    for (i, (t, v)) in writes.iter().enumerate() {
+        let new_mark = format!("\u{1}{i}n\u{1}");
+        // Only a value that reads the old one (`T + 1`, `later(now, T + 1)`) is taken for it.
+        if replace_text(v, t, "").len() != v.len() {
+            out = replace_text(&out, v, &new_mark);
+        }
+        marks.push(format!("{new_mark}\u{2}{t}"));
+    }
+    // A read of a written place left over: not covered.
+    let heads: Vec<String> = writes.iter().map(|(t, _)| t.split('(').next().unwrap_or(t).to_string()).chain([place.to_string()]).collect();
+    let (toks, _) = lex(&out.replace('\u{1}', " "));
+    if toks.iter().any(|t| matches!(&t.tok, Tok::Ident(n) if heads.contains(n))) {
+        return None;
+    }
+    for m in &marks {
+        let (from, to) = m.split_once('\u{2}').unwrap();
+        out = out.replace(from, to);
+    }
+    (out != text).then_some(out)
+}
+
+/// `text` with each occurrence of `x` that is not part of a longer name replaced by `by`.
+fn replace_text(text: &str, x: &str, by: &str) -> String {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < text.len() {
+        if text[i..].starts_with(x) {
+            let before = text[..i].chars().next_back();
+            let after = text[i + x.len()..].chars().next();
+            let ends_in_name = x.chars().next_back().is_some_and(is_name);
+            if !before.is_some_and(is_name) && (!ends_in_name || !after.is_some_and(is_name)) {
+                out.push_str(by);
+                i += x.len();
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
 }

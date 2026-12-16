@@ -121,6 +121,7 @@ component Writer(
   on clock.reads
     v ->
       now := <placeholder: as-stamp(v)>
+  end
 
   on <placeholder: delivery from from-desk>
     ask(s, p) ->
@@ -129,11 +130,12 @@ component Writer(
           to-store.send(put(me, s, p, now))
         hybrid-logical-clock ->
           hlc-high := later(now, hlc-high + 1),
-          to-store.send(put(me, s, p, later(now, hlc-high + 1)))
+          to-store.send(put(me, s, p, hlc-high))
         single-sequencer ->
           to-store.send(put(me, s, p, 0))         -- the store assigns the stamp; 0 is ignored
     look(s) ->
       to-store.send(read(me, s))
+  end
 
   -- Every reply on this queue is mine: the store addressed it. The high-water mark is kept under every ordering and
   -- read only under HLC.
@@ -146,6 +148,7 @@ component Writer(
       to-desk.send(showed-at(s, p))
     empty(s) ->
       to-desk.send(showed-empty(s))
+  end
 end
 
 -- ── THE STORE ──────────────────────────────────────────────────────────────────────────────────────────
@@ -182,10 +185,10 @@ component LwwStore(
         true ->
           value(s) := some(p),
           stamp(s) := stamp-given(ordering, k, sequence),
-          sequence := sequence + 1,
           match t
             terminal-a -> to-a.send(ack(s, p, stamp-given(ordering, k, sequence)))
-            terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence)))
+            terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence))),
+          sequence := sequence + 1
         false ->                                  -- silently keeps the old value; still acknowledges
           match t
             terminal-a -> to-a.send(ack(s, p, stamp(s)))
@@ -200,6 +203,7 @@ component LwwStore(
           match t
             terminal-a -> to-a.send(empty(s))
             terminal-b -> to-b.send(empty(s))
+  end
   -- Six sends, each inside `match t`: the reply goes back on the queue of the terminal that asked, and the only way
   -- from a terminal to its queue is to spell out both.
 end
@@ -245,6 +249,7 @@ component Operator(
     showed-empty(s) ->
       looked(s) := true,
       desk.append(showed-nothing(s))
+  end
 end
 
 -- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────

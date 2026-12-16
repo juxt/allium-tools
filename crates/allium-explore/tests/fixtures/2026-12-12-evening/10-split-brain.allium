@@ -172,6 +172,7 @@ component PartitionableMesh(Message : Type) satisfies Mesh(Message)
   on send
     (from, to, m) ->
       in-flight(from, to, m) := in-flight(from, to, m) + 1
+  end
 
   action deliver(from, to, m)
     when in-flight(from, to, m) >= 1, cut(from, to) = false
@@ -278,16 +279,17 @@ component Replica(
               acks.append(declined(t))
             true ->
               slot(length) := some(t),
-              length := length + 1,
               balance(account(t)) := balance(account(t)) - amount(t),
               mesh.send(me, left(me), append(epoch, length, t)),
               mesh.send(me, right(me), append(epoch, length, t)),
+              length := length + 1,
               match rule
                 last-one-standing ->
                   ledger.append(t),
                   acks.append(acked(t))
                 majority ->
                   pending(t) := true
+  end
 
   -- Every delivery on the mesh reaches every replica; each acts only on what is addressed to it. One I will not take
   -- (a stale epoch, a slot not next, a vote in an epoch I already voted in, a late vote) is dropped by my own choice.
@@ -304,8 +306,8 @@ component Replica(
                   slot(i) := some(t),
                   length := length + 1,
                   balance(account(t)) := balance(account(t)) - amount(t),
-                  epoch := bigger(epoch, e),
                   role := role-after(e, epoch, role),
+                  epoch := bigger(epoch, e),
                   mesh.send(me, from, appended(e, i, t))
                 false ->
                   ()
@@ -324,6 +326,7 @@ component Replica(
               match candidate = e and epoch = e and role = follower
                 true  -> role := leader
                 false -> ()
+  end
 
   action commits(t)
     when rule = majority, role = leader, pending(t) = true,
@@ -340,15 +343,16 @@ component Replica(
             last-one-standing ->
               role := leader,
               epoch := epoch + 1,
-              voted-in := epoch + 1
+              voted-in := epoch
             majority ->
               epoch := epoch + 1,
-              voted-in := epoch + 1,
-              candidate := epoch + 1,
-              mesh.send(me, left(me), ask-vote(epoch + 1)),
-              mesh.send(me, right(me), ask-vote(epoch + 1))
+              voted-in := epoch,
+              candidate := epoch,
+              mesh.send(me, left(me), ask-vote(epoch)),
+              mesh.send(me, right(me), ask-vote(epoch))
         leader ->
           ()                                          -- a leader suspects no one
+  end
 end
 
 -- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────

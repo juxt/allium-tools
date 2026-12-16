@@ -76,6 +76,7 @@ component LossyChannel(T : Type, duplicates : Boolean) satisfies Channel(T)
 
   on send
     m -> in-flight(m) := in-flight(m) + 1
+  end
 
   action deliver(m)                                -- any message in flight, at any time: delay and reordering
     when in-flight(m) > 0
@@ -111,9 +112,11 @@ component Countdown(K : Type) satisfies Timer(K)
 
   on start
     k -> armed(k) := true
+  end
 
   on cancel
     k -> armed(k) := false
+  end
 
   action fires(k)
     when armed(k)
@@ -172,6 +175,7 @@ component PaymentDesk(
         waiting -> step(p) := answered-with(a),
                    timer.cancel(p)
         _       -> ()
+  end
 
   -- The timeout stops the waiting, not the request. A firing the desk is not waiting for (after a restart) is ignored;
   -- at noon the guard kept the timer from firing at all then (E04-1).
@@ -188,6 +192,7 @@ component PaymentDesk(
                          tries(p) := tries(p) + 1
                 false -> step(p) := gave-up
         _ -> ()
+  end
 end
 
 -- ── THE PAYMENT SERVER ─────────────────────────────────────────────────────────────────────────────────
@@ -229,17 +234,19 @@ component PaymentServer(
                 true ->
                   balance(from(p)) := balance(from(p)) - amount(p),
                   answer(key(p)) := some(paid),
-                  recorded-at(key(p)) := some(taken + 1),
+                  recorded-at(key(p)) := some(taken),
                   postings.append(debited(p, from(p), amount(p))),
                   replies.send(answered(p, paid))
                 false ->
                   answer(key(p)) := some(declined),
-                  recorded-at(key(p)) := some(taken + 1),
+                  recorded-at(key(p)) := some(taken),
                   replies.send(answered(p, declined))
+  end
 
   -- The server appends and does not wait for Kafka; the acknowledgement is an input it must handle, and ignores.
   on postings.acknowledged
     e -> ()
+  end
 
   -- The record expires once the server has taken n more requests.
   action forget(k)

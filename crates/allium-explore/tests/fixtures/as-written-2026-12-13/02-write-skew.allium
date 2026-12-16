@@ -131,9 +131,11 @@ component LockingStore(requests : Queue(Request), replies : Queue(DbReply), chan
     write(tx, s, v) -> pending(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
   on changes.acknowledged
     e -> ()
+  end
 
   -- A read is answered once no other transaction holds the row exclusively; the shared lock is held to the end.
   action answer-read(tx, s)
@@ -247,6 +249,7 @@ component Teller(
                          tries(w) := tries(w) + 1,
                          own(w) := none
         false -> ()
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────

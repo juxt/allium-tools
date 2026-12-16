@@ -211,6 +211,7 @@ component ReadCommittedStore(requests : QueueOut(Request), replies : QueueIn(DbR
     write(tx, s, v) -> wrote(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
 
   action answer-read(tx, s)
@@ -273,6 +274,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
     write(tx, s, v) -> wrote(tx, s) := some(v)
     stage(tx, p)    -> staged(tx) := some(p)
     commit(tx)      -> closing(tx) := true
+  end
 
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
@@ -295,7 +297,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
              replies.send(outcome(tx, committed)),
              every s. match wrote(tx, s)
                         some(x) -> value(s) := x,
-                                   last-commit(s) := commits + 1
+                                   last-commit(s) := commits
                         none    -> (),
              match staged(tx)
                some(p) -> changes.append(p)
@@ -307,7 +309,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
                  replies.send(outcome(tx, committed)),
                  every s. match wrote(tx, s)
                             some(x) -> value(s) := x,
-                                       last-commit(s) := commits + 1
+                                       last-commit(s) := commits
                             none    -> (),
                  match staged(tx)
                    some(p) -> changes.append(p)
@@ -322,7 +324,7 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
                  replies.send(outcome(tx, committed)),
                  every s. match wrote(tx, s)
                             some(x) -> value(s) := x,
-                                       last-commit(s) := commits + 1
+                                       last-commit(s) := commits
                             none    -> (),
                  match staged(tx)
                    some(p) -> changes.append(p)
@@ -396,6 +398,7 @@ component Teller(
             aborted   -> step(w) := idle,              -- try again with a fresh transaction (HTTP 409 and the
                          tries(w) := next-try(tries(w))  -- client retrying, as in Fineract, collapsed into the teller)
         false -> ()
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────
