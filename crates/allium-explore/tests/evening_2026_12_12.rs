@@ -128,7 +128,7 @@ fn handlers_must_cover_every_message_an_input_carries() {
 
 #[test]
 fn an_event_a_component_emits_is_not_an_input_it_may_handle() {
-    let src = PIPELINE.replace("  on out.room\n", "  on out.send(m)\n    then ()\n\n  on out.room\n");
+    let src = PIPELINE.replace("  on out.room\n", "  on out.send(_)\n    then ()\n\n  on out.room\n");
     let e = refused(&src);
     assert!(e.contains("`send` is not an event `Producer` receives through `out`"), "{e}");
 }
@@ -152,7 +152,7 @@ fn a_claim_over_what_readers_get_needs_a_durability_promise() {
 
 #[test]
 fn an_event_is_not_compared_with_a_value() {
-    let src = PIPELINE.replace("every o. emitted(done) |> filter(order(o))", "every o. emitted(done) |> filter(e -> e = order(o))");
+    let src = PIPELINE.replace("every o. emitted(done) |> filter(order(x) -> x = o)", "every o. emitted(done) |> filter(e -> e = order(o))");
     let e = refused(&src);
     assert!(e.contains("compares the event `e` with the value `order(o)`: `=` on events is identity"), "{e}");
 }

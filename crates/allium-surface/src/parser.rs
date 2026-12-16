@@ -1415,6 +1415,9 @@ impl Parser {
         for (pat, typed) in &args {
             match typed {
                 Some(p) => params.push(p.clone()),
+                // `on append(_)`: the event still has this part, unnamed (2026-12-16: a name a
+                // handler never uses is written `_`).
+                None if matches!(&pat.kind, ExprKind::Name(n) if n == "_") => params.push(Param { name: Name { text: "_".into(), span: pat.span }, ty: None }),
                 None => {
                     for n in pattern_binders(pat) {
                         if !params.iter().any(|p| p.name.text == n.text) {
