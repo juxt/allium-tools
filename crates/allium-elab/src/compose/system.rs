@@ -1338,6 +1338,17 @@ impl<'a> Design<'a> {
         self.ctor_sum.contains_key(n) || matches!(n, "true" | "false" | "none")
     }
 
+    /// `e` with each free name replaced by `f`, without capture, the spec's constructors read
+    /// as constants in patterns (`crate::subst`).
+    fn subst_expr(&self, e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Expr {
+        Substitution::new(f).with_constants(&|n| self.is_constructor(n)).expr(e, bound)
+    }
+
+    /// As `subst_expr`, for an effect.
+    fn subst_effect(&self, e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Effect {
+        Substitution::new(f).with_constants(&|n| self.is_constructor(n)).effect(e, bound)
+    }
+
     /// The sum a type names, if it names one.
     fn sum_of(&self, t: &TypeExpr) -> Option<&Vec<Alternative>> {
         if t.maybe {
@@ -1583,7 +1594,7 @@ impl<'a> Design<'a> {
     fn rename(&self, inst: &str, e: &Expr, bound: &[String]) -> Expr {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        map_names(e, &mut b, &f)
+        self.subst_expr(e, &mut b, &f)
     }
 
     fn rename_type(&self, inst: &str, t: &TypeExpr) -> TypeExpr {
@@ -1602,7 +1613,7 @@ impl<'a> Design<'a> {
     fn rename_effect(&self, inst: &str, e: &Effect, bound: &[String]) -> Effect {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        map_effect(e, &mut b, &f)
+        self.subst_effect(e, &mut b, &f)
     }
 
     // ---- The world, state and claims ----------------------------------------------------------
@@ -1884,7 +1895,7 @@ impl<'a> Design<'a> {
                         self.basis.durability.insert(name.clone(), promises);
                     }
                     let f = |n: &str| sub.get(n).cloned();
-                    let flat = map_names(&viewed, &mut Vec::new(), &f);
+                    let flat = self.subst_expr(&viewed, &mut Vec::new(), &f);
                     let mentions = names_in(body);
                     let resting: Vec<String> = placeholders.iter().filter(|(p, _)| mentions.contains(*p)).map(|(p, t)| format!("`{}` of `{}` is bound to <placeholder: {t}>", p, k.name.text)).collect();
                     if !resting.is_empty() {
@@ -2416,7 +2427,7 @@ impl<'a> Design<'a> {
         }
         // Any parameter read without a run is the first run's.
         let f = |n: &str| sub.get(n).cloned();
-        let flat = map_names(&flat, &mut Vec::new(), &f);
+        let flat = self.subst_expr(&flat, &mut Vec::new(), &f);
         for (state, copy) in &pairs {
             self.phantoms.push((copy.clone(), state.clone()));
         }
@@ -3221,7 +3232,7 @@ impl<'a> Design<'a> {
                 self.error(pat.span, &bdecl, format!("`{}`: a pattern of an input is `_`, a name it binds, or a constructor applied to patterns", printer::expr(pat)));
                 return;
             }
-            sub.insert(p.name.text.clone(), map_names(pat, &mut Vec::new(), &rf));
+            sub.insert(p.name.text.clone(), self.subst_expr(pat, &mut Vec::new(), &rf));
         }
         let owner = match self.provider_body(j, a, &sub, &[], decl) {
             Ok(p) => p,
@@ -3234,7 +3245,7 @@ impl<'a> Design<'a> {
         let renamed = Action {
             params: b.params.iter().map(|p| Param { name: nm(&ren[&p.name.text], p.name.span), ty: p.ty.clone() }).collect(),
             guard: Vec::new(),
-            effects: b.effects.as_ref().map(|es| es.iter().map(|e| map_effect(e, &mut Vec::new(), &rf)).collect()),
+            effects: b.effects.as_ref().map(|es| es.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &rf)).collect()),
             on: None,
             with: None,
             ..b.clone()
@@ -3318,7 +3329,7 @@ impl<'a> Design<'a> {
                                 ren.entry(n.clone()).or_insert_with(|| name_e(&format!("{n}'{k}"), pat.span));
                             }
                             let rf = |n: &str| ren.get(n).cloned();
-                            let renamed = map_names(pat, &mut Vec::new(), &rf);
+                            let renamed = self.subst_expr(pat, &mut Vec::new(), &rf);
                             let param = name_e(&p.name.text, pat.span);
                             guards.push(bin(BinaryOp::Eq, apply_e("some", vec![param], pat.span), apply_e("some", vec![renamed], pat.span)));
                         }
@@ -3328,7 +3339,7 @@ impl<'a> Design<'a> {
                 let renamed = Action {
                     params: Vec::new(),
                     guard: Vec::new(),
-                    effects: b.effects.as_ref().map(|es| es.iter().map(|e| map_effect(e, &mut Vec::new(), &rf)).collect()),
+                    effects: b.effects.as_ref().map(|es| es.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &rf)).collect()),
                     on: None,
                     with: None,
                     ..b.clone()
@@ -3400,8 +3411,8 @@ impl<'a> Design<'a> {
         }
         let f = |n: &str| sub.get(n).cloned();
         let substituted = Action {
-            guard: a.guard.iter().map(|g| map_names(g, &mut Vec::new(), &f)).collect(),
-            effects: a.effects.as_ref().map(|es| es.iter().map(|e| map_effect(e, &mut Vec::new(), &f)).collect()),
+            guard: a.guard.iter().map(|g| self.subst_expr(g, &mut Vec::new(), &f)).collect(),
+            effects: a.effects.as_ref().map(|es| es.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &f)).collect()),
             ..a.clone()
         };
         let mut pieces = self.body(j, &substituted, params, decl)?;
@@ -3465,7 +3476,7 @@ impl<'a> Design<'a> {
         let mut out: Vec<Expr> = Vec::new();
         let mut binds: HashMap<String, Expr> = HashMap::new();
         for g in guards {
-            let g = map_names(&g, &mut Vec::new(), &|n: &str| binds.get(n).cloned());
+            let g = self.subst_expr(&g, &mut Vec::new(), &|n: &str| binds.get(n).cloned());
             if let ExprKind::Binary { op: BinaryOp::Eq, left, right } = &g.kind {
                 if let (Some(_), Some(_)) = (self.constant(left), self.constant_pattern(right)) {
                     match self.match_static(left, right) {
@@ -3616,7 +3627,7 @@ impl<'a> Design<'a> {
                     let drawn = format!("{x}'{k}");
                     let d = self.rename(inst, &d.value, params);
                     let ren = |n: &str| (n == x).then(|| name_e(&drawn, arm.pattern.span));
-                    let arm_effects: Vec<Effect> = arm.effects.iter().map(|e| map_effect(e, &mut Vec::new(), &ren)).collect();
+                    let arm_effects: Vec<Effect> = arm.effects.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &ren)).collect();
                     let guard = apply_e("$possible", vec![d, name_e(&drawn, arm.pattern.span)], m.span);
                     let mut reads = BTreeSet::new();
                     self.state_names(&guard, &mut reads);
@@ -3641,7 +3652,7 @@ impl<'a> Design<'a> {
                             return Err(err(m.span, decl, format!("no arm of the match on `{}` takes `{}`", printer::expr(&m.scrutinee), printer::expr(&scrutinee))));
                         };
                         let f = |n: &str| binds.get(n).cloned();
-                        let effects: Vec<Effect> = arm.effects.iter().map(|x| map_effect(x, &mut Vec::new(), &f)).collect();
+                        let effects: Vec<Effect> = arm.effects.iter().map(|x| self.subst_effect(x, &mut Vec::new(), &f)).collect();
                         for inner in self.expand(inst, &effects, params, decl)? {
                             for p in &paths {
                                 let mut q = p.join(&inner);
@@ -3675,7 +3686,7 @@ impl<'a> Design<'a> {
                                 continue;
                             };
                             let f = |n: &str| binds.get(n).cloned();
-                            let effects: Vec<Effect> = arm.effects.iter().map(|x| map_effect(x, &mut params.to_vec(), &f)).collect();
+                            let effects: Vec<Effect> = arm.effects.iter().map(|x| self.subst_effect(x, &mut params.to_vec(), &f)).collect();
                             if residual.is_empty() && !kept {
                                 for inner in self.expand(inst, &effects, params, decl)? {
                                     for p in &paths {
@@ -3698,12 +3709,12 @@ impl<'a> Design<'a> {
                                     ren.entry(b.clone()).or_insert_with(|| name_e(&format!("{b}'{k}"), p.span));
                                 }
                                 let rf = |n: &str| ren.get(n).cloned();
-                                let p2 = fresh_wildcards(&map_names(p, &mut Vec::new(), &rf), &format!("'{k}"), &mut wild);
+                                let p2 = fresh_wildcards(&self.subst_expr(p, &mut Vec::new(), &rf), &format!("'{k}"), &mut wild);
                                 bound.extend(pattern_names(&p2));
                                 guards.push(bin(BinaryOp::Eq, v.clone(), p2));
                             }
                             let rf = |n: &str| ren.get(n).cloned();
-                            let effects: Vec<Effect> = effects.iter().map(|x| map_effect(x, &mut Vec::new(), &rf)).collect();
+                            let effects: Vec<Effect> = effects.iter().map(|x| self.subst_effect(x, &mut Vec::new(), &rf)).collect();
                             earlier.push(arm.pattern.clone());
                             let mut reads = BTreeSet::new();
                             for g in &guards {
@@ -3728,9 +3739,9 @@ impl<'a> Design<'a> {
                         let mut wild = 0usize;
                         // A bare `_` takes what no earlier arm took; inside a constructor each `_` is a
                         // name of its own.
-                        let renamed = map_names(&arm.pattern, &mut Vec::new(), &rf);
+                        let renamed = self.subst_expr(&arm.pattern, &mut Vec::new(), &rf);
                         let pattern = if matches!(&arm.pattern.kind, ExprKind::Name(n) if n == "_") { renamed } else { fresh_wildcards(&renamed, &format!("'{k}"), &mut wild) };
-                        let arm_effects: Vec<Effect> = arm.effects.iter().map(|x| map_effect(x, &mut Vec::new(), &rf)).collect();
+                        let arm_effects: Vec<Effect> = arm.effects.iter().map(|x| self.subst_effect(x, &mut Vec::new(), &rf)).collect();
                         let cond = self.arm_condition(&scrutinee, &pattern, &earlier, decl, m.span)?;
                         earlier.push(pattern.clone());
                         let mut reads = BTreeSet::new();
@@ -3920,7 +3931,7 @@ impl<'a> Design<'a> {
         }
         if !pa.guard.is_empty() {
             let f = |n: &str| sub.get(n).cloned();
-            let guards: Vec<Expr> = pa.guard.iter().map(|g| self.rename(&j, &map_names(g, &mut Vec::new(), &f), &[])).collect();
+            let guards: Vec<Expr> = pa.guard.iter().map(|g| self.rename(&j, &self.subst_expr(g, &mut Vec::new(), &f), &[])).collect();
             let mut reads = BTreeSet::new();
             for g in &guards {
                 self.state_names(g, &mut reads);
@@ -4452,7 +4463,7 @@ impl<'a> Design<'a> {
                 return Err(err(span, decl, format!("a rendezvous on `{q}`: which handler of `{c}` takes `{}` is not decided by its shape; this is not yet supported", printer::expr(m))));
             };
             let f = |n: &str| binds.get(n).cloned();
-            let effects: Vec<Effect> = h.action.effect_list().iter().map(|e| map_effect(e, &mut Vec::new(), &f)).collect();
+            let effects: Vec<Effect> = h.action.effect_list().iter().map(|e| self.subst_effect(e, &mut Vec::new(), &f)).collect();
             let a = Action { params: Vec::new(), effects: Some(effects), on: None, with: None, guard: Vec::new(), ..h.action.clone() };
             let bdecl = format!("`on {}.deliver` of `{}`", h.via, h.comp);
             let mut takes = self.body(&h.comp, &a, &[], &bdecl)?;

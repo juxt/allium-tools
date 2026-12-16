@@ -432,6 +432,9 @@ pub(super) struct Satisfied<'a> {
     pub contract: &'a Component,
     /// Each contract parameter, with what the component passes for it.
     pub binding: Vec<(String, Expr)>,
+    /// The alternatives of the sums the spec and its library declare: the constants a pattern
+    /// in a claim compares with.
+    pub constants: HashSet<String>,
 }
 
 impl Satisfied<'_> {
@@ -443,7 +446,7 @@ impl Satisfied<'_> {
             .iter()
             .filter_map(|m| match m {
                 Member::Claim(c) => Some(Claim {
-                    body: c.body.as_ref().map(|b| crate::filters::substitute(b, &map.iter().map(|(p, e)| (*p, *e)).collect::<Vec<_>>())),
+                    body: c.body.as_ref().map(|b| crate::subst::substitute(b, &map.iter().map(|(p, e)| (*p, *e)).collect::<Vec<_>>(), &|n| self.constants.contains(n))),
                     ..c.clone()
                 }),
                 _ => None,
@@ -460,6 +463,16 @@ pub(super) fn satisfied<'a>(comp: &Component, lib: &Lib<'a>) -> Result<Vec<Satis
     let mut errors = Vec::new();
     let mut out = Vec::new();
     let mut names: HashMap<String, String> = HashMap::new();
+    let constants: HashSet<String> = lib
+        .specs
+        .iter()
+        .flat_map(|s| s.items.iter())
+        .flat_map(|i| match i {
+            Item::Member(m) => crate::subst::alternatives([m]),
+            Item::Component(c) => crate::subst::alternatives(&c.members),
+            _ => HashSet::new(),
+        })
+        .collect();
     for s in &comp.satisfies {
         let Some((k, _)) = lib.contracts.get(&s.name.text).copied() else {
             errors.push(err(s.span, &decl, format!("`{}` satisfies `{}`, which is not a contract the spec or a loaded library declares", comp.name.text, s.name.text)));
@@ -507,7 +520,7 @@ pub(super) fn satisfied<'a>(comp: &Component, lib: &Lib<'a>) -> Result<Vec<Satis
                 }
             }
         }
-        out.push(Satisfied { contract: k, binding });
+        out.push(Satisfied { contract: k, binding, constants: constants.clone() });
     }
     for m in &comp.members {
         if let Member::Claim(c) = m {

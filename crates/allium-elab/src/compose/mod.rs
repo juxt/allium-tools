@@ -38,6 +38,7 @@ pub mod system;
 
 use crate::elab::NoteKind;
 use crate::error::ElabError;
+use crate::subst::Substitution;
 use allium_surface::ast::*;
 use allium_surface::printer;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -374,114 +375,19 @@ fn call_args(e: &Expr) -> Vec<&Arg> {
 
 // ---- Renaming and substitution ----------------------------------------------------------------
 
-/// Rewrite every free occurrence of a name by `f` (binders shadow).
+/// Rewrite every free occurrence of a name by `f`, without capture (`crate::subst`); the
+/// patterns' constants are only the built-in ones.
 fn map_names(e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Expr {
-    let span = e.span;
-    let kind = match &e.kind {
-        ExprKind::Name(n) => {
-            if !bound.contains(n) {
-                if let Some(r) = f(n) {
-                    return r;
-                }
-            }
-            ExprKind::Name(n.clone())
-        }
-        ExprKind::Apply { function, args } => ExprKind::Apply {
-            function: Box::new(map_names(function, bound, f)),
-            args: args
-                .iter()
-                .map(|a| Arg { label: a.label.clone(), value: map_names(&a.value, bound, f) })
-                .collect(),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field { target: Box::new(map_names(target, bound, f)), field: field.clone() },
-        ExprKind::At { expr, context } => {
-            // A context names a step or a frame (`initial`, `after process-restarts`), not a value.
-            ExprKind::At { expr: Box::new(map_names(expr, bound, f)), context: context.clone() }
-        }
-        ExprKind::Not(x) => ExprKind::Not(Box::new(map_names(x, bound, f))),
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(map_names(left, bound, f)),
-            right: Box::new(map_names(right, bound, f)),
-        },
-        ExprKind::Quantified { quantifier, binders, body } => {
-            let mark = bound.len();
-            let binders: Vec<Param> = binders.iter().map(|b| Param { name: b.name.clone(), ty: b.ty.as_ref().map(|t| map_type(t, bound, f)) }).collect();
-            bound.extend(binders.iter().map(|b| b.name.text.clone()));
-            let body = map_names(body, bound, f);
-            bound.truncate(mark);
-            ExprKind::Quantified { quantifier: *quantifier, binders, body: Box::new(body) }
-        }
-        ExprKind::Before { answer, frame, bound: b } => ExprKind::Before {
-            answer: Box::new(map_names(answer, bound, f)),
-            frame: Box::new(map_names(frame, bound, f)),
-            bound: Box::new(map_names(b, bound, f)),
-        },
-        // A pattern is left as written; the names it binds are bound in the arm's body.
-        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
-            scrutinee: Box::new(map_names(scrutinee, bound, f)),
-            arms: arms
-                .iter()
-                .map(|a| {
-                    let mark = bound.len();
-                    bound.extend(pattern_leaves(&a.pattern));
-                    let body = map_names(&a.body, bound, f);
-                    bound.truncate(mark);
-                    ExprArm { pattern: a.pattern.clone(), body }
-                })
-                .collect(),
-        },
-        ExprKind::ArmFn { pattern, body } => {
-            let mark = bound.len();
-            bound.extend(pattern_leaves(pattern));
-            let body = map_names(body, bound, f);
-            bound.truncate(mark);
-            ExprKind::ArmFn { pattern: pattern.clone(), body: Box::new(body) }
-        }
-        ExprKind::Tuple(xs) => ExprKind::Tuple(xs.iter().map(|x| map_names(x, bound, f)).collect()),
-        ExprKind::Map(entries) => ExprKind::Map(entries.iter().map(|(k, v)| (map_names(k, bound, f), map_names(v, bound, f))).collect()),
-        ExprKind::Choice(xs) => ExprKind::Choice(xs.iter().map(|x| map_names(x, bound, f)).collect()),
-        other => other.clone(),
-    };
-    ex(kind, span)
+    Substitution::new(f).expr(e, bound)
 }
 
-/// The plain names in a pattern, outside the heads of its applications: the names it may bind.
-fn pattern_leaves(p: &Expr) -> Vec<String> {
-    match &p.kind {
-        ExprKind::Name(n) => vec![n.clone()],
-        ExprKind::Apply { args, .. } => args.iter().flat_map(|a| pattern_leaves(&a.value)).collect(),
-        ExprKind::Tuple(xs) => xs.iter().flat_map(pattern_leaves).collect(),
-        ExprKind::Typed { expr, .. } => pattern_leaves(expr),
-        ExprKind::Binary { left, right, .. } => pattern_leaves(left).into_iter().chain(pattern_leaves(right)).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Rewrite the names inside a type's arguments, and the type's own name through `ty`.
+/// Rewrite the names inside a type's arguments.
 fn map_type(t: &TypeExpr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> TypeExpr {
-    TypeExpr { name: t.name.clone(), args: t.args.iter().map(|a| map_names(a, bound, f)).collect(), labelled: t.labelled.iter().map(|(l, a)| (l.clone(), map_names(a, bound, f))).collect(), maybe: t.maybe, to: t.to.clone(), span: t.span }
+    Substitution::new(f).type_expr(t, bound)
 }
 
 fn map_effect(e: &Effect, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Effect {
-    match e {
-        Effect::Becomes { target, value } => Effect::Becomes { target: map_names(target, bound, f), value: map_names(value, bound, f) },
-        Effect::Assign { target, value } => Effect::Assign { target: map_names(target, bound, f), value: map_names(value, bound, f) },
-        Effect::Match(m) => Effect::Match(Match {
-            scrutinee: map_names(&m.scrutinee, bound, f),
-            arms: m.arms.iter().map(|a| Arm { pattern: a.pattern.clone(), effects: a.effects.iter().map(|e| map_effect(e, bound, f)).collect() }).collect(),
-            span: m.span,
-        }),
-        Effect::Bare(x) => Effect::Bare(map_names(x, bound, f)),
-        Effect::Nothing(s) => Effect::Nothing(*s),
-        Effect::Every { binders, effect } => {
-            let mark = bound.len();
-            bound.extend(binders.iter().map(|b| b.name.text.clone()));
-            let inner = map_effect(effect, bound, f);
-            bound.truncate(mark);
-            Effect::Every { binders: binders.clone(), effect: Box::new(inner) }
-        }
-    }
+    Substitution::new(f).effect(e, bound)
 }
 
 /// `source.hand` (a field of a boundary) → the flat name `source.hand`.

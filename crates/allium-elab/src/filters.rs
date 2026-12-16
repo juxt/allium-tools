@@ -14,9 +14,17 @@
 
 use allium_surface::ast::*;
 use allium_surface::printer;
+use crate::subst::substitute;
 use std::collections::HashMap;
 
 type R<T> = Result<T, (Span, String)>;
+
+/// What a condition is read with: the definitions it may name, and the constants (the
+/// alternatives of the spec's sums) a pattern in one compares with.
+struct Cx<'a> {
+    defs: HashMap<&'a str, &'a Definition>,
+    constant: &'a dyn Fn(&str) -> bool,
+}
 
 /// The conditions a given's filtered result type imposes on its value, as one expression.
 pub(crate) fn conditions(g: &Given, members: &[Member]) -> R<Expr> {
@@ -38,9 +46,11 @@ pub(crate) fn conditions(g: &Given, members: &[Member]) -> R<Expr> {
             _ => None,
         })
         .collect();
+    let alternatives = crate::subst::alternatives(members);
+    let cx = Cx { defs, constant: &|n: &str| alternatives.contains(n) };
     let mut out: Option<Expr> = None;
     for step in &g.narrowed {
-        let c = step_condition(step, &value, &defs)?;
+        let c = step_condition(step, &value, &cx)?;
         out = Some(match out {
             None => c,
             Some(prev) => Expr { span: prev.span, kind: ExprKind::Binary { op: BinaryOp::And, left: Box::new(prev), right: Box::new(c) } },
@@ -54,7 +64,7 @@ fn name(n: &str, span: Span) -> Expr {
 }
 
 /// One step, `filter(p)`, as a condition on `value`.
-fn step_condition(step: &Expr, value: &Expr, defs: &HashMap<&str, &Definition>) -> R<Expr> {
+fn step_condition(step: &Expr, value: &Expr, cx: &Cx) -> R<Expr> {
     let (f, args) = match &step.kind {
         ExprKind::Apply { function, args } => match &function.kind {
             ExprKind::Name(f) => (f.as_str(), args.as_slice()),
@@ -64,7 +74,7 @@ fn step_condition(step: &Expr, value: &Expr, defs: &HashMap<&str, &Definition>) 
         _ => return Err(not_a_step(step)),
     };
     match (f, args) {
-        ("filter", [p]) if p.label.is_none() => predicate(&p.value, value, defs, 0),
+        ("filter", [p]) if p.label.is_none() => predicate(&p.value, value, cx, 0),
         ("filter", _) => Err((step.span, format!("`filter` on a type takes one condition (`filter(a -> ...)`); found `{}`", printer::expr(step)))),
         ("map", _) => Err((
             step.span,
@@ -79,23 +89,23 @@ fn not_a_step(step: &Expr) -> (Span, String) {
 }
 
 /// The condition `p` states of `value`.
-fn predicate(p: &Expr, value: &Expr, defs: &HashMap<&str, &Definition>, depth: usize) -> R<Expr> {
+fn predicate(p: &Expr, value: &Expr, cx: &Cx, depth: usize) -> R<Expr> {
     if depth > 16 {
         return Err((p.span, format!("`{}`: the definitions it names refer to each other without end", printer::expr(p))));
     }
     match &p.kind {
         // `a -> body`: the body, of the value.
         ExprKind::ArmFn { pattern, body } => match &pattern.kind {
-            ExprKind::Name(x) if x != "_" => Ok(substitute(body, &[(x.as_str(), value)])),
+            ExprKind::Name(x) if x != "_" => Ok(substitute(body, &[(x.as_str(), value)], cx.constant)),
             _ => Err((
                 p.span,
                 format!("`{}`: a condition on a type names the value it is given (`a -> ...`); a pattern there is not yet read", printer::expr(p)),
             )),
         },
         // A definition, given some or all of its arguments but the value.
-        _ if def_head(p).is_some_and(|f| defs.contains_key(f)) => {
+        _ if def_head(p).is_some_and(|f| cx.defs.contains_key(f)) => {
             let f = def_head(p).unwrap_or_default();
-            let d = defs[f];
+            let d = cx.defs[f];
             let args: Vec<&Expr> = match &p.kind {
                 ExprKind::Apply { args, .. } => args.iter().map(|a| &a.value).collect(),
                 _ => Vec::new(),
@@ -103,7 +113,7 @@ fn predicate(p: &Expr, value: &Expr, defs: &HashMap<&str, &Definition>, depth: u
             let params: Vec<&str> = d.params.iter().map(|q| q.name.text.as_str()).collect();
             if args.len() == params.len() {
                 // A definition whose value is a function: put it in place, then apply it.
-                let body = substitute(&d.body, &params.iter().copied().zip(args.iter().copied()).collect::<Vec<_>>());
+                let body = substitute(&d.body, &params.iter().copied().zip(args.iter().copied()).collect::<Vec<_>>(), cx.constant);
                 if !matches!(body.kind, ExprKind::ArmFn { .. }) {
                     return Err((p.span, format!(
                         "`{}` is not a condition: `{f}` given {} argument(s) is a value, not a function of the value (`def {f}(...) = a -> ...`, or a definition given every argument but the value)",
@@ -111,12 +121,12 @@ fn predicate(p: &Expr, value: &Expr, defs: &HashMap<&str, &Definition>, depth: u
                         args.len()
                     )));
                 }
-                predicate(&body, value, defs, depth + 1)
+                predicate(&body, value, cx, depth + 1)
             } else if args.len() + 1 == params.len() {
                 // Every argument but the value, which comes last.
                 let mut all = args;
                 all.push(value);
-                Ok(substitute(&d.body, &params.iter().copied().zip(all).collect::<Vec<_>>()))
+                Ok(substitute(&d.body, &params.iter().copied().zip(all).collect::<Vec<_>>(), cx.constant))
             } else {
                 Err((p.span, format!("`{f}` takes {} argument(s); as a condition on a type it is given all of them but the value, or all of them and gives a function", params.len())))
             }
@@ -138,27 +148,4 @@ fn def_head(p: &Expr) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// `e` with each free occurrence of a name replaced (a quantifier's binders, and a name an arm
-/// binds as its whole pattern, shadow).
-pub(crate) fn substitute(e: &Expr, by: &[(&str, &Expr)]) -> Expr {
-    let shadowed: Vec<String> = match &e.kind {
-        ExprKind::Quantified { binders, .. } => binders.iter().map(|b| b.name.text.clone()).collect(),
-        ExprKind::ArmFn { pattern, .. } => match &pattern.kind {
-            ExprKind::Name(x) => vec![x.clone()],
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-    let by: Vec<(&str, &Expr)> = by.iter().filter(|(n, _)| !shadowed.iter().any(|s| s == n)).copied().collect();
-    if let ExprKind::Name(n) = &e.kind {
-        if let Some((_, r)) = by.iter().find(|(m, _)| m == n) {
-            return (*r).clone();
-        }
-    }
-    if let ExprKind::ArmFn { pattern, body } = &e.kind {
-        return Expr { kind: ExprKind::ArmFn { pattern: pattern.clone(), body: Box::new(substitute(body, &by)) }, span: e.span };
-    }
-    e.map_children(&mut |c| substitute(c, &by))
 }

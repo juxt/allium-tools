@@ -52,6 +52,7 @@ mod filters;
 pub mod implicits;
 pub mod invariant;
 mod sequences;
+mod subst;
 pub mod pending;
 pub(crate) mod obligations;
 pub mod preterm;

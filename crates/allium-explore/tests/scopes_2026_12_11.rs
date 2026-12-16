@@ -250,3 +250,47 @@ fn the_ledger_notes_the_type_built_by_filtering() {
     );
     assert!(l.performance[0].contains("(64 interpretations; 20 candidates discarded: 20 by the filter on the type of `to`)"), "{}", l.performance[0]);
 }
+
+/// Every instance within `{ Account: 3, Currency: 2 }` (`to`'s filter puts the two accounts of
+/// the transfer in one currency; the third may differ) with `extra` (a given `partner(a : Account) : Account`
+/// narrowed by a filter) added: how many, and whether `keeps(ccy(a), ccy(partner(a)), a ==
+/// partner(a))` holds for every account in every one.
+fn partnered(extra: &str, keeps: impl Fn(&Data, &Data, bool) -> bool) -> (usize, bool) {
+    let m = model(&spec_text(extra));
+    let mut scope = Scope { default_size: 1, numbers: 1, ..Scope::default() };
+    scope.sizes.insert("Account".into(), 3);
+    scope.sizes.insert("Currency".into(), 2);
+    let mut mach = Machine::new(&m.prog, scope.numbers);
+    let (insts, _) = instances(&m, &mut mach, &scope);
+    let at = |name: &str| m.interpreted.iter().position(|a| a.name == name).unwrap();
+    let (partner, ccy) = (at("partner"), at("ccy"));
+    let apply = |f: &Data, x: &Data| -> Data {
+        let Data::Fun(pairs) = f else { panic!("{f:?}") };
+        pairs.iter().find(|(k, _)| k == x).unwrap().1.clone()
+    };
+    let all = insts.iter().all(|i| {
+        let Data::Fun(ps) = &i.values[partner] else { panic!() };
+        ps.iter().all(|(a, p)| keeps(&apply(&i.values[ccy], a), &apply(&i.values[ccy], p), a == p))
+    });
+    (insts.len(), all)
+}
+
+/// Why: the definition's binder captured the given's parameter (engine-binders-audit B1), so the
+/// filter read `ccy(partner(a)) = ccy(partner(a))` and discarded nothing.
+#[test]
+fn a_filter_named_by_a_definition_discards_partners_in_another_currency() {
+    let same = |c: &Data, d: &Data, _| c == d;
+    let (n, keeps) = partnered("given partner(a : Account) : Account\n  |> filter(same-currency-as(a))", same);
+    assert!(n > 0 && keeps, "{n} {keeps}");
+    // Without the filter, some instance pairs accounts in different currencies.
+    let (m, unfiltered) = partnered("given partner(a : Account) : Account", same);
+    assert!(m > n && !unfiltered, "{m} {n}");
+}
+
+/// Why: the same capture read `partner(a) <> partner(a)`, which no instance satisfies, and the
+/// explorer reported that the author's filter discards every candidate.
+#[test]
+fn a_filter_excluding_the_given_s_parameter_still_admits_instances() {
+    let (n, keeps) = partnered("def other-than(b : Account) = a -> a <> b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))", |_, _, same| !same);
+    assert!(n > 0 && keeps, "{n} {keeps}");
+}
