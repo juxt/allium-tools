@@ -71,7 +71,7 @@ fn supplying_a_name_the_contract_does_not_have_lists_what_it_asks_for() {
     );
     // A proof must supply `holds`.
     let src = spec().replace(
-        "  holds(s) do\n    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(t, a)) implies s.answer(key(t)) = some(a)\n  end\n",
+        "  holds(s) do\n    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x = t and y = a) implies s.answer(key(t)) = some(a)\n  end\n",
         "  complete do\n    auto\n  end\n",
     );
     let ms = messages(design(&src, DUAL));
@@ -316,11 +316,11 @@ fn a_record_in_the_earlier_format_is_converted_and_replayed() {
 fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
     let with = |block: &str| spec().replace("implies s.answer(key(t)) = some(a)\n  end\n", &format!("implies s.answer(key(t)) = some(a)\n  end\n{block}"));
     // `auto` in each arm, `_` for the rest: the same as leaving `step` to automation.
-    let src = with("  step(s, e) do\n    match e\n      settle(t) -> auto\n      intake.restarts -> auto\n      _ -> auto\n  end\n");
+    let src = with("  step(s, e) do\n    match e\n      settle(_) -> auto\n      intake.restarts -> auto\n      _ -> auto\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
     // An event no arm covers stays open, with why.
-    let src = with("  step(s, e) do\n    match e\n      settle(t) -> auto\n  end\n");
+    let src = with("  step(s, e) do\n    match e\n      settle(_) -> auto\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     let v = &prove(&mut e, &["same-key-same-answer"])[0];
     assert!(v.checked.is_none());
@@ -330,7 +330,7 @@ fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
     });
     assert_eq!(why.as_deref(), Some("no arm of the `step` block's `match e` covers `commit(p)` (add one, or `_ -> auto`)"));
     // A proof by cases inside an arm is read, and said to be not yet checked.
-    let src = with("  step(s, e) do\n    match e\n      settle(t) -> match answer(key(t))\n        some(a) -> auto\n        none -> auto\n      _ -> auto\n  end\n");
+    let src = with("  step(s, e) do\n    match e\n      settle(t) -> match answer(key(t))\n        some(_) -> auto\n        none -> auto\n      _ -> auto\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     let v = &prove(&mut e, &["same-key-same-answer"])[0];
     assert!(v.checked.is_none());

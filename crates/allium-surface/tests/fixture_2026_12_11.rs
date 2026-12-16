@@ -105,14 +105,14 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
         let c = if name == "lockstep" || name == "prompt-answer" { intake } else { service };
         allium_surface::printer::expr(claim(c, name).body.as_ref().unwrap())
     };
-    assert_eq!(p("lockstep"), "every t. postings |> contains(entry(t, _, _, _)) implies answer(key(t)) = some(paid)");
+    assert_eq!(p("lockstep"), "every t. postings |> contains(entry(x, _, _, _) -> x = t) implies answer(key(t)) = some(paid)");
     assert_eq!(
         p("same-key-same-answer"),
-        "every t u. key(t) = key(u) implies replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal"
+        "every t u. key(t) = key(u) implies replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal"
     );
     assert_eq!(
         p("paid-means-debited"),
-        "every t. replies |> contains(answered(t, paid)) implies merge(postings, replies) |> take-while(not answered(t, paid)) |> contains(entry(t, _, _, _))"
+        "every t. replies |> contains(answered(x, paid) -> x = t) implies merge(postings, replies) |> take-while(not(answered(x, paid) -> x = t)) |> contains(entry(x, _, _, _) -> x = t)"
     );
     // `not(p1 | p2)`: the opposite of alternatives, which print in parentheses.
     assert!(p("decisions-match-ledger").contains("take-while(not (entry(t, _, _, _) | answered(t, _)))"), "{}", p("decisions-match-ledger"));

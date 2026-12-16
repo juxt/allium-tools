@@ -90,13 +90,13 @@ fn a_contract_claim_s_binder_named_like_the_argument_does_not_capture_it() {
     let promise = "  -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
     every t, u. key(t) = key(u) implies
-      replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal
+      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
 ";
     // The contract calls the log `r`, and names its first binder `replies`, the component's name
     // for the log it passes.
     let renamed = "  guarantee same-key-same-answer :
     every replies, u. key(replies) = key(u) implies
-      r |> filter(answered(replies, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal
+      r |> filter(answered(x, _) -> x = replies or x = u) |> map(answered(_, a) -> a) |> all-equal
 ";
     let src = variant(&payments(), promise, "");
     let src = variant(&src, "contract PaymentService(", &format!("contract ClientPromise(order : Order, r : AppendLog(Reply, order))\n{renamed}end\n\ncontract PaymentService("));

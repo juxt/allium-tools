@@ -135,11 +135,11 @@ contract ReplicatedLedger(
   -- FIXTURE (2026-12-13, `eventually` withdrawn): bounded in A's own acknowledgements (before A acknowledges two
   -- more debits), one guarantee per follower; allium-rnd restates it on A's clock, which this fixture does not bind.
   guarantee acked-is-kept-b :
-    every t. emitted(acks-a) |> contains(acked(t)) implies
-      emitted(ledger-b) |> responds(acked(t), t, within(emitted(acks-a), 2))
+    every t. emitted(acks-a) |> contains(acked(x) -> x = t) implies
+      emitted(ledger-b) |> responds(acked(x) -> x = t, t, within(emitted(acks-a), 2))
   guarantee acked-is-kept-c :
-    every t. emitted(acks-a) |> contains(acked(t)) implies
-      emitted(ledger-c) |> responds(acked(t), t, within(emitted(acks-a), 2))
+    every t. emitted(acks-a) |> contains(acked(x) -> x = t) implies
+      emitted(ledger-c) |> responds(acked(x) -> x = t, t, within(emitted(acks-a), 2))
   -- Only for node A's acknowledgements: three copies of this, one per node, or a quantifier over nodes whose logs
   -- are separate parameters. I wrote one.
 end
@@ -149,7 +149,7 @@ end
 contract Answers(order : Order, asked : AppendLog(Debit, order), acks : AppendLog(Ack, order))
   guarantee every-debit-answered :
     every t. emitted(asked) |> contains(t) implies
-      emitted(acks) |> responds(t, acked(t) | declined(t) | redirected(t), within(emitted(acks), 2))
+      emitted(acks) |> responds(t, (acked(x) | declined(x) | redirected(x)) -> x = t, within(emitted(acks), 2))
 end
 
 -- ── THE NETWORK: a mesh a partition can cut ─────────────────────────────────────────────────────────────
@@ -314,7 +314,7 @@ component Replica(
                 mesh.send(me, from, appended(e, i, t))
               false ->
                 ()
-          appended(e, i, t) ->
+          appended(_, _, t) ->
             copied(t, from) := true
           ask-vote(e) ->
             match e > voted-in
@@ -332,8 +332,8 @@ component Replica(
 
   -- FIXTURE: the mesh's cuts and heals are its outputs, so every replica must handle them (every input handled,
   -- decided 2026-12-12); a replica does not see them.
-  on mesh.cuts(f, t) then ()
-  on mesh.heals(f, t) then ()
+  on mesh.cuts(_, _) then ()
+  on mesh.heals(_, _) then ()
 
   action commits(t)
     when rule = majority, role = leader, pending(t) = true,

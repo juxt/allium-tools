@@ -14,15 +14,15 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 const EXTRA: &str = "
   -- `take-while` stops strictly before the first message its predicate fails on.
   guarantee take-while-stops-before :
-    every t. not (replies |> take-while(not(answered(t, paid))) |> contains(answered(t, paid)))
+    every t. not (replies |> take-while(not(answered(x, paid) -> x = t)) |> contains(answered(x, paid) -> x = t))
 
   -- ... and keeps everything before it: false once an entry precedes the answer.
   guarantee take-while-keeps-nothing :
-    every t. not (merge(postings, replies) |> take-while(not(answered(t, _))) |> contains(entry(t, _, _, _)))
+    every t. not (merge(postings, replies) |> take-while(not(answered(x, _) -> x = t)) |> contains(entry(x, _, _, _) -> x = t))
 
   -- False as soon as a transfer is paid.
   guarantee never-paid :
-    every t. not (replies |> contains(answered(t, paid)))
+    every t. not (replies |> contains(answered(x, paid) -> x = t))
 
   -- The published ledger moves an account's balance: false once an entry is published.
   guarantee ledger-never-moves :

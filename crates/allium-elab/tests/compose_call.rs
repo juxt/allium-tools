@@ -220,7 +220,7 @@ fn merging_logs_in_different_orders_is_a_type_error() {
         let src = variant(
             &spec_text(),
             "  -- Not in the contract, so private",
-            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(t, paid))\n\n  -- Not in the contract, so private"),
+            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(x, paid) -> x = t)\n\n  -- Not in the contract, so private"),
         );
         let e = errors(&src);
         assert!(

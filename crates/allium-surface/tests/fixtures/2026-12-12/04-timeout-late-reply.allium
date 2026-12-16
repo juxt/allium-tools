@@ -148,11 +148,11 @@ contract PaymentService(
   -- so each counts; no deduplication belongs here. An append Kafka loses is not counted, so a lost first debit can
   -- hide a second one (V04-3).
   guarantee debited-at-most-once :
-    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every p. emitted(postings) |> filter(debited(x, _, _) -> x = p) |> reduce(0, (n, _) -> n + 1) <= 1
 
   -- Every answer to one payment is the same answer.
   guarantee same-key-same-answer :
-    every p. emitted(replies) |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
+    every p. emitted(replies) |> filter(answered(x, _) -> x = p) |> map(answered(_, a) -> a) |> all-equal
 end
 
 -- The assumption the dedup record rests on, which I still cannot state (F4-04): no copy of pay(p) reaches the
@@ -255,7 +255,7 @@ component PaymentServer(
 
   -- The record expires once the server has taken n more requests.
   action forget(k)
-    when dedup = keep-for(n) and recorded-at(k) = some(t) and taken >= t + n
+    when keep-for(n) <- dedup, some(t) <- recorded-at(k), taken >= t + n
     then answer(k) := none,
          recorded-at(k) := none
 end
@@ -266,7 +266,7 @@ end
 -- bank's (R04-4, unchanged: whether one is derived from the other is not said).
 contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))
   guarantee paid-once :
-    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every p. emitted(postings) |> filter(debited(x, _, _) -> x = p) |> reduce(0, (n, _) -> n + 1) <= 1
 end
 
 component PaymentSystem(

@@ -35,10 +35,10 @@ contract PaymentService(
   answers : Sequence(Event(Reply)))
 
   guarantee debited-at-most-once :
-    every p. debits |> filter(debited(p, _, _)) |> count <= 1
+    every p. debits |> filter(d -> d.p = p) |> count <= 1
 
   guarantee same-key-same-answer :
-    every p. answers |> filter(answered(p, _)) |> map(answered(_, a) -> a) |> all-equal
+    every p. answers |> filter(a -> a.p = p) |> map(answered(_, a) -> a) |> all-equal
 end
 
 def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
@@ -46,8 +46,8 @@ def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
     |> map(pay(p) -> p)
 
 def arrive-within(h : Sequence(Event(Request)), w : Natural) : Boolean =
-  every p. h |> filter(pay(p))
-             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(not(pay(p))) |> count) + w)
+  every p. h |> filter(x -> x.p = p)
+             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(x -> x.p <> p) |> count) + w)
 
 -- The window condition as a fold (allium-rnd frontier/increments/proofs-as-folds-04.md): `n` counts
 -- deliveries; `first(p)` is the position (from 1) of `p`'s first delivery; `ok` says every copy so far
@@ -69,7 +69,7 @@ def payments-debited(h : Sequence(Event(Posting))) : Sequence(Payment) =
   h |> map(debited(p, _, _) -> p)
 
 def answers-to(h : Sequence(Event(Reply)), p : Payment) : Sequence(Answer) =
-  h |> filter(answered(p, _))
+  h |> filter(a -> a.p = p)
     |> map(answered(_, a) -> a)
     |> distinct-by(a -> a)
 
@@ -81,7 +81,7 @@ contract WindowedPaymentService(
 
   guarantee debited-at-most-once-within-window :
     window-so-far(arrived, 8).ok implies
-      every p. debits |> filter(debited(p, _, _)) |> count <= 1
+      every p. debits |> filter(d -> d.p = p) |> count <= 1
 end
 
 contract Bank(
@@ -106,7 +106,7 @@ contract Desk(
 
   guarantee answered-or-given-up :
     every p. merge(merge(sent, heard), outcomes)
-      |> responds(pay(p), answered(p, _) | gave-up(p), within(sent |> filter(pay(p)), 2))
+      |> responds(pay(x) -> x = p, (answered(x, _) | gave-up(x)) -> x = p, within(sent |> filter(x -> x.p = p), 2))
 end
 
 type Retry = none | fixed(n : Natural)
@@ -160,7 +160,7 @@ component PaymentDesk(
                    outcomes.append(gave-up(p))
       _ -> ()
 
-  on outcomes.acknowledged(e) then ()
+  on outcomes.acknowledged(_) then ()
 end
 
 component PaymentServer(
@@ -202,7 +202,7 @@ component PaymentServer(
                 recorded-at(key(p)) := some(taken + 1),
                 replies.send(answered(p, declined))
 
-  on postings.acknowledged(e) then ()
+  on postings.acknowledged(_) then ()
 
   action forget(k)
     when some(t) <- recorded-at(k), taken >= t + window
@@ -274,16 +274,16 @@ proof debits-follow-the-fold satisfies Invariant(PaymentServer, debited-at-most-
             none ->
               s.answer(key(p)) = none
                 and s.recorded-at(key(p)) = none
-                and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 0
+                and (s.postings.appended |> filter(debited(x, _, _) -> x = p) |> count) = 0
             some(f) ->
               match s.recorded-at(key(p))
                 some(t) ->
                   t = f
-                    and ((s.answer(key(p)) = some(paid) and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 1)
-                      or (s.answer(key(p)) = some(declined) and (s.postings.appended |> filter(debited(p, _, _)) |> count) = 0))
+                    and ((s.answer(key(p)) = some(paid) and (s.postings.appended |> filter(debited(x, _, _) -> x = p) |> count) = 1)
+                      or (s.answer(key(p)) = some(declined) and (s.postings.appended |> filter(debited(x, _, _) -> x = p) |> count) = 0))
                 none ->
                   s.answer(key(p)) = none
-                    and (s.postings.appended |> filter(debited(p, _, _)) |> count) <= 1
+                    and (s.postings.appended |> filter(debited(x, _, _) -> x = p) |> count) <= 1
                     and s.taken >= f + 8))
   end
 end

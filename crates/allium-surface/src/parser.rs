@@ -581,6 +581,24 @@ impl Parser {
         let library = self.container_name("import");
         let what = format!("the import from `{}`", library.text);
         self.decl = Some(what.clone());
+        // `import core exclude count, filter` (S-9, provisional 2026-12-16).
+        if library.text == "core" && matches!(self.tok(), Tok::Ident(s) if s == "exclude") {
+            self.advance();
+            let mut exclude = Vec::new();
+            loop {
+                match self.name("a core name to exclude") {
+                    Ok(n) => exclude.push(n),
+                    Err(Failed) => {
+                        self.sync_top();
+                        return None;
+                    }
+                }
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+            return Some(Import { library, names: Vec::new(), exclude, span: self.span_from(start) });
+        }
         let result = (|| -> PResult<Vec<Referred>> {
             if !self.eat_kw("refer") {
                 return Err(self.expected(&format!("`refer` and the names to take from library `{}`", library.text)));
@@ -600,7 +618,7 @@ impl Parser {
             }
         })();
         match result {
-            Ok(names) => Some(Import { library, names, span: self.span_from(start) }),
+            Ok(names) => Some(Import { library, names, exclude: Vec::new(), span: self.span_from(start) }),
             Err(Failed) => {
                 self.sync_top();
                 None
@@ -2038,6 +2056,13 @@ impl Parser {
                     }
                     let span = Span { end: self.prev_end(), ..alts[0].span };
                     inner = Expr { kind: ExprKind::Choice(alts), span };
+                }
+                // `not(pay(x) -> x = p)`: a predicate in parentheses, as in an argument
+                // (2026-12-16: a comparison is written as a comparison).
+                if self.eat_sym("->") {
+                    let body = self.expr(&format!("a value after `->`{}", self.in_decl()))?;
+                    let span = Span { end: self.prev_end(), ..inner.span };
+                    inner = Expr { kind: ExprKind::ArmFn { pattern: Box::new(inner), body: Box::new(body) }, span };
                 }
                 if !self.eat_sym(")") {
                     return Err(self.expected(&format!(

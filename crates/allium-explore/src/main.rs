@@ -413,7 +413,7 @@ fn read_imports(
     opts: &mut Options,
 ) -> Result<(), ExitCode> {
     let parsed = allium_surface::parse_with_recovery(src);
-    if !parsed.spec.items.iter().any(|i| matches!(i, allium_surface::ast::Item::Import(_))) {
+    if !parsed.spec.items.iter().any(|i| matches!(i, allium_surface::ast::Item::Import(x) if !x.is_core())) {
         return Ok(());
     }
     let here = std::path::Path::new(spec).parent().map(|p| if p.as_os_str().is_empty() { std::path::Path::new(".") } else { p }).unwrap_or(std::path::Path::new("."));

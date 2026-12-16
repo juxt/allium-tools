@@ -113,7 +113,9 @@ fn every_verdict_states_what_it_rests_on() {
 #[test]
 fn a_dead_forget_is_linked_to_the_claims_it_could_affect() {
     let l = one_payment();
-    let line = l.never_taken.iter().find(|x| x.starts_with("server.forget")).unwrap_or_else(|| panic!("{:?}", l.never_taken));
+    // Since 2026-12-16 the guard is written with `<-` (only `<-` binds in a guard), read as a match
+    // whose arm is the action's path `[keep-for(n), some(t)]`.
+    let line = l.never_taken.iter().find(|x| x.starts_with("server.forget [keep-for(n), some(t)]")).unwrap_or_else(|| panic!("{:?}", l.never_taken));
     assert!(line.contains("dedup = keep-for(8)") && !line.contains("keep-for(1)"), "{line}");
     for c in CLAIMS {
         assert!(line.contains(&format!("`{c}`")), "{line}");
@@ -138,7 +140,8 @@ fn deep_enough_for_forget_no_lifetime_survives() {
     let l = ledger("deep", &[("requests.duplicates", "true"), ("dedup-db", "ledger-db"), ("dedup", "keep-for(8)")]);
     let v = verdict(&l, "paid-once", "true", "ledger-db", "keep-for(8)");
     assert_eq!(shape(&v), (Word::Fails, Some(21)));
-    assert!(v.trace.unwrap().summary.contains("server.forget(k1)"));
+    let summary = v.trace.unwrap().summary;
+    assert!(summary.contains("server.forget [keep-for(n), some(t)](k1)"), "{summary}");
 }
 
 #[test]

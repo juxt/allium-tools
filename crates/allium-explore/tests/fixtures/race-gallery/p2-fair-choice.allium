@@ -41,7 +41,7 @@ def next-holder(pick : Pick, line : List(DeskName)) : Distribution(DeskName) =
 contract FairLock(events : AppendLog(LockEvent))
   -- Bounded, in the lock's own frame: its grants. The escape is `timed-out`.
   guarantee served-within-four-grants :
-    every dn : DeskName. emitted(events) |> responds(asked(dn), granted(dn) | timed-out(dn), within(emitted(events) |> filter(granted(_)), 4))
+    every dn : DeskName. emitted(events) |> responds(asked(x) -> x = dn, (granted(x) | timed-out(x)) -> x = dn, within(emitted(events) |> filter(granted(_)), 4))
 
   -- FIXTURE 6.
   guarantee seldom-sent-away :
@@ -49,7 +49,7 @@ contract FairLock(events : AppendLog(LockEvent))
 end
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 

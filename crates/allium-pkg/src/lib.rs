@@ -181,6 +181,9 @@ fn check_library_file(m: &LibraryManifest, files: &[(String, Vec<u8>)]) -> Resul
     }
     for item in &spec.items {
         if let Item::Import(i) = item {
+            if i.is_core() {
+                continue;
+            }
             if !m.uses.iter().any(|u| u.library == i.library.text) {
                 return Err(format!(
                     "{file} imports from `{}`, which {LIBRARY_FILE} does not use: add `uses {} N`",

@@ -56,7 +56,7 @@ fn imports_of(spec: &Spec) -> Vec<Import> {
     spec.items
         .iter()
         .filter_map(|i| match i {
-            Item::Import(x) => Some(x.clone()),
+            Item::Import(x) if !x.is_core() => Some(x.clone()),
             _ => None,
         })
         .collect()

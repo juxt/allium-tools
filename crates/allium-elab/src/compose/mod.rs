@@ -542,6 +542,15 @@ struct Bind<'a> {
 
 /// Flatten every point of the design space.
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    // The scoping rules (2026-12-16), on the spec as written.
+    let errs = crate::scope::check(spec, libs);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let mut qualified = spec.clone();
+    crate::scope::qualified_core(&mut qualified);
+    crate::scope::comparisons_as_patterns(&mut qualified);
+    let spec = &qualified;
     // The forms of 2026-12-14, read into the forms flattened below.
     let providers: HashSet<String> = libs
         .iter()

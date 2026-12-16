@@ -103,7 +103,7 @@ type DbReply = read-value(tx : Attempt, s : Slot, v : Integer) | outcome(tx : At
 -- The holding's running total as readers get it: both openings, less every debit on either account, each event once
 -- (`distinct-by(id)` removes a relay's redeliveries, not a second execution: C12).
 def holding-total(a : Account, postings) =
-  postings |> filter(debited(_, a, _) | debited(_, partner(a), _))
+  postings |> filter(d -> d.a = a or d.a = partner(a))
            |> distinct-by(id)
            |> scan(opening-balance(a) + opening-balance(partner(a)),
                    (b, x) -> match x
@@ -127,11 +127,11 @@ contract TxStore(requests : QueueOut(Request), replies : QueueIn(DbReply), chang
   -- The store's liveness promise about its own outputs (fairness, DECISIONS 2026-12-12): every read and every commit
   -- asked for is eventually answered. Without it the store may stall for ever.
   guarantee answers-every-read :
-    every tx, s. emitted(requests) |> contains(read(tx, s)) implies
-      emitted(replies) |> responds(read(tx, s), read-value(tx, s, _), within(emitted(replies), 2))
+    every tx, s. emitted(requests) |> contains(read(x, y) -> x = tx and y = s) implies
+      emitted(replies) |> responds(read(x, y) -> x = tx and y = s, read-value(x, y, _) -> x = tx and y = s, within(emitted(replies), 2))
   guarantee answers-every-commit :
-    every tx. emitted(requests) |> contains(commit(tx)) implies
-      emitted(replies) |> responds(commit(tx), outcome(tx, _), within(emitted(replies), 2))
+    every tx. emitted(requests) |> contains(commit(x) -> x = tx) implies
+      emitted(replies) |> responds(commit(x) -> x = tx, outcome(x, _) -> x = tx, within(emitted(replies), 2))
 end
 
 -- The isolation levels, as what a client can observe. Still placeholders (F1-07, FM-06; narrowed to E-6).
@@ -402,7 +402,7 @@ component Teller(
   -- (V02-2, narrowed). All requests made in one handler reach the store in this one step (V-2, E-4).
   on replies.deliver(m) then
     match m
-      read-value(attempt(w, n), s, x) ->
+      read-value(attempt(w, n), _, x) ->
         match till(w) = me and n = tries(w)
           true ->
             match step(w)

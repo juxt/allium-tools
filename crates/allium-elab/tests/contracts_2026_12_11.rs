@@ -106,8 +106,8 @@ fn the_team_s_extension_of_the_store_uses_only_published_terms() {
 fn a_contract_guarantee_naming_a_non_parameter_is_an_error() {
     let src = variant(
         &spec_text(),
-        "    every t. postings |> filter(entry(t, _, _, _)) |> all-equal\n",
-        "    every t. postings |> filter(entry(t, _, _, _)) |> all-equal and answer(key(t)) = some(paid)\n",
+        "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n",
+        "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal and answer(key(t)) = some(paid)\n",
     );
     let e = errors(&src);
     assert!(
@@ -117,7 +117,7 @@ fn a_contract_guarantee_naming_a_non_parameter_is_an_error() {
         "{e}"
     );
     // A proof step named with `by` is the component's business, not the contract's.
-    let src = variant(&spec_text(), "    every t. postings |> filter(entry(t, _, _, _)) |> all-equal\n", "    every t. postings |> filter(entry(t, _, _, _)) |> all-equal\n    by lockstep\n");
+    let src = variant(&spec_text(), "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n", "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n    by lockstep\n");
     assert!(errors(&src).contains("`lockstep` is not a parameter of `PaymentService`"));
 }
 
@@ -127,7 +127,7 @@ fn a_component_may_satisfy_two_contracts() {
     let promise = "  -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
     every t, u. key(t) = key(u) implies
-      replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal
+      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
 ";
     let src = variant(&spec_text(), promise, "");
     let src = variant(

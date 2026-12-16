@@ -64,6 +64,10 @@ pub fn print(spec: &Spec) -> String {
 }
 
 fn import(i: &Import) -> String {
+    if !i.exclude.is_empty() {
+        let names: Vec<&str> = i.exclude.iter().map(|n| n.text.as_str()).collect();
+        return format!("import {} exclude {}\n", i.library.text, names.join(", "));
+    }
     let names: Vec<String> = i
         .names
         .iter()
@@ -482,6 +486,8 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
             expr_at(frame, BEFORE_LEVEL + 1, false),
             expr_at(bound, BEFORE_LEVEL + 1, tail)
         ),
+        // `not(pay(x) -> x = p)`: a predicate is read only in parentheses after `not`.
+        ExprKind::Not(inner) if matches!(inner.kind, ExprKind::ArmFn { .. }) => format!("not({})", expr_at(inner, 0, true)),
         ExprKind::Not(inner) => format!("not {}", expr_at(inner, NOT_LEVEL + 1, tail)),
         ExprKind::Binary { op, left, right } => {
             let level = op.level();

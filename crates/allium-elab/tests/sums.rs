@@ -16,7 +16,7 @@ const TOY: &str = "component Toy
     when waiting(t), answer(t) = none
     then answer(t) := some(paid), waiting(t) := false, sent(t) := some(answered(t, paid))
 
-  action replay(t)
+  action replay(t, a)
     when answer(t) = some(a)
     then sent(t) := some(answered(t, a))
 
@@ -30,9 +30,10 @@ fn sums_maybes_and_truth_values_elaborate() {
     match allium_elab::elaborate_source(TOY) {
         Ok(e) => {
             assert!(e.world.iter().any(|w| w == "type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)"), "{:?}", e.world);
-            // `replay` binds the answer it finds.
+            // `replay`'s guard compares with its parameter `a` (2026-12-16: only `<-` binds in a
+            // guard), so it binds nothing of its own.
             let replay = e.actions.iter().find(|t| t.name == "replay").unwrap();
-            assert_eq!(replay.hidden.len(), 1);
+            assert_eq!(replay.hidden.len(), 0);
         }
         Err(errs) => panic!("{}", errs.iter().map(|e| format!("{e} [{:?}]", e.internal)).collect::<Vec<_>>().join("\n")),
     }

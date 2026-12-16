@@ -43,6 +43,7 @@
 pub mod behaviour;
 pub mod computed;
 pub mod compose;
+pub mod core_names;
 pub use allium_prover::core;
 pub mod elab;
 pub mod engine;
@@ -53,6 +54,7 @@ pub mod implicits;
 pub mod invariant;
 mod sequences;
 mod subst;
+mod scope;
 pub mod pending;
 pub(crate) mod obligations;
 pub mod preterm;
@@ -194,9 +196,27 @@ pub fn elaborate_source(src: &str) -> Result<Elaborated, Vec<ElabError>> {
     }
 }
 
+/// The scoping rules (2026-12-16) checked on `spec` as written; `libs` give their constructors.
+pub fn check_scopes(spec: &Spec, libs: &[compose::LibraryFile]) -> Vec<ElabError> {
+    scope::check(spec, libs)
+}
+
+/// `src` with each pattern comparing with a name in scope rewritten as a predicate, and each
+/// unused pattern name written `_` (a migration aid for the rule of 2026-12-16).
+pub fn fix_scopes(src: &str, libs: &[compose::LibraryFile]) -> Result<String, String> {
+    scope::fix_source(src, libs)
+}
+
 /// Elaborate a spec of one standalone component (one that requires no providers).
 pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
-    elaborate_with(spec, None)
+    let errs = scope::check(spec, &[]);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let mut spec = spec.clone();
+    scope::qualified_core(&mut spec);
+    scope::comparisons_as_patterns(&mut spec);
+    elaborate_with(&spec, None)
 }
 
 fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<Elaborated, Vec<ElabError>> {

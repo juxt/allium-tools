@@ -109,28 +109,28 @@ contract PaymentService(
   -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
     every t, u. key(t) = key(u) implies
-      replies |> filter(answered(t, _) | answered(u, _)) |> map(answered(_, a) -> a) |> all-equal
+      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
 
   -- What an account holder and an auditor rely on. An entry may be published more than once (an outbox relays
   -- at least once); readers count each transfer once, so every copy must be the same entry.
   guarantee same-entry-for-each-transfer :
-    every t. postings |> filter(entry(t, _, _, _)) |> all-equal
+    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal
 
   -- Conservation holds by construction: one entry carries the debit and the credit, of one amount. The former
   -- `conserved` guarantee is removed; the explorer reported it false between two separate appends.
 
   -- Fixed 2026-12-11 (the explorer found it failing at 0 steps): stated only for transfers answered paid.
   guarantee paid-means-debited :
-    every t. replies |> contains(answered(t, paid)) implies
-      merge(postings, replies) |> take-while(not(answered(t, paid))) |> contains(entry(t, _, _, _))
+    every t. replies |> contains(answered(x, paid) -> x = t) implies
+      merge(postings, replies) |> take-while(not(answered(x, paid) -> x = t)) |> contains(entry(x, _, _, _) -> x = t)
 
   -- A double debit inside the store shows from outside as a decision the published ledger does not support.
   guarantee decisions-match-ledger :
-    every t, a. replies |> contains(answered(t, a)) implies
+    every t, a. replies |> contains(answered(x, y) -> x = t and y = a) implies
       -- the ledger as it stood before t's own entry or answer (fixed 2026-12-11: the prefix had included t's
       -- own entry, so every plain payment looked unsupported)
       a = match (merge(postings, replies)
-                   |> take-while(not(entry(t, _, _, _) | answered(t, _)))
+                   |> take-while(not((entry(x, _, _, _) | answered(x, _)) -> x = t))
                    |> ledger-balance(from(t))) >= amount(t)
             true  -> paid
             false -> declined
@@ -225,7 +225,7 @@ component PaymentIntake(
   -- The other direction compared the store now with a log that lags it, mixing two frames; the explorer
   -- reported it failing everywhere.
   guarantee lockstep :
-    every t. postings |> contains(entry(t, _, _, _)) implies answer(key(t)) = some(paid)
+    every t. postings |> contains(entry(x, _, _, _) -> x = t) implies answer(key(t)) = some(paid)
 
   -- A bound in the log's own frame (PRIN-8): no global steps. Stated per record, so it covers records that do
   -- not parse. FINDING (2026-12-11): under the shared-order rule this cannot be stated from outside as written:
@@ -249,7 +249,7 @@ end
 -- waiting ones, by the design cell).
 proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer)
   holds(s) do
-    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(t, a)) implies s.answer(key(t)) = some(a)
+    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x = t and y = a) implies s.answer(key(t)) = some(a)
   end
 end
 

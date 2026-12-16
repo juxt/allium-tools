@@ -2,26 +2,26 @@
 -- day as bounded responses: what is checked as a run ending in a loop is that each response's frame advances. The office's
 -- promise that every job is finished needs the server to answer; the server promises that, with fairness on its own
 -- actions, and is checked first; the office's promise is then checked relying on it.
-
+import core exclude Event
 entity Job
 type Ask = ask(j : Job)
 type Answer = answer(j : Job)
 type Event = requested(j : Job) | done(j : Job)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
 contract Finishes(out : AppendLog(Event))
   guarantee finishes-every-job :
-    every j. emitted(out) |> responds(requested(j), done(j), within(_, 2))
+    every j. emitted(out) |> responds(requested(x) -> x = j, done(x) -> x = j, within(_, 2))
 end
 
 contract Answers(asks : QueueOut(Ask), answers : QueueIn(Answer))
   guarantee answers-every-ask :
-    every j. emitted(asks) |> contains(ask(j)) implies
-      emitted(answers) |> responds(ask(j), answer(j), within(emitted(answers), 1))
+    every j. emitted(asks) |> contains(ask(x) -> x = j) implies
+      emitted(answers) |> responds(ask(x) -> x = j, answer(x) -> x = j, within(emitted(answers), 1))
 end
 
 component Server(asks : QueueOut(Ask), answers : QueueIn(Answer))

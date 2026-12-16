@@ -2,19 +2,19 @@
 -- capacity-0 queue; the consumer takes the next order as its own event (`inbox.take`) and appends what it is handed.
 -- Under pull, the send happens only together with a take the consumer has made (CSP's rendezvous); the tests vary
 -- the consumer's manners and the delivery.
-
+import core exclude Order
 entity Order
 type Msg = order(o : Order)
 
 -- A log nobody reads from: what the consumer appends to it is kept for the claims.
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
 contract Pipeline-promise(done : AppendLog(Msg))
   guarantee each-at-most-once :
-    every o. emitted(done) |> filter(order(o)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every o. emitted(done) |> filter(order(x) -> x = o) |> reduce(0, (n, _) -> n + 1) <= 1
 end
 
 component Producer(out : QueueIn(Msg))

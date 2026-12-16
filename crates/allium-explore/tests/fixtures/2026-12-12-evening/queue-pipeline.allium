@@ -1,18 +1,18 @@
 -- FIXTURE (allium-tools), 2026-12-12 evening: two components connected by a queue from library `queue` (PRIN-12),
 -- in the evening forms. The tests vary the queue's capacity and full policy and the producer's manners.
-
+import core exclude Order
 entity Order
 type Msg = order(o : Order)
 
 -- A log nobody reads from: what the consumer appends to it is kept for the claims.
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
 contract Pipeline-promise(done : AppendLog(Msg))
   guarantee each-at-most-once :
-    every o. emitted(done) |> filter(order(o)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every o. emitted(done) |> filter(order(x) -> x = o) |> reduce(0, (n, _) -> n + 1) <= 1
 end
 
 component Producer(out : BlockingQueueIn(Msg))

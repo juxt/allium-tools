@@ -8,13 +8,13 @@ type Ask = ask(j : Job)
 type Answer = done(j : Job) | gave-up(j : Job)
 
 component Ledger(T : Type) satisfies AppendLog(T)
-  on append(m)
+  on append(_)
     then ()
 end
 
 contract Answers(asks : AppendLog(Ask), answers : AppendLog(Answer))
   guarantee answers-every-ask :
-    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(j)), done(j) | gave-up(j), within(emitted(answers), 1))
+    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x = j), (done(x) | gave-up(x)) -> x = j, within(emitted(answers), 1))
 end
 
 component Desk(asks : AppendLog(Ask), answers : AppendLog(Answer))
@@ -35,7 +35,7 @@ component Desk(asks : AppendLog(Ask), answers : AppendLog(Answer))
          turns := turns + 1
 
   guarantee within-two-turns :
-    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(j)), done(j), within(turns, 2))
+    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x = j), done(x) -> x = j, within(turns, 2))
 end
 
 component Office(asks : AppendLog(Ask), answers : AppendLog(Answer))

@@ -98,7 +98,7 @@ fn flat_nested_patterns_that_cover_every_case_are_accepted() {
     let e = errors(&src);
     assert!(e.is_empty(), "{e}");
     // A name binds what is left.
-    let src = ANSWERS.replace("      some(declined) -> 2\n      none           -> 0", "      other          -> 2");
+    let src = ANSWERS.replace("      some(declined) -> 2\n      none           -> 0", "      _              -> 2");
     let e = errors(&src);
     assert!(e.is_empty(), "{e}");
 }

@@ -112,7 +112,7 @@ def own-or(mine, theirs) =
 -- The debits of one account as readers get them, each event once: `distinct-by(id)` removes a relay's redeliveries
 -- (message identity). It does not remove a second execution of one withdrawal, which is a new event (R01-1).
 def debits-of(a : Account, postings) =
-  postings |> filter(debited(_, a, _, _))
+  postings |> filter(debited(_, x, _, _) -> x = a)
            |> distinct-by(id)
 
 -- What each `after` should have been: the opening balance less every debit published so far.
@@ -139,7 +139,7 @@ contract Bank(postings : AppendLog(Posting))
   -- Each withdrawal is debited at most once, over what the database emitted: the bank's own conduct, whatever the
   -- log later keeps. No `distinct-by` here: every emitted event is a distinct debit (R01-1).
   guarantee debited-once :
-    every w. emitted(postings) |> filter(debited(w, _, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    every w. emitted(postings) |> filter(debited(x, _, _, _) -> x = w) |> reduce(0, (n, _) -> n + 1) <= 1
 
   -- Progress (goal 19). A withdrawal ends debited or declined. A decline is never published, so half of the claim
   -- has no observable (E-10). Stated over `emitted`, so it rests on no promise of Kafka's to hand records out.
@@ -165,11 +165,11 @@ contract TxStore(requests : QueueOut(Request), replies : QueueIn(DbReply), chang
   -- The store's liveness promise about its own outputs (fairness, DECISIONS 2026-12-12): every read and every commit
   -- asked for is eventually answered. Without it the store may stall for ever.
   guarantee answers-every-read :
-    every tx, s. emitted(requests) |> contains(read(tx, s)) implies
-      emitted(replies) |> responds(read(tx, s), read-value(tx, s, _), within(emitted(replies), 2))
+    every tx, s. emitted(requests) |> contains(read(x, y) -> x = tx and y = s) implies
+      emitted(replies) |> responds(read(x, y) -> x = tx and y = s, read-value(x, y, _) -> x = tx and y = s, within(emitted(replies), 2))
   guarantee answers-every-commit :
-    every tx. emitted(requests) |> contains(commit(tx)) implies
-      emitted(replies) |> responds(commit(tx), outcome(tx, _), within(emitted(replies), 2))
+    every tx. emitted(requests) |> contains(commit(x) -> x = tx) implies
+      emitted(replies) |> responds(commit(x) -> x = tx, outcome(x, _) -> x = tx, within(emitted(replies), 2))
 end
 
 -- The isolation levels, as what a client can observe. Still placeholders (F1-07, FM-06; narrowed to E-6).

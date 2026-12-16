@@ -145,7 +145,17 @@ pub struct Import {
     /// The library, by name.
     pub library: Name,
     pub names: Vec<Referred>,
+    /// `import core exclude count, filter` (scoping rule S-9, spelling provisional 2026-12-16):
+    /// core names this file does not see bare. Empty for every other import.
+    pub exclude: Vec<Name>,
     pub span: Span,
+}
+
+impl Import {
+    /// `import core exclude ...`: about the core names, not a library.
+    pub fn is_core(&self) -> bool {
+        self.library.text == "core"
+    }
 }
 
 /// One name an import takes: `DurableLog`, or `DurableLog as MyDurableLog`.
