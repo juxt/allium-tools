@@ -244,10 +244,9 @@ impl Elaborated {
             let E::Pi(x, dom, cod) = &*w else {
                 return Err("internal error: an obligation of a stronger claim has fewer binders than expected".into());
             };
-            let name = self.core.local_info(*x).name.clone();
-            let id = self.core.fresh_local(&name, dom.clone());
+            let (id, rest) = self.core.open(x, dom, cod);
             binders.push(id);
-            goal = self.core.subst(cod, *x, &core::local(id));
+            goal = rest;
         }
         let cfg_here = cfg.clone();
         let asm: Vec<u32> = binders[opens.len()..opens.len() + route.assuming].to_vec();

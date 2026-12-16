@@ -800,8 +800,8 @@ impl<'s> Elab<'s> {
             let mut cty = self.core.infer(&core::apps(core::cnst(c.as_str()), params.iter().cloned())).map_err(|m| self.le(cx, span, m))?;
             let mut fields = Vec::new();
             while let E::Pi(y, dom, cod) = &*cty.clone() {
-                let f = self.core.fresh_local(&self.core.local_info(*y).name.clone(), dom.clone());
-                cty = self.core.subst(cod, *y, &core::local(f));
+                let (f, rest) = self.core.open(y, dom, cod);
+                cty = rest;
                 fields.push(f);
             }
             let body = branch(self, cx, c.as_str(), &fields)?;

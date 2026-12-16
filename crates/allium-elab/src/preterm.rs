@@ -317,7 +317,7 @@ impl Elaborate for Core {
                         }
                     }
                     let id = self.fresh_local(x, dom.clone());
-                    goal = self.subst(cod, *y, &core::local(id));
+                    goal = core::instantiate(y, cod, &core::local(id));
                     scope.locals.push((x.clone(), id));
                     ids.push(id);
                 }
@@ -397,7 +397,7 @@ impl Steps for Core {
                 let w = self.whnf(&ty);
                 let E::Pi(x, dom, cod) = &*w else { break };
                 let m = self.new_meta(dom.clone(), &format!("an argument of `{head_name}`"));
-                ty = self.subst(cod, *x, &m);
+                ty = core::instantiate(x, cod, &m);
                 slots.push((m, dom.clone(), kind));
                 if kind == ArgKind::Explicit {
                     explicit += 1;

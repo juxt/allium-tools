@@ -340,7 +340,7 @@ impl<'s> Elab<'s> {
                 let E::Pi(y, dom, cod) = &*ty.clone() else { unreachable!() };
                 let (v, vty) = self.expr(cx, a)?;
                 let v = self.coerce(cx, v, &vty, dom, a.span, a)?;
-                ty = self.core.subst(cod, *y, &v);
+                ty = core::instantiate(y, cod, &v);
                 t = core::app(t, v);
             }
             return Ok((t, ty));
@@ -582,7 +582,7 @@ impl<'s> Elab<'s> {
         if let ExprKind::ArmFn { pattern, body } = &a.kind {
             let w = self.core.whnf(&self.core.zonk(expected));
             if let E::Pi(y, dom, cod) = &*w {
-                let (y, dom, cod) = (*y, dom.clone(), cod.clone());
+                let (y, dom, cod) = (y.clone(), dom.clone(), cod.clone());
                 let (name, ty) = match &pattern.kind {
                     ExprKind::Name(n) if n == "_" || self.is_unbound(cx, n) => (n.clone(), None),
                     ExprKind::Typed { expr, ty } => match &expr.kind {
@@ -607,7 +607,7 @@ impl<'s> Elab<'s> {
                 if name != "_" {
                     cx.locals.push((name.clone(), x));
                 }
-                let want = self.core.subst(&cod, y, &core::local(x));
+                let want = core::instantiate(&y, &cod, &core::local(x));
                 let r = (|| {
                     let (t, ty) = self.expr(cx, body)?;
                     self.coerce(cx, t, &ty, &want, body.span, body)
@@ -632,9 +632,9 @@ impl<'s> Elab<'s> {
                 let shown = self.render(&fty);
                 return Err(self.e(cx, e.span, format!("`{}` is {}, not a function: it cannot be applied to `{}`", printer::expr(function), shown_type(&shown), printer::expr(&a.value))));
             };
-            let (y, dom, cod) = (*y, dom.clone(), cod.clone());
+            let (y, dom, cod) = (y.clone(), dom.clone(), cod.clone());
             let v = self.expr_at(cx, &a.value, &dom)?;
-            fty = self.core.subst(&cod, y, &v);
+            fty = core::instantiate(&y, &cod, &v);
             f = core::app(f, v);
         }
         Ok((f, fty))
@@ -680,8 +680,9 @@ impl<'s> Elab<'s> {
                 }
                 fty = Some(dom.clone());
             }
-            earlier.push(*y);
-            cty = cod.clone();
+            let (z, rest) = self.core.open(y, dom, cod);
+            earlier.push(z);
+            cty = rest;
         }
         let fty = fty?;
         let ctors = iv.ctors.clone();
@@ -700,8 +701,8 @@ impl<'s> Elab<'s> {
             let shown = self.render(&fty);
             return Err(self.e(cx, args[2].span, format!("`updated(x, v)` changes one value of a function; `{}` is {}", printer::expr(args[2]), shown_type(&shown))));
         };
-        let (y, dom, cod) = (*y, dom.clone(), cod.clone());
-        if crate::core::mentions_local_pub(&cod, y) {
+        let (y, dom, cod) = (y.clone(), dom.clone(), cod.clone());
+        if crate::core::uses_binder(&y, &cod) {
             return Err(self.e(cx, e.span, "`updated(x, v)` of a function whose result type depends on its argument is not yet supported"));
         }
         let xv = self.expr_at(cx, args[0], &dom)?;
@@ -759,7 +760,7 @@ impl<'s> Elab<'s> {
                         Ok(v) => v,
                         Err(err) => return Some(Err(err)),
                     };
-                    ty = self.core.subst(cod, *y, &v);
+                    ty = core::instantiate(y, cod, &v);
                     t = core::app(t, v);
                 }
                 Ok((t, ty))

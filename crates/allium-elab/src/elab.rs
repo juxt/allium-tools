@@ -1256,7 +1256,7 @@ impl<'s> Elab<'s> {
         let mut p = ax;
         while let E::Pi(y, dom, cod) = &*ty.clone() {
             let m = self.core.new_meta(dom.clone(), "an argument of a refinement");
-            ty = self.core.subst(cod, *y, &m);
+            ty = core::instantiate(y, cod, &m);
             p = core::app(p, m);
         }
         for right in &eqn.path {

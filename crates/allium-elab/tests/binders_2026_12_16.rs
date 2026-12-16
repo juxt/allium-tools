@@ -18,7 +18,7 @@ fn eq(a: Ex, b: Ex) -> Ex {
 }
 
 fn lam(x: u32, body: Ex) -> Ex {
-    Rc::new(E::Lam(x, nat_ty(), body))
+    Rc::new(E::Lam(core::Binder::of_local(x), nat_ty(), body))
 }
 
 /// Why: `fun (m : Nat) => fun (m : Nat) => m` means the inner `m`; read back through the kernel
@@ -112,10 +112,10 @@ fn a_goal_whose_binders_share_a_name_is_proved_with_the_inner_one_meant() {
 fn a_goal_whose_binders_share_an_id_means_the_inner_one() {
     let mut c = allium_elab::base_core();
     let n = c.fresh_local("n", nat_ty());
-    let hyp = Rc::new(E::Pi(n, nat_ty(), eq(core::local(n), core::nat(0u64))));
+    let hyp = Rc::new(E::Pi(core::Binder::of_local(n), nat_ty(), eq(core::local(n), core::nat(0u64))));
     let h = c.fresh_local("h", hyp);
     let body = c.pi(h, eq(core::local(n), core::nat(0u64)));
-    let goal = Rc::new(E::Pi(n, nat_ty(), body));
+    let goal = Rc::new(E::Pi(core::Binder::of_local(n), nat_ty(), body));
     // The hypothesis does not mention the outer `n`: the implication is not dependent on it.
     let E::Pi(_, _, b) = &*goal else { panic!() };
     let E::Pi(_, hty, _) = &**b else { panic!() };
@@ -149,7 +149,7 @@ fn an_opaque_comparison_is_not_unfolded_where_declared_opaque_and_is_where_trans
 fn binder_ids(e: &Ex, out: &mut Vec<u32>) {
     match &**e {
         E::Lam(x, t, b) | E::Pi(x, t, b) => {
-            out.push(*x);
+            out.push(x.id());
             binder_ids(t, out);
             binder_ids(b, out);
         }

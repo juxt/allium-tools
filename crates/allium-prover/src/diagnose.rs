@@ -165,15 +165,14 @@ fn words(core: &mut Core, e: &Ex, bound: &mut Vec<(u32, String)>, inner: bool) -
         E::Sort(_) => "a type".into(),
         E::Meta(_) => "_".into(),
         E::Const(n, _) => constant(n.as_str()),
-        E::Lam(x, _, b) => {
-            let name = core.local_info(*x).name.clone();
-            bound.push((*x, name.clone()));
-            let body = words(core, b, bound, false);
-            bound.pop();
+        E::Lam(x, t, b) => {
+            let (z, b) = core.open(x, t, b);
+            let name = core.local_info(z).name.clone();
+            let body = words(core, &b, bound, false);
             format!("({name} -> {body})")
         }
         E::Pi(x, t, b) => {
-            let dependent = core::mentions_local_pub(b, *x);
+            let dependent = core::uses_binder(x, b);
             if !dependent {
                 let a = words(core, t, bound, true);
                 let c = words(core, b, bound, true);
@@ -185,11 +184,10 @@ fn words(core: &mut Core, e: &Ex, bound: &mut Vec<(u32, String)>, inner: bool) -
                     _ => infix("implies", a, c, inner),
                 };
             }
-            let name = core.local_info(*x).name.clone();
             let ty = type_words(core, t, bound);
-            bound.push((*x, name.clone()));
-            let body = words(core, b, bound, false);
-            bound.pop();
+            let (z, b) = core.open(x, t, b);
+            let name = core.local_info(z).name.clone();
+            let body = words(core, &b, bound, false);
             let s = format!("every {name} : {ty}. {body}");
             if inner {
                 format!("({s})")
@@ -331,7 +329,7 @@ fn projection(core: &Core, case: &Ex) -> Option<String> {
     let mut body = case.clone();
     let mut names = Vec::new();
     while let E::Lam(x, _, b) = &*body.clone() {
-        names.push(*x);
+        names.push(x.id());
         body = b.clone();
     }
     match &*body {

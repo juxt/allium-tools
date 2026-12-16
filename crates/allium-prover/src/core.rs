@@ -28,11 +28,55 @@ pub enum E {
     Local(u32),
     Meta(u32),
     App(Ex, Ex),
-    /// `fun (x : ty) => body`, where `x` is the id of a local.
-    Lam(u32, Ex, Ex),
-    Pi(u32, Ex, Ex),
+    /// `fun (x : ty) => body`: the binder, the domain and the body (see [`Binder`]).
+    Lam(Binder, Ex, Ex),
+    Pi(Binder, Ex, Ex),
     /// A number literal: the kernel's, which stands for `Nat.succ^n Nat.zero`.
     Nat(Natural),
+}
+
+/// What a binder carries. Sites take a binder apart only through [`Core::open`],
+/// [`instantiate`] and [`uses_binder`], and rebuild one with the same binder by cloning it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Binder(u32);
+
+impl Binder {
+    /// The local this binder binds (the named representation only).
+    pub fn id(&self) -> u32 {
+        self.0
+    }
+
+    /// A binder of the local `id` (the named representation only; for tests that build terms
+    /// by hand).
+    #[doc(hidden)]
+    pub fn of_local(id: u32) -> Binder {
+        Binder(id)
+    }
+}
+
+/// The body of a binder with `v` for its variable.
+pub fn instantiate(b: &Binder, body: &Ex, v: &Ex) -> Ex {
+    subst_local(body, b.0, v)
+}
+
+/// Does the body of a binder use its variable (is the binder dependent)?
+pub fn uses_binder(b: &Binder, body: &Ex) -> bool {
+    mentions_local_pub(body, b.0)
+}
+
+/// Is `e` the binder's own variable?
+pub fn is_binder_var(b: &Binder, e: &Ex) -> bool {
+    matches!(&**e, E::Local(y) if *y == b.0)
+}
+
+fn subst_local(e: &Ex, x: u32, v: &Ex) -> Ex {
+    match &**e {
+        E::Local(y) if *y == x => v.clone(),
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::App(f, a) => app(subst_local(f, x, v), subst_local(a, x, v)),
+        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), subst_local(t, x, v), if y.0 == x { b.clone() } else { subst_local(b, x, v) })),
+        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), subst_local(t, x, v), if y.0 == x { b.clone() } else { subst_local(b, x, v) })),
+    }
 }
 
 pub fn sort(l: Level) -> Ex {
@@ -244,12 +288,25 @@ impl Core {
         }
     }
 
+    /// A binder opened: a fresh local named as the binder, of type `dom`, and the body with
+    /// that local for the binder's variable.
+    pub fn open(&mut self, b: &Binder, dom: &Ex, body: &Ex) -> (u32, Ex) {
+        let name = self.binder_name_raw(b);
+        let z = self.fresh_local(&name, dom.clone());
+        (z, instantiate(b, body, &local(z)))
+    }
+
+    /// The name a binder was given (empty where it has none).
+    pub fn binder_name_raw(&self, b: &Binder) -> String {
+        self.locals[b.0 as usize].name.clone()
+    }
+
     /// `fun (x : ty) => body` over the local `x`.
     pub fn lam(&self, x: u32, body: Ex) -> Ex {
-        Rc::new(E::Lam(x, self.locals[x as usize].ty.clone(), body))
+        Rc::new(E::Lam(Binder(x), self.locals[x as usize].ty.clone(), body))
     }
     pub fn pi(&self, x: u32, body: Ex) -> Ex {
-        Rc::new(E::Pi(x, self.locals[x as usize].ty.clone(), body))
+        Rc::new(E::Pi(Binder(x), self.locals[x as usize].ty.clone(), body))
     }
     pub fn lams(&self, xs: &[u32], body: Ex) -> Ex {
         xs.iter().rev().fold(body, |b, x| self.lam(*x, b))
@@ -260,7 +317,7 @@ impl Core {
     /// `a → b` (b does not mention the binder).
     pub fn arrow(&mut self, a: Ex, b: Ex) -> Ex {
         let x = self.fresh_local("_", a.clone());
-        Rc::new(E::Pi(x, a, b))
+        Rc::new(E::Pi(Binder(x), a, b))
     }
 
     // ---- Zonking and substitution ------------------------------------------------------
@@ -274,8 +331,8 @@ impl Core {
             },
             E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(self.zonk(f), self.zonk(a)),
-            E::Lam(x, t, b) => Rc::new(E::Lam(*x, self.zonk(t), self.zonk(b))),
-            E::Pi(x, t, b) => Rc::new(E::Pi(*x, self.zonk(t), self.zonk(b))),
+            E::Lam(x, t, b) => Rc::new(E::Lam(x.clone(), self.zonk(t), self.zonk(b))),
+            E::Pi(x, t, b) => Rc::new(E::Pi(x.clone(), self.zonk(t), self.zonk(b))),
         }
     }
 
@@ -320,7 +377,7 @@ impl Core {
                 if self.escapes(t, from, bound) {
                     return true;
                 }
-                bound.push(*x);
+                bound.push(x.0);
                 let r = self.escapes(b, from, bound);
                 bound.pop();
                 r
@@ -331,13 +388,7 @@ impl Core {
     /// Replace the free local `x` by `v`. A binder of `x` inside `e` hides it (its occurrences
     /// are its own); binder ids are otherwise unique, so this cannot capture (step 5b).
     pub fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
-        match &**e {
-            E::Local(y) if *y == x => v.clone(),
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
-            E::App(f, a) => app(self.subst(f, x, v), self.subst(a, x, v)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.subst(t, x, v), if *y == x { b.clone() } else { self.subst(b, x, v) })),
-            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.subst(t, x, v), if *y == x { b.clone() } else { self.subst(b, x, v) })),
-        }
+        subst_local(e, x, v)
     }
 
     /// Replace free locals by terms (used to swap stand-ins for declared constants).
@@ -354,8 +405,8 @@ impl Core {
                 }
             }
             E::App(f, a) => app(self.replace_locals(f, map), self.replace_locals(a, map)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(*y, self.replace_locals(t, map), self.replace_locals_under(b, *y, map))),
-            E::Pi(y, t, b) => Rc::new(E::Pi(*y, self.replace_locals(t, map), self.replace_locals_under(b, *y, map))),
+            E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), self.replace_locals(t, map), self.replace_locals_under(b, y.0, map))),
+            E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), self.replace_locals(t, map), self.replace_locals_under(b, y.0, map))),
         }
     }
 
@@ -417,10 +468,10 @@ impl Core {
             E::App(f, a) => Term::app(self.to_kernel_in(f, stack), self.to_kernel_in(a, stack)),
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
                 let ty = self.to_kernel_in(t, stack);
-                stack.push(*x);
+                stack.push(x.0);
                 let body = self.to_kernel_in(b, stack);
                 stack.pop();
-                let name = self.binder_name(*x);
+                let name = self.binder_name(x);
                 if matches!(&**e, E::Lam(..)) {
                     Term::lam(name.as_str(), ty, body)
                 } else {
@@ -430,8 +481,9 @@ impl Core {
         }
     }
 
-    fn binder_name(&self, x: u32) -> String {
-        let n = &self.locals[x as usize].name;
+    /// The name a binder prints with (`_` where it has none).
+    pub fn binder_name(&self, b: &Binder) -> String {
+        let n = &self.locals[b.0 as usize].name;
         if n.is_empty() {
             "_".to_string()
         } else {
@@ -471,9 +523,9 @@ impl Core {
                 let body = self.of_kernel_in(b, stack);
                 stack.pop();
                 if matches!(t.kind(), TermKind::Lam(..)) {
-                    Rc::new(E::Lam(id, ty, body))
+                    Rc::new(E::Lam(Binder(id), ty, body))
                 } else {
-                    Rc::new(E::Pi(id, ty, body))
+                    Rc::new(E::Pi(Binder(id), ty, body))
                 }
             }
             TermKind::Let(_, _, v, b) => {
@@ -564,8 +616,8 @@ impl Core {
         }
         match &**e {
             E::App(f, a) => app(self.compute_closed_comparisons(f), self.compute_closed_comparisons(a)),
-            E::Lam(x, t, b) => Rc::new(E::Lam(*x, self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
-            E::Pi(x, t, b) => Rc::new(E::Pi(*x, self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
+            E::Lam(x, t, b) => Rc::new(E::Lam(x.clone(), self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
+            E::Pi(x, t, b) => Rc::new(E::Pi(x.clone(), self.compute_closed_comparisons(t), self.compute_closed_comparisons(b))),
             _ => e.clone(),
         }
     }
@@ -651,13 +703,13 @@ impl Core {
             E::App(f, a) => {
                 let tf = self.infer_in(f, tr)?;
                 match &*self.whnf_in(&tf, tr) {
-                    E::Pi(x, _, b) => Ok(self.subst(b, *x, a)),
+                    E::Pi(x, _, b) => Ok(instantiate(x, b, a)),
                     _ => Err("applied something that is not a function".to_string()),
                 }
             }
             E::Lam(x, t, b) => {
                 let tb = self.infer_in(b, tr)?;
-                Ok(Rc::new(E::Pi(*x, t.clone(), tb)))
+                Ok(Rc::new(E::Pi(x.clone(), t.clone(), tb)))
             }
             E::Pi(_, t, b) => {
                 let u = self.sort_of_in(t, tr)?;
@@ -741,9 +793,8 @@ impl Core {
                 if !self.unify_rigid(t1, t2, tr) {
                     return false;
                 }
-                let name = self.locals[*x as usize].name.clone();
-                let z = self.fresh_local(&name, t1.clone());
-                let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
+                let (z, b1) = self.open(x, t1, b1);
+                let b2 = instantiate(y, b2, &local(z));
                 self.unify_rigid(&b1, &b2, tr)
             }
             (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
@@ -808,9 +859,8 @@ impl Core {
             }
             (E::Lam(x, t1, b1), E::Lam(y, t2, b2)) | (E::Pi(x, t1, b1), E::Pi(y, t2, b2)) => {
                 if self.unify_at(t1, t2, depth, tr) {
-                    let name = self.locals[*x as usize].name.clone();
-                    let z = self.fresh_local(&name, t1.clone());
-                    let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
+                    let (z, b1) = self.open(x, t1, b1);
+                    let b2 = instantiate(y, b2, &local(z));
                     self.unify_at(&b1, &b2, depth, tr)
                 } else {
                     false
@@ -909,7 +959,7 @@ pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
                 if !go(t, u, map) {
                     return false;
                 }
-                map.push((*x, *y));
+                map.push((x.0, y.0));
                 let r = go(b1, b2, map);
                 map.pop();
                 r
@@ -933,11 +983,11 @@ fn abstract_in(e: &Ex, target: &Ex, x: u32, free: &[u32], same: &dyn Fn(&Ex, &Ex
         E::App(f, a) => app(abstract_in(f, target, x, free, same), abstract_in(a, target, x, free, same)),
         E::Lam(y, t, b) | E::Pi(y, t, b) => {
             let t = abstract_in(t, target, x, free, same);
-            let b = if free.contains(y) { b.clone() } else { abstract_in(b, target, x, free, same) };
+            let b = if free.contains(&y.0) { b.clone() } else { abstract_in(b, target, x, free, same) };
             if matches!(&**e, E::Lam(..)) {
-                Rc::new(E::Lam(*y, t, b))
+                Rc::new(E::Lam(y.clone(), t, b))
             } else {
-                Rc::new(E::Pi(*y, t, b))
+                Rc::new(E::Pi(y.clone(), t, b))
             }
         }
     }
@@ -965,7 +1015,7 @@ pub fn free_locals_of(e: &Ex, out: &mut Vec<u32>) {
             }
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
                 go(t, bound, out);
-                bound.push(*x);
+                bound.push(x.0);
                 go(b, bound, out);
                 bound.pop();
             }

@@ -360,10 +360,9 @@ impl Elaborated {
                     ok = false;
                     break;
                 };
-                let name = self.core.local_info(*x).name.clone();
-                let id = self.core.fresh_local(&name, dom.clone());
+                let (id, rest) = self.core.open(x, dom, cod);
                 binders.push(id);
-                goal = self.core.subst(cod, *x, &core::local(id));
+                goal = rest;
             }
             if ok {
                 // binders after opens: params, hidden, s, guards..., then the claim before.

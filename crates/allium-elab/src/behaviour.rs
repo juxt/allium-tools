@@ -817,8 +817,8 @@ fn replace_reads(e: &Ex, s: u32, after: &std::collections::HashMap<u32, Ex>) -> 
             }
             core::app(replace_reads(f, s, after), replace_reads(a, s, after))
         }
-        E::Lam(x, t, b) => Rc::new(E::Lam(*x, replace_reads(t, s, after), replace_reads(b, s, after))),
-        E::Pi(x, t, b) => Rc::new(E::Pi(*x, replace_reads(t, s, after), replace_reads(b, s, after))),
+        E::Lam(x, t, b) => Rc::new(E::Lam(x.clone(), replace_reads(t, s, after), replace_reads(b, s, after))),
+        E::Pi(x, t, b) => Rc::new(E::Pi(x.clone(), replace_reads(t, s, after), replace_reads(b, s, after))),
         _ => e.clone(),
     }
 }

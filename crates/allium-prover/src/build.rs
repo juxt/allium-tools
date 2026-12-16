@@ -109,7 +109,7 @@ fn check_args(core: &mut Core, head: &Ex, ty: &Ex, args: &[Arg]) -> Result<Ex, M
                 )));
             }
         }
-        ty = core.subst(cod, *x, a.term());
+        ty = core::instantiate(x, cod, a.term());
     }
     Ok(ty)
 }
@@ -136,8 +136,9 @@ fn binders_fit(core: &mut Core, v: &Ex, ty: &Ex) -> Result<(), String> {
                 if !(t == d || core.defeq(t, d)) {
                     return Err(format!("it binds a {}, where a {} is wanted", shown(core, t), shown(core, d)));
                 }
-                ty = core.subst(c, *x, &core::local(*y));
-                v = b.clone();
+                let (z, b) = core.open(y, t, b);
+                ty = core::instantiate(x, c, &core::local(z));
+                v = b;
             }
             _ => return Ok(()),
         }
@@ -296,14 +297,14 @@ pub fn eliminator(core: &mut Core, recursor: &Name, level: Option<u64>, params: 
 /// The next case an eliminator `term : (case : dom) -> rest` takes, with its type `dom`, its
 /// type computed at the head as `tr` says; `None` where it takes no more.
 pub struct Case {
-    binder: u32,
+    binder: core::Binder,
     pub dom: Ex,
     rest: Ex,
 }
 
 pub fn next_case(core: &mut Core, term_ty: &Ex, tr: Transparency) -> Option<Case> {
     match &*core.whnf_in(term_ty, tr) {
-        E::Pi(y, dom, cod) => Some(Case { binder: *y, dom: dom.clone(), rest: cod.clone() }),
+        E::Pi(y, dom, cod) => Some(Case { binder: y.clone(), dom: dom.clone(), rest: cod.clone() }),
         _ => None,
     }
 }
@@ -313,17 +314,17 @@ pub fn case_fields(core: &mut Core, case_ty: &Ex, tr: Transparency) -> (Vec<u32>
     let mut fields = Vec::new();
     let mut mt = case_ty.clone();
     while let E::Pi(f, fdom, fcod) = &*core.whnf_in(&mt, tr) {
-        let id = core.fresh_local(&core.local_info(*f).name.clone(), fdom.clone());
+        let (id, rest) = core.open(f, fdom, fcod);
         fields.push(id);
-        mt = core.subst(fcod, *f, &core::local(id));
+        mt = rest;
     }
     (fields, mt)
 }
 
 /// The eliminator given its next case, `minor` (a function of the case's fields to what the case
 /// must give, of the case's type by construction), and the type of what follows.
-pub fn add_case(core: &mut Core, term: &Ex, case: &Case, minor: &Ex) -> (Ex, Ex) {
-    (core::app(term.clone(), minor.clone()), core.subst(&case.rest, case.binder, minor))
+pub fn add_case(_core: &mut Core, term: &Ex, case: &Case, minor: &Ex) -> (Ex, Ex) {
+    (core::app(term.clone(), minor.clone()), core::instantiate(&case.binder, &case.rest, minor))
 }
 
 // ---- Facts ------------------------------------------------------------------------------------

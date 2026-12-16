@@ -630,12 +630,11 @@ impl Search<'_> {
             let mut binders: Vec<(u32, Ex)> = Vec::new();
             let mut t = w.clone();
             while let E::Pi(x, dom, cod) = &*t.clone() {
-                if self.is_prop(dom) {
-                    t = cod.clone();
-                    continue;
+                let (z, body) = self.core.open(x, dom, cod);
+                if !self.is_prop(dom) {
+                    binders.push((z, dom.clone()));
                 }
-                binders.push((*x, dom.clone()));
-                t = cod.clone();
+                t = body;
             }
             let concl = self.whnf(&t);
             let (head, args) = core::spine(&concl);
@@ -719,13 +718,11 @@ impl Search<'_> {
             }
         }
         if let E::Pi(x, dom, cod) = &*g {
-            let name = self.local_info(*x).name.clone();
-            let id = self.fresh_local(&name, dom.clone());
+            let (id, body_goal) = self.core.open(x, dom, cod);
             let mark = hyps.len();
             if self.is_prop(dom) {
                 self.push_hyp(hyps, core::local(id), dom.clone());
             }
-            let body_goal = self.subst(cod, *x, &core::local(id));
             let r = self.search(hyps, &body_goal, depth, chained);
             hyps.truncate(mark);
             return r.map(|b| self.lam(id, b));
@@ -794,7 +791,7 @@ impl Search<'_> {
         for i in (0..hyps.len()).rev() {
             let h = hyps[i].clone();
             if let E::Pi(x, dom, cod) = &*h.w {
-                if cod.as_ref() != &E::Local(*x) && !mentions_local(cod, *x) {
+                if !core::is_binder_var(x, cod) && !core::uses_binder(x, cod) {
                     let concl_is_false = core::const_name(&self.whnf(cod)) == Some("False");
                     // `not P` is no help in proving `P`.
                     if (self.defeq(cod, goal) || concl_is_false) && !self.defeq(dom, goal) {
@@ -827,7 +824,7 @@ impl Search<'_> {
                 }
                 let w = hyps[i].w.clone();
                 let E::Pi(x, dom, cod) = &*w else { continue };
-                if !self.is_prop(dom) || mentions_local(cod, *x) || !matches!(&*self.whnf(dom), E::Pi(..)) {
+                if !self.is_prop(dom) || core::uses_binder(x, cod) || !matches!(&*self.whnf(dom), E::Pi(..)) {
                     continue;
                 }
                 hyps[i].mp_tried = true;
@@ -1135,9 +1132,7 @@ impl Search<'_> {
     fn constant_minor(&mut self, ty: &Ex, c: &str) -> Ex {
         match &**ty {
             E::Pi(y, dom, cod) => {
-                let name = self.local_info(*y).name.clone();
-                let id = self.fresh_local(&name, dom.clone());
-                let cod = self.subst(cod, *y, &core::local(id));
+                let (id, cod) = self.core.open(y, dom, cod);
                 let body = self.constant_minor(&cod, c);
                 self.lam(id, body)
             }
@@ -1441,12 +1436,12 @@ impl Search<'_> {
             let mut first = None;
             while let E::Pi(x, dom, cod) = &*ty.clone() {
                 if self.is_prop(dom) {
-                    first = Some((*x, dom.clone(), cod.clone()));
+                    first = Some((x.clone(), dom.clone(), cod.clone()));
                     break;
                 }
                 let m = self.new_meta(dom.clone(), "a value forward chaining works out");
                 proof = build::ok("a rule at an unknown", build::app_proof(self.core, &proof, &ty, Arg::Value(m.clone())));
-                ty = self.whnf(&self.subst(cod, *x, &m));
+                ty = self.whnf(&core::instantiate(x, cod, &m));
             }
             let Some((x, dom, cod)) = first else {
                 self.restore(snap);
@@ -1461,7 +1456,7 @@ impl Search<'_> {
                 if let Some(j) = found {
                     let fp = hyps[j].proof.clone();
                     let applied = build::ok("a rule's premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(fp.clone(), dom.clone())));
-                    if let Some((p, t)) = self.finish_chain(applied, self.subst(&cod, x, &fp), hyps) {
+                    if let Some((p, t)) = self.finish_chain(applied, core::instantiate(&x, &cod, &fp), hyps) {
                         if !hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
                             self.push_hyp(hyps, p, t);
                             added += 1;
@@ -1482,7 +1477,7 @@ impl Search<'_> {
                 }
                 let fp = hyps[*f].proof.clone();
                 let applied = build::ok("a rule's premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(fp.clone(), dom.clone())));
-                let got = self.finish_chain(applied, self.subst(&cod, x, &fp), hyps);
+                let got = self.finish_chain(applied, core::instantiate(&x, &cod, &fp), hyps);
                 self.restore(inner);
                 if let Some((p, t)) = got {
                     if hyps.iter().any(|h| self.defeq(&h.ty, &t)) {
@@ -1530,8 +1525,9 @@ impl Search<'_> {
                     premise = true;
                     break;
                 }
-                binders.push((*x, dom.clone()));
-                t = cod.clone();
+                let (z, body) = self.core.open(x, dom, cod);
+                binders.push((z, dom.clone()));
+                t = body;
             }
             if premise || binders.is_empty() {
                 continue;
@@ -1583,7 +1579,7 @@ impl Search<'_> {
             }
             let found = hyps.iter().find(|h| self.defeq(&h.ty, &want)).map(|h| h.proof.clone())?;
             proof = build::ok("a rule's further premise", build::app_proof(self.core, &proof, &ty, Arg::Proof(found.clone(), want.clone())));
-            stated = self.subst(cod, *x, &found);
+            stated = core::instantiate(x, cod, &found);
             ty = self.whnf(&stated);
         }
         // In a proof, the conclusion as stated (see `apply_fact`).
@@ -1618,11 +1614,11 @@ impl Search<'_> {
             if self.is_prop(dom) {
                 let hole = self.fresh_local("premise", dom.clone());
                 args.push((core::local(hole), Some(dom.clone())));
-                stated = self.subst(cod, *x, &core::local(hole));
+                stated = core::instantiate(x, cod, &core::local(hole));
             } else {
                 let m = self.new_meta(dom.clone(), "a parameter of a fact the search applies");
                 args.push((m.clone(), None));
-                stated = self.subst(cod, *x, &m);
+                stated = core::instantiate(x, cod, &m);
             }
             t = self.whnf(&stated);
         }
@@ -1882,7 +1878,7 @@ impl Search<'_> {
             }
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
                 self.stuck_in(t, bound, out);
-                bound.push(*x);
+                bound.push(x.id());
                 self.stuck_in(b, bound, out);
                 bound.pop();
             }
@@ -1913,7 +1909,7 @@ pub fn pretty(core: &Core, e: &Ex) -> String {
             let mut body = args[1].clone();
             let mut names = Vec::new();
             while let E::Lam(x, _, b) = &*body.clone() {
-                names.push(*x);
+                names.push(x.id());
                 body = b.clone();
             }
             if let E::Local(f) = &*body {
@@ -1928,8 +1924,8 @@ pub fn pretty(core: &Core, e: &Ex) -> String {
         }
         match &**e {
             E::App(f, a) => core::app(fold(f), fold(a)),
-            E::Lam(x, t, b) => Rc::new(E::Lam(*x, fold(t), fold(b))),
-            E::Pi(x, t, b) => Rc::new(E::Pi(*x, fold(t), fold(b))),
+            E::Lam(x, t, b) => Rc::new(E::Lam(x.clone(), fold(t), fold(b))),
+            E::Pi(x, t, b) => Rc::new(E::Pi(x.clone(), fold(t), fold(b))),
             _ => e.clone(),
         }
     }
@@ -2022,7 +2018,7 @@ fn find_fold(e: &Ex) -> Option<(Ex, Vec<Ex>, Ex)> {
         match &**e {
             E::App(f, a) => go(f, bound).or_else(|| go(a, bound)),
             E::Lam(x, t, b) | E::Pi(x, t, b) => go(t, bound).or_else(|| {
-                bound.push(*x);
+                bound.push(x.id());
                 let r = go(b, bound);
                 bound.pop();
                 r
@@ -2053,7 +2049,7 @@ fn contains_by(e: &Ex, target: &Ex, same: &dyn Fn(&Ex, &Ex) -> bool) -> bool {
         }
         match &**e {
             E::App(f, a) => go(f, target, free, same) || go(a, target, free, same),
-            E::Lam(y, t, b) | E::Pi(y, t, b) => go(t, target, free, same) || (!free.contains(y) && go(b, target, free, same)),
+            E::Lam(y, t, b) | E::Pi(y, t, b) => go(t, target, free, same) || (!free.contains(&y.id()) && go(b, target, free, same)),
             _ => false,
         }
     }
@@ -2098,6 +2094,6 @@ fn mentions_local(e: &Ex, x: u32) -> bool {
         E::Local(y) => *y == x,
         E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
         E::App(f, a) => mentions_local(f, x) || mentions_local(a, x),
-        E::Lam(y, t, b) | E::Pi(y, t, b) => mentions_local(t, x) || (*y != x && mentions_local(b, x)),
+        E::Lam(y, t, b) | E::Pi(y, t, b) => mentions_local(t, x) || (y.id() != x && mentions_local(b, x)),
     }
 }

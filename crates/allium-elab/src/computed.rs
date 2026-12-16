@@ -93,7 +93,7 @@ fn closed(e: &Ex) -> bool {
                 if !walk(t, bound) {
                     return false;
                 }
-                bound.push(*x);
+                bound.push(x.id());
                 let r = walk(b, bound);
                 bound.pop();
                 r
@@ -199,11 +199,11 @@ fn decide(core: &mut core::Core, goal: &Ex, budget: &mut u32) -> Option<Decided>
             Decided::No(rd, _) => {
                 // A false premise: from it, anything.
                 let h = core.fresh_local("h", dom.clone());
-                let concl = core.subst(body, *x, &core::local(h));
+                let concl = core::instantiate(x, body, &core::local(h));
                 Some(Decided::Yes(core.lam(h, core::apps(c("impossible"), [concl, core::app(rd, core::local(h))]))))
             }
             Decided::Yes(pd) => {
-                let concl = core.subst(body, *x, &pd);
+                let concl = core::instantiate(x, body, &pd);
                 match decide(core, &concl, budget)? {
                     Decided::Yes(pb) => {
                         let h = core.fresh_local("h", dom.clone());
@@ -222,22 +222,21 @@ fn decide(core: &mut core::Core, goal: &Ex, budget: &mut u32) -> Option<Decided>
         let mut proofs = Vec::new();
         for k in &ctors {
             let v = core::cnst(k.as_str());
-            let case = core.subst(body, *x, &v);
+            let case = core::instantiate(x, body, &v);
             match decide(core, &case, budget)? {
                 Decided::Yes(p) => proofs.push(p),
                 Decided::No(r, mut at) => {
                     let shown = k.as_str().rsplit('.').next().unwrap_or(k.as_str()).to_string();
-                    let bound = core.local_info(*x).name.clone();
+                    let bound = core.binder_name_raw(x);
                     at.insert(0, format!("{bound} = {shown}"));
                     let f = core.fresh_local("f", w.clone());
                     return Some(Decided::No(core.lam(f, core::app(r, core::app(core::local(f), v))), at));
                 }
             }
         }
-        let name = core.local_info(*x).name.clone();
+        let name = core.binder_name_raw(x);
         let y = core.fresh_local(&name, dom.clone());
-        let ym = core.fresh_local(&name, dom.clone());
-        let motive_body = core.subst(body, *x, &core::local(ym));
+        let (ym, motive_body) = core.open(x, dom, body);
         let motive = core.lam(ym, motive_body);
         let mut args = vec![motive];
         args.extend(proofs);
