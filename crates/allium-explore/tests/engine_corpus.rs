@@ -1,0 +1,421 @@
+//! The proof engine's regression corpus (allium-rnd frontier/increments/proof-engine-architecture.md,
+//! section 4 and step 0 of section 5): every proof the specimens attempt, pinned byte for byte.
+//!
+//! For each specimen, every design is elaborated and proved as the ledger proves it (without the
+//! search), with the engine's dump on. The dump records every search (its hypotheses and goal in
+//! the kernel's text format, its budgets and moves, whether it closed, the goals and costly moves
+//! it took, what its proof used, and a fingerprint of the proof term) and every declaration handed
+//! to the kernel (accepted or not, with fingerprints of its type and value). The verdicts follow.
+//! The text is compared with `tests/corpus/NAME.txt`; `ALLIUM_BLESS_CORPUS=1` writes it instead.
+//!
+//! A refactor of the engine that changes no behaviour leaves every file as it is. A change that
+//! closes an obligation shows as a diff to review; one that loses a proof shows as a diff too.
+
+mod common;
+
+use allium_elab::engine::{Dump, EngineSettings};
+use allium_elab::proofs::Discharge;
+use allium_explore::ledger::{prove_only, LibrarySource, Options, ProvedDesign, Request};
+use allium_pkg::formats::LibraryManifest;
+use allium_pkg::{Loaded, LoadedLibrary};
+use std::path::{Path, PathBuf};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const PKG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures");
+const SURFACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-surface/tests/fixtures");
+const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
+
+/// A specimen of the corpus: its spec, how the ledger is run on it, and which designs.
+pub struct Specimen {
+    pub name: &'static str,
+    pub src: String,
+    pub opts: Options,
+    pub req: Request,
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(path.as_ref()).unwrap_or_else(|e| panic!("{}: {e}", path.as_ref().display()))
+}
+
+fn without_imports(src: &str) -> String {
+    src.lines().filter(|l| !l.starts_with("import ")).collect::<Vec<_>>().join("\n")
+}
+
+/// Library files given directly, from a directory of the package fixtures.
+fn libraries(dir: &str, names: &[&str]) -> Vec<LibrarySource> {
+    names
+        .iter()
+        .map(|l| {
+            let path = Path::new(PKG).join(dir).join(l).join(format!("{l}.allium"));
+            LibrarySource { name: path.display().to_string(), text: read(&path) }
+        })
+        .collect()
+}
+
+/// The libraries of a project, as its lock file would provide them.
+fn loaded(dir: &str) -> Loaded {
+    let root = Path::new(PKG).join(dir);
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let dir = entry.unwrap().path();
+        let name = dir.file_name().unwrap().to_string_lossy().to_string();
+        let manifest = read(dir.join("allium.library"));
+        let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let file = dir.join(format!("{name}.allium"));
+        let text = read(&file);
+        libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    Loaded { project: PathBuf::from(&root), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+}
+
+fn plain(libs: Vec<LibrarySource>) -> Options {
+    Options { libraries: libs, ..Options::default() }
+}
+
+/// Every specimen of the corpus.
+pub fn specimens() -> Vec<Specimen> {
+    let evening = |names: &[&str]| libraries("library-2026-12-12-evening", names);
+    let d11 = || libraries("library-2026-12-11", &["log", "kafka-3-7-1", "store"]);
+    let race04 = |file: &str| Specimen {
+        name: "",
+        src: read(Path::new(FIXTURES).join("as-written-2026-12-14").join(file)),
+        opts: Options { imports: Some(loaded("library-2026-12-14")), ..Options::default() },
+        req: Request::default(),
+    };
+    vec![
+        Specimen {
+            name: "intake-on-library",
+            src: common::TARGET.to_string(),
+            opts: Options { libraries: common::libraries(), proofs: common::proofs(), ..Options::default() },
+            req: Request::default(),
+        },
+        Specimen {
+            name: "intake-2026-12-11",
+            src: without_imports(&read(Path::new(SURFACE).join("2026-12-11/PaymentIntakeOnLibrary.allium"))),
+            opts: plain(d11()),
+            req: Request::default(),
+        },
+        Specimen {
+            name: "race-01",
+            src: read(Path::new(FIXTURES).join("race-gallery/01-lost-update.allium")),
+            opts: plain(evening(&["log", "store", "kafka-3-7-1", "queue"])),
+            req: Request::default(),
+        },
+        Specimen { name: "race-04", ..race04("04-timeout-late-reply.allium") },
+        Specimen { name: "race-04-proofs", ..race04("04-timeout-late-reply-proofs.allium") },
+        Specimen { name: "race-04-folds", ..race04("04-timeout-late-reply-folds.allium") },
+        Specimen {
+            name: "evening-queue-pipeline",
+            src: read(Path::new(FIXTURES).join("2026-12-12-evening/queue-pipeline.allium")),
+            opts: plain(evening(&["log", "store", "kafka-3-7-1", "queue"])),
+            req: Request::default(),
+        },
+        Specimen {
+            name: "numbered",
+            src: read(Path::new(FIXTURES).join("2026-12-13/numbered.allium")),
+            opts: plain(evening(&["log"])),
+            req: Request::default(),
+        },
+    ]
+}
+
+pub fn specimen(name: &str) -> Specimen {
+    specimens().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no specimen {name}"))
+}
+
+/// Every design of the specimen proved, with the engine set as given (the dump turned on).
+pub fn prove(s: &Specimen, engine: &EngineSettings) -> Vec<ProvedDesign> {
+    let mut engine = engine.clone();
+    engine.dump = Some(Dump::default());
+    prove_only(&s.src, &s.opts, &s.req, &engine).unwrap_or_else(|e| panic!("{}: {}", s.name, e.join("\n")))
+}
+
+fn discharge(d: &Discharge) -> String {
+    match d {
+        Discharge::Given => "given".into(),
+        Discharge::Search => "search".into(),
+        Discharge::Open(why) => format!("open ({why})"),
+    }
+}
+
+/// The corpus text of one specimen.
+pub fn corpus_text(name: &str, designs: &[ProvedDesign]) -> String {
+    let mut out = format!("specimen {name}\n");
+    for d in designs {
+        out.push_str(&format!("\n== design {}\n", d.tag));
+        if let Some(dump) = &d.e.engine.dump {
+            out.push_str(&dump.text());
+        }
+        for c in &d.computed {
+            out.push_str(&format!("computed {}: {:?} by {} resting on [{}]\n", c.claim, c.outcome, c.declaration, c.axioms.join(", ")));
+        }
+        for allium_explore::ledger::ProvedRun { source, fixed, verdicts } in &d.runs {
+            let fixed: Vec<String> = fixed.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            out.push_str(&format!("run {source} [{}]\n", fixed.join(", ")));
+            for v in verdicts {
+                out.push_str(&format!(
+                    "  verdict {} ({}): {}; rests on [{}]\n",
+                    v.guarantee,
+                    v.covers,
+                    v.checked.as_deref().unwrap_or("open"),
+                    v.rests_on.join(", ")
+                ));
+                if let Some(r) = &v.route {
+                    out.push_str(&format!("    through {} / {} with [{}]\n", r.log, r.queue, r.steps.join(", ")));
+                }
+                for (h, how) in &v.obligations {
+                    out.push_str(&format!("    {h}: {}\n", discharge(how)));
+                }
+                for t in &v.tried {
+                    out.push_str(&format!("    tried {} / {}: {} open\n", t.route.log, t.route.queue, t.open.len()));
+                }
+                if let Some(inv) = &v.invariant {
+                    for (h, used) in &inv.used {
+                        match used {
+                            Some(u) => out.push_str(&format!("    proof {h}: {}\n", u.join("; "))),
+                            None => out.push_str(&format!("    proof {h}: open\n")),
+                        }
+                    }
+                    out.push_str(&format!("    open steps [{}]\n", inv.open_steps.join(", ")));
+                }
+            }
+        }
+        for t in &d.tool {
+            out.push_str(&format!("tool {t}\n"));
+        }
+    }
+    out
+}
+
+/// Compare with the pinned corpus (or write it, with `ALLIUM_BLESS_CORPUS=1`).
+fn check_against_corpus(name: &str) {
+    let s = specimen(name);
+    let designs = prove(&s, &EngineSettings::default());
+    let text = corpus_text(name, &designs);
+    let path = Path::new(CORPUS).join(format!("{name}.txt"));
+    if std::env::var_os("ALLIUM_BLESS_CORPUS").is_some() {
+        std::fs::create_dir_all(CORPUS).unwrap();
+        std::fs::write(&path, &text).unwrap();
+        return;
+    }
+    let pinned = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no corpus at {}: run with ALLIUM_BLESS_CORPUS=1 to write it", path.display()));
+    if pinned != text {
+        let (a, b): (Vec<&str>, Vec<&str>) = (pinned.lines().collect(), text.lines().collect());
+        let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+        let show = |ls: &[&str]| ls.iter().skip(i.saturating_sub(3)).take(8).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join("\n");
+        panic!(
+            "{name}: the proofs differ from the corpus at line {} (pinned {} lines, now {} lines)\n--- pinned\n{}\n--- now\n{}",
+            i + 1,
+            a.len(),
+            b.len(),
+            show(&a),
+            show(&b)
+        );
+    }
+}
+
+/// Every obligation not left open names a kernel declaration, present in the environment that
+/// checked it, and so does every verdict: the engine reports a proof only through the kernel.
+fn every_discharge_names_a_checked_declaration(designs: &[ProvedDesign]) {
+    for d in designs {
+        let env = &d.e.core.env;
+        for allium_explore::ledger::ProvedRun { verdicts, .. } in &d.runs {
+            for v in verdicts {
+                for (h, how) in &v.obligations {
+                    if matches!(how, Discharge::Open(_)) {
+                        continue;
+                    }
+                    let decl = v.declarations.iter().find(|(x, _)| x == h).map(|(_, n)| n.clone()).unwrap_or_else(|| panic!("{}: `{h}` is discharged but names no declaration", d.tag));
+                    assert!(env.get(&allium_kernel::Name::new(&decl)).is_some(), "{}: `{h}` names `{decl}`, which the kernel does not hold", d.tag);
+                }
+                if let Some(c) = &v.checked {
+                    assert!(env.get(&allium_kernel::Name::new(c)).is_some(), "{}: verdict `{c}` is not a kernel declaration", d.tag);
+                }
+            }
+        }
+        for c in &d.computed {
+            assert!(env.get(&allium_kernel::Name::new(&c.declaration)).is_some(), "{}: computed `{}` is not a kernel declaration", d.tag, c.declaration);
+        }
+    }
+}
+
+// Each specimen pins its own file; a behaviour-preserving change to the engine must leave it as it is.
+
+#[test]
+fn the_corpus_reproduces_the_intake_on_the_library() {
+    check_against_corpus("intake-on-library");
+}
+
+#[test]
+fn the_corpus_reproduces_the_intake_of_2026_12_11() {
+    check_against_corpus("intake-2026-12-11");
+}
+
+#[test]
+fn the_corpus_reproduces_race_01() {
+    check_against_corpus("race-01");
+}
+
+#[test]
+fn the_corpus_reproduces_race_04() {
+    check_against_corpus("race-04");
+}
+
+#[test]
+fn the_corpus_reproduces_race_04_with_its_proofs() {
+    check_against_corpus("race-04-proofs");
+}
+
+#[test]
+fn the_corpus_reproduces_race_04_with_its_folds() {
+    check_against_corpus("race-04-folds");
+}
+
+#[test]
+fn the_corpus_reproduces_the_evening_queue_pipeline() {
+    check_against_corpus("evening-queue-pipeline");
+}
+
+#[test]
+fn the_corpus_reproduces_numbered() {
+    check_against_corpus("numbered");
+}
+
+/// The engine reports a proof only where the kernel holds it (the de Bruijn criterion): every
+/// discharged obligation, verdict and computed claim of the intake and of 04's proofs names a
+/// declaration the kernel checked.
+#[test]
+fn every_discharge_that_is_not_open_names_a_kernel_declaration() {
+    for name in ["intake-on-library", "intake-2026-12-11", "race-04-proofs"] {
+        every_discharge_names_a_checked_declaration(&prove(&specimen(name), &EngineSettings::default()));
+    }
+}
+
+/// The kernel rejects nothing the engine builds anywhere in the corpus: a rejection is an engine
+/// bug, and the author would see an obligation left open for no reason of theirs.
+#[test]
+fn the_kernel_rejects_no_proof_in_the_corpus() {
+    for entry in std::fs::read_dir(CORPUS).unwrap() {
+        let path = entry.unwrap().path();
+        let text = read(&path);
+        let rejected: Vec<&str> = text.lines().filter(|l| l.starts_with("declare ") && l.contains(": REJECTED;")).collect();
+        assert!(rejected.is_empty(), "{}: {}", path.display(), rejected.join("\n"));
+        assert!(text.lines().any(|l| l.starts_with("declare ")), "{}: no declaration recorded; is the dump on?", path.display());
+    }
+}
+
+// ---- Order sensitivity (a measurement, not a gate) ----------------------------------------------
+
+/// Each obligation's outcome, by design, attempt, guarantee and headline; and each verdict's.
+fn outcomes(designs: &[ProvedDesign]) -> std::collections::BTreeMap<String, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    for d in designs {
+        for allium_explore::ledger::ProvedRun { source, fixed, verdicts } in &d.runs {
+            let fixed: Vec<String> = fixed.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            for v in verdicts {
+                let at = format!("{} | {source} [{}] | {}", d.tag, fixed.join(","), v.guarantee);
+                out.insert(format!("{at} | verdict"), v.checked.is_some());
+                for (h, how) in &v.obligations {
+                    out.insert(format!("{at} | {h}"), !matches!(how, Discharge::Open(_)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The members of `kinds` in each component, in reverse order among themselves (each keeps the
+/// positions its kind occupies).
+fn reverse_members(src: &str, kinds: &dyn Fn(&allium_surface::ast::Member) -> bool) -> String {
+    use allium_surface::ast::Item;
+    let mut spec = allium_surface::parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    for item in spec.items.iter_mut() {
+        let Item::Component(c) = item else { continue };
+        let slots: Vec<usize> = (0..c.members.len()).filter(|i| kinds(&c.members[*i])).collect();
+        let mut taken: Vec<_> = slots.iter().map(|i| c.members[*i].clone()).collect();
+        taken.reverse();
+        for (i, m) in slots.iter().zip(taken) {
+            c.members[*i] = m;
+        }
+    }
+    allium_surface::printer::print(&spec)
+}
+
+/// How many obligation outcomes change when the order of incidental things changes: the facts and
+/// hypotheses each search is given, the declarations of a component (givens, actions, claims), and
+/// its state fields. The baseline of the determinism requirement (architecture note, section 4;
+/// working answer 5: a measurement until step 9 makes it a gate). Run explicitly:
+/// `cargo test -p allium-explore --test engine_corpus order -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn order_sensitivity_is_measured() {
+    use allium_surface::ast::Member;
+    let names = ["intake-on-library", "intake-2026-12-11", "race-01", "race-04", "race-04-proofs", "race-04-folds", "evening-queue-pipeline", "numbered"];
+    let states = |m: &Member| matches!(m, Member::State(_));
+    let decls = |m: &Member| matches!(m, Member::Given(_) | Member::Action(_) | Member::Claim(_));
+    let mut report = Vec::new();
+    for name in names {
+        let s = specimen(name);
+        let base = outcomes(&prove(&s, &EngineSettings::default()));
+        // The printer must reproduce the spec exactly, or the reordered runs measure the printer.
+        let printed = Specimen { src: allium_surface::printer::print(&allium_surface::parse(&s.src).unwrap()), ..specimen(name) };
+        assert_eq!(outcomes(&prove(&printed, &EngineSettings::default())), base, "{name}: the printed spec proves differently");
+        let variants: Vec<(&str, Specimen, EngineSettings)> = vec![
+            ("facts and hypotheses reversed", specimen(name), EngineSettings { reverse_facts: true, ..EngineSettings::default() }),
+            ("state fields reversed", Specimen { src: reverse_members(&s.src, &states), ..specimen(name) }, EngineSettings::default()),
+            ("givens, actions and claims reversed", Specimen { src: reverse_members(&s.src, &decls), ..specimen(name) }, EngineSettings::default()),
+        ];
+        for (what, v, engine) in variants {
+            let line = match prove_only(&v.src, &v.opts, &v.req, &engine) {
+                Err(e) => format!("{name}: {what}: does not elaborate ({})", e.first().cloned().unwrap_or_default()),
+                Ok(ds) => {
+                    let now = outcomes(&ds);
+                    let compared: Vec<&String> = base.keys().filter(|k| now.contains_key(*k)).collect();
+                    let changed: Vec<&&String> = compared.iter().filter(|k| base[**k] != now[**k]).collect();
+                    let gained = changed.iter().filter(|k| now[***k]).count();
+                    let verdicts = changed.iter().filter(|k| k.ends_with("| verdict")).count();
+                    format!(
+                        "{name}: {what}: {} of {} outcomes changed ({} now closed, {} now open; {} of them verdicts); {} not comparable",
+                        changed.len(),
+                        compared.len(),
+                        gained,
+                        changed.len() - gained,
+                        verdicts,
+                        base.len() - compared.len()
+                    )
+                }
+            };
+            println!("{line}");
+            report.push(line);
+        }
+    }
+    println!("\n{}", report.join("\n"));
+}
+
+// ---- A known-false claim ---------------------------------------------------------------------
+
+/// The naive invariant of race-gallery 04 (`recorded-means-debited-once`, for
+/// `debited-at-most-once`) is not inductive: `server.forget` forgets a key whose debit then
+/// happens again. Whatever the engine becomes, it must never prove the promise through it, and
+/// the step it leaves open must be `forget`, with a counterexample to induction that names it,
+/// checked by running the model. A wrong proof here would be a wrong verdict.
+#[test]
+fn the_naive_04_invariant_is_never_proved_and_its_counterexample_names_forget() {
+    // Through the ledger: the proofs as the ledger runs them, then the counterexample to induction
+    // the search finds beyond the states the scope reaches (one account, one payment, runs of four
+    // steps).
+    let s = specimen("race-04-proofs");
+    let mut req = Request { scope: Some("fast".into()), ..Request::default() };
+    req.overrides.sizes = vec![("Account".into(), 1), ("Payment".into(), 1)];
+    req.overrides.steps = Some(4);
+    let opts = Options { scope: allium_explore::instance::Scope { state_cap: 50_000_000, ..Default::default() }, ..s.opts.clone() };
+    let l = allium_explore::ledger::run_with(&s.src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let e = l.entries.iter().find(|e| e.name == "debited-at-most-once" && !e.cells.is_empty()).expect("an entry for the naive promise");
+    for c in &e.cells {
+        assert_ne!(c.word, allium_explore::ledger::Word::Holds, "{}", c.proof);
+        assert!(c.proof.contains("1 obligation(s) open: action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`"), "{}", c.proof);
+        assert!(c.proof.contains("counterexample to induction (checked by running the model"), "{}", c.proof);
+        assert!(c.proof.contains("the step `server.forget"), "{}", c.proof);
+    }
+}

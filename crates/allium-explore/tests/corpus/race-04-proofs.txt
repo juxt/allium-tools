@@ -1,0 +1,2040 @@
+specimen race-04-proofs
+
+== design as written
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.1 PaymentSystem.Settings.mk)
+  proved: 2 goals, 0 costly; proof 9e2a3118dc780bc6 (44 chars)
+declare PaymentSystem.proof.674.0: accepted; type da40b66761da6eeb (75 chars); value 9e2a3118dc780bc6 (44 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.2 PaymentSystem.Settings.mk)
+  open: 12 goals, 9 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.3 PaymentSystem.Settings.mk)
+  open: 12 goals, 9 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.4 PaymentSystem.Settings.mk)
+  proved: 7 goals, 0 costly; proof 1a4d7824dfdaf5e4 (447 chars)
+declare PaymentSystem.proof.674.3: accepted; type 1a8243afba69efa2 (75 chars); value 1a4d7824dfdaf5e4 (447 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.5 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 11e8403f6219e818 (433 chars)
+declare PaymentSystem.proof.674.4: accepted; type 01381ab4ab944d5f (75 chars); value 11e8403f6219e818 (433 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.6 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 5d8e87583576b6de (193 chars)
+declare PaymentSystem.proof.674.5: accepted; type 256cf6ad1c17ef9c (75 chars); value 5d8e87583576b6de (193 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.7 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 1ad627fe206b7321 (194 chars)
+declare PaymentSystem.proof.674.6: accepted; type 690689ba6040a599 (75 chars); value 1ad627fe206b7321 (194 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.8 PaymentSystem.Settings.mk)
+  open: 16 goals, 9 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.9 PaymentSystem.Settings.mk)
+  open: 19 goals, 18 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.10 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 632be9fa8b668789 (283 chars)
+declare PaymentSystem.proof.674.9: accepted; type fbc93e736f6bab73 (76 chars); value 632be9fa8b668789 (283 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.11 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 9fbd644cafb7c86e (292 chars)
+declare PaymentSystem.proof.674.10: accepted; type 95b738ebb379ace6 (76 chars); value 9fbd644cafb7c86e (292 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.12 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof 68dc095923debe3f (660 chars)
+declare PaymentSystem.proof.674.11: accepted; type 7ff6dd9c8066de7d (76 chars); value 68dc095923debe3f (660 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.13 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof 69faaad295e4e158 (660 chars)
+declare PaymentSystem.proof.674.12: accepted; type ba6099b16522aa70 (76 chars); value 69faaad295e4e158 (660 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.14 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof 3d4c3f0ec5afb250 (877 chars)
+declare PaymentSystem.proof.674.13: accepted; type a349fbb7b0c348c7 (76 chars); value 3d4c3f0ec5afb250 (877 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.15 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof 9faa000721f1df97 (877 chars)
+declare PaymentSystem.proof.674.14: accepted; type fff9a2dd7910d22a (76 chars); value 9faa000721f1df97 (877 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.16 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof d0ef758ecc38bbba (883 chars)
+declare PaymentSystem.proof.674.15: accepted; type a52be995d678a081 (76 chars); value d0ef758ecc38bbba (883 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.17 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof 8dd49f01ff02b369 (883 chars)
+declare PaymentSystem.proof.674.16: accepted; type 79b085a7c1c7fd04 (76 chars); value 8dd49f01ff02b369 (883 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.18 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof dcbc8894364ed022 (290 chars)
+declare PaymentSystem.proof.674.17: accepted; type 312f512e4593d6db (76 chars); value dcbc8894364ed022 (290 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.19 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 7bf1f8349b85fc4b (299 chars)
+declare PaymentSystem.proof.674.18: accepted; type 8407a9d0cd4f6f8e (76 chars); value 7bf1f8349b85fc4b (299 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.20 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 6d3c151326039ae4 (195 chars)
+declare PaymentSystem.proof.674.19: accepted; type f1428dd650bd679e (76 chars); value 6d3c151326039ae4 (195 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.21 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 51f080d9ed6a7367 (196 chars)
+declare PaymentSystem.proof.674.20: accepted; type 213a62313c6f20ab (76 chars); value 51f080d9ed6a7367 (196 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.22 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 0400abf317abd6b4 (217 chars)
+declare PaymentSystem.proof.674.21: accepted; type 62fb89a11e4d8008 (76 chars); value 0400abf317abd6b4 (217 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.23 PaymentSystem.Settings.mk)
+  open: 16 goals, 9 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.24 PaymentSystem.Settings.mk)
+  open: 16 goals, 9 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.25 PaymentSystem.Settings.mk)
+  open: 22 goals, 24 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.26 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 00562823f7663d00 (362 chars)
+declare PaymentSystem.proof.674.25: accepted; type 939a1411e1f3245c (76 chars); value 00562823f7663d00 (362 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.27 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 6bff2c1889eebc28 (284 chars)
+declare PaymentSystem.proof.674.26: accepted; type 4da93f13da065d59 (76 chars); value 6bff2c1889eebc28 (284 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.28 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof dd790e38bc3c3d4a (271 chars)
+declare PaymentSystem.proof.674.27: accepted; type c43adb47ca6a94f6 (76 chars); value dd790e38bc3c3d4a (271 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.29 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof c0c4f398416494a5 (140 chars)
+declare PaymentSystem.proof.674.28: accepted; type 350b47a9a9d42643 (76 chars); value c0c4f398416494a5 (140 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.30 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 6bff2c1889eebc28 (284 chars)
+declare PaymentSystem.proof.674.29: accepted; type e406978d0a368629 (76 chars); value 6bff2c1889eebc28 (284 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.31 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof dd790e38bc3c3d4a (271 chars)
+declare PaymentSystem.proof.674.30: accepted; type 1d5ea8d16f708e6c (76 chars); value dd790e38bc3c3d4a (271 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.32 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 5208d1286301bba4 (320 chars)
+declare PaymentSystem.proof.674.31: accepted; type 64c91dabf7537baf (76 chars); value 5208d1286301bba4 (320 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.33 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 6fa46f9c3c50ab9d (293 chars)
+declare PaymentSystem.proof.674.32: accepted; type 8f2e8af27a64ab72 (76 chars); value 6fa46f9c3c50ab9d (293 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.34 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 6a93a854548920b5 (278 chars)
+declare PaymentSystem.proof.674.33: accepted; type ae29c1db90c3a305 (76 chars); value 6a93a854548920b5 (278 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.35 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 76721bea10cc204b (242 chars)
+declare PaymentSystem.proof.674.34: accepted; type fa6fca8733818d98 (76 chars); value 76721bea10cc204b (242 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.answered-or-given-up.36 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof c0c4f398416494a5 (140 chars)
+declare PaymentSystem.proof.674.35: accepted; type cb0b126d18e758fb (76 chars); value c0c4f398416494a5 (140 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.1 PaymentSystem.Settings.mk)
+  proved: 2 goals, 0 costly; proof c6f35169b45ceb26 (669 chars)
+declare PaymentSystem.proof.674.144: accepted; type 4f3ff7150a2ee705 (82 chars); value c6f35169b45ceb26 (669 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.2 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 5913c5f9050d0328 (360 chars)
+declare PaymentSystem.proof.674.145: accepted; type 33fe59deda79dd2e (82 chars); value 5913c5f9050d0328 (360 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.3 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof fe807bcc027e35f7 (360 chars)
+declare PaymentSystem.proof.674.146: accepted; type 6c2147a692529cfb (82 chars); value fe807bcc027e35f7 (360 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.4 PaymentSystem.Settings.mk)
+  open: 12 goals, 21 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.4 PaymentSystem.Settings.mk)
+  open: 17 goals, 24 costly; no move closed it
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.5 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 90e3357434f9c4e6 (454 chars)
+declare PaymentSystem.proof.674.148: accepted; type 851cccc683a1ca29 (82 chars); value 90e3357434f9c4e6 (454 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.6 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 855c42962c4106a4 (214 chars)
+declare PaymentSystem.proof.674.149: accepted; type 3044c02bf3cfef72 (82 chars); value 855c42962c4106a4 (214 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.7 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 266c4f01924968d1 (215 chars)
+declare PaymentSystem.proof.674.150: accepted; type 05df52e570bebfaf (82 chars); value 266c4f01924968d1 (215 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.8 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof a07ade1282aac64e (550 chars)
+declare PaymentSystem.proof.674.151: accepted; type e7a39565c3268390 (82 chars); value a07ade1282aac64e (550 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.9 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof f27404e66b2882ec (556 chars)
+declare PaymentSystem.proof.674.152: accepted; type b346963a0e54961d (82 chars); value f27404e66b2882ec (556 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.10 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 7520f16d28f2f509 (304 chars)
+declare PaymentSystem.proof.674.153: accepted; type dd3449ab70cee9b9 (83 chars); value 7520f16d28f2f509 (304 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.11 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 769a40e0834f5e34 (313 chars)
+declare PaymentSystem.proof.674.154: accepted; type 63bace7ac5d54c3c (83 chars); value 769a40e0834f5e34 (313 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.12 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof e47ccca0e2cbc897 (681 chars)
+declare PaymentSystem.proof.674.155: accepted; type 5132f7c7fb4c0d7f (83 chars); value e47ccca0e2cbc897 (681 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.13 PaymentSystem.Settings.mk)
+  proved: 10 goals, 0 costly; proof b6739218acad6d26 (681 chars)
+declare PaymentSystem.proof.674.156: accepted; type f4a2659eefff7ac2 (83 chars); value b6739218acad6d26 (681 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.14 PaymentSystem.Settings.mk)
+  open: 16 goals, 22 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.14 PaymentSystem.Settings.mk)
+  proved: 86 goals, 161 costly; proof 2810a0f347f7f937 (461442 chars)
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `(Maybe Answer)`
+declare PaymentSystem.proof.674.157: accepted; type dbaa7656740d9815 (83 chars); value 2810a0f347f7f937 (461442 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.15 PaymentSystem.Settings.mk)
+  open: 16 goals, 22 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.15 PaymentSystem.Settings.mk)
+  proved: 86 goals, 161 costly; proof f794f8944393c49a (461442 chars)
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `(Maybe Answer)`
+declare PaymentSystem.proof.674.158: accepted; type d476fa7e9f1001e8 (83 chars); value f794f8944393c49a (461442 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.16 PaymentSystem.Settings.mk)
+  open: 24 goals, 47 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.16 PaymentSystem.Settings.mk)
+  proved: 45 goals, 50 costly; proof 658911237d5e4bbf (221831 chars)
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `(Maybe Answer)`
+declare PaymentSystem.proof.674.159: accepted; type 38c32abb81fc9d0b (83 chars); value 658911237d5e4bbf (221831 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.17 PaymentSystem.Settings.mk)
+  open: 24 goals, 47 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.17 PaymentSystem.Settings.mk)
+  proved: 45 goals, 50 costly; proof 41b531bcc6be8ca0 (221831 chars)
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `(Maybe Answer)`
+declare PaymentSystem.proof.674.160: accepted; type 01afb672a1b2dc7e (83 chars); value 41b531bcc6be8ca0 (221831 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.18 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 2710ee35fe136f38 (311 chars)
+declare PaymentSystem.proof.674.161: accepted; type 7fcf04454ecb6531 (83 chars); value 2710ee35fe136f38 (311 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.19 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 48b35e1aa9dad863 (320 chars)
+declare PaymentSystem.proof.674.162: accepted; type be230f045c6cd1b4 (83 chars); value 48b35e1aa9dad863 (320 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.20 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof a0b4de1c70c526e2 (216 chars)
+declare PaymentSystem.proof.674.163: accepted; type 170c0fb550696470 (83 chars); value a0b4de1c70c526e2 (216 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.21 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 548e5add365463cf (217 chars)
+declare PaymentSystem.proof.674.164: accepted; type dca253a06bad987d (83 chars); value 548e5add365463cf (217 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.22 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 5e6f0b64b1b7dbb2 (238 chars)
+declare PaymentSystem.proof.674.165: accepted; type f262aeef9ec066e6 (83 chars); value 5e6f0b64b1b7dbb2 (238 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.23 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof 6bc1e873186c44ee (646 chars)
+declare PaymentSystem.proof.674.166: accepted; type 5874b4775ab26573 (83 chars); value 6bc1e873186c44ee (646 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.24 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof 248f188332f4ee65 (646 chars)
+declare PaymentSystem.proof.674.167: accepted; type d65bfbabad0eb704 (83 chars); value 248f188332f4ee65 (646 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.25 PaymentSystem.Settings.mk)
+  proved: 7 goals, 0 costly; proof 4fcb13bde19bd5be (565 chars)
+declare PaymentSystem.proof.674.168: accepted; type 01d75f99c1bf5a81 (83 chars); value 4fcb13bde19bd5be (565 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.26 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 2bc8bb9eab6391be (383 chars)
+declare PaymentSystem.proof.674.169: accepted; type 5ca518e164578c2a (83 chars); value 2bc8bb9eab6391be (383 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.27 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof cc39a04008cd70b6 (305 chars)
+declare PaymentSystem.proof.674.170: accepted; type fff571bb9c0a02c7 (83 chars); value cc39a04008cd70b6 (305 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.28 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof ced4e78448a47110 (292 chars)
+declare PaymentSystem.proof.674.171: accepted; type ba613a0af61c2d78 (83 chars); value ced4e78448a47110 (292 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.29 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof c011e4255d5c57c5 (161 chars)
+declare PaymentSystem.proof.674.172: accepted; type eb25e89ebc789165 (83 chars); value c011e4255d5c57c5 (161 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.30 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof cc39a04008cd70b6 (305 chars)
+declare PaymentSystem.proof.674.173: accepted; type f93a648076746903 (83 chars); value cc39a04008cd70b6 (305 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.31 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof ced4e78448a47110 (292 chars)
+declare PaymentSystem.proof.674.174: accepted; type 291aa586eb74b1b6 (83 chars); value ced4e78448a47110 (292 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.32 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 32be33bbf17c01a2 (341 chars)
+declare PaymentSystem.proof.674.175: accepted; type 5386b18f9697a94d (83 chars); value 32be33bbf17c01a2 (341 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.33 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof b955cd8dc5c0756d (314 chars)
+declare PaymentSystem.proof.674.176: accepted; type 1dcfe9144defe980 (83 chars); value b955cd8dc5c0756d (314 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.34 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 49dae0ca91b0dcd5 (299 chars)
+declare PaymentSystem.proof.674.177: accepted; type 351c2d09f695c757 (83 chars); value 49dae0ca91b0dcd5 (299 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.35 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 81aa9d7286fdc463 (263 chars)
+declare PaymentSystem.proof.674.178: accepted; type 88000a969c4d533a (83 chars); value 81aa9d7286fdc463 (263 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.recorded-means-debited-once.36 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof c011e4255d5c57c5 (161 chars)
+declare PaymentSystem.proof.674.179: accepted; type 4e1cbc91f7d5ef11 (83 chars); value c011e4255d5c57c5 (161 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (implies (PaymentSystem.system PaymentSystem.Settings.mk) (fun ((s PaymentSystem.State)) (PaymentSystem.recorded-means-debited-once PaymentSystem.Settings.mk s)) (PaymentSystem.debited-at-most-once PaymentSystem.Settings.mk))
+  open: 4 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (implies (PaymentSystem.system PaymentSystem.Settings.mk) (fun ((s PaymentSystem.State)) (PaymentSystem.recorded-means-debited-once PaymentSystem.Settings.mk s)) (PaymentSystem.debited-at-most-once PaymentSystem.Settings.mk))
+  proved: 12 goals, 3 costly; proof e3a1ab32eaf44aed (72937 chars)
+  used an every-value fact at the values in scope
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+declare PaymentSystem.proof.674.recorded-means-debited-once.complete: accepted; type a0b59b4d0b54cc50 (225 chars); value e3a1ab32eaf44aed (72937 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.1 PaymentSystem.Settings.mk)
+  proved: 2 goals, 0 costly; proof 9e2a3118dc780bc6 (44 chars)
+declare PaymentSystem.proof.674.72: accepted; type 764bac42ac165bec (75 chars); value 9e2a3118dc780bc6 (44 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.2 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof aa430a139dc00d95 (339 chars)
+declare PaymentSystem.proof.674.73: accepted; type bdb6211d33f9492f (75 chars); value aa430a139dc00d95 (339 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.3 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 8b5df6cfa8ae24c0 (339 chars)
+declare PaymentSystem.proof.674.74: accepted; type e81b8e63b70a78f2 (75 chars); value 8b5df6cfa8ae24c0 (339 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.4 PaymentSystem.Settings.mk)
+  proved: 7 goals, 0 costly; proof a8aadbfcc7ed8f7f (447 chars)
+declare PaymentSystem.proof.674.75: accepted; type 0716c54ccd697085 (75 chars); value a8aadbfcc7ed8f7f (447 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.5 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof f796590b543d100b (433 chars)
+declare PaymentSystem.proof.674.76: accepted; type 535ccdf870275b18 (75 chars); value f796590b543d100b (433 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.6 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 6824a1cf2b1c8c89 (193 chars)
+declare PaymentSystem.proof.674.77: accepted; type 23f815de558d267b (75 chars); value 6824a1cf2b1c8c89 (193 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.7 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 4933b190e783df3a (194 chars)
+declare PaymentSystem.proof.674.78: accepted; type ebd528169db466ae (75 chars); value 4933b190e783df3a (194 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.8 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof 1a0db94bab5ead13 (529 chars)
+declare PaymentSystem.proof.674.79: accepted; type d29b567d9e54fa21 (75 chars); value 1a0db94bab5ead13 (529 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.9 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof bb08a316ea8c3711 (535 chars)
+declare PaymentSystem.proof.674.80: accepted; type b75725e440be7024 (75 chars); value bb08a316ea8c3711 (535 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.10 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 81be051ea5bb2212 (283 chars)
+declare PaymentSystem.proof.674.81: accepted; type b838cd0fd9866b0a (76 chars); value 81be051ea5bb2212 (283 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.11 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 65ee35ad5c2d2df9 (292 chars)
+declare PaymentSystem.proof.674.82: accepted; type 24bab38f322ecc27 (76 chars); value 65ee35ad5c2d2df9 (292 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.12 PaymentSystem.Settings.mk)
+  open: 17 goals, 7 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.13 PaymentSystem.Settings.mk)
+  open: 17 goals, 7 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.14 PaymentSystem.Settings.mk)
+  open: 17 goals, 7 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.15 PaymentSystem.Settings.mk)
+  open: 17 goals, 7 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.16 PaymentSystem.Settings.mk)
+  open: 20 goals, 16 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.17 PaymentSystem.Settings.mk)
+  open: 20 goals, 16 costly; no move closed it
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.18 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof b0a9d175f25340c5 (290 chars)
+declare PaymentSystem.proof.674.89: accepted; type 4e1befb249041cb2 (76 chars); value b0a9d175f25340c5 (290 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.19 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 873eb7daf51b34e4 (299 chars)
+declare PaymentSystem.proof.674.90: accepted; type 7da5ac35e7d846ef (76 chars); value 873eb7daf51b34e4 (299 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.20 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof fb9978eb0e16347f (195 chars)
+declare PaymentSystem.proof.674.91: accepted; type bec2f7c5aafdf58f (76 chars); value fb9978eb0e16347f (195 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.21 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 1a87a8b82796cef8 (196 chars)
+declare PaymentSystem.proof.674.92: accepted; type b8a0133f5e389252 (76 chars); value 1a87a8b82796cef8 (196 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.22 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a9d351fd693eb12f (217 chars)
+declare PaymentSystem.proof.674.93: accepted; type 678881dfd6f23589 (76 chars); value a9d351fd693eb12f (217 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.23 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof 0799392b34ac8bb3 (625 chars)
+declare PaymentSystem.proof.674.94: accepted; type 39baa21ca46a274c (76 chars); value 0799392b34ac8bb3 (625 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.24 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof cd9ed6aab6fca146 (625 chars)
+declare PaymentSystem.proof.674.95: accepted; type c7cc9872c46c34db (76 chars); value cd9ed6aab6fca146 (625 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.25 PaymentSystem.Settings.mk)
+  proved: 7 goals, 0 costly; proof 9ab8a9c6f409fbe3 (544 chars)
+declare PaymentSystem.proof.674.96: accepted; type 1aa4f1154c27cd8e (76 chars); value 9ab8a9c6f409fbe3 (544 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.26 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof fc306b56378d0fe3 (362 chars)
+declare PaymentSystem.proof.674.97: accepted; type 2517b9df500a3565 (76 chars); value fc306b56378d0fe3 (362 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.27 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof ee1df2ccbb7c5afb (284 chars)
+declare PaymentSystem.proof.674.98: accepted; type f4530b4b89add178 (76 chars); value ee1df2ccbb7c5afb (284 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.28 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof d402c5241a85955d (271 chars)
+declare PaymentSystem.proof.674.99: accepted; type 39e742fc2f9ba6c7 (76 chars); value d402c5241a85955d (271 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.29 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof 38f512c15ac10e26 (140 chars)
+declare PaymentSystem.proof.674.100: accepted; type 9696ea21f7e9302a (76 chars); value 38f512c15ac10e26 (140 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.30 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof ee1df2ccbb7c5afb (284 chars)
+declare PaymentSystem.proof.674.101: accepted; type 9dac9fbb5966f03c (76 chars); value ee1df2ccbb7c5afb (284 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.31 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof d402c5241a85955d (271 chars)
+declare PaymentSystem.proof.674.102: accepted; type 17261aec04608db9 (76 chars); value d402c5241a85955d (271 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.32 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof c81ec8d36a91803f (320 chars)
+declare PaymentSystem.proof.674.103: accepted; type 2e9436df83911ec2 (76 chars); value c81ec8d36a91803f (320 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.33 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 33ad43ce46fd6b2e (293 chars)
+declare PaymentSystem.proof.674.104: accepted; type 8b24c9088eddb17f (76 chars); value 33ad43ce46fd6b2e (293 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.34 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 29e6182bdce84f96 (278 chars)
+declare PaymentSystem.proof.674.105: accepted; type 0e68cbbf32a1a5e8 (76 chars); value 29e6182bdce84f96 (278 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.35 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 81bedb906a6158e4 (242 chars)
+declare PaymentSystem.proof.674.106: accepted; type 159c4797079f3c15 (76 chars); value 81bedb906a6158e4 (242 chars)
+search: depth 12, 1000 goals, 40 costly, moves plain
+  goal (PaymentSystem.obligation.same-key-same-answer.36 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof 38f512c15ac10e26 (140 chars)
+declare PaymentSystem.proof.674.107: accepted; type 3ba187b33544807e (76 chars); value 38f512c15ac10e26 (140 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.1 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof ad0cbf9617dc0e18 (8595 chars)
+declare PaymentSystem.proof.674.180: accepted; type 098c68eec05beee2 (79 chars); value ad0cbf9617dc0e18 (8595 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.2 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof a3eda7189e6da2b3 (351 chars)
+declare PaymentSystem.proof.674.181: accepted; type 48ac62422e90ecd9 (79 chars); value a3eda7189e6da2b3 (351 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.3 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 830c5805f42a3576 (351 chars)
+declare PaymentSystem.proof.674.182: accepted; type 8e9d3740367db3dc (79 chars); value 830c5805f42a3576 (351 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.4 PaymentSystem.Settings.mk)
+  open: 11 goals, 14 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.4 PaymentSystem.Settings.mk)
+  proved: 147 goals, 199 costly; proof 55120358a0c14c27 (4706474 chars)
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used an every-value fact at the values in scope
+  used cases on whether two `IdempotencyKey` are equal
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.183: accepted; type 1c3d855f90f9b02b (79 chars); value 55120358a0c14c27 (4706474 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.5 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 95312ced9339add5 (445 chars)
+declare PaymentSystem.proof.674.184: accepted; type ec45b104a547f71e (79 chars); value 95312ced9339add5 (445 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.6 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 0814d7db66596a97 (205 chars)
+declare PaymentSystem.proof.674.185: accepted; type db4377024a448fb5 (79 chars); value 0814d7db66596a97 (205 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.7 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof ec63dc14e56bede4 (206 chars)
+declare PaymentSystem.proof.674.186: accepted; type 5dfeaccf72d80f88 (79 chars); value ec63dc14e56bede4 (206 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.8 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof 33d979441d830c7d (541 chars)
+declare PaymentSystem.proof.674.187: accepted; type f8a73a32ccd78517 (79 chars); value 33d979441d830c7d (541 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.9 PaymentSystem.Settings.mk)
+  proved: 9 goals, 0 costly; proof 5accdce76d323d3f (547 chars)
+declare PaymentSystem.proof.674.188: accepted; type 99f41c57c0f707fa (79 chars); value 5accdce76d323d3f (547 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.10 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 9aa7dd85639577dc (295 chars)
+declare PaymentSystem.proof.674.189: accepted; type 9221b87913bc01ac (80 chars); value 9aa7dd85639577dc (295 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.11 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 9817bc22068ff707 (304 chars)
+declare PaymentSystem.proof.674.190: accepted; type ffe7691fff32eb69 (80 chars); value 9817bc22068ff707 (304 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.12 PaymentSystem.Settings.mk)
+  open: 13 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.12 PaymentSystem.Settings.mk)
+  proved: 224 goals, 152 costly; proof 9e0f3d5dcbddfde9 (8475842 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.191: accepted; type a4f39b982b58c3b2 (80 chars); value 9e0f3d5dcbddfde9 (8475842 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.13 PaymentSystem.Settings.mk)
+  open: 13 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.13 PaymentSystem.Settings.mk)
+  proved: 224 goals, 152 costly; proof eeec360732e3f252 (8476034 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.192: accepted; type d47d581bca2cedef (80 chars); value eeec360732e3f252 (8476034 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.14 PaymentSystem.Settings.mk)
+  open: 13 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.14 PaymentSystem.Settings.mk)
+  proved: 687 goals, 1283 costly; proof 283d879b82b77a02 (17377245 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.193: accepted; type 769f6daa967b1ad8 (80 chars); value 283d879b82b77a02 (17377245 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.15 PaymentSystem.Settings.mk)
+  open: 13 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.15 PaymentSystem.Settings.mk)
+  proved: 687 goals, 1283 costly; proof c2a9d12fad6aca09 (17377437 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.194: accepted; type 1de46e0831277745 (80 chars); value c2a9d12fad6aca09 (17377437 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.16 PaymentSystem.Settings.mk)
+  open: 14 goals, 14 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.16 PaymentSystem.Settings.mk)
+  proved: 560 goals, 964 costly; proof 5d697f5e02245f5f (14634939 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.195: accepted; type e1a48539c207f46e (80 chars); value 5d697f5e02245f5f (14634939 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.17 PaymentSystem.Settings.mk)
+  open: 14 goals, 14 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.17 PaymentSystem.Settings.mk)
+  proved: 560 goals, 964 costly; proof 0c6ba19d23b75e24 (14635131 chars)
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used fact `Nat.le-step`
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used fact `Nat.le-step`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used fact `Nat.le-step`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used equal alternatives have equal fields
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on whether two `Payment` are equal
+  used cases on whether two `IdempotencyKey` are equal
+  used cases on whether two `Payment` are equal
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used an every-value fact at the values in scope
+  used an every-value fact at the values in scope
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.196: accepted; type 85133feb9a1cd73b (80 chars); value 0c6ba19d23b75e24 (14635131 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.18 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 0b0af18da81918a3 (302 chars)
+declare PaymentSystem.proof.674.197: accepted; type c0d5f52a46debce4 (80 chars); value 0b0af18da81918a3 (302 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.19 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 3d87c8fe9e76575a (311 chars)
+declare PaymentSystem.proof.674.198: accepted; type 5dfad7a234947be1 (80 chars); value 3d87c8fe9e76575a (311 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.20 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 47a657392bca45a9 (207 chars)
+declare PaymentSystem.proof.674.199: accepted; type b22c287f2c929175 (80 chars); value 47a657392bca45a9 (207 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.21 PaymentSystem.Settings.mk)
+  proved: 4 goals, 0 costly; proof 33d01e442d28f00e (208 chars)
+declare PaymentSystem.proof.674.200: accepted; type d866ae9810448748 (80 chars); value 33d01e442d28f00e (208 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.22 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a141c8c77a120fd9 (229 chars)
+declare PaymentSystem.proof.674.201: accepted; type 168cee9de93511eb (80 chars); value a141c8c77a120fd9 (229 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.23 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof baae2462aa63721d (637 chars)
+declare PaymentSystem.proof.674.202: accepted; type ac9df4d148d8adde (80 chars); value baae2462aa63721d (637 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.24 PaymentSystem.Settings.mk)
+  proved: 8 goals, 0 costly; proof d98449f38975e510 (637 chars)
+declare PaymentSystem.proof.674.203: accepted; type a552c1f0e79b4899 (80 chars); value d98449f38975e510 (637 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.25 PaymentSystem.Settings.mk)
+  proved: 7 goals, 0 costly; proof c50309e67f8d6e8d (556 chars)
+declare PaymentSystem.proof.674.204: accepted; type 61b92ee3a372929c (80 chars); value c50309e67f8d6e8d (556 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.26 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof fb541d3af18e428d (374 chars)
+declare PaymentSystem.proof.674.205: accepted; type 3d8452eb32eef05f (80 chars); value fb541d3af18e428d (374 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.27 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a764667a13aa0b05 (296 chars)
+declare PaymentSystem.proof.674.206: accepted; type 56ce7be641c492a2 (80 chars); value a764667a13aa0b05 (296 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.28 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a3c11c06d81d753b (283 chars)
+declare PaymentSystem.proof.674.207: accepted; type 46e846363563f4cd (80 chars); value a3c11c06d81d753b (283 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.29 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof 883241e3f6effbf0 (152 chars)
+declare PaymentSystem.proof.674.208: accepted; type 11317dbaecbc3500 (80 chars); value 883241e3f6effbf0 (152 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.30 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a764667a13aa0b05 (296 chars)
+declare PaymentSystem.proof.674.209: accepted; type 93f005f1fc8ec8fa (80 chars); value a764667a13aa0b05 (296 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.31 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof a3c11c06d81d753b (283 chars)
+declare PaymentSystem.proof.674.210: accepted; type f2a323cd086f4617 (80 chars); value a3c11c06d81d753b (283 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.32 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof ad179331e1b6e269 (332 chars)
+declare PaymentSystem.proof.674.211: accepted; type 51016661f1edf6d4 (80 chars); value ad179331e1b6e269 (332 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.33 PaymentSystem.Settings.mk)
+  proved: 6 goals, 0 costly; proof 41e2f705d5c9bcb8 (305 chars)
+declare PaymentSystem.proof.674.212: accepted; type 5ff19013f0c570d1 (80 chars); value 41e2f705d5c9bcb8 (305 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.34 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof ac1f29b81c9d01a0 (290 chars)
+declare PaymentSystem.proof.674.213: accepted; type b939e8105a8ce576 (80 chars); value ac1f29b81c9d01a0 (290 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.35 PaymentSystem.Settings.mk)
+  proved: 5 goals, 0 costly; proof 9b71b23503d53b5a (254 chars)
+declare PaymentSystem.proof.674.214: accepted; type 2a0a547239f676c3 (80 chars); value 9b71b23503d53b5a (254 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (PaymentSystem.obligation.debits-follow-the-window.36 PaymentSystem.Settings.mk)
+  proved: 3 goals, 0 costly; proof 883241e3f6effbf0 (152 chars)
+declare PaymentSystem.proof.674.215: accepted; type 2f79ecd747a61840 (80 chars); value 883241e3f6effbf0 (152 chars)
+search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  goal (implies (PaymentSystem.system PaymentSystem.Settings.mk) (fun ((s PaymentSystem.State)) (PaymentSystem.debits-follow-the-window PaymentSystem.Settings.mk s)) (PaymentSystem.debited-at-most-once-within-window PaymentSystem.Settings.mk))
+  open: 5 goals, 7 costly; no move closed it
+search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
+  given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
+  given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
+  given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
+  given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
+  goal (implies (PaymentSystem.system PaymentSystem.Settings.mk) (fun ((s PaymentSystem.State)) (PaymentSystem.debits-follow-the-window PaymentSystem.Settings.mk s)) (PaymentSystem.debited-at-most-once-within-window PaymentSystem.Settings.mk))
+  proved: 19 goals, 5 costly; proof bdb9f19c7893a31c (437449 chars)
+  used an every-value fact at the values in scope
+  used cases on a `Answer`
+  used cases on a `(Maybe Answer)`
+  used cases on a `Bool`
+declare PaymentSystem.proof.674.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value bdb9f19c7893a31c (437449 chars)
+declare PaymentSystem.proof.674.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value fc46a3578a644903 (3190 chars)
+declare PaymentSystem.debited-at-most-once-within-window.verdict.674.by.debits-follow-the-window: accepted; type 37d79cbb23bd3c98 (134 chars); value f352583576df3f67 (192 chars)
+declare PaymentSystem.debits-follow-the-window.verdict.674: accepted; type 30103b53afe4e496 (124 chars); value 874f66bc36340f97 (1083 chars)
+run the elaborator's search alone []
+  verdict answered-or-given-up (): open; rests on []
+    `answered-or-given-up` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    action `desk.send / requests is full: it drops it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    action `server.forget [some(t)](k)` preserves `answered-or-given-up`: search
+    action `server.forget [none](k)` preserves `answered-or-given-up`: search
+    environment step `desk-machine.crashes` preserves `answered-or-given-up`: search
+    environment step `desk-machine.recovers` preserves `answered-or-given-up`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    environment step `replies.lose(m)` preserves `answered-or-given-up`: search
+    environment step `replies.redelivers(m)` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.lose(m)` preserves `answered-or-given-up`: search
+    environment step `requests.redelivers(m)` preserves `answered-or-given-up`: search
+    environment step `server-machine.crashes` preserves `answered-or-given-up`: search
+    environment step `server-machine.recovers` preserves `answered-or-given-up`: search
+    environment step `timer.escapes-cancel(k)` preserves `answered-or-given-up`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    environment step `timer.fires / desk [waiting, false](p)` preserves `answered-or-given-up`: open (no proof given, and the search found none)
+    environment step `timer.fires / desk ignores it [_](p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.process-restarts` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `answered-or-given-up`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `answered-or-given-up`: search
+    environment step `ledger.process-restarts` preserves `answered-or-given-up`: search
+  verdict debited-at-most-once (): open; rests on []
+    `recorded-means-debited-once` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    action `desk.send / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`: open (the search found no proof)
+    action `server.forget [none](k)` preserves `recorded-means-debited-once`: search
+    environment step `desk-machine.crashes` preserves `recorded-means-debited-once`: search
+    environment step `desk-machine.recovers` preserves `recorded-means-debited-once`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `recorded-means-debited-once`: search
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `recorded-means-debited-once`: search
+    environment step `replies.lose(m)` preserves `recorded-means-debited-once`: search
+    environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.lose(m)` preserves `recorded-means-debited-once`: search
+    environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: search
+    environment step `server-machine.crashes` preserves `recorded-means-debited-once`: search
+    environment step `server-machine.recovers` preserves `recorded-means-debited-once`: search
+    environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.process-restarts` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `ledger.process-restarts` preserves `recorded-means-debited-once`: search
+    `recorded-means-debited-once` gives `debited-at-most-once` (`complete`): search
+    proof `recorded-means-debited-once` holds initially: the search's bookkeeping alone (no fact, no case split)
+    proof action `desk.send / requests takes it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof action `desk.send / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`: open
+    proof action `server.forget [none](k)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-machine.crashes` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-machine.recovers` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.lose(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
+    proof environment step `requests.lose(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `server-machine.crashes` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `server-machine.recovers` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-lands-desk.sends(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.process-restarts` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-fails-desk.step(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-fails-desk.sends(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.disk-loses-desk.step(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `ledger.process-restarts` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof `recorded-means-debited-once` gives `debited-at-most-once` (`complete`): an every-value fact at the values in scope; cases on a `(Maybe Answer)`; cases on a `Answer`
+    open steps [server.forget [some(t)]]
+  verdict same-key-same-answer (): open; rests on []
+    `same-key-same-answer` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `same-key-same-answer`: search
+    action `desk.send / requests is full: it drops it(p)` preserves `same-key-same-answer`: search
+    action `server.forget [some(t)](k)` preserves `same-key-same-answer`: search
+    action `server.forget [none](k)` preserves `same-key-same-answer`: search
+    environment step `desk-machine.crashes` preserves `same-key-same-answer`: search
+    environment step `desk-machine.recovers` preserves `same-key-same-answer`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `same-key-same-answer`: search
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `same-key-same-answer`: search
+    environment step `replies.lose(m)` preserves `same-key-same-answer`: search
+    environment step `replies.redelivers(m)` preserves `same-key-same-answer`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none)
+    environment step `requests.lose(m)` preserves `same-key-same-answer`: search
+    environment step `requests.redelivers(m)` preserves `same-key-same-answer`: search
+    environment step `server-machine.crashes` preserves `same-key-same-answer`: search
+    environment step `server-machine.recovers` preserves `same-key-same-answer`: search
+    environment step `timer.escapes-cancel(k)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, false](p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk ignores it [_](p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.process-restarts` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `same-key-same-answer`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `same-key-same-answer`: search
+    environment step `ledger.process-restarts` preserves `same-key-same-answer`: search
+  verdict debited-at-most-once-within-window (): PaymentSystem.debited-at-most-once-within-window.verdict.674.by.debits-follow-the-window; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
+    `debits-follow-the-window` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: search
+    action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    action `server.forget [some(t)](k)` preserves `debits-follow-the-window`: search
+    action `server.forget [none](k)` preserves `debits-follow-the-window`: search
+    environment step `desk-machine.crashes` preserves `debits-follow-the-window`: search
+    environment step `desk-machine.recovers` preserves `debits-follow-the-window`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `debits-follow-the-window`: search
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `debits-follow-the-window`: search
+    environment step `replies.lose(m)` preserves `debits-follow-the-window`: search
+    environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.lose(m)` preserves `debits-follow-the-window`: search
+    environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: search
+    environment step `server-machine.crashes` preserves `debits-follow-the-window`: search
+    environment step `server-machine.recovers` preserves `debits-follow-the-window`: search
+    environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.process-restarts` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `ledger.process-restarts` preserves `debits-follow-the-window`: search
+    `debits-follow-the-window` gives `debited-at-most-once-within-window` (`complete`): search
+    proof `debits-follow-the-window` holds initially: the search's bookkeeping alone (no fact, no case split)
+    proof action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof action `server.forget [some(t)](k)` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x9); cases on a `(Maybe Answer)` (x7); cases on a `Answer` (x7); cases on a `Bool`; cases on whether two `IdempotencyKey` are equal (x14); equal alternatives have equal fields (x6)
+    proof action `server.forget [none](k)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-machine.crashes` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-machine.recovers` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.lose(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)`; cases on a `Answer` (x10); cases on a `Bool` (x28); cases on whether two `Payment` are equal (x4); fact `Nat.le-step` (x4)
+    proof environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)`; cases on a `Answer` (x10); cases on a `Bool` (x28); cases on whether two `Payment` are equal (x4); fact `Nat.le-step` (x4)
+    proof environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.lose(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `server-machine.crashes` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `server-machine.recovers` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-lands-desk.sends(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.process-restarts` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-fails-desk.step(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.write-fails-desk.sends(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.disk-loses-desk.step(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `ledger.process-restarts` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof `debits-follow-the-window` gives `debited-at-most-once-within-window` (`complete`): an every-value fact at the values in scope; cases on a `(Maybe Answer)`; cases on a `Answer`; cases on a `Bool`
+    open steps []
+  verdict recorded-means-debited-once (): open; rests on []
+    `recorded-means-debited-once` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    action `desk.send / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`: open (the search found no proof)
+    action `server.forget [none](k)` preserves `recorded-means-debited-once`: search
+    environment step `desk-machine.crashes` preserves `recorded-means-debited-once`: search
+    environment step `desk-machine.recovers` preserves `recorded-means-debited-once`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `recorded-means-debited-once`: search
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `recorded-means-debited-once`: search
+    environment step `replies.lose(m)` preserves `recorded-means-debited-once`: search
+    environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.lose(m)` preserves `recorded-means-debited-once`: search
+    environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: search
+    environment step `server-machine.crashes` preserves `recorded-means-debited-once`: search
+    environment step `server-machine.recovers` preserves `recorded-means-debited-once`: search
+    environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.process-restarts` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `recorded-means-debited-once`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `recorded-means-debited-once`: search
+    environment step `ledger.process-restarts` preserves `recorded-means-debited-once`: search
+  verdict debits-follow-the-window (): PaymentSystem.debits-follow-the-window.verdict.674; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
+    `debits-follow-the-window` holds initially: search
+    action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: search
+    action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    action `server.forget [some(t)](k)` preserves `debits-follow-the-window`: search
+    action `server.forget [none](k)` preserves `debits-follow-the-window`: search
+    environment step `desk-machine.crashes` preserves `debits-follow-the-window`: search
+    environment step `desk-machine.recovers` preserves `debits-follow-the-window`: search
+    environment step `replies.deliver / desk [answered(p, _), waiting](m')` preserves `debits-follow-the-window`: search
+    environment step `replies.deliver / desk ignores it [answered(p, _), _](m')` preserves `debits-follow-the-window`: search
+    environment step `replies.lose(m)` preserves `debits-follow-the-window`: search
+    environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.lose(m)` preserves `debits-follow-the-window`: search
+    environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: search
+    environment step `server-machine.crashes` preserves `debits-follow-the-window`: search
+    environment step `server-machine.recovers` preserves `debits-follow-the-window`: search
+    environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-lands-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.process-restarts` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-fails-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.write-fails-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.tears-desk.step(p, desk-step-torn)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.tears-desk.sends(p, desk-sends-torn)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.disk-loses-desk.step(p)` preserves `debits-follow-the-window`: search
+    environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `debits-follow-the-window`: search
+    environment step `ledger.process-restarts` preserves `debits-follow-the-window`: search

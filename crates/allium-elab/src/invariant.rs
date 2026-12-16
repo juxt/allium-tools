@@ -394,7 +394,7 @@ impl Elaborated {
         self.core.set_proof_moves(Some(lemmas.to_vec()));
         let facts = self.world_facts_pub();
         let tr = std::env::var("ALLIUM_TRACE_SEARCH").is_ok_and(|v| ob.headline.contains(&v));
-        let found = self.core.auto_with(&facts, &target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+        let found = self.attempt(&facts, &target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
         // Then with the extended moves (2026-12-15), only where the search without them fails.
         let found = match found {
             Some(p) => Some(p),
@@ -402,7 +402,7 @@ impl Elaborated {
                 crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
                 self.core.set_extended(true);
                 let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
-                let r = self.core.auto_with(&facts, &target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+                let r = self.attempt(&facts, &target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
                 self.core.set_extended(false);
                 crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
                 r
@@ -424,7 +424,7 @@ impl Elaborated {
     pub(crate) fn prove_complete(&mut self, target: &Ex, lemmas: &[String]) -> Result<(Ex, How), String> {
         self.core.set_proof_moves(Some(lemmas.to_vec()));
         let facts = self.world_facts_pub();
-        let found = self.core.auto_with(&facts, target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+        let found = self.attempt(&facts, target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
         let found = match found {
             Some(p) => Some(p),
             None => {
@@ -432,7 +432,7 @@ impl Elaborated {
                 crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
                 self.core.set_extended(true);
                 let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
-                let r = self.core.auto_with(&facts, target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
+                let r = self.attempt(&facts, target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
                 self.core.set_extended(false);
                 crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
                 r
@@ -655,6 +655,7 @@ impl Elaborated {
             guarantee: g.to_string(),
             covers: covers.to_string(),
             obligations: vec![(format!("`{}` satisfies `{}`", p.name, p.contract_text), Discharge::Open(why))],
+            declarations: Vec::new(),
             checked: None,
             rests_on: Vec::new(),
             route: None,
@@ -700,6 +701,7 @@ impl Elaborated {
                 Ok(()) => {
                     used.used.push((headline.clone(), Some(how.used())));
                     a.report.push((headline.clone(), Discharge::Search));
+                    a.decls.push((headline.clone(), cname.clone()));
                     true
                 }
                 Err(e) => {
@@ -753,6 +755,7 @@ impl Elaborated {
         Ok(Verdict {
             guarantee: g.to_string(),
             covers: covers.to_string(),
+            declarations: a.declarations(),
             obligations: a.report,
             checked,
             rests_on,

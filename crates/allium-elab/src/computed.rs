@@ -67,8 +67,11 @@ impl Elaborated {
                 Decided::Yes(p) => (format!("{name}.$computed"), body.clone(), p, Computed::Proved),
                 Decided::No(r, at) => (format!("{name}.$refuted"), core::app(core::cnst("Not"), body.clone()), r, Computed::Refuted { at }),
             };
-            let decl_k = Decl::Definition { name: Name::new(&decl), ty: self.core.to_kernel(&ty), value: self.core.to_kernel(&value) };
-            match self.core.env.add(decl_k) {
+            let (kty, kvalue) = (self.core.to_kernel(&ty), self.core.to_kernel(&value));
+            let decl_k = Decl::Definition { name: Name::new(&decl), ty: kty.clone(), value: kvalue.clone() };
+            let added = self.core.env.add(decl_k);
+            self.record_declaration(&decl, &kty, &kvalue, added.is_ok());
+            match added {
                 Ok(()) => {
                     let axioms = self.core.env.axioms_of(&Name::new(&decl)).map(|v| v.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
                     out.push(ComputedVerdict { claim: name, outcome, declaration: decl, axioms });

@@ -764,6 +764,48 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     Ok(ledger)
 }
 
+/// What proving gave in one design, without the search: for the proof engine's regression corpus
+/// and measurements (allium-rnd frontier/increments/proof-engine-architecture.md, section 4).
+pub struct ProvedDesign {
+    /// The design, as the ledger names it (`ledger-db = TransactionalStore, out = payments-out`).
+    pub tag: String,
+    /// The elaboration, its kernel environment holding every proof that was checked.
+    pub e: Elaborated,
+    /// The claims decided by computation.
+    pub computed: Vec<allium_elab::computed::ComputedVerdict>,
+    /// Each attempt (a proof file, or the search alone over every choice of settings or one).
+    pub runs: Vec<ProvedRun>,
+    /// What the tool reported while proving.
+    pub tool: Vec<String>,
+}
+
+/// One attempt at a design's claims: where its proofs came from, the settings it fixed, and its
+/// verdicts.
+pub struct ProvedRun {
+    pub source: String,
+    pub fixed: Vec<(String, String)>,
+    pub verdicts: Vec<ProofVerdict>,
+}
+
+/// Compose, elaborate and prove, as [`run_with`] does, without the search: every design's
+/// proofs, with the proof engine run as `engine` says. No proof record is read or written.
+pub fn prove_only(src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings) -> Result<Vec<ProvedDesign>, Vec<String>> {
+    let Front { mut tool, built, .. } = front(src, opts, req)?;
+    let mut out = Vec::new();
+    for (choice, mut e, model) in built {
+        let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
+        e.engine = engine.clone();
+        let computed = e.compute_claims();
+        let decided: Vec<String> = computed.iter().map(|c| c.claim.clone()).collect();
+        let mut notes = Vec::new();
+        let runs = run_proofs(&mut e, &model, opts, &mut notes, &tag, &decided);
+        tool.extend(notes);
+        let runs = runs.into_iter().map(|r| ProvedRun { source: r.source, fixed: r.fixed, verdicts: r.verdicts }).collect();
+        out.push(ProvedDesign { tag, e, computed, runs, tool: std::mem::take(&mut tool) });
+    }
+    Ok(out)
+}
+
 /// A design before its search: the choice of alternatives, its elaboration and its model.
 type Built = (Vec<(String, String)>, Elaborated, Model);
 

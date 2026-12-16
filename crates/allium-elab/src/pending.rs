@@ -331,8 +331,7 @@ impl Elaborated {
         let at = self.claim_over(&route.claim, cfg, &fields, ic, &m);
         let target = core::app(at.clone(), core::apps(core::cnst("List.concat"), [m.clone(), c0.clone(), nil.clone()]));
         let pf = self
-            .core
-            .auto_with(common, &target, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+            .attempt(common, &target, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
             .ok_or_else(|| format!("the search found no proof that `{}` holds at the start", route.claim))?;
         // every v. v = [] implies the claim with v appended.
         let list = core::app(core::cnst("List"), m.clone());
@@ -452,8 +451,8 @@ impl Elaborated {
             let l = this.core.fresh_local("l", list.clone());
             let imp = this.core.arrow(core::app(p.clone(), core::local(l)), core::app(qf.clone(), core::local(l)));
             let goal = this.core.pi(l, imp);
-            this.core
-                .auto_with(common, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+            this
+                .attempt(common, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
                 .ok_or_else(|| format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))
         };
         // The claim before the step, and each proof step, over the log with prefix `v` appended.
@@ -483,8 +482,7 @@ impl Elaborated {
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv)));
                 let goal = core::app(qf.clone(), concat(&core::local(v)));
                 let pf = self
-                    .core
-                    .auto_with(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+                    .attempt(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
                     .ok_or_else(|| format!("{what} changes what `{}` reads: the search found no proof it keeps the claim, whichever part of `{}` the log takes", route.claim, route.queue))?;
                 Ok(self.core.lams(&[v, hv], pf))
             }
@@ -504,7 +502,7 @@ impl Elaborated {
                     let mut hyps = common.to_vec();
                     hyps.extend(at_all.iter().cloned());
                     let goal = core::app(qf.clone(), concat(w));
-                    let pf = self.core.auto_with(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
+                    let pf = self.attempt(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
                         format!(
                             "{what} adds {} to `{}`; in the case where the log takes {}: the search found no proof",
                             shown_list(added.len()),
@@ -520,7 +518,7 @@ impl Elaborated {
                 let mut hyps = common.to_vec();
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv0)));
                 let goal_v = core::app(qf.clone(), concat(&core::local(v)));
-                let pf0 = self.core.auto_with(&hyps, &goal_v, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
+                let pf0 = self.attempt(&hyps, &goal_v, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
                     format!(
                         "{what} changes what `{}` reads; in the case where the log takes only messages pending before it: the search found no proof",
                         route.claim
@@ -555,7 +553,7 @@ impl Elaborated {
                     hyps.push((core::local(*b), self.core.local_info(*b).ty.clone()));
                 }
                 let goal = core::apps(core::cnst(&self.kn(&route.invariant)), [cfg.clone(), after.clone()]);
-                self.core.auto_with(&hyps, &goal, 12, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE).ok_or(why)
+                self.attempt(&hyps, &goal, 12, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE).ok_or(why)
             }
         }
     }

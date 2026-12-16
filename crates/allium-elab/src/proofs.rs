@@ -96,6 +96,8 @@ pub struct Verdict {
     /// The settings covered, in the spec's words: "dedup-memory = forever, any ack-point".
     pub covers: String,
     pub obligations: Vec<(String, Discharge)>,
+    /// Each obligation discharged, by headline, with the kernel declaration that holds its proof.
+    pub declarations: Vec<(String, String)>,
     /// The kernel-checked verdict, if every obligation was discharged.
     pub checked: Option<String>,
     /// The axioms the kernel-checked verdict rests on (`axioms_of`): world declarations, in
@@ -195,12 +197,15 @@ impl Elaborated {
     }
 
     pub(crate) fn add_def(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<(), String> {
+        let (kty, kvalue) = (self.core.to_kernel(ty), self.core.to_kernel(value));
         let decl = Decl::Definition {
             name: Name::new(name),
-            ty: self.core.to_kernel(ty),
-            value: self.core.to_kernel(value),
+            ty: kty.clone(),
+            value: kvalue.clone(),
         };
-        self.core.env.add(decl).map_err(|e| {
+        let r = self.core.env.add(decl);
+        self.record_declaration(name, &kty, &kvalue, r.is_ok());
+        r.map_err(|e| {
             // The checker's own words stay out of what an author reads (METHOD-1a); they are
             // kept for developers.
             self.internal.push(format!("{name}: {e}"));
@@ -330,6 +335,7 @@ impl Elaborated {
             verdicts.push(Verdict {
                 guarantee: g.to_string(),
                 covers: covers.clone(),
+                declarations: attempt.declarations(),
                 obligations: attempt.report,
                 checked: checked_name,
                 rests_on,
@@ -346,6 +352,7 @@ impl Elaborated {
     pub(crate) fn discharge(&mut self, info: &GuaranteeInfo, file: &ProofFile, cfg: &Ex, opens: &[u32], tag: usize, done: &mut HashMap<usize, (String, Discharge)>) -> Attempt {
         let mut proofs = Vec::new();
         let mut report = Vec::new();
+        let mut decls = Vec::new();
         let mut complete = true;
         for o in &info.obligations {
             let ob = self.obligations[*o].clone();
@@ -380,7 +387,7 @@ impl Elaborated {
                         },
                         Err(why) => Discharge::Open(why),
                     },
-                    None => match self.core.auto(&target, 12) {
+                    None => match self.attempt(&[], &target, 12, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE) {
                         Some(p) => match self.add_def(&name, &target, &p) {
                             Ok(()) => Discharge::Search,
                             Err(e) => Discharge::Open(e),
@@ -395,6 +402,7 @@ impl Elaborated {
                 complete = false;
             }
             proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
+            decls.push((ob.headline.clone(), name));
             report.push((ob.headline.clone(), how));
         }
         // The claims' assumptions, for these settings.
@@ -407,7 +415,7 @@ impl Elaborated {
             let a = self.core.subst(&claim.assuming[*i], self.cfg_local, cfg);
             let target = self.core.pis(opens, a);
             let name = format!("{}.proof.{tag}.assuming.{c}.{i}", self.component);
-            let how = match self.core.auto(&target, 6) {
+            let how = match self.attempt(&[], &target, 6, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE) {
                 Some(p) => match self.add_def(&name, &target, &p) {
                     Ok(()) => Discharge::Search,
                     Err(e) => Discharge::Open(e),
@@ -417,10 +425,12 @@ impl Elaborated {
             if matches!(how, Discharge::Open(_)) {
                 complete = false;
             }
-            report.push((format!("{} is claimed only where {}", crate::pending::claim_words(c), claim.assuming_text[*i]), how));
+            let headline = format!("{} is claimed only where {}", crate::pending::claim_words(c), claim.assuming_text[*i]);
+            decls.push((headline.clone(), name.clone()));
+            report.push((headline, how));
             asm_proofs.push(core::apps(core::cnst(&name), opens.iter().map(|x| core::local(*x))));
         }
-        Attempt { report, complete, proofs, asm_proofs }
+        Attempt { report, complete, proofs, asm_proofs, decls }
     }
 
     /// `always (system cfg) g`, from the guarantee's own generated proof.
@@ -481,9 +491,20 @@ pub(crate) struct Attempt {
     pub(crate) complete: bool,
     pub(crate) proofs: Vec<Ex>,
     pub(crate) asm_proofs: Vec<Ex>,
+    /// For each obligation, by headline, the declaration its proof is (or would be) added as.
+    pub(crate) decls: Vec<(String, String)>,
 }
 
 impl Attempt {
+    /// The obligations discharged, each with the declaration that holds its proof.
+    pub(crate) fn declarations(&self) -> Vec<(String, String)> {
+        self.report
+            .iter()
+            .filter(|(_, d)| !matches!(d, Discharge::Open(_)))
+            .filter_map(|(h, _)| self.decls.iter().find(|(x, _)| x == h).cloned())
+            .collect()
+    }
+
     fn open(&self) -> usize {
         self.report.iter().filter(|(_, d)| matches!(d, Discharge::Open(_))).count()
     }
