@@ -15,6 +15,8 @@
 //! * [`build`]: every proof term the engine makes, built by typed builders that check their own
 //!   applications in debug builds.
 //! * [`gate`]: the only way a proof becomes a result: the kernel's check.
+//! * [`diagnose`]: why an obligation stayed open (a budget ran out, or no rule applied) and what
+//!   was left to prove, in the spec's words.
 //! * [`script`]: what a proof used, as data (rule applications in order), with the prose derived
 //!   from it and the facts each application applies.
 
@@ -22,6 +24,7 @@
 
 pub mod build;
 pub mod core;
+pub mod diagnose;
 pub mod gate;
 pub mod script;
 pub mod search;

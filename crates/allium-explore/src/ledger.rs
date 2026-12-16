@@ -1268,7 +1268,7 @@ fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::In
             // Beyond the reachable states (2026-12-15): reachable states with the numbers the open
             // step's guard reads changed, each checked by running the model.
             let open: Vec<usize> = d.model.steps.iter().enumerate().filter(|(_, s)| i.open_steps.iter().any(|o| o == &s.name)).map(|(k, _)| k).collect();
-            let beyond = if open.is_empty() { None } else { Some(crate::cti::search(&d.model, scope, hi, &open)) };
+            let beyond = if open.is_empty() { None } else { Some(crate::cti::search(&d.model, scope, hi, &open, &i.open_reads)) };
             match beyond {
                 Some(Ok(crate::cti::Outcome::Found(c))) => {
                     let mut out = format!(
@@ -1285,14 +1285,16 @@ fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::In
                         }
                     }
                     if !c.changed.is_empty() {
-                        out.push_str(&format!("\n          then changed, outside any run (a number the step's guard reads, beyond what the scope reached): {}", c.changed.join(", ")));
+                        let which = if c.changed_for_residual { "a number what the prover left to prove reads" } else { "a number the step's guard reads" };
+                        out.push_str(&format!("\n          then changed, outside any run ({which}, beyond what the scope reached): {}", c.changed.join(", ")));
                     }
                     out.push_str(&format!("\n          `{holds}` is true there; the step `{}` changes {}, and `{holds}` is false after it", c.step, if c.step_changes.is_empty() { "nothing".to_string() } else { c.step_changes.join(", ") }));
                     out
                 }
                 Some(Ok(crate::cti::Outcome::None { seeds, tried, range })) => format!(
-                    "\n        counterexample to induction: none among the reachable states within the scope ({} explorations), nor among {seeds} of them where `{holds}` holds with the numbers the open step reads changed (0 to {range}; {tried} tries{}); a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
+                    "\n        counterexample to induction: none among the reachable states within the scope ({} explorations), nor among {seeds} of them where `{holds}` holds with the numbers the open step reads{} changed (0 to {range}; {tried} tries{}); a state where `{holds}` is true and the open step makes it false may still exist outside them: `{holds}` may need strengthening there, or automation a further fact",
                     co.explorations,
+                    residual_fields(&d.model, &i.open_reads),
                     if tried >= crate::cti::MAX_TRIES { ", the most it tries" } else { "" }
                 ),
                 Some(Err(e)) => format!("\n        counterexample to induction: none among the reachable states within the scope ({} explorations); the search beyond them failed: {e}", co.explorations),
@@ -1303,6 +1305,17 @@ fn cti_text(d: &Design, asg: &[(String, String)], i: &allium_elab::invariant::In
             }
         }
         None => "\n        counterexample to induction: none found, but the search was cut short".into(),
+    }
+}
+
+/// The fields what the prover left to prove reads, as the counterexample search changes them
+/// besides the open step's guard: ", or what was left to prove reads (`server.taken`)", or nothing.
+fn residual_fields(m: &Model, reads: &[String]) -> String {
+    let known: Vec<String> = reads.iter().filter(|r| m.fields.contains(r)).map(|r| format!("`{r}`")).collect();
+    if known.is_empty() {
+        String::new()
+    } else {
+        format!(", or what the prover left to prove reads ({})", known.join(", "))
     }
 }
 

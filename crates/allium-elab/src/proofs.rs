@@ -405,13 +405,16 @@ impl Elaborated {
                         },
                         Err(why) => Discharge::Open(why),
                     },
-                    None => match self.attempt(&[], &target, &crate::search::Options::plain(12)).proof {
-                        Some(p) => match self.add_def(&name, &target, &p) {
-                            Ok(_) => Discharge::Search,
-                            Err(e) => Discharge::Open(e),
-                        },
-                        None => Discharge::Open("no proof given, and the search found none".into()),
-                    },
+                    None => {
+                        let out = self.attempt(&[], &target, &crate::search::Options::plain(12));
+                        match &out.proof {
+                            Some(p) => match self.add_def(&name, &target, p) {
+                                Ok(_) => Discharge::Search,
+                                Err(e) => Discharge::Open(e),
+                            },
+                            None => Discharge::Open(self.why_open("no proof given, and the search found none", &out, Some(&ob))),
+                        }
+                    }
                 };
                 done.insert(*o, (name, how));
             }

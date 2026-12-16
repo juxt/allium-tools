@@ -393,7 +393,13 @@ impl Elaborated {
         }
         match out.proof {
             Some(p) => Ok((p, How { script: out.used })),
-            None => Err("the search found no proof".into()),
+            None => {
+                if let Some(open) = &out.open {
+                    let reads = open.reads(&mut self.core);
+                    self.open_reads.insert(ob.headline.clone(), reads);
+                }
+                Err(self.why_open("the search found no proof", &out, Some(ob)))
+            }
         }
     }
 
@@ -418,7 +424,7 @@ impl Elaborated {
         let out = self.prove_by_search(target, only, trace);
         match out.proof {
             Some(p) => Ok((p, How { script: out.used })),
-            None => Err("the search found no proof that `holds` gives the promise".into()),
+            None => Err(self.why_open("the search found no proof that `holds` gives the promise", &out, None)),
         }
     }
 }
@@ -461,6 +467,9 @@ pub struct InvariantUsed {
     /// The obligations of `step` left open (for the counterexample to induction), by the
     /// step's name as the search shows it.
     pub open_steps: Vec<String>,
+    /// The fields of the state what was left to prove reads, in those obligations (for the
+    /// counterexample to induction: numbers worth changing besides those the step's guard reads).
+    pub open_reads: Vec<String>,
     /// The kernel's proof of `Invariant`, where every obligation closed.
     pub value: Option<String>,
 }
@@ -651,6 +660,7 @@ impl Elaborated {
             holds: p.holds_text.clone(),
             used: Vec::new(),
             open_steps: Vec::new(),
+            open_reads: Vec::new(),
             value: None,
         };
         let no = |why: String, used: InvariantUsed| Verdict {
@@ -682,6 +692,11 @@ impl Elaborated {
                 if let Some(k) = ob.step {
                     let t = self.actions.iter().chain(&self.environment).nth(k).unwrap();
                     used.open_steps.push(t.name.clone());
+                }
+                for f in self.open_reads.get(&ob.headline).into_iter().flatten() {
+                    if !used.open_reads.contains(f) {
+                        used.open_reads.push(f.clone());
+                    }
                 }
                 used.used.push((ob.headline.clone(), None));
             } else {

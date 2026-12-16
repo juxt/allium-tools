@@ -93,7 +93,7 @@ fn the_first_proofs_on_the_reference_04() {
     // shown as a counterexample to induction checked by running the model.
     let naive = claim_entry(&l, "debited-at-most-once");
     let proof = &naive.cells[0].proof;
-    assert!(proof.contains("the proof `recorded-means-debited-once` does not satisfy `Invariant(PaymentServer, debited-at-most-once)` here: 1 obligation(s) open: action `server.forget [some(t)](k)` preserves `recorded-means-debited-once` (the search found no proof)"), "{proof}");
+    assert!(proof.contains("the proof `recorded-means-debited-once` does not satisfy `Invariant(PaymentServer, debited-at-most-once)` here: 1 obligation(s) open: action `server.forget [some(t)](k)` preserves `recorded-means-debited-once` (the search found no proof: no rule applied; left to prove after the step `server.forget [some(t)]`, for `recorded-means-debited-once`: `1 = 0`, given"), "{proof}");
     assert!(proof.contains("counterexample to induction (checked by running the model"), "{proof}");
     assert!(proof.contains("then changed, outside any run (a number the step's guard reads, beyond what the scope reached): server.taken 1→9"), "{proof}");
     assert!(proof.contains("the step `server.forget [some(t)](k1)` changes server.answer(k1) some(paid)→none, server.recorded-at(k1) some(1)→none"), "{proof}");

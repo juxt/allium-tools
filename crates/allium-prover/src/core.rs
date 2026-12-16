@@ -118,6 +118,8 @@ pub struct Core {
     /// The environment comparisons of numbers stay whole in ([`Core::normalise_arith`]), with the
     /// number of constants it was made from.
     opaque_env: Option<(usize, Rc<Environment>)>,
+    /// The environment [`Core::normalise_readable`] computes in, and how many names it was made for.
+    readable_env: Option<(usize, Rc<Environment>)>,
     /// The environment folds stay whole in ([`Transparency::FoldsOpaque`]), with the number of
     /// constants it was made from.
     fold_env: Option<(usize, Rc<Environment>)>,
@@ -154,6 +156,7 @@ impl Core {
             metas: Vec::new(),
             implicits: HashMap::new(),
             opaque_env: None,
+            readable_env: None,
             fold_env: None,
         }
     }
@@ -544,6 +547,29 @@ impl Core {
     }
 
     /// Full normal form, unfolding definitions.
+    /// The normal form a diagnostic prints (src/diagnose.rs): the prelude's operations on
+    /// numbers, truth values and sequences kept whole (`count`, `filter`, `+`, `<=`), so that what
+    /// is left reads as the spec wrote it, not as their unfoldings. Defeq to [`Core::normalise`]'s.
+    pub fn normalise_readable(&mut self, e: &Ex) -> Ex {
+        let n = self.env.names().len();
+        if self.readable_env.as_ref().is_none_or(|(k, _)| *k != n) {
+            let names: Vec<String> = self
+                .env
+                .names()
+                .iter()
+                .map(|x| x.as_str().to_string())
+                .filter(|x| x.split_once('.').is_some_and(|(first, _)| matches!(first, "List" | "Nat" | "Int" | "Bool" | "Rat")))
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            self.readable_env = Some((n, Rc::new(self.env.with_opaque(&names))));
+        }
+        let env = self.readable_env.as_ref().unwrap().1.clone();
+        let t = self.to_kernel(e);
+        let q = conv::quote(&env, 0, &eval(&Env::empty(), &t), true);
+        let r = self.from_kernel(&q);
+        self.compute_closed_comparisons(&r)
+    }
+
     pub fn normalise(&mut self, e: &Ex) -> Ex {
         let t = self.to_kernel(e);
         let q = conv::quote(&self.env, 0, &eval(&Env::empty(), &t), true);

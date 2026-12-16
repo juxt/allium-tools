@@ -156,6 +156,9 @@ pub struct Elaborated {
     pub record: record::Book,
     /// How each obligation of a proof's `holds` was discharged, by obligation index.
     pub proof_hows: std::collections::HashMap<usize, invariant::How>,
+    /// For each obligation of a proof's `holds` the search left open, by headline: the fields of
+    /// the state what was left to prove reads (for the counterexample to induction).
+    pub open_reads: std::collections::HashMap<String, Vec<String>>,
     /// How the proof engine is run: off the defaults only in tests and measurements.
     pub engine: engine::EngineSettings,
 }
@@ -288,6 +291,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         internal: Vec::new(),
         record: record::Book::default(),
         proof_hows: HashMap::new(),
+        open_reads: HashMap::new(),
         engine: engine::EngineSettings::default(),
     })
 }

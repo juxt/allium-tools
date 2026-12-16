@@ -43,6 +43,7 @@
 //! there changed what head computation meant for every caller while it was set.
 
 use crate::build::{self, Arg};
+use crate::diagnose::{Budget, Open, Residual};
 use crate::script::Used;
 use crate::core::{self, Core, Ex, LocalInfo, Transparency, E};
 use allium_kernel::env::ConstantKind;
@@ -186,6 +187,8 @@ pub struct Options {
     pub depth: u32,
     /// How many goals it may try.
     pub steps: u64,
+    /// How many cases on a stuck choice it may take along one path.
+    pub splits: u32,
     /// How many costly moves it may make.
     pub allowance: u64,
     /// The moves for proofs that satisfy `Invariant` (allium-elab src/invariant.rs): when set,
@@ -209,7 +212,7 @@ impl Options {
     /// A bookkeeping obligation: at most [`SEARCH_STEPS`] goals and [`PLAIN_ALLOWANCE`] costly
     /// moves.
     pub fn plain(depth: u32) -> Options {
-        Options { depth, steps: SEARCH_STEPS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, only: None, trace: Trace::default() }
+        Options { depth, steps: SEARCH_STEPS, splits: SPLITS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, only: None, trace: Trace::default() }
     }
 
     /// A case of a step of a stronger claim (allium-elab src/pending.rs), where the argument is.
@@ -225,7 +228,7 @@ impl Options {
 
     /// The same search with the extended moves, deeper ([`PROOF_DEPTH`]).
     pub fn extended(self) -> Options {
-        Options { depth: PROOF_DEPTH, extended: true, ..self }
+        Options { depth: PROOF_DEPTH, splits: PROOF_SPLITS, extended: true, ..self }
     }
 
     /// The same search, applying only the facts `facts` (replay).
@@ -244,8 +247,10 @@ pub struct Outcome {
     /// How many goals it tried, and how many costly moves it made.
     pub goals: u64,
     pub costly: u64,
-    /// Whether it stopped because it had tried as many goals as it may.
-    pub ran_out: bool,
+    /// Where it found no proof: the budgets it reached on the way (none: it tried every move it
+    /// has within them, so a larger budget would find nothing more), and what was left to prove
+    /// where it got furthest.
+    pub open: Option<Open>,
 }
 
 impl Outcome {
@@ -263,6 +268,10 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
         steps: opts.steps,
         clock: 0,
         splits: 0,
+        split_limit: opts.splits,
+        reached_depth: false,
+        reached_splits: false,
+        residual: None,
         allowance: opts.allowance,
         lemmas: None,
         proof_moves: opts.proof_moves.clone(),
@@ -278,7 +287,23 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
     }
     let proof = s.search(&mut hyps, goal, opts.depth, 0);
     let used = if proof.is_some() { std::mem::take(&mut s.trail) } else { Vec::new() };
-    Outcome { proof, used, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, ran_out: s.steps == 0 }
+    let open = proof.is_none().then(|| {
+        let mut reached = Vec::new();
+        if s.steps == 0 {
+            reached.push(Budget::Goals(opts.steps));
+        }
+        if s.reached_depth {
+            reached.push(Budget::Depth(opts.depth));
+        }
+        if s.reached_splits {
+            reached.push(Budget::Splits(opts.splits));
+        }
+        if s.allowance == 0 {
+            reached.push(Budget::Costly(opts.allowance));
+        }
+        Open { reached, residual: s.residual.take().map(|(_, r)| r) }
+    });
+    Outcome { proof, used, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, open }
 }
 
 /// One proof search: the core it works in, and its own state.
@@ -290,6 +315,13 @@ pub(crate) struct Search<'c> {
     clock: u64,
     /// Cases on a stuck choice taken along the current path.
     splits: u32,
+    /// See [`Options::splits`].
+    split_limit: u32,
+    /// Whether some path reached the depth limit, or the limit on cases.
+    reached_depth: bool,
+    reached_splits: bool,
+    /// The furthest goal no move applied to, by how far it got (cases taken, then depth used).
+    residual: Option<((u32, u32), Residual)>,
     /// The costly moves it may still make.
     allowance: u64,
     /// The statements of the prelude facts it applies, once read.
@@ -421,6 +453,19 @@ impl Search<'_> {
         } else {
             self.normalise(e)
         }
+    }
+
+    /// Keep the goal no move applied to, or where the argument got too deep (`hyps` and `goal`),
+    /// if it got further than any before: more cases taken along its path, then deeper in the
+    /// argument.
+    fn note_dead_end(&mut self, hyps: &[Hyp], goal: &Ex, depth: u32) {
+        let progress = (self.splits, u32::MAX - depth);
+        if self.residual.as_ref().is_some_and(|(p, _)| *p >= progress) {
+            return;
+        }
+        let hyps = hyps.iter().map(|h| self.zonk(&h.ty)).collect();
+        let goal = self.zonk(goal);
+        self.residual = Some((progress, Residual { hyps, goal }));
     }
 
     /// Take one costly move from the allowance, if any is left.
@@ -651,6 +696,11 @@ impl Search<'_> {
 
     fn search_goal(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         if depth == 0 || self.steps == 0 {
+            if depth == 0 && self.steps > 0 {
+                // Where the argument got too deep: what was left there.
+                self.reached_depth = true;
+                self.note_dead_end(hyps, goal, depth);
+            }
             if self.trace.goals {
                 eprintln!("CUT depth={depth} steps={} splits={} costly={}", self.steps, self.splits, self.allowance);
             }
@@ -881,7 +931,11 @@ impl Search<'_> {
             return Some(p);
         }
         // Cases on a choice the goal or a hypothesis is stuck on.
+        let before = self.steps;
         let r = self.split(hyps, &target, depth, chained);
+        if r.is_none() && self.steps == before {
+            self.note_dead_end(hyps, goal, depth);
+        }
         if r.is_none() && self.trace.goals {
             let gnf = self.nf(goal); eprintln!("DEAD d{depth} splits={} costly={} {}", self.splits, self.allowance, self.pretty(&gnf));
             if self.trace.dead_hyps {
@@ -1315,8 +1369,8 @@ impl Search<'_> {
     /// head: a statement that is itself a `match` on a value that does not compute (proofs,
     /// 2026-12-15). `None` where there is none, or no case may be taken.
     fn split_stuck_statement(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Option<Ex>> {
-        let limit = PROOF_SPLITS;
-        if self.splits >= limit {
+        if self.splits >= self.split_limit {
+            self.reached_splits = true;
             return None;
         }
         let mut scrut = None;
@@ -1654,8 +1708,11 @@ impl Search<'_> {
     /// truth value, a maybe): in each case it computes. The hypotheses that mention it go with
     /// the goal into each case.
     fn split(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        let limit = if self.extended { PROOF_SPLITS } else { SPLITS };
-        if self.splits >= limit || !self.costly() {
+        if self.splits >= self.split_limit {
+            self.reached_splits = true;
+            return None;
+        }
+        if !self.costly() {
             return None;
         }
         self.splits += 1;

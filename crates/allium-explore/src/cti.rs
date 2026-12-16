@@ -34,6 +34,9 @@ pub struct Cti {
     pub run: Vec<String>,
     /// What the search changed in that state, field by field (`server.taken 1→9`).
     pub changed: Vec<String>,
+    /// Whether the number it changed is one only what the prover left to prove reads, not the
+    /// open step's guard.
+    pub changed_for_residual: bool,
     /// What the open step changes in the changed state.
     pub step_changes: Vec<String>,
 }
@@ -63,8 +66,10 @@ fn largest_literal(t: &Term) -> u64 {
     }
 }
 
-/// Search for a counterexample to induction of claim `holds` at any of the steps `open`.
-pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize]) -> R<Outcome> {
+/// Search for a counterexample to induction of claim `holds` at any of the steps `open`, changing
+/// the numbers the steps' guards read, then the fields `residual` names (those what the prover
+/// left to prove reads, by name: `server.taken`).
+pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize], residual: &[String]) -> R<Outcome> {
     let deadline = Instant::now() + scope.time_cap;
     let mut mach = Machine::new(&m.prog, scope.numbers);
     let (insts, _) = instances(m, &mut mach, scope);
@@ -84,6 +89,15 @@ pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize]) -> R<Outco
                 }
             }
             largest = largest.max(largest_literal(ty));
+        }
+    }
+    // Then the fields what was left to prove reads (the prover's hand-off).
+    let from_guards = guard_fields.len();
+    for name in residual {
+        if let Some(fi) = m.fields.iter().position(|f| f == name) {
+            if !guard_fields.contains(&fi) {
+                guard_fields.push(fi);
+            }
         }
     }
     // Wide enough to pass the step's own constants (a window of 8 after a record at 1).
@@ -198,6 +212,7 @@ pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize]) -> R<Outco
                                 instance: inst_text,
                                 run,
                                 changed: changed_text,
+                                changed_for_residual: changed.is_some_and(|fi| guard_fields.iter().position(|g| *g == fi).is_some_and(|i| i >= from_guards)),
                                 step_changes,
                             })));
                         }

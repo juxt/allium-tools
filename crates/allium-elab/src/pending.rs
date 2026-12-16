@@ -311,8 +311,7 @@ impl Elaborated {
         let at = self.claim_over(&route.claim, cfg, &fields, ic, &m);
         let target = core::app(at.clone(), core::apps(core::cnst("List.concat"), [m.clone(), c0.clone(), nil.clone()]));
         let pf = self
-            .attempt(common, &target, &crate::search::Options::argument()).proof
-            .ok_or_else(|| format!("the search found no proof that `{}` holds at the start", route.claim))?;
+            .search_or_why(common, &target, &crate::search::Options::argument(), || format!("the search found no proof that `{}` holds at the start", route.claim))?;
         // every v. v = [] implies the claim with v appended.
         let list = core::app(core::cnst("List"), m.clone());
         let v = self.core.fresh_local("v", list.clone());
@@ -373,8 +372,7 @@ impl Elaborated {
             let imp = this.core.arrow(core::app(p.clone(), core::local(l)), core::app(qf.clone(), core::local(l)));
             let goal = this.core.pi(l, imp);
             let pf = this
-                .attempt(common, &goal, &crate::search::Options::argument()).proof
-                .ok_or_else(|| format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))?;
+                .search_or_why(common, &goal, &crate::search::Options::argument(), || format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))?;
             Ok(Arg::Proof(pf, goal))
         };
         // The claim before the step, and each proof step, over the log with prefix `v` appended.
@@ -409,8 +407,7 @@ impl Elaborated {
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv)));
                 let goal = core::app(qf.clone(), concat(&core::local(v)));
                 let pf = self
-                    .attempt(&hyps, &goal, &crate::search::Options::argument()).proof
-                    .ok_or_else(|| format!("{what} changes what `{}` reads: the search found no proof it keeps the claim, whichever part of `{}` the log takes", route.claim, route.queue))?;
+                    .search_or_why(&hyps, &goal, &crate::search::Options::argument(), || format!("{what} changes what `{}` reads: the search found no proof it keeps the claim, whichever part of `{}` the log takes", route.claim, route.queue))?;
                 Ok(self.core.lams(&[v, hv], pf))
             }
             LogStep::Adds { added } => {
@@ -429,7 +426,7 @@ impl Elaborated {
                     let mut hyps = common.to_vec();
                     hyps.extend(at_all.iter().cloned());
                     let goal = core::app(qf.clone(), concat(w));
-                    let pf = self.attempt(&hyps, &goal, &crate::search::Options::argument()).proof.ok_or_else(|| {
+                    let pf = self.search_or_why(&hyps, &goal, &crate::search::Options::argument(), || {
                         format!(
                             "{what} adds {} to `{}`; in the case where the log takes {}: the search found no proof",
                             shown_list(added.len()),
@@ -445,7 +442,7 @@ impl Elaborated {
                 let mut hyps = common.to_vec();
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv0)));
                 let goal_v = core::app(qf.clone(), concat(&core::local(v)));
-                let pf0 = self.attempt(&hyps, &goal_v, &crate::search::Options::argument()).proof.ok_or_else(|| {
+                let pf0 = self.search_or_why(&hyps, &goal_v, &crate::search::Options::argument(), || {
                     format!(
                         "{what} changes what `{}` reads; in the case where the log takes only messages pending before it: the search found no proof",
                         route.claim

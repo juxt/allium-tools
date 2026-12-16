@@ -512,10 +512,21 @@ fn the_naive_04_invariant_is_never_proved_and_its_counterexample_names_forget() 
     for c in &e.cells {
         assert_ne!(c.word, allium_explore::ledger::Word::Holds, "{}", c.proof);
         assert!(c.proof.contains("1 obligation(s) open: action `server.forget [some(t)](k)` preserves `recorded-means-debited-once`"), "{}", c.proof);
+        // Why it stayed open (step 10): no rule applied, so more budget would not help; and what
+        // was left, in the spec's words: after `forget`, a paid payment forgotten must have no
+        // debit, but has one.
+        assert!(c.proof.contains(FORGET_OPEN), "{}", c.proof);
+        for kernel in ["(Eq ", ".rec ", "(Maybe ", "Nat.succ", "$l"] {
+            assert!(!c.proof.contains(kernel), "`{kernel}` in {}", c.proof);
+        }
+        // The counterexample the explorer found, handed the step and what was left to prove.
         assert!(c.proof.contains("counterexample to induction (checked by running the model"), "{}", c.proof);
         assert!(c.proof.contains("the step `server.forget"), "{}", c.proof);
     }
 }
+
+/// The message of the naive 04 invariant's open obligation, pinned (step 10).
+const FORGET_OPEN: &str = "action `server.forget [some(t)](k)` preserves `recorded-means-debited-once` (the search found no proof: no rule applied; left to prove after the step `server.forget [some(t)]`, for `recorded-means-debited-once`: `1 = 0`, given `(t'9 + 8) <= s.server.taken`, `s.server.recorded-at(key(p)) = some(t'9)`, `every p : Payment. (match s.server.answer(key(p)) ...)`, `0 < amount(p).n`, `s.server.answer(key(p)) = some(paid)`, `(a fold over (a fold over s.postings.contents)) = 1`)";
 
 // ---- The proof record on specimen 04 with its folds ---------------------------------------------
 

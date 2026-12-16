@@ -29,6 +29,11 @@ pub struct EngineSettings {
     /// `True`. The gate must refuse each one, and nothing may be reported proved through them.
     #[doc(hidden)]
     pub wrong_proofs: bool,
+    /// Every search's budgets (goals, depth, cases along a path, costly moves) as a percentage
+    /// of their usual amounts, each at least 1 (0 is taken as 100). Not a tool instruction
+    /// (working answer 6): a developer's and the tests' way to see whether an obligation the
+    /// budget left open closes with more.
+    pub budget_percent: u32,
 }
 
 /// What a developer asks to see of the search, for the obligations of proofs that satisfy
@@ -106,12 +111,58 @@ pub(crate) fn term_digest(text: &str) -> String {
     format!("{} ({} chars)", fingerprint(text), text.len())
 }
 
+/// The most hypotheses an open obligation's message shows of what was left to prove.
+const SHOWN_GIVENS: usize = 8;
+
 impl Elaborated {
+    /// Why a search left an obligation open, after `lead` ("the search found no proof"): whether
+    /// the budget ran out (which) or no rule applied, and what was left to prove where it got
+    /// furthest, in the spec's words, naming the step (if any) and the claim of `ob`.
+    pub(crate) fn why_open(&mut self, lead: &str, out: &Outcome, ob: Option<&crate::system::Obligation>) -> String {
+        let Some(open) = &out.open else { return lead.to_string() };
+        let mut text = format!("{lead}: {}", open.why());
+        if let Some(left) = open.left(&mut self.core, SHOWN_GIVENS) {
+            let place = match ob {
+                Some(ob) => {
+                    let claim = crate::pending::claim_words(&ob.claim);
+                    match ob.step.and_then(|k| self.actions.iter().chain(&self.environment).nth(k)) {
+                        Some(t) => format!(" after the step `{}`, for {claim}", t.name),
+                        None => format!(" for {claim}"),
+                    }
+                }
+                None => String::new(),
+            };
+            text.push_str(&format!("; left to prove{place}: {left}"));
+        }
+        text
+    }
+
+    /// Run the proof search as [`Elaborated::attempt`] does; where it finds no proof, why, after
+    /// `lead` (which names the step and the claim).
+    pub(crate) fn search_or_why(&mut self, given: &[(Ex, Ex)], goal: &Ex, opts: &Options, lead: impl FnOnce() -> String) -> Result<Ex, String> {
+        let out = self.attempt(given, goal, opts);
+        match out.proof {
+            Some(p) => Ok(p),
+            None => {
+                let lead = lead();
+                Err(self.why_open(&lead, &out, None))
+            }
+        }
+    }
+
     /// Run the proof search on `goal` from the hypotheses `given` (each a proof and its
     /// statement), as `opts` says. A proof it finds still goes to the kernel.
     pub(crate) fn attempt(&mut self, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Outcome {
         let mut given = given.to_vec();
         let mut opts = opts.clone();
+        if !matches!(self.engine.budget_percent, 0 | 100) {
+            let pc = u64::from(self.engine.budget_percent);
+            let scaled = |n: u64| (n * pc / 100).max(1);
+            opts.steps = scaled(opts.steps);
+            opts.allowance = scaled(opts.allowance);
+            opts.depth = scaled(u64::from(opts.depth)) as u32;
+            opts.splits = scaled(u64::from(opts.splits)) as u32;
+        }
         if self.engine.reverse_facts {
             given.reverse();
             if let Some(ls) = opts.proof_moves.as_mut() {
@@ -186,7 +237,7 @@ fn search_record(core: &Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options, out
             }
         }
         None => {
-            let why = if out.ran_out { "the goals ran out" } else { "no move closed it" };
+            let why = out.open.as_ref().map(|o| o.why()).unwrap_or_default();
             text.push_str(&format!("  open: {} goals, {} costly; {why}\n", out.goals, out.costly));
         }
     }
