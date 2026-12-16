@@ -12,9 +12,9 @@ use common::*;
 use std::path::Path;
 use std::sync::{Once, OnceLock};
 
-const IMPORTS: &str = "import log refer DurableLog
-import kafka-3-7-1 refer Kafka-3-7-1
-import store refer VolatileStore, DurableStore, TransactionalStore
+const IMPORTS: &str = "import log refer [DurableLog]
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import store refer [VolatileStore, DurableStore, TransactionalStore]
 ";
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library");
 
@@ -91,7 +91,7 @@ fn the_target_runs_through_its_imports() {
 
 #[test]
 fn an_unknown_imported_name() {
-    let e = errors(&with_imports("import log refer DurableLog, Kafka-3-7-1\n"), Some(full()));
+    let e = errors(&with_imports("import log refer [DurableLog, Kafka-3-7-1]\n"), Some(full()));
     assert!(e.contains(&"1:30: library `log` (version 1) has no `Kafka-3-7-1`; it declares `DurableLog`".to_string()), "{e:?}");
     // The binding that uses it is not reported again as "not imported".
     assert!(!e.iter().any(|x| x.contains("`Kafka-3-7-1` is declared in library")), "{e:?}");
@@ -106,7 +106,7 @@ fn a_name_imported_twice() {
 
 #[test]
 fn a_name_used_but_not_imported() {
-    let e = errors(&with_imports("import log refer DurableLog\nimport kafka-3-7-1 refer Kafka-3-7-1\nimport store refer VolatileStore, DurableStore\n"), Some(full()));
+    let e = errors(&with_imports("import log refer [DurableLog]\nimport kafka-3-7-1 refer [Kafka-3-7-1]\nimport store refer [VolatileStore, DurableStore]\n"), Some(full()));
     assert!(e.iter().any(|x| x.ends_with("`TransactionalStore` is declared in library `store`, which is not imported here: add `import store refer TransactionalStore`")), "{e:?}");
 }
 

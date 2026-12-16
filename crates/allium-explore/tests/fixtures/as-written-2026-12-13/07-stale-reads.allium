@@ -24,10 +24,10 @@
 -- promises to answer every read, so the cost of the token fix is finally a verdict. Queue vocabulary as in race 1
 -- (E-1).
 
-import network refer Site, Link, SoundLink
-import channel refer Channel, UnreliableChannel
-import store refer RecordStore, TransactionalStore, Memory
-import log refer AppendLog
+import network refer [Site, Link, SoundLink]
+import channel refer [Channel, UnreliableChannel]
+import store refer [RecordStore, TransactionalStore, Memory]
+import log refer [AppendLog]
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -66,9 +66,10 @@ def max(x : Applied, y : Applied) =
   match x >= y
     true  -> x
     false -> y
+  end
 
 -- "The events of `log` before the event y itself", by message identity: not before the first entry equal to y.
-def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+def before(log, y) = log |> take-while(e -> id(e) != id(y))
 -- <placeholder: the types of `log` and `y`. `y` is an event; `Event` is the decision's provisional name, but whether
 --  `e` in a `take-while` function is the event or its content is not said, since patterns match content (E07-1)>
 
@@ -83,30 +84,30 @@ contract BalanceService(session-order : Order, session : AppendLog(SessionEvent,
   -- (`y = told-balance(a, m, k)`) is gone; I need y as an event and its content as a value, and have no form that binds
   -- both (E07-1).
   guarantee read-your-writes :
-    every y, a, m, k. emitted(session) |> contains(e -> id(e) = id(y))
-                      and <placeholder: the content of y> = told-balance(a, m, k) implies
-      before(emitted(session), y) |> filter(paid(_, _)) |> map(paid(_, n) -> n) |> all(n -> n <= k)
+    Applied |> all(y -> Account |> all(a -> Money(ccy(a)) |> all(m -> Applied |> all(k -> emitted(session) |> contains(e -> id(e) == id(y))
+                      and <placeholder: the content of y> == told-balance(a, m, k) implies
+      before(emitted(session), y) |> filter(paid(_, _)) |> map(paid(_, n) -> n) |> all(n -> n <= k)))))
 
   -- Read-your-writes, by value, the way a customer would put it. Needs a sole-writer assumption an observer of one
   -- session cannot know, and a signed subtraction Money does not have (unchanged).
   guarantee shows-my-payments :
-    every a, m, k. emitted(session) |> contains(told-balance(a, m, k)) implies
-      m = <placeholder: opening-balance(a) minus the payments from a acknowledged before this reply>
+    Account |> all(a -> Money(ccy(a)) |> all(m -> Applied |> all(k -> emitted(session) |> contains(told-balance(a, m, k)) implies
+      m == <placeholder: opening-balance(a) minus the payments from a acknowledged before this reply>)))
 
   -- Monotonic reads: a later balance is as of a position at or after every earlier one for the same account.
   guarantee monotonic-reads :
-    every y, a, m, k. emitted(session) |> contains(e -> id(e) = id(y))
-                      and <placeholder: the content of y> = told-balance(a, m, k) implies
+    Applied |> all(y -> Account |> all(a -> Money(ccy(a)) |> all(m -> Applied |> all(k -> emitted(session) |> contains(e -> id(e) == id(y))
+                      and <placeholder: the content of y> == told-balance(a, m, k) implies
       before(emitted(session), y) |> filter(told-balance(a, _, _)) |> map(told-balance(_, _, j) -> j)
-                                  |> all(j -> j <= k)
+                                  |> all(j -> j <= k)))))
 end
 
 -- The replica's liveness promise about its own outputs: every read it is asked is eventually answered. Stated here
 -- because the token fix makes the replica wait, and without a promise that wait is free (R-9, the noon "unclaimed").
 contract ReplicaService(from-client : Queue(ToReplica), to-client : Queue(FromServer))
   guarantee answers-every-read :
-    every a, t. emitted(from-client) |> contains(read-at(a, t)) implies
-      eventually(emitted(to-client) |> contains(told(a, _, _)))
+    Account |> all(a -> Applied |> all(t -> emitted(from-client) |> contains(read-at(a, t)) implies
+      eventually(emitted(to-client) |> contains(told(a, _, _)))))
 end
 
 -- ── THE PRIMARY ────────────────────────────────────────────────────────────────────────────────────────
@@ -117,10 +118,10 @@ component Primary(
   to-client   : Queue(FromServer),
   repl        : Channel(Change, <placeholder: sites, orders, logs>))
 
-  state db.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
-  state db.head : Applied = 0
-  state db.pending(p : Payment) : Boolean = false
-  state db.reading(a : Account) : Boolean = false
+  state db.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state db.head : Applied := 0
+  state db.pending(p : Payment) : Boolean := false
+  state db.reading(a : Account) : Boolean := false
 
   on from-client.deliver
     pay(p)  -> pending(p) := true
@@ -129,18 +130,22 @@ component Primary(
 
   -- The write, the replication send and the reply are one step: the reply carries where the write landed. A payment
   -- the balance cannot cover stays pending for ever: no `declined` reply. Not needed for the run.
-  action apply(p)
-    when pending(p) and balance(from(p)) >= amount(p)
-    then balance(from(p)) := balance(from(p)) - amount(p),
-         head := head + 1,
-         pending(p) := false,
-         repl.send(change(from(p), balance(from(p)), head)),
-         to-client.send(applied(p, head))
+  action apply
+    p -> when pending(p) and balance(from(p)) >= amount(p)
+         then balance(from(p)) := balance(from(p)) - amount(p),
+              head := head + 1,
+              pending(p) := false,
+              repl.send(change(from(p), balance(from(p)), head)),
+              to-client.send(applied(p, head))
+         end
+  end
 
-  action answer(a)
-    when reading(a)
-    then reading(a) := false,
-         to-client.send(told(a, balance(a), head))
+  action answer
+    a -> when reading(a)
+         then reading(a) := false,
+              to-client.send(told(a, balance(a), head))
+         end
+  end
 
   asserts one-primary :
     <placeholder: this primary never fails over; no second primary takes writes. The 2014 Jepsen runs (stale reads
@@ -157,9 +162,9 @@ component Replica(
   to-client   : Queue(FromServer))
   satisfies ReplicaService(from-client, to-client)
 
-  state copy.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
-  state copy.applied : Applied = 0
-  state copy.reading(a : Account) : Applied? = none         -- a pending read, and the token it must wait for
+  state copy.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state copy.applied : Applied := 0
+  state copy.reading(a : Account) : Applied? := none         -- a pending read, and the token it must wait for
 
   on repl.deliver
     change(a, m, n) -> balance(a) := m,
@@ -172,10 +177,12 @@ component Replica(
 
   -- The broken reply answers at once (token 0). The fixed reply waits until the replica has applied the token.
   -- `reading(a) = some(t)` binds `t` in a guard; SYNTAX-NOW shows binding in patterns only (unchanged).
-  action answer(a)
-    when reading(a) = some(t) and applied >= t
-    then reading(a) := none,
-         to-client.send(told(a, balance(a), applied))
+  action answer
+    a -> when reading(a) == some(t) and applied >= t
+         then reading(a) := none,
+              to-client.send(told(a, balance(a), applied))
+         end
+  end
 end
 
 -- ── THE CLIENT ─────────────────────────────────────────────────────────────────────────────────────────
@@ -191,23 +198,28 @@ component Client(
   session       : AppendLog(SessionEvent, session-order))
   satisfies BalanceService(session-order, session)
 
-  state scratch.token   : Applied = 0               -- the highest position this session has seen
-  state scratch.paying(p : Payment) : Boolean = false
-  state scratch.asking  : Boolean = false           -- one read at a time
+  state scratch.token   : Applied := 0               -- the highest position this session has seen
+  state scratch.paying(p : Payment) : Boolean := false
+  state scratch.asking  : Boolean := false           -- one read at a time
 
-  action pays(p)
-    when paying(p) = false
-    then paying(p) := true,
-         to-primary.send(pay(p))
+  action pays
+    p -> when paying(p) == false
+         then paying(p) := true,
+              to-primary.send(pay(p))
+         end
+  end
 
-  action asks(a)
-    when asking = false
-    then asking := true,
-         session.append(asked-balance(a)),
-         match read-from
-           primary-only       -> to-primary.send(read(a))
-           any-replica        -> to-replica.send(read-at(a, 0))
-           replica-with-token -> to-replica.send(read-at(a, token))
+  action asks
+    a -> when asking == false
+         then asking := true,
+              session.append(asked-balance(a)),
+              match read-from
+                primary-only       -> to-primary.send(read(a))
+                any-replica        -> to-replica.send(read-at(a, 0))
+                replica-with-token -> to-replica.send(read-at(a, token))
+              end
+         end
+  end
 
   -- Replies from the two servers are the same messages on two queues, so two handlers with one body (R-2, R-3,
   -- unchanged). A reply is still tied to its request only by `asking`: a reply to a read of a1 is taken as the answer
@@ -220,12 +232,14 @@ component Client(
                  session.append(paid(p, n)),
                  token := max(token, n)
         false -> ()
+      end
     told(a, m, n) ->
       match asking
         true  -> asking := false,
                  session.append(told-balance(a, m, n)),
                  token := max(token, n)
         false -> ()
+      end
   end
 
   on from-replica.deliver
@@ -236,6 +250,7 @@ component Client(
                  session.append(told-balance(a, m, n)),
                  token := max(token, n)
         false -> ()
+      end
   end
 
   on session.acknowledged
@@ -251,15 +266,15 @@ end
 component Bank(read-from : ReadFrom, repl : Channel(Change, <placeholder>), db : RecordStore, copy : RecordStore,
                scratch : RecordStore, session-order : Order, session : AppendLog(SessionEvent, session-order))
   satisfies BalanceService(session-order, session)
-  to-primary   = Queue(ToPrimary, capacity: 0, full: block)
-  from-primary = Queue(FromServer, capacity: 0, full: block)
-  to-replica   = Queue(ToReplica, capacity: 0, full: block)
-  from-replica = Queue(FromServer, capacity: 0, full: block)
-  primary = Primary(db: db, from-client: to-primary, to-client: from-primary, repl: repl)
-  replica = Replica(copy: copy, repl: repl, from-client: to-replica, to-client: from-replica)
-  client  = Client(read-from: read-from, to-primary: to-primary, from-primary: from-primary,
-                   to-replica: to-replica, from-replica: from-replica, scratch: scratch,
-                   session-order: session-order, session: session)
+  to-primary   = Queue(ToPrimary, capacity := 0, full := block)
+  from-primary = Queue(FromServer, capacity := 0, full := block)
+  to-replica   = Queue(ToReplica, capacity := 0, full := block)
+  from-replica = Queue(FromServer, capacity := 0, full := block)
+  primary = Primary(db := db, from-client := to-primary, to-client := from-primary, repl := repl)
+  replica = Replica(copy := copy, repl := repl, from-client := to-replica, to-client := from-replica)
+  client  = Client(read-from := read-from, to-primary := to-primary, from-primary := from-primary,
+                   to-replica := to-replica, from-replica := from-replica, scratch := scratch,
+                   session-order := session-order, session := session)
 end
 
 -- The simplification the original verdicts needed without saying so: the client's process never restarts.
@@ -281,21 +296,21 @@ end
 deploy
   primary-site = <placeholder: a Site>
   replica-site = <placeholder: a Site>
-  repl = UnreliableChannel(Message: Change, from: primary-site, to: replica-site,
-                           link: SoundLink(first: primary-site, second: replica-site),
-                           sender-order: <placeholder>, receiver-order: <placeholder>,
-                           sent: <placeholder>, delivered: <placeholder>,
-                           may-lose: false, may-duplicate: false, may-reorder: false,
-                           capacity: unbounded)
+  repl = UnreliableChannel(Message := Change, from := primary-site, to := replica-site,
+                           link := SoundLink(first := primary-site, second := replica-site),
+                           sender-order := <placeholder>, receiver-order := <placeholder>,
+                           sent := <placeholder>, delivered := <placeholder>,
+                           may-lose := false, may-duplicate := false, may-reorder := false,
+                           capacity := unbounded)
        | DeliveringChannel(<placeholder: the same arguments>)
-  system = Bank(read-from: primary-only | any-replica | replica-with-token,
-                repl: repl, db: TransactionalStore, copy: TransactionalStore,
-                scratch: Memory | SteadyMemory,
-                session-order: <placeholder>, session: <placeholder: where the client keeps its session record;
+  system = Bank(read-from := primary-only | any-replica | replica-with-token,
+                repl := repl, db := TransactionalStore, copy := TransactionalStore,
+                scratch := Memory | SteadyMemory,
+                session-order := <placeholder>, session := <placeholder: where the client keeps its session record;
                                                          read as emitted, so its keeping does not matter>)
 end
 
-def one-payment = scope(sizes: { Account: 1, Payment: 2 }, depth: 8)
+def one-payment = scope(sizes := { Account: 1, Payment: 2 }, depth := 8)
 
 -- ── STALENESS BOUND (the catalogue's "if the design promises one") ───────────────────────────────────
 

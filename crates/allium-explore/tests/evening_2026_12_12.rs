@@ -144,7 +144,7 @@ fn a_claim_over_what_readers_get_needs_a_durability_promise() {
     assert!(text.contains("is not checked: `done` names what readers of `done` (Ledger (written in this spec)) get, and `Ledger` states no durability promise"), "{text}");
     // With the promise stated by the log, the claim is computed from what was emitted and the
     // verdict lists the promise.
-    let promised = plain.replace("component Ledger(T : Type) satisfies AppendLog(T)\n", "component Ledger(T : Type) satisfies AppendLog(T)\n  asserts keeps-every-append : Ledger = emitted(Ledger)\n");
+    let promised = plain.replace("component Ledger(T : Type) satisfies AppendLog(T)\n", "component Ledger(T : Type) satisfies AppendLog(T)\n  asserts keeps-every-append : Ledger == emitted(Ledger)\n");
     let l = ledger(&promised);
     let v = verdict(&l, "each-at-most-once", &["1"]);
     assert_eq!(v.word, Word::NoViolationWithin);

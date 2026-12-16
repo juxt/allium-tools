@@ -1,0 +1,155 @@
+//! The core forms decided on 2026-12-16 (allium-rnd DECISIONS.md, core forms Q2 to Q10): each
+//! test states something the parser must do, and fails if it does otherwise.
+
+use allium_surface::{forms, parse, parse_with_recovery};
+
+fn errors(src: &str) -> Vec<String> {
+    parse_with_recovery(src).errors.iter().map(|e| e.to_string()).collect()
+}
+
+/// Specimen 04's desk and server, in the decided forms.
+const DESK: &str = "type Step = idle | waiting | done
+
+component PaymentServer(requests : QueueOut(Request), ledger : RecordStore, window : Natural)
+  state ledger.answer(k : IdempotencyKey) : Answer? := none
+  state ledger.recorded-at(k : IdempotencyKey) : Natural? := none
+  state ledger.taken : Natural := 0
+  state ledger.step(p : Payment) : Step := idle
+
+  on requests.deliver
+    pay(p) ->
+      taken := taken + 1,
+      match answer(p.key)
+        some(a) -> ()
+        none ->
+          match step(p) == idle
+            true -> answer(p.key) := some(paid), recorded-at(p.key) := some(taken)
+            false -> ()
+          end
+      end
+  end
+
+  action forget
+    k -> when recorded-at(k) |> any(t -> taken >= t + window)
+         then answer(k) := none,
+              recorded-at(k) := none
+         end
+  end
+
+  guarantee once : Payment |> all(p -> answer(p.key) != none implies step(p) != waiting)
+end
+";
+
+/// Every line's indentation replaced: none, then a scramble of widths.
+fn reindent(src: &str, widths: &[usize]) -> String {
+    src.lines()
+        .enumerate()
+        .map(|(i, l)| format!("{}{}", " ".repeat(widths[i % widths.len()]), l.trim_start()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn misindenting_a_block_never_changes_its_meaning() {
+    let tree = parse(DESK).unwrap_or_else(|e| panic!("{e:?}"));
+    for widths in [vec![0], vec![7, 0, 3, 12, 1], vec![2, 9, 0, 0, 5, 30, 4]] {
+        let scrambled = reindent(DESK, &widths);
+        let other = parse(&scrambled).unwrap_or_else(|e| panic!("{scrambled}\n{e:?}"));
+        assert_eq!(tree, other, "indentation changed the tree:\n{scrambled}");
+    }
+    // The one-line forms are legal: a handler, an arm and a match on one line each.
+    let one_line = "component C(outcomes : AppendLog(Outcome))\n  state n : Natural := 0\n  on outcomes.acknowledged _ -> () end\n  action tick () -> when n < 2 then n := match n == 0 true -> 1 false -> n end end end\nend\n";
+    assert!(errors(one_line).is_empty(), "{:?}", errors(one_line));
+}
+
+#[test]
+fn equals_in_an_expression_is_rejected_pointing_to_double_equals() {
+    let e = errors("component C\n  state n : Natural := 0\n  guarantee g : n = 0\nend\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("`=` only defines (decided 2026-12-16, core forms Q7); to compare, write `==`: `n == ...`"), "{e:?}");
+    let ne = errors("component C\n  state n : Natural := 0\n  guarantee g : n <> 0\nend\n");
+    assert!(ne[0].contains("not equal is written `!=`: `n != ...`"), "{ne:?}");
+    assert!(errors("component C\n  state n : Natural := 0\n  guarantee g : n == 0 and n != 1\nend\n").is_empty());
+}
+
+#[test]
+fn a_label_with_a_colon_in_a_call_is_rejected_showing_colon_equals() {
+    let e = errors("def production = Sys(requests: Queue(Request, capacity := 8))\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("a named argument is written `requests := Queue(Request, capacity := 8)` (decided 2026-12-16, core forms Q4"), "{e:?}");
+    let eq = errors("component D satisfies Desk(sent = requests.sent)\nend\n");
+    assert!(eq.iter().any(|m| m.contains("a named argument is written `sent := ...`")), "{eq:?}");
+    assert!(errors("def production = Sys(requests := Queue(Request, capacity := 8))\n").is_empty());
+}
+
+#[test]
+fn where_is_rejected_showing_a_named_assumption() {
+    let e = errors("entity Account\ngiven partner(a : Account) : Account\n  where Account |> all(b -> partner(b) == a implies partner(a) == b)\n");
+    assert!(e.iter().any(|m| m.contains("`where` is withdrawn (decided 2026-12-16, core forms Q10)") && m.contains("`asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)`")), "{e:?}");
+    // The decided form reads: a named assumption in the world.
+    assert!(errors("entity Account\ngiven partner(a : Account) : Account\nasserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)\n").is_empty());
+}
+
+#[test]
+fn every_dot_is_rejected_and_all_over_a_type_is_a_quantifier() {
+    let e = errors("entity P\ngiven f(p : P) : Natural\ncomponent C\n  guarantee g : every p. f(p) >= 0\nend\n");
+    assert!(e.iter().any(|m| m.contains("`every x. ...` is withdrawn (decided 2026-12-16, core forms Q2)")), "{e:?}");
+    let s = parse("entity P\ngiven f(p : P) : Natural\ncomponent C\n  guarantee g : P |> all(p -> f(p) >= 0)\n  guarantee h : not (P |> any(p -> f(p) > 9))\nend\n").unwrap();
+    let printed = allium_surface::print(&s);
+    assert!(printed.contains("guarantee g : P |> all(p -> f(p) >= 0)"), "{printed}");
+    assert!(printed.contains("guarantee h : not (P |> any(p -> f(p) > 9))"), "{printed}");
+}
+
+#[test]
+fn an_action_is_its_arms_and_the_old_head_is_rejected() {
+    let e = errors("component C\n  state n : Natural := 0\n  action step(k)\n    when n < 2\n    then n := n + 1\nend\n");
+    assert!(e.iter().any(|m| m.contains("an action's parameters are named on the left of `->` (decided 2026-12-16, core forms Q5")), "{e:?}");
+    let e = errors("component C\n  state m : Natural? := none\n  action forget\n    k -> when some(t) <- m then m := none end\n  end\nend\n");
+    assert!(e.iter().any(|m| m.contains("`some(t) <- ...` in a guard is withdrawn (decided 2026-12-16, core forms Q9)") && m.contains("`when m |> any(t -> ...)`")), "{e:?}");
+}
+
+#[test]
+fn all_over_a_maybe_in_a_guard_warns() {
+    let src = "component C(window : Natural)\n  state recorded-at(k : Key) : Natural? := none\n  state taken : Natural := 0\n  action forget\n    k -> when recorded-at(k) |> all(t -> taken >= t + window)\n         then recorded-at(k) := none\n         end\n  end\nend\n";
+    let w = forms::warnings(&parse(src).unwrap());
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].message.contains("`recorded-at(k)` is a maybe, and `all` over it holds when it is empty"), "{w:?}");
+    // `any` asks for the value to be there: no warning.
+    let any = src.replace("|> all(", "|> any(");
+    assert!(forms::warnings(&parse(&any).unwrap()).is_empty());
+}
+
+#[test]
+fn a_guard_any_over_a_maybe_reads_as_the_pattern_guard_it_replaces() {
+    let s = parse(DESK).unwrap();
+    let printed = allium_surface::print(&s);
+    assert!(printed.contains("k -> when recorded-at(k) |> any(t -> taken >= t + window)"), "{printed}");
+    // An identity read as a field is the identity applied.
+    assert!(printed.contains("answer(key(p))") || printed.contains("answer(p.key)"), "{printed}");
+}
+
+#[test]
+fn import_lists_are_lists() {
+    assert!(errors("import queue refer [Queue, QueueIn]\nimport core exclude [count]\n").is_empty());
+    let e = errors("import queue refer Queue, QueueIn\n");
+    assert!(e[0].contains("the names after `refer` are a list (decided 2026-12-16): `refer [A, B]`"), "{e:?}");
+}
+
+#[test]
+fn the_migration_rewrites_each_old_form_reads_the_same_and_runs_once() {
+    let old = "import queue refer Queue, QueueIn\n\nentity Payment(key : K)\n\ncomponent S(window : Natural, retry : R)\n  state answer(k : K) : A? = none\n  state recorded-at(k : K) : Natural? = none\n  state taken : Natural = 0\n\n  action forget(k)\n    when some(t) <- recorded-at(k), taken >= t + window\n    then answer(k) := none,\n         recorded-at(k) := none\n\n  guarantee g : every p. answer(key(p)) <> none implies taken = 1\nend\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n\ndef production = S(window: 8, retry: fixed(1))\n";
+    let types = |n: &str, _: u32, _: u32| (n == "p").then(|| "Payment".to_string());
+    let m = allium_surface::migrate::migrate(old, &types).unwrap();
+    assert_eq!(
+        m.text,
+        "import queue refer [Queue, QueueIn]\n\nentity Payment(key : K)\n\ncomponent S(window : Natural, retry : R)\n  state answer(k : K) : A? := none\n  state recorded-at(k : K) : Natural? := none\n  state taken : Natural := 0\n\n  action forget\n    k -> when recorded-at(k) |> any(t -> taken >= t + window)\n         then answer(k) := none,\n              recorded-at(k) := none\n         end\n  end\n\n  guarantee g : Payment |> all(p -> answer(p.key) != none implies taken == 1)\nend\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n  end\n\ndef production = S(window := 8, retry := fixed(1))\n"
+    );
+    assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
+    let again = allium_surface::migrate::migrate(&m.text, &types).unwrap();
+    assert_eq!(again.text, m.text);
+    assert!(again.notes.is_empty());
+    // A quantified name whose type the aid does not know is left to the author, listed.
+    let none = |_: &str, _: u32, _: u32| None;
+    let e = allium_surface::migrate::migrate("component C\n  guarantee g : every q. q = q\nend\n", &none).unwrap_err();
+    assert!(e.contains("the type `q` ranges over is not known"), "{e}");
+}

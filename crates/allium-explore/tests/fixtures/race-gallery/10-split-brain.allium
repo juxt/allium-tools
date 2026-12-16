@@ -75,16 +75,19 @@ def left(n : Node) : Node =
     node-a -> node-b
     node-b -> node-c
     node-c -> node-a
+  end
 def right(n : Node) : Node =
   match n
     node-a -> node-c
     node-b -> node-a
     node-c -> node-b
+  end
 
 def bigger(x : Natural, y : Natural) : Natural =
   match x >= y
     true  -> x
     false -> y
+  end
 
 type Role = leader | follower
 type Rule = last-one-standing                       -- the broken design: promote on suspicion, commit alone
@@ -96,6 +99,7 @@ def role-after(e : Natural, epoch : Natural, role : Role) : Role =
   match e > epoch
     true  -> follower
     false -> role
+  end
 
 -- What replicas say to one another. `e` is the sender's epoch; `i` the log slot.
 type Msg = ask-vote(e : Natural)
@@ -110,7 +114,7 @@ type Msg = ask-vote(e : Natural)
 -- still paid.
 def acked-total(acks, a : Account) =
   acks |> filter(acked(_))
-       |> filter(acked(t) -> account(t) = a)
+       |> filter(acked(t) -> account(t) == a)
        |> map(acked(t) -> amount(t))
        |> reduce(0, (n, m) -> n + m)
 
@@ -122,8 +126,8 @@ contract ReplicatedLedger(
   -- No account pays out more than it held, counting every debit any node acknowledged. Three sums added, not a
   -- merge: the logs are in three orders, and the promise needs no order. Each acknowledgement event counts.
   guarantee no-overdraft :
-    every a. acked-total(emitted(acks-a), a) + acked-total(emitted(acks-b), a) + acked-total(emitted(acks-c), a)
-               <= opening-balance(a)
+    Account |> all(a -> acked-total(emitted(acks-a), a) + acked-total(emitted(acks-b), a) + acked-total(emitted(acks-c), a)
+               <= opening-balance(a))
 
   -- Agreement: no two published ledgers diverge.
   guarantee ledgers-agree :
@@ -135,11 +139,11 @@ contract ReplicatedLedger(
   -- FIXTURE (2026-12-13, `eventually` withdrawn): bounded in A's own acknowledgements (before A acknowledges two
   -- more debits), one guarantee per follower; allium-rnd restates it on A's clock, which this fixture does not bind.
   guarantee acked-is-kept-b :
-    every t. emitted(acks-a) |> contains(acked(x) -> x = t) implies
-      emitted(ledger-b) |> responds(acked(x) -> x = t, t, within(emitted(acks-a), 2))
+    Debit |> all(t -> emitted(acks-a) |> contains(acked(x) -> x == t) implies
+      emitted(ledger-b) |> responds(acked(x) -> x == t, t, within(emitted(acks-a), 2)))
   guarantee acked-is-kept-c :
-    every t. emitted(acks-a) |> contains(acked(x) -> x = t) implies
-      emitted(ledger-c) |> responds(acked(x) -> x = t, t, within(emitted(acks-a), 2))
+    Debit |> all(t -> emitted(acks-a) |> contains(acked(x) -> x == t) implies
+      emitted(ledger-c) |> responds(acked(x) -> x == t, t, within(emitted(acks-a), 2)))
   -- Only for node A's acknowledgements: three copies of this, one per node, or a quantifier over nodes whose logs
   -- are separate parameters. I wrote one.
 end
@@ -148,8 +152,8 @@ end
 -- acknowledgements); the premise is the clients' log of what they asked, bought for the purpose.
 contract Answers(order : Order, asked : AppendLog(Debit, order), acks : AppendLog(Ack, order))
   guarantee every-debit-answered :
-    every t. emitted(asked) |> contains(t) implies
-      emitted(acks) |> responds(t, (acked(x) | declined(x) | redirected(x)) -> x = t, within(emitted(acks), 2))
+    Debit |> all(t -> emitted(asked) |> contains(t) implies
+      emitted(acks) |> responds(t, (acked(x) | declined(x) | redirected(x)) -> x == t, within(emitted(acks), 2)))
 end
 
 -- ── THE NETWORK: a mesh a partition can cut ─────────────────────────────────────────────────────────────
@@ -174,29 +178,37 @@ end
 
 component PartitionableMesh(Message : Type) satisfies Mesh(Message)
   -- sealed: the model. Messages in flight are a count per (from, to, message): delivery in any order.
-  state in-flight(from : Node, to : Node, m : Message) : Natural = 0
-  state cut(from : Node, to : Node) : Boolean = false
+  state in-flight(from : Node, to : Node, m : Message) : Natural := 0
+  state cut(from : Node, to : Node) : Boolean := false
 
   on send
     (from, to, m) ->
       in-flight(from, to, m) := in-flight(from, to, m) + 1
   end
 
-  action deliver(from, to, m)
-    when in-flight(from, to, m) >= 1, cut(from, to) = false
-    then in-flight(from, to, m) := in-flight(from, to, m) - 1
+  action deliver
+    (from, to, m) -> when in-flight(from, to, m) >= 1, cut(from, to) == false
+                     then in-flight(from, to, m) := in-flight(from, to, m) - 1
+                     end
+  end
 
-  action lose(from, to, m)
-    when in-flight(from, to, m) >= 1, cut(from, to) = true
-    then in-flight(from, to, m) := in-flight(from, to, m) - 1
+  action lose
+    (from, to, m) -> when in-flight(from, to, m) >= 1, cut(from, to) == true
+                     then in-flight(from, to, m) := in-flight(from, to, m) - 1
+                     end
+  end
 
-  action cuts(from, to)
-    when from <> to
-    then cut(from, to) := true
+  action cuts
+    (from, to) -> when from != to
+                  then cut(from, to) := true
+                  end
+  end
 
-  action heals(from, to)
-    when cut(from, to) = true
-    then cut(from, to) := false
+  action heals
+    (from, to) -> when cut(from, to) == true
+                  then cut(from, to) := false
+                  end
+  end
 
   -- declared simplification `never-full`, not a claim the tool can read (FIXTURE 2026-12-13: an
   -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
@@ -218,7 +230,9 @@ end
 
 component AnyTimeSuspicion satisfies Suspicion
   action suspects
-    then ()
+    () -> then ()
+          end
+  end
 end
 
 -- ── CLIENTS ────────────────────────────────────────────────────────────────────────────────────────────
@@ -232,13 +246,15 @@ component Client(
   asked    : AppendLog(Debit, order),
   scratch  : RecordStore)
 
-  state scratch.sent(t : Debit) : Boolean = false
+  state scratch.sent(t : Debit) : Boolean := false
 
-  action asks(t)
-    when entry-node(t) = n, sent(t) = false
-    then sent(t) := true,
-         asked.append(t),
-         requests.send(t)
+  action asks
+    t -> when entry-node(t) == n, sent(t) == false
+         then sent(t) := true,
+              asked.append(t),
+              requests.send(t)
+         end
+  end
 end
 
 -- ── A REPLICA ──────────────────────────────────────────────────────────────────────────────────────────
@@ -262,19 +278,20 @@ component Replica(
   scratch        : RecordStore)
   satisfies Answers(order, asked, acks)
 
-  state scratch.role : Role =
+  state scratch.role : Role :=
     match me
       node-a -> leader
       node-b -> follower
       node-c -> follower
-  state scratch.epoch     : Natural = 1
-  state scratch.voted-in  : Natural = 1               -- the latest epoch this node has voted in
-  state scratch.candidate : Natural = 0               -- the epoch this node is standing in, if any
-  state scratch.length    : Natural = 0
-  state scratch.slot(i : Natural) : Debit? = none
-  state scratch.balance(a : Account) : Integer = opening-balance(a)
-  state scratch.pending(t : Debit) : Boolean = false  -- appended as leader, not yet acknowledged
-  state scratch.copied(t : Debit, n : Node) : Boolean = false
+    end
+  state scratch.epoch     : Natural := 1
+  state scratch.voted-in  : Natural := 1               -- the latest epoch this node has voted in
+  state scratch.candidate : Natural := 0               -- the epoch this node is standing in, if any
+  state scratch.length    : Natural := 0
+  state scratch.slot(i : Natural) : Debit? := none
+  state scratch.balance(a : Account) : Integer := opening-balance(a)
+  state scratch.pending(t : Debit) : Boolean := false  -- appended as leader, not yet acknowledged
+  state scratch.copied(t : Debit, n : Node) : Boolean := false
 
   on requests.deliver
     t ->
@@ -297,19 +314,22 @@ component Replica(
                   acks.append(acked(t))
                 majority ->
                   pending(t) := true
+              end
+          end
+      end
   end
 
   -- Every delivery on the mesh reaches every replica; each acts only on what is addressed to it. One I will not take
   -- (a stale epoch, a slot not next, a vote in an epoch I already voted in, a late vote) is dropped by my own choice.
   on mesh.deliver
     (from, to, m) ->
-      match to = me
+      match to == me
         false ->
           ()
         true ->
           match m
             append(e, i, t) ->
-              match (epochs-checked = false or e >= epoch) and i = length
+              match (epochs-checked == false or e >= epoch) and i == length
                 true ->
                   slot(i) := some(t),
                   length := length + 1,
@@ -319,6 +339,7 @@ component Replica(
                   mesh.send(me, from, appended(e, i, t))
                 false ->
                   ()
+              end
             appended(_, _, t) ->
               copied(t, from) := true
             ask-vote(e) ->
@@ -330,10 +351,14 @@ component Replica(
                   mesh.send(me, from, vote(e))
                 false ->
                   ()
+              end
             vote(e) ->
-              match candidate = e and epoch = e and role = follower
+              match candidate == e and epoch == e and role == follower
                 true  -> role := leader
                 false -> ()
+              end
+          end
+      end
   end
 
   -- FIXTURE: the mesh's cuts and heals are its outputs, so every replica must handle them (every input handled,
@@ -345,12 +370,14 @@ component Replica(
     (_, _) -> ()
   end
 
-  action commits(t)
-    when rule = majority, role = leader, pending(t) = true,
-         copied(t, left(me)) = true or copied(t, right(me)) = true     -- two of three, counting myself
-    then pending(t) := false,
-         ledger.append(t),
-         acks.append(acked(t))
+  action commits
+    t -> when rule == majority, role == leader, pending(t) == true,
+              copied(t, left(me)) == true or copied(t, right(me)) == true     -- two of three, counting myself
+         then pending(t) := false,
+              ledger.append(t),
+              acks.append(acked(t))
+         end
+  end
 
   on detector.suspects
     () ->
@@ -367,8 +394,10 @@ component Replica(
               candidate := epoch,
               mesh.send(me, left(me), ask-vote(epoch)),
               mesh.send(me, right(me), ask-vote(epoch))
+          end
         leader ->
           ()                                          -- a leader suspects no one
+      end
   end
 end
 
@@ -393,23 +422,23 @@ component ThreeNodeLedger(
   satisfies ReplicatedLedger(order-a, acks-a, ledger-a, order-b, acks-b, ledger-b, order-c, acks-c, ledger-c)
 
   -- A client's connection to its node: unbounded, a declared simplification.
-  requests-a = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
-  requests-b = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
-  requests-c = Queue(Debit, capacity: unbounded, full: drop-newest, delivery: push)
+  requests-a = Queue(Debit, capacity := unbounded, full := drop-newest, delivery := push)
+  requests-b = Queue(Debit, capacity := unbounded, full := drop-newest, delivery := push)
+  requests-c = Queue(Debit, capacity := unbounded, full := drop-newest, delivery := push)
   detector-a = AnyTimeSuspicion
   detector-b = AnyTimeSuspicion
   detector-c = AnyTimeSuspicion
 
-  client-a = Client(n: node-a, requests: requests-a, asked: asked-a, scratch: client-store-a)
-  client-b = Client(n: node-b, requests: requests-b, asked: asked-b, scratch: client-store-b)
-  client-c = Client(n: node-c, requests: requests-c, asked: asked-c, scratch: client-store-c)
+  client-a = Client(n := node-a, requests := requests-a, asked := asked-a, scratch := client-store-a)
+  client-b = Client(n := node-b, requests := requests-b, asked := asked-b, scratch := client-store-b)
+  client-c = Client(n := node-c, requests := requests-c, asked := asked-c, scratch := client-store-c)
 
-  a = Replica(me: node-a, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-a,
-              requests: requests-a, asked: asked-a, acks: acks-a, ledger: ledger-a, scratch: replica-store-a)
-  b = Replica(me: node-b, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-b,
-              requests: requests-b, asked: asked-b, acks: acks-b, ledger: ledger-b, scratch: replica-store-b)
-  c = Replica(me: node-c, rule: rule, epochs-checked: epochs-checked, mesh: mesh, detector: detector-c,
-              requests: requests-c, asked: asked-c, acks: acks-c, ledger: ledger-c, scratch: replica-store-c)
+  a = Replica(me := node-a, rule := rule, epochs-checked := epochs-checked, mesh := mesh, detector := detector-a,
+              requests := requests-a, asked := asked-a, acks := acks-a, ledger := ledger-a, scratch := replica-store-a)
+  b = Replica(me := node-b, rule := rule, epochs-checked := epochs-checked, mesh := mesh, detector := detector-b,
+              requests := requests-b, asked := asked-b, acks := acks-b, ledger := ledger-b, scratch := replica-store-b)
+  c = Replica(me := node-c, rule := rule, epochs-checked := epochs-checked, mesh := mesh, detector := detector-c,
+              requests := requests-c, asked := asked-c, acks := acks-c, ledger := ledger-c, scratch := replica-store-c)
   -- `replica-store` is one parameter bound into three replicas. I mean three stores of one kind; as written one
   -- restart could wipe all three. `detector-a = AnyTimeSuspicion` is one instance per name; nothing says whether a
   -- store passed in is.
@@ -425,31 +454,31 @@ end
 -- majority design: process memory, a local file written one record at a time, or a database. Clients never forget
 -- what they asked (declared): a client that forgets and asks again is a retry, which is not this specimen.
 deploy
-  asked-out-a = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  acks-out-a = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  ledger-out-a = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  asked-out-b = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  acks-out-b = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  ledger-out-b = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  asked-out-c = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  acks-out-c = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
-  ledger-out-c = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false, auto-commit: false)
+  asked-out-a = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  acks-out-a = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  ledger-out-a = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  asked-out-b = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  acks-out-b = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  ledger-out-b = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  asked-out-c = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  acks-out-c = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
+  ledger-out-c = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false, auto-commit := false)
   system = ThreeNodeLedger(
-    rule:           last-one-standing | majority,
-    epochs-checked: true | false,
-    mesh:           PartitionableMesh(Msg),
-    replica-store-a: Memory | DurableStore | TransactionalStore,  -- FIXTURE: one axis per replica; run with the
-    replica-store-b: Memory | DurableStore | TransactionalStore,  -- three equal (--cell), as the specimen means
-    replica-store-c: Memory | DurableStore | TransactionalStore,
-    client-store-a: SteadyMemory, client-store-b: SteadyMemory, client-store-c: SteadyMemory,
-    asked-a: asked-out-a, acks-a: acks-out-a, ledger-a: ledger-out-a,
-    asked-b: asked-out-b, acks-b: acks-out-b, ledger-b: ledger-out-b,
-    asked-c: asked-out-c, acks-c: acks-out-c, ledger-c: ledger-out-c)
+    rule :=           last-one-standing | majority,
+    epochs-checked := true | false,
+    mesh :=           PartitionableMesh(Msg),
+    replica-store-a := Memory | DurableStore | TransactionalStore,  -- FIXTURE: one axis per replica; run with the
+    replica-store-b := Memory | DurableStore | TransactionalStore,  -- three equal (--cell), as the specimen means
+    replica-store-c := Memory | DurableStore | TransactionalStore,
+    client-store-a := SteadyMemory, client-store-b := SteadyMemory, client-store-c := SteadyMemory,
+    asked-a := asked-out-a, acks-a := acks-out-a, ledger-a := ledger-out-a,
+    asked-b := asked-out-b, acks-b := acks-out-b, ledger-b := ledger-out-b,
+    asked-c := asked-out-c, acks-c := acks-out-c, ledger-c := ledger-out-c)
   <placeholder: where each node runs: three sites, and the mesh's cuts are between them. The replicas take no site,
    and the mesh's cuts name nodes, so "what fails together" is not stated anywhere>
 end
 
-def two-debits = scope(sizes: { Debit: 2, Account: 1 }, depth: 12)
+def two-debits = scope(sizes := { Debit: 2, Account: 1 }, depth := 12)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
 --

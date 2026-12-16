@@ -24,6 +24,8 @@ def probe(line : List(DeskName), x : DeskName, y : DeskName, z : DeskName) : Des
     false -> match line |> contains(y)
                true -> y
                false -> z
+             end
+  end
 
 def next-holder(pick : Pick, line : List(DeskName)) : Distribution(DeskName) =
   match pick
@@ -34,14 +36,16 @@ def next-holder(pick : Pick, line : List(DeskName)) : Distribution(DeskName) =
           desk-1 -> probe(line, desk-1, desk-2, desk-3)
           desk-2 -> probe(line, desk-2, desk-3, desk-1)
           desk-3 -> probe(line, desk-3, desk-1, desk-2)
+        end
       end
     uniform-waiting ->
       uniform(line)
+  end
 
 contract FairLock(events : AppendLog(LockEvent))
   -- Bounded, in the lock's own frame: its grants. The escape is `timed-out`.
   guarantee served-within-four-grants :
-    every dn : DeskName. emitted(events) |> responds(asked(x) -> x = dn, (granted(x) | timed-out(x)) -> x = dn, within(emitted(events) |> filter(granted(_)), 4))
+    DeskName |> all(dn -> emitted(events) |> responds(asked(x) -> x == dn, (granted(x) | timed-out(x)) -> x == dn, within(emitted(events) |> filter(granted(_)), 4)))
 
   -- FIXTURE 6.
   guarantee seldom-sent-away :
@@ -57,60 +61,69 @@ end
 component Lock(pick : Pick, events : AppendLog(LockEvent))
   satisfies FairLock(events)
 
-  state holder : DeskName? = none
-  state line : List(DeskName) = []
-  state passed(dn : DeskName) : Natural = 0
+  state holder : DeskName? := none
+  state line : List(DeskName) := []
+  state passed(dn : DeskName) : Natural := 0
 
   -- FIXTURE 5.
   guarantee served-at-last : fair(strong)
 
   -- FIXTURE 4: whenever the lock chooses, each waiting desk is equally likely.
   guarantee equal-chance :
-    every dn : DeskName. holder = none and line |> contains(dn) implies
-      probability(next-holder(pick, line), dn) = 1 / (line |> reduce(0, (n, _) -> n + 1))
+    DeskName |> all(dn -> holder == none and line |> contains(dn) implies
+      probability(next-holder(pick, line), dn) == 1 / (line |> reduce(0, (n, _) -> n + 1)))
 
   -- FIXTURE 1: a desk asks.
-  action asks(dn)
-    when not (line |> contains(dn)), holder <> some(dn)
-    then line := line ++ [dn],
-         passed(dn) := 0,
-         events.append(asked(dn))
+  action asks
+    dn -> when not (line |> contains(dn)), holder != some(dn)
+          then line := line ++ [dn],
+               passed(dn) := 0,
+               events.append(asked(dn))
+          end
+  end
 
   -- FIXTURE 1: the holder releases.
-  action releases(dn)
-    when holder = some(dn)
-    then holder := none,
-         events.append(released(dn))
+  action releases
+    dn -> when holder == some(dn)
+          then holder := none,
+               events.append(released(dn))
+          end
+  end
 
   -- Grant only while nobody has been passed over three times: the escape is taken first.
   action grants
-    when holder = none, line |> contains(_), passed(desk-1) < 3, passed(desk-2) < 3, passed(desk-3) < 3
-    then do
-           chosen <- next-holder(pick, line)
-           holder := some(chosen),
-           line := line |> filter(x -> x <> chosen),
-           events.append(granted(chosen)),
-           every other : DeskName. passed(other) := match line |> contains(other) and other <> chosen
-                                                     true -> passed(other) + 1
-                                                     false -> passed(other)
-         end
+    () -> when holder == none, line |> contains(_), passed(desk-1) < 3, passed(desk-2) < 3, passed(desk-3) < 3
+          then do
+                 chosen <- next-holder(pick, line)
+                 holder := some(chosen),
+                 line := line |> filter(x -> x != chosen),
+                 events.append(granted(chosen)),
+                 DeskName |> all(other -> passed(other) := match line |> contains(other) and other != chosen
+                                                           true -> passed(other) + 1
+                                                           false -> passed(other)
+                                                          end)
+               end
+          end
+  end
 
   -- The escape: passed over three times, sent away.
-  action sends-away(dn)
-    when line |> contains(dn), passed(dn) >= 3
-    then line := line |> filter(x -> x <> dn),
-         events.append(timed-out(dn))
+  action sends-away
+    dn -> when line |> contains(dn), passed(dn) >= 3
+          then line := line |> filter(x -> x != dn),
+               events.append(timed-out(dn))
+          end
+  end
 end
 
 component NostroPosting(pick : Pick, events : AppendLog(LockEvent))
   satisfies FairLock(events)
-  lock = Lock(pick: pick, events: events)
+  lock = Lock(pick := pick, events := events)
 end
 
 deploy
-  system = NostroPosting(pick: random-probe | uniform-waiting, events: Ledger(LockEvent))
+  system = NostroPosting(pick := random-probe | uniform-waiting, events := Ledger(LockEvent))
 end
 
-def contention = scope(sizes: { }, depth: 12)
+def contention = scope(sizes := { }, depth := 12)
 
 -- (surface: 2026-12-13)

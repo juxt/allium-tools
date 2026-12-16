@@ -50,11 +50,11 @@
 -- decides, or raises the transaction as in doubt to an operator, before its timer has fired three times; it
 -- publishes each wait, so the frame is in its log. Friction: friction/probability-and-bounded.md (PB-*).
 
-import log refer OrderedLog, AppendLog
-import kafka-3-7-1 refer Kafka-3-7-1
-import network refer Host, CrashingHost
-import time refer Timeout, AnyTimeTimeout
-import store refer RecordStore, TransactionalStore
+import log refer [OrderedLog, AppendLog]
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import network refer [Host, CrashingHost]
+import time refer [Timeout, AnyTimeTimeout]
+import store refer [RecordStore, TransactionalStore]
 -- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
 -- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
 
@@ -70,6 +70,8 @@ def reads(reader : Format, f : Format) : Boolean =  -- a version-1 reader cannot
     v1 -> match f
             v1 -> true
             v2 -> false
+          end
+  end
 
 -- What the consumer does with a record it cannot decode. The design space.
 type OnFailure = retry                              -- the broken design: go back and try again
@@ -82,7 +84,7 @@ type Outcome(R : Type) = processed(r : R) | failed(r : R)
 -- What the consumer publishes of what it was handed: the record and the offset it was handed at.
 type Handed(R : Type) = handed(r : R, o : Offset)
 
-def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+def before(log, y) = log |> take-while(e -> id(e) != id(y))
 -- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
@@ -99,12 +101,12 @@ contract Consumption(
   -- Nothing is skipped silently: when a record is settled, every record received at a lower offset was settled
   -- before it. Over what the consumer emitted.
   guarantee nothing-skipped-silently :
-    every r, o, s, q, y.
+    R |> all(r -> Offset |> all(o -> R |> all(s -> Offset |> all(q -> <placeholder: an entry of the merge of outcomes and dead letters> |> all(y ->
       emitted(received) |> contains(handed(r, o)) and emitted(received) |> contains(handed(s, q)) and o < q and
       merge(emitted(outcomes), emitted(dead-letters))
         |> filter(processed(s) | failed(s) | s) |> contains(y)
       implies
-        before(merge(emitted(outcomes), emitted(dead-letters)), y) |> contains(processed(r) | failed(r) | r)
+        before(merge(emitted(outcomes), emitted(dead-letters)), y) |> contains(processed(r) | failed(r) | r))))))
   -- `merge` of a log of outcomes with a log of records: two entry types. SYNTAX-NOW shows merge only of one type.
 
   -- The consumer's own promise, bounded (2026-12-13) in its own frame, what it has received: every record it is
@@ -112,18 +114,18 @@ contract Consumption(
   -- dead letter. The trigger is in `received`, the responses in a merge of the other two (PB-16). This is what
   -- settled-before-next below meant; the placeholder there is kept as it was (PB-27).
   guarantee every-record-settled :
-    every r, o. emitted(received) |> contains(handed(r, o)) implies
+    R |> all(r -> Offset |> all(o -> emitted(received) |> contains(handed(r, o)) implies
       merge(emitted(outcomes), emitted(dead-letters))
-        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 1))
+        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 1))))
 
   -- The same promise as readers of the published logs see it. Premise over what the consumer emitted; conclusion
   -- over what readers get; the bound in the consumer's emitted frame, looser, since readers see a record only once
   -- the log has replicated it. Only a durability promise of the logs links the two views, and no lag bound links
   -- their frames (PB-28).
   guarantee settlement-reaches-readers :
-    every r, o. emitted(received) |> contains(handed(r, o)) implies
+    R |> all(r -> Offset |> all(o -> emitted(received) |> contains(handed(r, o)) implies
       merge(outcomes, dead-letters)
-        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 2))
+        |> responds(handed(r, o), processed(r) | failed(r) | r, within(emitted(received), 2))))
 
   -- No stall: a record received is settled before the consumer receives anything else.
   guarantee settled-before-next :
@@ -142,9 +144,11 @@ end
 -- therefore its own business, which ties the world's `format` to the deployment's choice of version.
 component Producer(version : Format, sink : OrderedLog)
   given format(r : sink.Record) : Format
-  action produces(r)
-    when format(r) = version
-    then sink.append(r)
+  action produces
+    r -> when format(r) == version
+         then sink.append(r)
+         end
+  end
 end
 -- `format` is declared inside the producer so that the guard can use it, but every producer and the consumer need
 -- the same `format`. I do not know where a `given` shared by three components over one provider's type lives.
@@ -168,7 +172,7 @@ component PaymentConsumer(
   -- own.
   on source.hand
     (c, r, o) ->
-      match c = me
+      match c == me
         false ->
           ()                                          -- a hand to another consumer
         true ->
@@ -190,6 +194,9 @@ component PaymentConsumer(
                 as-output ->
                   outcomes.append(failed(r)),
                   source.commit(me, source.partition-of(r), o + 1)
+              end
+          end
+      end
   end
 end
 -- The consumer's other inputs from Kafka (`resumes`, the acknowledgements of its appends to `side`) are not
@@ -230,17 +237,17 @@ contract AtomicCommit(
 
   -- Atomicity: the two participants never reach different decisions. Two logs in two orders, compared by content.
   guarantee same-decision :
-    every tx, d1, d2.
-      emitted(results-1) |> contains(done(tx, d1)) and emitted(results-2) |> contains(done(tx, d2)) implies d1 = d2
+    Tx |> all(tx -> Decision |> all(d1 -> Decision |> all(d2 ->
+      emitted(results-1) |> contains(done(tx, d1)) and emitted(results-2) |> contains(done(tx, d2)) implies d1 == d2)))
 end
 
 -- No endless lock, bounded (2026-12-13): a participant that voted yes decides, or raises the transaction in doubt,
 -- before it has waited three times. Its own promise about its own outputs, in its own frame.
 contract NoEndlessLock(order : Order, results : AppendLog(Result, order))
   guarantee no-endless-lock :
-    every tx. emitted(results) |> contains(voted-yes(tx)) implies
+    Tx |> all(tx -> emitted(results) |> contains(voted-yes(tx)) implies
       emitted(results) |> responds(voted-yes(tx), done(tx, _) | in-doubt(tx),
-                                   within(emitted(results) |> filter(waited(tx)), most-waits))
+                                   within(emitted(results) |> filter(waited(tx)), most-waits)))
 
   -- A participant that raised every transaction in doubt at once would keep the promise above. What the bank means
   -- by "no endless lock" includes "rarely in doubt", which is a rate (PB-23). The bound is mine.
@@ -263,17 +270,17 @@ contract DecisionRegister
 end
 
 component WriteOnceRegister(
-  inbox  : Queue(ToRegister, capacity: _, full: _),
-  to-c   : Queue(FromRegister, capacity: _, full: _),
-  to-1   : Queue(FromRegister, capacity: _, full: _),
-  to-2   : Queue(FromRegister, capacity: _, full: _))
+  inbox  : Queue(ToRegister, capacity := _, full := _),
+  to-c   : Queue(FromRegister, capacity := _, full := _),
+  to-1   : Queue(FromRegister, capacity := _, full := _),
+  to-2   : Queue(FromRegister, capacity := _, full := _))
   <placeholder: satisfies DecisionRegister only in part: it keeps first-proposal-wins; `answers` fails while it is
    down for ever, which nothing stops>
 
   -- sealed: the model
-  state value(tx : Tx) : Decision? = none
-  state owed(by : Proposer, tx : Tx) : Boolean = false
-  state up : Boolean = true
+  state value(tx : Tx) : Decision? := none
+  state owed(by : Proposer, tx : Tx) : Boolean := false
+  state up : Boolean := true
 
   on <placeholder: delivery from inbox>      -- kept even while down
     propose(by, tx, d) ->
@@ -281,23 +288,31 @@ component WriteOnceRegister(
       match value(tx)
         none    -> value(tx) := some(d)
         some(_) -> ()
+      end
   end
 
-  action answers(by, tx, d)
-    when up = true, owed(by, tx) = true, value(tx) = some(d)
-    then owed(by, tx) := false,
-         match by
-           from-coordinator -> to-c.send(decided(tx, d))
-           from-first       -> to-1.send(decided(tx, d))
-           from-second      -> to-2.send(decided(tx, d))
+  action answers
+    (by, tx, d) -> when up == true, owed(by, tx) == true, value(tx) == some(d)
+                   then owed(by, tx) := false,
+                        match by
+                          from-coordinator -> to-c.send(decided(tx, d))
+                          from-first       -> to-1.send(decided(tx, d))
+                          from-second      -> to-2.send(decided(tx, d))
+                        end
+                   end
+  end
 
   action goes-down
-    when up = true
-    then up := false
+    () -> when up == true
+          then up := false
+          end
+  end
 
   action comes-up
-    when up = false
-    then up := true
+    () -> when up == false
+          then up := true
+          end
+  end
 
   asserts takes-proposals-while-down :
     <placeholder: a proposal sent while the group has no quorum is kept and decided on; a real group without a quorum
@@ -334,25 +349,25 @@ component Participant(
   proposer : Proposer,                               -- how the register knows to answer me
   after    : AfterYes,
   timer    : Timeout(Tx),
-  inbox    : Queue(ToParticipant, capacity: _, full: _),
-  to-coord : Queue(Vote, capacity: _, full: _),
-  to-reg   : Queue(ToRegister, capacity: _, full: _),
-  from-reg : Queue(FromRegister, capacity: _, full: _),
+  inbox    : Queue(ToParticipant, capacity := _, full := _),
+  to-coord : Queue(Vote, capacity := _, full := _),
+  to-reg   : Queue(ToRegister, capacity := _, full := _),
+  from-reg : Queue(FromRegister, capacity := _, full := _),
   order    : Order,
   results  : AppendLog(Result, order),
   scratch  : RecordStore)
   satisfies NoEndlessLock(order, results)
 
-  state scratch.phase(tx : Tx) : Phase = idle
-  state scratch.locked : Boolean = false             -- the account the transaction debits
-  state scratch.waits(tx : Tx) : Natural = 0         -- timer firings while voted (2026-12-13)
+  state scratch.phase(tx : Tx) : Phase := idle
+  state scratch.locked : Boolean := false             -- the account the transaction debits
+  state scratch.waits(tx : Tx) : Natural := 0         -- timer firings while voted (2026-12-13)
 
   -- A participant cannot refuse to receive `prepare`; if it cannot lock, it votes no. A decision that arrives after
   -- I decided is late: under abort-on-timeout a commit arriving after my abort is the atomicity failure itself, and
   -- I cannot undo the abort; I ignore it, and `same-decision` reports it.
   on <placeholder: delivery from inbox>
     prepare(tx) ->
-      match phase(tx) = idle and locked = false
+      match phase(tx) == idle and locked == false
         true ->
           phase(tx) := voted,
           locked := true,
@@ -362,6 +377,7 @@ component Participant(
         false ->
           phase(tx) := finished,
           to-coord.send(vote(me, tx, false))
+      end
     decision(tx, d) ->
       match phase(tx)
         voted ->
@@ -371,6 +387,7 @@ component Participant(
           results.append(done(tx, d))
         idle     -> ()                             -- a decision before I was asked: not reachable, handled
         finished -> ()                             -- late
+      end
   end
 
   -- 2026-12-13: under wait and ask-register, each firing is a published wait, and the third raises the transaction
@@ -386,6 +403,7 @@ component Participant(
                 true  -> results.append(waited(tx)),
                          timer.set(tx)
                 false -> results.append(in-doubt(tx))
+              end
             abort-on-timeout ->
               phase(tx) := finished,
               locked := false,
@@ -397,8 +415,11 @@ component Participant(
                 true  -> results.append(waited(tx)),
                          timer.set(tx)
                 false -> results.append(in-doubt(tx))
+              end
+          end
         idle     -> ()
         finished -> ()
+      end
   end
 
   on <placeholder: delivery from from-reg>
@@ -411,23 +432,24 @@ component Participant(
           results.append(done(tx, d))
         idle     -> ()
         finished -> ()
+      end
   end
 end
 
 component Coordinator(
   after    : AfterYes,
   host     : Host(<placeholder: the coordinator's site>),
-  to-1     : Queue(ToParticipant, capacity: _, full: _),
-  to-2     : Queue(ToParticipant, capacity: _, full: _),
-  votes    : Queue(Vote, capacity: _, full: _),
-  to-reg   : Queue(ToRegister, capacity: _, full: _),
-  from-reg : Queue(FromRegister, capacity: _, full: _),
+  to-1     : Queue(ToParticipant, capacity := _, full := _),
+  to-2     : Queue(ToParticipant, capacity := _, full := _),
+  votes    : Queue(Vote, capacity := _, full := _),
+  to-reg   : Queue(ToRegister, capacity := _, full := _),
+  from-reg : Queue(FromRegister, capacity := _, full := _),
   scratch  : RecordStore)
 
-  state scratch.up : Boolean = true
-  state scratch.vote(tx : Tx, p : Party) : Boolean? = none
-  state scratch.decision(tx : Tx) : Decision? = none
-  state scratch.told(tx : Tx, p : Party) : Boolean = false
+  state scratch.up : Boolean := true
+  state scratch.vote(tx : Tx, p : Party) : Boolean? := none
+  state scratch.decision(tx : Tx) : Decision? := none
+  state scratch.told(tx : Tx, p : Party) : Boolean := false
 
   -- The host's crash cannot stop this component's actions; I copy it into `up`, guard every action on it, and drop
   -- what arrives while down by my own choice (12-6, unchanged).
@@ -441,40 +463,49 @@ component Coordinator(
       up := true
   end
 
-  action starts(tx)
-    when up = true, decision(tx) = none
-    then to-1.send(prepare(tx)),
-         to-2.send(prepare(tx))
+  action starts
+    tx -> when up == true, decision(tx) == none
+          then to-1.send(prepare(tx)),
+               to-2.send(prepare(tx))
+          end
+  end
 
   on <placeholder: delivery from votes>
     vote(p, tx, yes) ->
       match up
         true  -> vote(tx, p) := some(yes)
         false -> ()                               -- lost while down
+      end
   end
 
-  action decides(tx, d)
-    when up = true, decision(tx) = none,
-         (d = commit and vote(tx, first) = some(true) and vote(tx, second) = some(true))
-           or (d = abort and (vote(tx, first) = some(false) or vote(tx, second) = some(false)))
-    then decision(tx) := some(d),
-         match after
-           ask-register     -> to-reg.send(propose(from-coordinator, tx, d))
-           wait             -> told(tx, first) := true, to-1.send(decision(tx, d))
-           abort-on-timeout -> told(tx, first) := true, to-1.send(decision(tx, d))
+  action decides
+    (tx, d) -> when up == true, decision(tx) == none,
+                    (d == commit and vote(tx, first) == some(true) and vote(tx, second) == some(true))
+                      or (d == abort and (vote(tx, first) == some(false) or vote(tx, second) == some(false)))
+               then decision(tx) := some(d),
+                    match after
+                      ask-register     -> to-reg.send(propose(from-coordinator, tx, d))
+                      wait             -> told(tx, first) := true, to-1.send(decision(tx, d))
+                      abort-on-timeout -> told(tx, first) := true, to-1.send(decision(tx, d))
+                    end
+               end
+  end
   -- Tells the first participant in the same event as deciding; the second is a separate action, so a crash can fall
   -- between them.
 
-  action tells-second(tx, d)
-    when up = true, decision(tx) = some(d), told(tx, second) = false, after <> ask-register
-    then told(tx, second) := true,
-         to-2.send(decision(tx, d))
+  action tells-second
+    (tx, d) -> when up == true, decision(tx) == some(d), told(tx, second) == false, after != ask-register
+               then told(tx, second) := true,
+                    to-2.send(decision(tx, d))
+               end
+  end
 
   on <placeholder: delivery from from-reg>
     decided(tx, d) ->
       match up
         true  -> to-1.send(decision(tx, d)), to-2.send(decision(tx, d))
         false -> ()
+      end
   end
 end
 
@@ -492,25 +523,25 @@ component Settlement(
   satisfies AtomicCommit(order-1, results-1, order-2, results-2)
 
   -- Every connection unbounded: a declared simplification.
-  coord-to-1 = Queue(ToParticipant, capacity: unbounded, full: block)
-  coord-to-2 = Queue(ToParticipant, capacity: unbounded, full: block)
-  to-coord   = Queue(Vote,          capacity: unbounded, full: block)
-  to-reg     = Queue(ToRegister,    capacity: unbounded, full: block)
-  reg-to-c   = Queue(FromRegister,  capacity: unbounded, full: block)
-  reg-to-1   = Queue(FromRegister,  capacity: unbounded, full: block)
-  reg-to-2   = Queue(FromRegister,  capacity: unbounded, full: block)
+  coord-to-1 = Queue(ToParticipant, capacity := unbounded, full := block)
+  coord-to-2 = Queue(ToParticipant, capacity := unbounded, full := block)
+  to-coord   = Queue(Vote,          capacity := unbounded, full := block)
+  to-reg     = Queue(ToRegister,    capacity := unbounded, full := block)
+  reg-to-c   = Queue(FromRegister,  capacity := unbounded, full := block)
+  reg-to-1   = Queue(FromRegister,  capacity := unbounded, full := block)
+  reg-to-2   = Queue(FromRegister,  capacity := unbounded, full := block)
   timer-1    = FiringTimeout(Tx)
   timer-2    = FiringTimeout(Tx)
 
   register = <placeholder: register-kind(inbox: to-reg, to-c: reg-to-c, to-1: reg-to-1, to-2: reg-to-2)>
-  p1 = Participant(me: first,  proposer: from-first,  after: after, timer: timer-1, inbox: coord-to-1,
-                   to-coord: to-coord, to-reg: to-reg, from-reg: reg-to-1, results: results-1,
-                   scratch: parties-store)
-  p2 = Participant(me: second, proposer: from-second, after: after, timer: timer-2, inbox: coord-to-2,
-                   to-coord: to-coord, to-reg: to-reg, from-reg: reg-to-2, results: results-2,
-                   scratch: parties-store)
-  coordinator = Coordinator(after: after, host: coordinator-host, to-1: coord-to-1, to-2: coord-to-2,
-                            votes: to-coord, to-reg: to-reg, from-reg: reg-to-c, scratch: parties-store)
+  p1 = Participant(me := first,  proposer := from-first,  after := after, timer := timer-1, inbox := coord-to-1,
+                   to-coord := to-coord, to-reg := to-reg, from-reg := reg-to-1, results := results-1,
+                   scratch := parties-store)
+  p2 = Participant(me := second, proposer := from-second, after := after, timer := timer-2, inbox := coord-to-2,
+                   to-coord := to-coord, to-reg := to-reg, from-reg := reg-to-2, results := results-2,
+                   scratch := parties-store)
+  coordinator = Coordinator(after := after, host := coordinator-host, to-1 := coord-to-1, to-2 := coord-to-2,
+                            votes := to-coord, to-reg := to-reg, from-reg := reg-to-c, scratch := parties-store)
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
@@ -518,35 +549,35 @@ end
 -- Each party keeps its state in a database (the prepare record is forced before the vote). Participants never crash:
 -- they have no host here, which is an omission of the design, not a declared narrowing of any provider.
 deploy
-  payments = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                         auto-commit: false)
-  side     = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                         auto-commit: false)
+  payments = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                         auto-commit := false)
+  side     = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                         auto-commit := false)
 
-  old-producer = Producer(version: v1, sink: payments)
-  new-producer = Producer(version: v1 | v2, sink: payments)       -- the rollout: the new build is v2, or not yet
+  old-producer = Producer(version := v1, sink := payments)
+  new-producer = Producer(version := v1 | v2, sink := payments)       -- the rollout: the new build is v2, or not yet
   consumer = PaymentConsumer(
-    source:       payments,
-    me:           <placeholder: one consumer>,
-    version:      v1 | v2,                           -- consumer upgraded first, or not
-    on-failure:   retry | skip | dead-letter | as-output,
-    received:     side,
-    outcomes:     side,
-    dead-letters: side)
+    source :=       payments,
+    me :=           <placeholder: one consumer>,
+    version :=      v1 | v2,                           -- consumer upgraded first, or not
+    on-failure :=   retry | skip | dead-letter | as-output,
+    received :=     side,
+    outcomes :=     side,
+    dead-letters := side)
 
   settlement = Settlement(
-    after:            wait | abort-on-timeout | ask-register,
-    register-kind:    WriteOnceRegister | SteadyRegister,
-    parties-store:    TransactionalStore,
-    results-1:        side,
-    results-2:        Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                                  auto-commit: false),
-    coordinator-host: CrashingHost(<placeholder: the site>, may-crash: true)
-                    | RecoveringHost(<placeholder: the site>, may-crash: true))
+    after :=            wait | abort-on-timeout | ask-register,
+    register-kind :=    WriteOnceRegister | SteadyRegister,
+    parties-store :=    TransactionalStore,
+    results-1 :=        side,
+    results-2 :=        Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                                  auto-commit := false),
+    coordinator-host := CrashingHost(<placeholder: the site>, may-crash := true)
+                    | RecoveringHost(<placeholder: the site>, may-crash := true))
 end
 
-def three-records = scope(sizes: { payments.Record: 3 }, depth: 12)
-def one-tx        = scope(sizes: { Tx: 1 }, depth: 16)
+def three-records = scope(sizes := { payments.Record: 3 }, depth := 12)
+def one-tx        = scope(sizes := { Tx: 1 }, depth := 16)
 
 -- ── PROOF ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -554,8 +585,8 @@ def one-tx        = scope(sizes: { Tx: 1 }, depth: 16)
 proof decisions-from-register satisfies Invariant(Settlement, same-decision)
   <placeholder: in the cells where after = ask-register>
   holds(s) do
-    every tx, d. (emitted(s.results-1) |> contains(done(tx, d)) or emitted(s.results-2) |> contains(done(tx, d)))
-      implies s.register.value(tx) = some(d)
+    Tx |> all(tx -> Decision |> all(d -> (emitted(s.results-1) |> contains(done(tx, d)) or emitted(s.results-2) |> contains(done(tx, d)))
+      implies s.register.value(tx) == some(d)))
   end
 end
 same-decision by decisions-from-register

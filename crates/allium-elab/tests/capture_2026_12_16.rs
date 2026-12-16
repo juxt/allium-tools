@@ -62,7 +62,7 @@ fn a_filter_named_by_a_definition_keeps_the_given_s_parameter_apart_from_its_bin
 /// instance at all and blamed the author's filter.
 #[test]
 fn a_filter_excluding_the_given_s_parameter_states_that_the_value_differs_from_it() {
-    let fact = partner_fact("def other-than(b : Account) = a -> a <> b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))");
+    let fact = partner_fact("def other-than(b : Account) = a -> a != b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))");
     assert_eq!(fact, "partner(a) <> a");
 }
 
@@ -74,9 +74,9 @@ fn specimen_02_s_partner_filters_read_as_written() {
         "entity Holding
 given holding(a : Account) : Holding
 given partner(a : Account) : Account
-  |> filter(b -> b <> a)
+  |> filter(b -> b != a)
   |> filter(same-currency-as(a))
-  |> filter(b -> holding(b) = holding(a))",
+  |> filter(b -> holding(b) == holding(a))",
     );
     assert_eq!(fact, "partner(a) <> a and ccy(partner(a)) = ccy(a) and holding(partner(a)) = holding(a)");
 }
@@ -119,7 +119,7 @@ fn a_hook_s_quantifier_named_like_the_event_s_parameter_does_not_capture_it() {
     let src = variant(
         PIPELINE,
         "component Pipeline(",
-        "component Watcher(inbox : QueueOut(Msg))\n  state last(n : Msg) : Boolean = false\n\n  on inbox.deliver\n    x -> every m : Msg. last(m) := (m = x)\n  end\nend\n\ncomponent Pipeline(",
+        "component Watcher(inbox : QueueOut(Msg))\n  state last(n : Msg) : Boolean := false\n\n  on inbox.deliver\n    x -> Msg |> all(m -> last(m) := (m == x))\n  end\nend\n\ncomponent Pipeline(",
     );
     let src = variant(&src, "  consumer = Consumer(inbox: q, done: done)\n", "  consumer = Consumer(inbox: q, done: done)\n  watcher = Watcher(inbox: q)\n");
     let flat = allium_surface::printer::print(&designs(&src, &PIPELINE_LIBRARIES)[0].flat);

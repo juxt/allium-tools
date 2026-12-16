@@ -48,18 +48,20 @@ def otp-character(alphabet : List(Alphanumeric)) : Distribution(Alphanumeric) = 
 -- A token of n characters, drawn one after another. The length is configuration, so the draws cannot be written
 -- out as n lines of a `do` block; this recursion is the only way I found (PB-4).
 def otp-token(alphabet : List(Alphanumeric), n : Natural) : Distribution(Token) =
-  match n = 0
+  match n == 0
     true  -> uniform([[]])                         -- the certain empty token: a list of one element (PB-4)
     false -> do
                first <- otp-character(alphabet)
                rest  <- otp-token(alphabet, n - 1)
                <placeholder: the list `first` followed by `rest`; no list constructor in SYNTAX-NOW>
              end
+  end
 
 def power(base : Natural, n : Natural) : Natural =
-  match n = 0
+  match n == 0
     true  -> 1
     false -> base * power(base, n - 1)
+  end
 
 -- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
 
@@ -68,18 +70,18 @@ def power(base : Natural, n : Natural) : Natural =
 -- it is sent (PB-6).
 contract UniformCharacters(character : Distribution(Alphanumeric))
   guarantee each-character-equally-likely :
-    every ch : Alphanumeric. probability(character, ch) = 1 / 36
+    Alphanumeric |> all(ch -> probability(character, ch) == 1 / 36)
 end
 
 -- The same intent at the level a fraudster cares about: no token is likelier than one in 36 to the power n.
 contract NoLikelyToken(token : Distribution(Token), length : Natural)
   guarantee no-token-likelier-than-intended :
-    every tk : Token. probability(token, tk) <= 1 / power(36, length)
+    Token |> all(tk -> probability(token, tk) <= 1 / power(36, length))
 end
 
 -- What production can show. The characters of the tokens are the secret itself; publishing them to a log a monitor
 -- reads would be the breach the promise guards against (PB-7). The watch reads per-character counts.
-contract MonitoredOtp(to-user : Queue(Sms, capacity: _, full: _))
+contract MonitoredOtp(to-user : Queue(Sms, capacity := _, full := _))
   watch characters-look-uniform :
     <placeholder: Pearson's chi-squared statistic of the per-character counts of tokens sent on to-user, against
      uniform over Alphanumeric, over 1 day. The counts are a gauge kept by the generator, not a log, and not a
@@ -92,8 +94,8 @@ end
 component RandomOtpGenerator(
   alphabet : List(Alphanumeric),
   length   : Natural,
-  requests : Queue(OtpRequest, capacity: _, full: _),
-  to-user  : Queue(Sms, capacity: _, full: _))
+  requests : Queue(OtpRequest, capacity := _, full := _),
+  to-user  : Queue(Sms, capacity := _, full := _))
   satisfies UniformCharacters(otp-character(alphabet)),
             NoLikelyToken(otp-token(alphabet, length), length),
             MonitoredOtp(to-user)
@@ -110,16 +112,16 @@ end
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
 
 deploy
-  requests = SteadyQueue(OtpRequest, capacity: 8, full: reject, delivery: push)
-  to-user  = SteadyQueue(Sms, capacity: 8, full: reject, delivery: push)
+  requests = SteadyQueue(OtpRequest, capacity := 8, full := reject, delivery := push)
+  to-user  = SteadyQueue(Sms, capacity := 8, full := reject, delivery := push)
   otp      = RandomOtpGenerator(
-               alphabet: fineract-alphabet | intended-alphabet,
-               length:   5 | 6,
-               requests: requests,
-               to-user:  to-user)
+               alphabet := fineract-alphabet | intended-alphabet,
+               length :=   5 | 6,
+               requests := requests,
+               to-user :=  to-user)
 end
 
-def one-token = scope(sizes: { OtpRequest: 1 }, depth: 2)
+def one-token = scope(sizes := { OtpRequest: 1 }, depth := 2)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand and by a small simulation; not tool output) ─────────────
 --

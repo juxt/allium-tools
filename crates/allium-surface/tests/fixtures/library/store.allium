@@ -24,7 +24,9 @@ end
 component VolatileStore satisfies RecordStore
   -- The process stops and starts again with nothing.
   action process-restarts
-    then every k. not held(k)
+    () -> then Key |> all(k -> not held(k))
+          end
+  end
 end
 
 -- ── A DURABLE STORE: a file or database written one record at a time ─────────────────────────────────────
@@ -34,15 +36,19 @@ component DurableStore satisfies RecordStore
   -- queued does not.
   state queued(k : Key)
 
-  action write-lands(k)
-    when queued(k)
-    then held(k), not queued(k)
+  action write-lands
+    k -> when queued(k)
+         then held(k), not queued(k)
+         end
+  end
 
   action process-restarts
-    then every k. not queued(k)            -- what had landed is kept; what was queued is lost
+    () -> then Key |> all(k -> not queued(k))            -- what had landed is kept; what was queued is lost
+          end
+  end
 
   guarantee finished-writes-survive :
-    every k. held(k) implies held(k) @ after process-restarts
+    Key |> all(k -> held(k) implies held(k) @ after process-restarts)
 end
 
 -- ── A TRANSACTIONAL STORE: a database transaction ────────────────────────────────────────────────────────
@@ -51,7 +57,9 @@ component TransactionalStore satisfies RecordStore
   -- All of an action's writes to this store commit together, with any other state the same action keeps
   -- in it. A stop either sees all of them or none.
   action process-restarts
-    then nothing changes
+    () -> then nothing changes
+          end
+  end
 
   guarantee an-action-commits-whole :
     <placeholder: every action's writes to this store are applied in one step: the store never shows

@@ -40,16 +40,16 @@ entity Account
 given ccy(a : Account) : Currency
 given opening-balance(a : Account) : Balance(ccy(a))
 
-def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)
+def same-currency-as(b : Account) = a -> ccy(a) == ccy(b)
 
 -- A joint holding of exactly two accounts. "The other account in my holding" is the form the check needs.
 entity Holding
 given holding(a : Account) : Holding
 given partner(a : Account) : Account
-  |> filter(b -> b <> a)
+  |> filter(b -> b != a)
   |> filter(same-currency-as(a))
-  |> filter(b -> holding(b) = holding(a))
-  where every b. partner(b) = a implies partner(a) = b     -- symmetric (F2-02: guessed form, unchanged)
+  |> filter(b -> holding(b) == holding(a))
+  where Account |> all(b -> partner(b) == a implies partner(a) == b)     -- symmetric (F2-02: guessed form, unchanged)
 
 entity Withdrawal
 given from(w : Withdrawal)   : Account
@@ -67,6 +67,7 @@ def start(s : Slot) =
   match s
     balance(a) -> opening-balance(a)
     stamp(_)   -> none
+  end
 
 type Request = begin(tx : Attempt) | read(tx : Attempt, s : Slot) | write(tx : Attempt, s : Slot, v : Value(s))
              | stage(tx : Attempt, m : Posting) | commit(tx : Attempt)
@@ -79,7 +80,7 @@ def holding-total(a : Account, postings) =
            |> distinct-by(id)
            |> scan(opening-balance(a) + opening-balance(partner(a)),
                    (b, x) -> match x
-                     debited(_, _, m) -> b - m)
+                     debited(_, _, m) -> b - m end)
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
 
@@ -89,12 +90,12 @@ def holding-total(a : Account, postings) =
 -- reconciling reader sees, and the choice costs nothing here.
 contract Bank(postings : AppendLog(Posting))
   guarantee holding-covered :
-    every a. holding-total(a, postings) |> all(b -> b >= 0)
+    Account |> all(a -> holding-total(a, postings) |> all(b -> b >= 0))
 
   -- Progress, as in race 1 (E-10: a decline is never published).
   guarantee every-withdrawal-settles :
-    every w. eventually(emitted(postings) |> contains(debited(w, _, _))
-                        or <placeholder: w was declined; nothing publishes a decline>)
+    Withdrawal |> all(w -> eventually(emitted(postings) |> contains(debited(w, _, _))
+                        or <placeholder: w was declined; nothing publishes a decline>))
 end
 
 -- ── A FURTHER PROVIDER: REPEATABLE READ BY LOCKING ───────────────────────────────────────────────────────
@@ -115,15 +116,15 @@ end
 component LockingStore(requests : Queue(Request), replies : Queue(DbReply), changes : AppendLog(Posting))
   satisfies TxStore(requests, replies, changes), RepeatableRead
 
-  state value(s : Slot) : Value(s) = start(s)
-  state shares(tx : Attempt, s : Slot)  : Boolean = false        -- tx holds a shared lock on s
-  state owns(tx : Attempt, s : Slot)    : Boolean = false        -- tx holds the exclusive lock on s
-  state pending(tx : Attempt, s : Slot) : Value(s)? = none       -- a write requested and waiting for its lock
-  state wrote(tx : Attempt, s : Slot)   : Value(s)? = none
-  state asked(tx : Attempt, s : Slot)   : Boolean = false
-  state staged(tx : Attempt)  : Posting? = none
-  state open(tx : Attempt)    : Boolean = false
-  state closing(tx : Attempt) : Boolean = false
+  state value(s : Slot) : Value(s) := start(s)
+  state shares(tx : Attempt, s : Slot)  : Boolean := false        -- tx holds a shared lock on s
+  state owns(tx : Attempt, s : Slot)    : Boolean := false        -- tx holds the exclusive lock on s
+  state pending(tx : Attempt, s : Slot) : Value(s)? := none       -- a write requested and waiting for its lock
+  state wrote(tx : Attempt, s : Slot)   : Value(s)? := none
+  state asked(tx : Attempt, s : Slot)   : Boolean := false
+  state staged(tx : Attempt)  : Posting? := none
+  state open(tx : Attempt)    : Boolean := false
+  state closing(tx : Attempt) : Boolean := false
 
   on requests.deliver
     begin(tx)       -> open(tx) := true
@@ -138,46 +139,56 @@ component LockingStore(requests : Queue(Request), replies : Queue(DbReply), chan
   end
 
   -- A read is answered once no other transaction holds the row exclusively; the shared lock is held to the end.
-  action answer-read(tx, s)
-    when open(tx) and asked(tx, s) and (every u. u = tx or not(owns(u, s)))
-    then asked(tx, s) := false,
-         shares(tx, s) := true,
-         replies.send(read-value(tx, s, own-or(wrote(tx, s), value(s))))
+  action answer-read
+    (tx, s) -> when open(tx) and asked(tx, s) and (Attempt |> all(u -> u == tx or not(owns(u, s))))
+               then asked(tx, s) := false,
+                    shares(tx, s) := true,
+                    replies.send(read-value(tx, s, own-or(wrote(tx, s), value(s))))
+               end
+  end
 
   -- A waiting write takes the exclusive lock once no other transaction holds any lock on s.
-  action lock-for-write(tx, s)
-    when open(tx) and pending(tx, s) <> none
-         and (every u. u = tx or (not(shares(u, s)) and not(owns(u, s))))
-    then owns(tx, s) := true,
-         wrote(tx, s) := pending(tx, s),
-         pending(tx, s) := none
+  action lock-for-write
+    (tx, s) -> when open(tx) and pending(tx, s) != none
+                    and (Attempt |> all(u -> u == tx or (not(shares(u, s)) and not(owns(u, s)))))
+               then owns(tx, s) := true,
+                    wrote(tx, s) := pending(tx, s),
+                    pending(tx, s) := none
+               end
+  end
 
   -- Commits once every write holds its lock.
-  action commit-one(tx)
-    when open(tx) and closing(tx) and (every s. pending(tx, s) = none)
-    then open(tx) := false,
-         closing(tx) := false,
-         replies.send(outcome(tx, committed)),
-         every s. shares(tx, s) := false,
-         every s. owns(tx, s) := false,
-         every s. match wrote(tx, s)
-                    some(x) -> value(s) := x
-                    none    -> (),
-         match staged(tx)
-           some(p) -> changes.append(p)
-           none    -> ()
+  action commit-one
+    tx -> when open(tx) and closing(tx) and (Slot |> all(s -> pending(tx, s) == none))
+          then open(tx) := false,
+               closing(tx) := false,
+               replies.send(outcome(tx, committed)),
+               Slot |> all(s -> shares(tx, s) := false),
+               Slot |> all(s -> owns(tx, s) := false),
+               Slot |> all(s -> match wrote(tx, s)
+                          some(x) -> value(s) := x
+                          none    -> ()
+                        end),
+               match staged(tx)
+                 some(p) -> changes.append(p)
+                 none    -> ()
+               end
+          end
+  end
 
   -- Aborts a deadlock victim. Only a transaction that has asked to commit is chosen.
-  action abort-victim(tx)
-    when open(tx) and closing(tx)
-         and <placeholder: tx waits, directly or through others, for a lock held by a transaction that waits for a
-              lock tx holds: a cycle in waits-for, which needs a transitive closure>
-    then open(tx) := false,
-         closing(tx) := false,
-         replies.send(outcome(tx, aborted)),
-         every s. shares(tx, s) := false,
-         every s. owns(tx, s) := false,
-         every s. pending(tx, s) := none
+  action abort-victim
+    tx -> when open(tx) and closing(tx)
+               and <placeholder: tx waits, directly or through others, for a lock held by a transaction that waits for a
+                    lock tx holds: a cycle in waits-for, which needs a transitive closure>
+          then open(tx) := false,
+               closing(tx) := false,
+               replies.send(outcome(tx, aborted)),
+               Slot |> all(s -> shares(tx, s) := false),
+               Slot |> all(s -> owns(tx, s) := false),
+               Slot |> all(s -> pending(tx, s) := none)
+          end
+  end
 
   asserts never-crashes :
     <placeholder: the server never restarts: no transaction is lost in flight, no connection drops>
@@ -192,7 +203,7 @@ type Step = idle | reading-own | reading-partner | committing | done
 
 contract TellerDuty(me : Till, requests : Queue(Request))
   guarantee takes-every-withdrawal :
-    every w. till(w) = me implies eventually(emitted(requests) |> contains(begin(attempt(w, _))))
+    Withdrawal |> all(w -> till(w) == me implies eventually(emitted(requests) |> contains(begin(attempt(w, _)))))
 end
 
 component Teller(
@@ -203,22 +214,24 @@ component Teller(
   touch-holding : Boolean)                          -- the design choice: also write the holding's row
   satisfies TellerDuty(me, requests)
 
-  state scratch.step(w : Withdrawal)  : Step    = idle
-  state scratch.tries(w : Withdrawal) : Natural = 0
-  state scratch.own(w : Withdrawal)   : Balance(ccy(from(w)))? = none
+  state scratch.step(w : Withdrawal)  : Step    := idle
+  state scratch.tries(w : Withdrawal) : Natural := 0
+  state scratch.own(w : Withdrawal)   : Balance(ccy(from(w)))? := none
 
-  action take(w)
-    when till(w) = me and step(w) = idle
-    then requests.send(begin(attempt(w, tries(w)))),
-         requests.send(read(attempt(w, tries(w)), balance(from(w)))),
-         step(w) := reading-own
+  action take
+    w -> when till(w) == me and step(w) == idle
+         then requests.send(begin(attempt(w, tries(w)))),
+              requests.send(read(attempt(w, tries(w)), balance(from(w)))),
+              step(w) := reading-own
+         end
+  end
 
   -- The materialised conflict is a blind write of the stamp. The conditional write is now `()` in one arm, no longer
   -- a placeholder; it still sits last, because nothing shows how an effect list continues after a nested match
   -- (V02-2, narrowed). All requests made in one handler reach the store in this one step (V-2, E-4).
   on replies.deliver
     read-value(attempt(w, n), s, x) ->
-      match till(w) = me and n = tries(w)
+      match till(w) == me and n == tries(w)
         true ->
           match step(w)
             reading-own ->
@@ -236,19 +249,26 @@ component Teller(
                              match touch-holding
                                true  -> requests.send(write(attempt(w, n), stamp(holding(from(w))), some(w)))
                                false -> ()
+                             end
                     false -> step(w) := done
+                  end
                 none -> ()                         -- cannot happen: own(w) is set on the way to reading-partner
+              end
             _ -> ()                                -- a late reply to a read this attempt has moved past
+          end
         false -> ()                                -- another teller's, or a reply to an attempt this one has left
+      end
     outcome(attempt(w, n), o) ->
-      match till(w) = me and n = tries(w) and step(w) = committing
+      match till(w) == me and n == tries(w) and step(w) == committing
         true ->
           match o
             committed -> step(w) := done
             aborted   -> step(w) := idle,
                          tries(w) := tries(w) + 1,
                          own(w) := none
+          end
         false -> ()
+      end
   end
 end
 
@@ -264,23 +284,23 @@ component BankSystem(
   touch-holding : Boolean)                         -- a design choice passed through to both tellers
   satisfies Bank(postings)
 
-  teller-1 = Teller(requests: requests, replies: replies, scratch: scratch-1, me: till-1, touch-holding: touch-holding)
-  teller-2 = Teller(requests: requests, replies: replies, scratch: scratch-2, me: till-2, touch-holding: touch-holding)
+  teller-1 = Teller(requests := requests, replies := replies, scratch := scratch-1, me := till-1, touch-holding := touch-holding)
+  teller-2 = Teller(requests := requests, replies := replies, scratch := scratch-2, me := till-2, touch-holding := touch-holding)
 end
 
 deploy
-  requests = Queue(Request, capacity: 0, full: block)
-  replies  = Queue(DbReply, capacity: 0, full: block)
-  postings = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,   -- its losses fire on their own;
-                         unclean-leader-election: false, auto-commit: false) -- not load-bearing here
-  db  = SnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write) -- PostgreSQL RR
-      | LockingStore(requests: requests, replies: replies, changes: postings)                       -- SQL Server RR
-      | SnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)   -- serialisable
-  system = BankSystem(postings: postings, requests: requests, replies: replies, books: db,
-                      scratch-1: SteadyMemory, scratch-2: SteadyMemory, touch-holding: false | true)
+  requests = Queue(Request, capacity := 0, full := block)
+  replies  = Queue(DbReply, capacity := 0, full := block)
+  postings = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,   -- its losses fire on their own;
+                         unclean-leader-election-enabled := false, auto-commit := false) -- not load-bearing here
+  db  = SnapshotStore(requests := requests, replies := replies, changes := postings, check := write-write) -- PostgreSQL RR
+      | LockingStore(requests := requests, replies := replies, changes := postings)                       -- SQL Server RR
+      | SnapshotStore(requests := requests, replies := replies, changes := postings, check := read-write)   -- serialisable
+  system = BankSystem(postings := postings, requests := requests, replies := replies, books := db,
+                      scratch-1 := SteadyMemory, scratch-2 := SteadyMemory, touch-holding := false | true)
 end
 
-def joint = scope(sizes: { Holding: 1, Account: 2, Withdrawal: 2 }, depth: 14)
+def joint = scope(sizes := { Holding: 1, Account: 2, Withdrawal: 2 }, depth := 14)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
 

@@ -34,7 +34,7 @@ fn an_input_names_its_event_and_binds_what_its_patterns_bind() {
 
 #[test]
 fn unit_is_the_effect_that_changes_nothing() {
-    let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\n  end\nend\n");
+    let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\n         end\n  end\nend\n");
     let Effect::Match(m) = &a.effect_list()[0] else { panic!() };
     assert!(matches!(m.arms[1].effects.as_slice(), [Effect::Nothing(_)]));
     let a = first_action("component C\n  action restarts\n    then ()\nend\n");

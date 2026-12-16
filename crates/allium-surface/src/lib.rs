@@ -10,6 +10,7 @@
 
 pub mod ast;
 pub mod error;
+pub mod forms;
 pub mod lexer;
 pub mod migrate;
 pub mod parser;

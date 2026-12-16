@@ -92,23 +92,29 @@ component LossyChannel(T : Type, duplicates : Boolean)
   <placeholder: stands alone (the network)>
 
   -- sealed: the model
-  state in-flight(m : T) : Natural = 0
+  state in-flight(m : T) : Natural := 0
 
   on append
     m -> in-flight(m) := in-flight(m) + 1
   end
 
-  action deliver(m)                                -- any message in flight, at any time: delay and reordering
-    when in-flight(m) > 0
-    then in-flight(m) := in-flight(m) - 1
+  action deliver                                -- any message in flight, at any time: delay and reordering
+    m -> when in-flight(m) > 0
+         then in-flight(m) := in-flight(m) - 1
+         end
+  end
 
-  action duplicate(m)                              -- the network delivers one send twice
-    when duplicates = true and in-flight(m) > 0
-    then in-flight(m) := in-flight(m) + 1
+  action duplicate                              -- the network delivers one send twice
+    m -> when duplicates == true and in-flight(m) > 0
+         then in-flight(m) := in-flight(m) + 1
+         end
+  end
 
-  action lose(m)
-    when in-flight(m) > 0
-    then in-flight(m) := in-flight(m) - 1
+  action lose
+    m -> when in-flight(m) > 0
+         then in-flight(m) := in-flight(m) - 1
+         end
+  end
 end
 
 -- A timer: once started, it may fire at any point until cancelled. The `time` library's `AnyTimeTimeout` is the
@@ -125,7 +131,7 @@ component Countdown(K : Type) satisfies Timer(K)
   <placeholder: lives inside its user's process>
 
   -- sealed: the model
-  state armed(k : K) : Boolean = false
+  state armed(k : K) : Boolean := false
 
   on start
     k -> armed(k) := true
@@ -135,9 +141,11 @@ component Countdown(K : Type) satisfies Timer(K)
     k -> armed(k) := false
   end
 
-  action fires(k)
-    when armed(k)
-    then armed(k) := false
+  action fires
+    k -> when armed(k)
+         then armed(k) := false
+         end
+  end
 end
 
 -- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
@@ -151,11 +159,11 @@ contract PaymentService(
   -- so each counts; no deduplication belongs here. An append Kafka loses is not counted, so a lost first debit can
   -- hide a second one (V04-3).
   guarantee debited-at-most-once :
-    every p. emitted(postings) |> filter(debited(x, _, _) -> x = p) |> reduce(0, (n, _) -> n + 1) <= 1
+    Payment |> all(p -> emitted(postings) |> filter(debited(x, _, _) -> x == p) |> reduce(0, (n, _) -> n + 1) <= 1)
 
   -- Every answer to one payment is the same answer.
   guarantee same-key-same-answer :
-    every p. emitted(replies) |> filter(answered(x, _) -> x = p) |> map(answered(_, a) -> a) |> all-equal
+    Payment |> all(p -> emitted(replies) |> filter(answered(x, _) -> x == p) |> map(answered(_, a) -> a) |> all-equal)
 end
 
 -- The assumption the dedup record rests on, which I still cannot state (F4-04): no copy of pay(p) reaches the
@@ -176,18 +184,20 @@ component PaymentDesk(
   scratch   : RecordStore,
   max-tries : Natural)
 
-  state scratch.step(p : Payment)  : Step    = idle
-  state scratch.tries(p : Payment) : Natural = 0
+  state scratch.step(p : Payment)  : Step    := idle
+  state scratch.tries(p : Payment) : Natural := 0
 
   -- A call is a request event and, later, a reply event. Waiting is the desk's own state. The desk's scratch is
   -- Memory, whose restart fires on its own: a desk that restarts forgets it sent p and may send it again, with its
   -- tries counted from zero (the user resubmits).
-  action send(p)
-    when step(p) = idle
-    then requests.append(pay(p)),
-         timer.start(p),
-         step(p) := waiting,
-         tries(p) := 1
+  action send
+    p -> when step(p) == idle
+         then requests.append(pay(p)),
+              timer.start(p),
+              step(p) := waiting,
+              tries(p) := 1
+         end
+  end
 
   -- A reply (formerly `hear`). A late or repeated reply after the desk has moved on is ignored (F4-05).
   on replies.deliver
@@ -195,6 +205,7 @@ component PaymentDesk(
                    waiting -> step(p) := answered-with(a),
                               timer.cancel(p)
                    _       -> ()
+                      end
   end
 
   -- The timeout stops the waiting, not the request (formerly `time-out`, whose guard is now the match).
@@ -206,7 +217,9 @@ component PaymentDesk(
                    timer.start(p),
                    tries(p) := tries(p) + 1
           false -> step(p) := gave-up
+        end
       _ -> ()
+         end
   end
 end
 
@@ -221,10 +234,10 @@ component PaymentServer(
   dedup    : Dedup)
   satisfies PaymentService(requests, replies, postings)
 
-  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
-  state answers.answer(k : IdempotencyKey) : Answer? = none
-  state answers.recorded-at(k : IdempotencyKey) : Natural? = none
-  state ledger.taken : Natural = 0                       -- requests taken: the server's own frame for the record's age
+  state ledger.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state answers.answer(k : IdempotencyKey) : Answer? := none
+  state answers.recorded-at(k : IdempotencyKey) : Natural? := none
+  state ledger.taken : Natural := 0                       -- requests taken: the server's own frame for the record's age
 
   -- One handler, run to completion: check the record, debit, record, reply. Sends now sit in the branch they
   -- belong to (PRIN-10), so the replay arm binds `a` and the record is not written when dedup is off; the price is
@@ -241,29 +254,35 @@ component PaymentServer(
                       replies.append(answered(p, paid))
                     false ->
                       replies.append(answered(p, declined))
+                  end
                 keep-for(_) ->
-                  match answer(key(p))
+                  match answer(p.key)
                     some(a) ->
                       replies.append(answered(p, a))
                     none ->
                       match balance(from(p)) >= amount(p)
                         true ->
                           balance(from(p)) := balance(from(p)) - amount(p),
-                          answer(key(p)) := some(paid),
-                          recorded-at(key(p)) := some(taken),
+                          answer(p.key) := some(paid),
+                          recorded-at(p.key) := some(taken),
                           postings.append(debited(p, from(p), amount(p))),
                           replies.append(answered(p, paid))
                         false ->
-                          answer(key(p)) := some(declined),
-                          recorded-at(key(p)) := some(taken),
+                          answer(p.key) := some(declined),
+                          recorded-at(p.key) := some(taken),
                           replies.append(answered(p, declined))
+                      end
+                  end
+              end
   end
 
   -- The record expires once the server has taken n more requests.
-  action forget(k)
-    when keep-for(n) <- dedup, some(t) <- recorded-at(k), taken >= t + n
-    then answer(k) := none,
-         recorded-at(k) := none
+  action forget
+    k -> when keep-for(n) <- dedup, recorded-at(k) |> any(t -> taken >= t + n)
+         then answer(k) := none,
+              recorded-at(k) := none
+         end
+  end
 end
 
 -- ── THE COMPOSITION ────────────────────────────────────────────────────────────────────────────────────
@@ -272,7 +291,7 @@ end
 -- bank's (R04-4, unchanged: whether one is derived from the other is not said).
 contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))
   guarantee paid-once :
-    every p. emitted(postings) |> filter(debited(x, _, _) -> x = p) |> reduce(0, (n, _) -> n + 1) <= 1
+    Payment |> all(p -> emitted(postings) |> filter(debited(x, _, _) -> x == p) |> reduce(0, (n, _) -> n + 1) <= 1)
 end
 
 component PaymentSystem(
@@ -288,10 +307,10 @@ component PaymentSystem(
   satisfies Bank(postings, <placeholder: replies, which is a Channel; Bank wants its appends as an AppendLog. The
                             channel satisfies both, but the parameter is typed Channel here (F4-07)>)
 
-  desk   = PaymentDesk(requests: requests, replies: replies, timer: timer, scratch: desk-scratch,
-                       max-tries: max-tries)
-  server = PaymentServer(requests: requests, replies: replies, ledger: ledger, answers: answers,
-                         postings: postings, dedup: dedup)
+  desk   = PaymentDesk(requests := requests, replies := replies, timer := timer, scratch := desk-scratch,
+                       max-tries := max-tries)
+  server = PaymentServer(requests := requests, replies := replies, ledger := ledger, answers := answers,
+                         postings := postings, dedup := dedup)
 end
 
 -- ── THE DEPLOYMENT: DEDUP AND ITS LIFETIME ARE THE DESIGN SPACE ──────────────────────────────────────────
@@ -303,22 +322,22 @@ deploy
   ledger-db = TransactionalStore
   dedup-db  = ledger-db | VolatileStore                 -- with the balances, or a cache beside them (the Warden)
   system = PaymentSystem(
-    requests:     LossyChannel(Request, duplicates: false | true),
-    replies:      LossyChannel(Reply, duplicates: false),
-    timer:        Countdown(Payment),
-    desk-scratch: Memory,
-    ledger:       ledger-db,
-    answers:      dedup-db,                              -- F4-08: one store or two (not load-bearing here)
-    postings:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
-                              unclean-leader-election: false, auto-commit: false),
-    dedup:        off | keep-for(1) | keep-for(8),
-    max-tries:    2)
+    requests :=     LossyChannel(Request, duplicates := false | true),
+    replies :=      LossyChannel(Reply, duplicates := false),
+    timer :=        Countdown(Payment),
+    desk-scratch := Memory,
+    ledger :=       ledger-db,
+    answers :=      dedup-db,                              -- F4-08: one store or two (not load-bearing here)
+    postings :=     Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,
+                              unclean-leader-election-enabled := false, auto-commit := false),
+    dedup :=        off | keep-for(1) | keep-for(8),
+    max-tries :=    2)
 end
 
-def one-payment  = scope(sizes: { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth: 10)
-def two-payments = scope(sizes: { Payment: 2, Account: 1, IdempotencyKey: 2 }, depth: 16)
+def one-payment  = scope(sizes := { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth := 10)
+def two-payments = scope(sizes := { Payment: 2, Account: 1, IdempotencyKey: 2 }, depth := 16)
 -- Deep enough for `forget` to fire at keep-for(8) (R04-1, H-08): nine requests taken after the record.
-def deep         = scope(sizes: { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth: 32)
+def deep         = scope(sizes := { Payment: 1, Account: 1, IdempotencyKey: 1 }, depth := 32)
 
 -- Progress, which the specimen raises and I could not state well (F4-09, unchanged; V04-6):
 --   the desk:   every payment sent is answered or given up before its timer fires max-tries times. No longer true

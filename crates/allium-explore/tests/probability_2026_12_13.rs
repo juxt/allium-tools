@@ -75,7 +75,7 @@ fn the_likeliest_token_is_computed_exactly_by_the_explorer() {
     assert_eq!(i.bound, "1/1296 (claimed <= 1/1296: holds under every scheduler)");
 }
 
-const COIN: &str = r#"import core exclude Event
+const COIN: &str = r#"import core exclude [Event]
 type Event = heads | tails
 
 component Ledger(T : Type) satisfies AppendLog(T)
@@ -91,39 +91,45 @@ end
 
 component Flipper(out : AppendLog(Event))
   satisfies Flips(out)
-  state done : Boolean = false
+  state done : Boolean := false
 
   action flip-third
-    when done = false
-    then do
-           b <- bernoulli(1 / 3)
-           match b
-             true -> out.append(heads)
-             false -> out.append(tails),
-           done := true
-         end
+    () -> when done == false
+          then do
+                 b <- bernoulli(1 / 3)
+                 match b
+                   true -> out.append(heads)
+                   false -> out.append(tails)
+                 end,
+                 done := true
+               end
+          end
+  end
 
   action flip-half
-    when done = false
-    then do
-           b <- bernoulli(1 / 2)
-           match b
-             true -> out.append(heads)
-             false -> out.append(tails),
-           done := true
-         end
+    () -> when done == false
+          then do
+                 b <- bernoulli(1 / 2)
+                 match b
+                   true -> out.append(heads)
+                   false -> out.append(tails)
+                 end,
+                 done := true
+               end
+          end
+  end
 end
 
 component Table(out : AppendLog(Event))
   satisfies Flips(out)
-  flipper = Flipper(out: out)
+  flipper = Flipper(out := out)
 end
 
 deploy
-  system = Table(out: Ledger(Event))
+  system = Table(out := Ledger(Event))
 end
 
-def once = scope(sizes: { }, depth: 1)
+def once = scope(sizes := { }, depth := 1)
 -- (surface: 2026-12-13)
 "#;
 

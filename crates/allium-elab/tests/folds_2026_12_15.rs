@@ -70,19 +70,22 @@ fn comparisons_chain() {
 const ANSWERS: &str = "component Toy
   type Answer = paid | declined
   entity Transfer
-  state answer(t : Transfer) : Answer? = none
+  state answer(t : Transfer) : Answer? := none
 
   def code(a : Answer?) : Natural =
     match a
       some(paid)     -> 1
       some(declined) -> 2
       none           -> 0
+    end
 
-  action settle(t)
-    when answer(t) = none
-    then answer(t) := some(paid)
+  action settle
+    t -> when answer(t) == none
+         then answer(t) := some(paid)
+         end
+  end
 
-  guarantee coded : every t. code(answer(t)) <= 2
+  guarantee coded : Transfer |> all(t -> code(answer(t)) <= 2)
 end
 ";
 
@@ -119,14 +122,16 @@ const WINDOW: &str = "component Toy
 
   def start : Window = window(0, _ -> none, true)
 
-  state seen(p : Payment) : Natural = 0
+  state seen(p : Payment) : Natural := 0
 
-  action see(p)
-    when seen(p) = 0
-    then seen(p) := 1
+  action see
+    p -> when seen(p) == 0
+         then seen(p) := 1
+         end
+  end
 
-  guarantee starts : every p. window(0, _ -> none, true).first(p) = none and start.ok
-  guarantee updates : every p. (start.first |> updated(p, some(start.n + 1)))(p) = some(1)
+  guarantee starts : Payment |> all(p -> window(0, _ -> none, true).first(p) == none and start.ok)
+  guarantee updates : Payment |> all(p -> (start.first |> updated(p, some(start.n + 1)))(p) == some(1))
 end
 ";
 

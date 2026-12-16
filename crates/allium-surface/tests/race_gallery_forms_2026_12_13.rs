@@ -20,7 +20,7 @@ fn placeholders_where_types_go() {
 
 #[test]
 fn before_and_by_as_names_and_a_bare_placeholder() {
-    let s = spec("def before(log, y) = log |> take-while(e -> id(e) <> id(y))\ntype Posting = interest(d : Day, by : Holder)\ntype Day\ntype Holder\ndef x = f(<placeholder>)\n");
+    let s = spec("def before(log, y) = log |> take-while(e -> id(e) != id(y))\ntype Posting = interest(d : Day, by : Holder)\ntype Day\ntype Holder\ndef x = f(<placeholder>)\n");
     assert_eq!(s.items.len(), 5);
 }
 
@@ -35,7 +35,7 @@ fn a_placeholder_event_head_and_extends_with_arguments() {
 
 #[test]
 fn an_effect_left_of_the_arms_belongs_to_the_enclosing_list() {
-    let src = "component C\n  action a\n    then match x\n           some(y) -> z := y\n           none    -> (),\n         w := 1\nend\n";
+    let src = "component C\n  action a\n    () -> then match x\n                 some(y) -> z := y\n                 none    -> ()\n         end,\n               w := 1\n          end\n  end\nend\n";
     let s = spec(src);
     let Item::Component(c) = &s.items[0] else { panic!() };
     let Member::Action(a) = &c.members[0] else { panic!() };

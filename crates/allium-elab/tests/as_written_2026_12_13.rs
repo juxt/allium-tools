@@ -12,14 +12,18 @@ pub const BALANCE: &str = "component C
   type Currency
   dimension Balance(ccy : Currency) of Integer
   given home : Currency
-  state bal : Balance(home) = 0
-  state n : Natural = 0
+  state bal : Balance(home) := 0
+  state n : Natural := 0
   action spend
-    when n < 2
-    then bal := bal - 1, n := n + 1
+    () -> when n < 2
+          then bal := bal - 1, n := n + 1
+          end
+  end
   action earn
-    when bal < 0
-    then bal := bal + 1
+    () -> when bal < 0
+          then bal := bal + 1
+          end
+  end
   guarantee above : bal + 1 >= 0
 end
 ";
@@ -43,12 +47,15 @@ pub const FLIP: &str = "component C
     match b
       true  -> red
       false -> green
-  state n : Natural = 0
-  state c : Colour = green
+    end
+  state n : Natural := 0
+  state c : Colour := green
   action step
-    when n < 2
-    then c := flip(n = 0), n := n + 1
-  guarantee green-after-two : n = 2 implies c = green
+    () -> when n < 2
+          then c := flip(n == 0), n := n + 1
+          end
+  end
+  guarantee green-after-two : n == 2 implies c == green
 end
 ";
 
@@ -65,10 +72,12 @@ fn a_definition_matches_on_a_truth_value_parameter() {
 fn whole_numbers_multiply() {
     let src = "component C
   def square(k : Natural) : Natural = k * k
-  state n : Natural = 0
+  state n : Natural := 0
   action step
-    when n < 2
-    then n := n + 1
+    () -> when n < 2
+          then n := n + 1
+          end
+  end
   guarantee small : square(n) <= 4
 end
 ";
@@ -83,11 +92,11 @@ fn a_given_fact_is_an_axiom_of_the_world() {
     let src = "component C
   type Colour = red | green
   given paint : Colour
-  given painted-red : every c : Colour. c = paint implies c = red
-  state n : Natural = 0
-  guarantee red : paint = red
+  given painted-red : Colour |> all(c -> c == paint implies c == red)
+  state n : Natural := 0
+  guarantee red : paint == red
 end
 ";
     let e = elaborate(src).unwrap_or_else(|m| panic!("{m}"));
-    assert!(e.world.iter().any(|w| w == "given painted-red : every (c : Colour). c = paint implies c = red (a fact taken as given)"), "{:?}", e.world);
+    assert!(e.world.iter().any(|w| w == "given painted-red : Colour |> all(c -> c) == paint implies c == red (a fact taken as given)"), "{:?}", e.world);
 }

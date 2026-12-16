@@ -30,7 +30,7 @@
 -- provisional (frontier/increments/provisional-names.md).
 
 library store          -- its one integer version lives in allium.library (F2; package process, 2026-12-11)
-import log refer AppendLog
+import log refer [AppendLog]
 
 -- ── WHAT ANY RECORD STORE OFFERS ─────────────────────────────────────────────────────────────────────────
 
@@ -65,13 +65,17 @@ component VolatileStore satisfies RecordStore, Volatile
   <placeholder: stands alone (a cache server): its user's restart leaves it untouched>
 
   -- sealed: the model
-  state held(s : Slot) : Value(s)? = none      -- a read of s returns v if held(s) = some(v), else start(s)
+  state held(s : Slot) : Value(s)? := none      -- a read of s returns v if held(s) = some(v), else start(s)
 
-  action write(s, v)
-    then held(s) := some(v)
+  action write
+    (s, v) -> then held(s) := some(v)
+              end
+  end
 
   action restarts                                          -- the cache server's own restart
-    then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
+    () -> then Slot |> all(s -> held(s) := none)                         -- every slot at once (provisional form, 2026-12-12)
+          end
+  end
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   -- Where this model is gentler than a cache server. Each can be bound as an assertion; verdicts list them.
@@ -97,13 +101,17 @@ component Memory satisfies RecordStore, ProcessMemory
   <placeholder: lives inside its user's process: restarts with it>
 
   -- sealed: the model
-  state held(s : Slot) : Value(s)? = none
+  state held(s : Slot) : Value(s)? := none
 
-  action write(s, v)
-    then held(s) := some(v)
+  action write
+    (s, v) -> then held(s) := some(v)
+              end
+  end
 
   action process-restarts
-    then every s. held(s) := none                         -- every slot at once (provisional form, 2026-12-12)
+    () -> then Slot |> all(s -> held(s) := none)                         -- every slot at once (provisional form, 2026-12-12)
+          end
+  end
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   --   none gentler than process memory. Rougher: `process-restarts` here is this store's alone, so the model can
@@ -126,19 +134,25 @@ component DurableStore satisfies RecordStore, Durable
   <placeholder: lives inside its user's process (a local file): a restart drops writes that have not landed>
 
   -- sealed: the model
-  state landed(s : Slot)  : Value(s)? = none   -- what a read after a restart sees
-  state pending(s : Slot) : Value(s)? = none   -- written, not yet landed
+  state landed(s : Slot)  : Value(s)? := none   -- what a read after a restart sees
+  state pending(s : Slot) : Value(s)? := none   -- written, not yet landed
 
-  action write(s, v)
-    then pending(s) := some(v)
+  action write
+    (s, v) -> then pending(s) := some(v)
+              end
+  end
 
-  action write-lands(s, v)
-    when pending(s) = some(v)
-    then landed(s)  := some(v),
-         pending(s) := none
+  action write-lands
+    (s, v) -> when pending(s) == some(v)
+              then landed(s)  := some(v),
+                   pending(s) := none
+              end
+  end
 
   action process-restarts
-    then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
+    () -> then <placeholder: every s. pending(s) := none>       -- landed writes are kept; pending ones are lost
+          end
+  end
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   --   whole-writes         a write lands whole or not at all. A real file can be left with a torn record after a
@@ -167,13 +181,17 @@ component TransactionalStore satisfies RecordStore, Transactional
 
   -- sealed: the model. All of an action's writes are one step, which is how actions already work, so the
   -- model is the simplest of the four: the store is never split.
-  state held(s : Slot) : Value(s)? = none
+  state held(s : Slot) : Value(s)? := none
 
-  action write(s, v)
-    then held(s) := some(v)
+  action write
+    (s, v) -> then held(s) := some(v)
+              end
+  end
 
   action process-restarts
-    then <placeholder: nothing>                            -- an action that changes nothing: a surface gap
+    () -> then <placeholder: nothing>                            -- an action that changes nothing: a surface gap
+          end
+  end
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   -- Where this model is gentler than a database server. The name promises more than the model shows (hostile H-20);
@@ -226,19 +244,27 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
   <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
    start>
 
-  action append(m)
-    then <placeholder: m is added at the end of `waiting`>
+  action append
+    m -> then <placeholder: m is added at the end of `waiting`>
+         end
+  end
 
   action relay
-    then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now
-          the one relayed; it stays waiting>
+    () -> then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now
+                the one relayed; it stays waiting>
+          end
+  end
 
   action mark-relayed
-    then <placeholder: the message relayed stops waiting, where it is still the first waiting (the store may have
-          lost it); no message is relayed now>
+    () -> then <placeholder: the message relayed stops waiting, where it is still the first waiting (the store may have
+                lost it); no message is relayed now>
+          end
+  end
 
   action process-restarts                                -- its user's process restarts
-    then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
+    () -> then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
+          end
+  end
 
   -- ── DECLARED SIMPLIFICATIONS (METHOD-6) ───────────────────────────────────────────────────────────────────
   --   one-relay            one relay, relaying one message at a time, first waiting first. Several relay workers,

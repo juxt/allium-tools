@@ -23,33 +23,45 @@ end
 
 -- A monotonic counter (CLOCK_MONOTONIC, a hardware counter).
 component CounterClock satisfies Clock, Monotonic
-  state count : Ticks = 0
+  state count : Ticks := 0
 
   action ticks
-    then count := count + 1
+    () -> then count := count + 1
+          end
+  end
 
-  action reads(v)
-    when v = count
-    then ()
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
 end
 
 -- A wall clock (CLOCK_REALTIME) that synchronisation or an operator may set by any amount, backwards or forwards.
 component WallClock satisfies Clock, Wall
-  state count : Ticks = 0
+  state count : Ticks := 0
 
   action ticks
-    then count := count + 1
+    () -> then count := count + 1
+          end
+  end
 
-  action reads(v)
-    when v = count
-    then ()
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
 
-  action steps-back(back)
-    when back <= count
-    then count := count - back
+  action steps-back
+    back -> when back <= count
+            then count := count - back
+            end
+  end
 
-  action jumps(ahead)
-    then count := count + ahead
+  action jumps
+    ahead -> then count := count + ahead
+             end
+  end
 end
 
 -- A wall clock that synchronisation only slews: never set.
@@ -70,23 +82,29 @@ end
 component DriftingClock(reference : Clock, ppm : Natural, slack : Natural)
   satisfies Clock, Monotonic
 
-  state count : Ticks = 0
-  state seen  : Natural = 0
+  state count : Ticks := 0
+  state seen  : Natural := 0
 
   action ticks
-    when (count + 1) * 1000000 <= seen * (1000000 + ppm) + slack * 1000000
-    then count := count + 1
+    () -> when (count + 1) * 1000000 <= seen * (1000000 + ppm) + slack * 1000000
+          then count := count + 1
+          end
+  end
 
   on reference.ticks
     () -> seen := seen + 1
   end
 
-  action reads(v)
-    when v = count
-    then ()
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
 
-  action jumps(ahead)
-    then count := count + ahead
+  action jumps
+    ahead -> then count := count + ahead
+             end
+  end
 
   guarantee keeps-up :
     <placeholder: whenever seen * (1000000 - ppm) > (count + slack) * 1000000, this clock ticks before the
@@ -101,14 +119,18 @@ end
 
 -- The clock others are measured against.
 component ReferenceClock satisfies Clock, Monotonic
-  state count : Ticks = 0
+  state count : Ticks := 0
 
   action ticks
-    then count := count + 1
+    () -> then count := count + 1
+          end
+  end
 
-  action reads(v)
-    when v = count
-    then ()
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
 end
 
 -- A keyed timeout with no clock.
@@ -145,8 +167,8 @@ end
 
 -- A timeout that may fire at any point after it is set, including after a cancel it raced.
 component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
-  state armed(k : Key) : Boolean = false
-  state escaped(k : Key) : Boolean = false
+  state armed(k : Key) : Boolean := false
+  state escaped(k : Key) : Boolean := false
 
   on set
     k -> armed(k) := true
@@ -156,14 +178,18 @@ component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
     k -> armed(k) := false
   end
 
-  action escapes-cancel(k)
-    when armed(k) = true
-    then escaped(k) := true
+  action escapes-cancel
+    k -> when armed(k) == true
+         then escaped(k) := true
+         end
+  end
 
-  action fires(k)
-    when armed(k) = true or escaped(k) = true
-    then armed(k) := false,
-         escaped(k) := false
+  action fires
+    k -> when armed(k) == true or escaped(k) == true
+         then armed(k) := false,
+              escaped(k) := false
+         end
+  end
 end
 
 -- A timeout in its user's own event loop: a cancel always stops it.
@@ -174,9 +200,9 @@ end
 
 -- A timer on a clock that may fire late, may race a cancel, and may count on a clock that runs ahead of `clock`.
 component ClockTimer(Key : Type, clock : Clock) satisfies Timeout(Key)
-  state due(k : Key) : clock.Ticks? = none
-  state escaped(k : Key) : Boolean = false
-  state now : clock.Ticks = 0
+  state due(k : Key) : clock.Ticks? := none
+  state escaped(k : Key) : Boolean := false
+  state now : clock.Ticks := 0
 
   on clock.reads
     v -> now := v
@@ -194,18 +220,24 @@ component ClockTimer(Key : Type, clock : Clock) satisfies Timeout(Key)
     k -> due(k) := none
   end
 
-  action escapes-cancel(k)
-    when due(k) <> none
-    then escaped(k) := true
+  action escapes-cancel
+    k -> when due(k) != none
+         then escaped(k) := true
+         end
+  end
 
-  action own-clock-runs-ahead(v)
-    when v > now
-    then now := v
+  action own-clock-runs-ahead
+    v -> when v > now
+         then now := v
+         end
+  end
 
-  action fires(k, t)
-    when (due(k) = some(t) and t <= now) or escaped(k) = true
-    then due(k) := none,
-         escaped(k) := false
+  action fires
+    (k, t) -> when (due(k) == some(t) and t <= now) or escaped(k) == true
+              then due(k) := none,
+                   escaped(k) := false
+              end
+  end
 end
 
 -- A timer that reads the design's own clock and stops on cancel.

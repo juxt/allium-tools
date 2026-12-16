@@ -20,7 +20,7 @@ contract DurableLog
 
   given partition-of(r : Record) : Partition
   given offset(r : Record)       : Offset          -- its position within its partition, fixed when appended
-    where every q. partition-of(q) = partition-of(r) and offset(q) = offset(r) implies q = r
+    where Record |> all(q -> partition-of(q) == partition-of(r) and offset(q) == offset(r) implies q == r)
                                                   -- one record per position (added 2026-12-11: the explorer
                                                   -- found instances with two records at one offset)
 
@@ -31,17 +31,17 @@ contract DurableLog
 
   -- Acknowledged means kept: once the producer is told a record is safe, the log never loses it.
   guarantees kept :
-    every r. acknowledged(r) implies appended(r)
+    Record |> all(r -> acknowledged(r) implies appended(r))
 
   -- In order, with no gaps: within a partition, a consumer is never handed a record before every
   -- earlier record in that partition.
   guarantees in-order :
-    every c r1 r2. partition-of(r1) = partition-of(r2), offset(r1) < offset(r2), handed(c, r2) >= 1
-      implies handed(c, r1) >= 1
+    Consumer |> all(c -> Record |> all(r1 -> Record |> all(r2 -> partition-of(r1) == partition-of(r2) and offset(r1) < offset(r2) and handed(c, r2) >= 1
+      implies handed(c, r1) >= 1)))
 
   -- Nothing is skipped: a consumer's position only moves past records it has been handed.
   guarantees nothing-skipped :
-    every c r. offset(r) < position(c, partition-of(r)) implies handed(c, r) >= 1
+    Consumer |> all(c -> Record |> all(r -> offset(r) < position(c, partition-of(r)) implies handed(c, r) >= 1))
 end
 
 -- ── WHAT ANY LOG THAT TAKES APPENDS OFFERS ───────────────────────────────────────────────────────────────
@@ -61,3 +61,4 @@ contract AppendLog(Entry : Type, o : Order)
   guarantees in-order :
     <placeholder: readers see every appended message, once per append, in the order the appends happened>
 end
+-- (surface: 2026-12-11): read as written that day (`where`), core forms migration 2026-12-16

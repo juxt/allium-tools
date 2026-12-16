@@ -99,22 +99,85 @@ fn declared_surface(src: &str) -> Option<u32> {
 }
 
 thread_local! {
-    /// Is the withdrawn handler form (`on e(m) then ...`) read? Only for the migration aid.
-    static OLD_HANDLERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Are the core forms withdrawn on 2026-12-16 read (`=` as equality, `label: value`, `every
+    /// x.`, layout-ended `match`, `action f(x) when ... then ...`, `<-` guards, `where`, `<>`)?
+    /// Only for the migration aid ([`crate::migrate`]); everywhere else each is an error showing
+    /// the decided form.
+    static OLD_FORMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Where the migration aid asked for them: the places the old forms were read, for rewriting.
+    static MARKS: std::cell::RefCell<Option<Vec<Mark>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Run `f` reading the handler form withdrawn on 2026-12-16 (`on e(m) then ...`, and a contract's
-/// `on send(m : T)`, `action deliver(m : T)`), as it was read before. Only the migration aid
-/// ([`crate::migrate`]) asks for this: everywhere else the old form is an error showing the new.
-pub fn reading_old_handlers<R>(f: impl FnOnce() -> R) -> R {
-    let before = OLD_HANDLERS.with(|c| c.replace(true));
+/// Run `f` reading the core forms withdrawn on 2026-12-16 as they were read before (core forms
+/// Q2 to Q10). Only the migration aid asks for this.
+pub fn reading_old_core_forms<R>(f: impl FnOnce() -> R) -> R {
+    let before = OLD_FORMS.with(|c| c.replace(true));
     let out = f();
-    OLD_HANDLERS.with(|c| c.set(before));
+    OLD_FORMS.with(|c| c.set(before));
     out
 }
 
-fn reading_old_handlers_now() -> bool {
-    OLD_HANDLERS.with(|c| c.get())
+/// Run `f` reading the old core forms, and return every place an old form was read.
+pub fn marks_of_old_forms<R>(f: impl FnOnce() -> R) -> (R, Vec<Mark>) {
+    let saved = MARKS.with(|m| m.replace(Some(Vec::new())));
+    let out = reading_old_core_forms(f);
+    let marks = MARKS.with(|m| m.replace(saved)).unwrap_or_default();
+    (out, marks)
+}
+
+fn old_forms() -> bool {
+    OLD_FORMS.with(|c| c.get())
+}
+
+fn mark(m: Mark) {
+    MARKS.with(|ms| {
+        if let Some(ms) = ms.borrow_mut().as_mut() {
+            ms.push(m);
+        }
+    });
+}
+
+/// The `:` or `=` of a label at `t` (`capacity: 8`, `sent = x`) is rewritten `:=`; a space
+/// goes before it where none was written.
+fn mark_label(t: &Token, prev_end: usize) {
+    let with = if prev_end == t.span.start { " :=" } else { ":=" };
+    mark(Mark::Replace { start: t.span.start, end: t.span.end, with: with.into(), what: "label" });
+}
+
+/// The comparison marked between `from` and `to` is a label after all (`satisfies D(sent = x)`).
+fn remark_as_label(from: usize, to: usize) {
+    MARKS.with(|ms| {
+        if let Some(ms) = ms.borrow_mut().as_mut() {
+            for m in ms.iter_mut() {
+                if let Mark::Replace { start, with, what, .. } = m {
+                    if *start >= from && *start < to && *what == "comparison" {
+                        *with = ":=".into();
+                        *what = "label";
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A place an old core form was read, by byte offsets into the source (for the migration aid).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Replace the text `start..end` (a token) by `with`: `=` as a test becomes `==`, `<>` becomes
+    /// `!=`, a label's `:` or `=` and a state's start `=` become `:=`, a premise's `,` `and`.
+    Replace { start: usize, end: usize, with: String, what: &'static str },
+    /// A `match` ended by layout: `end` goes after its last token, `end` at byte `last_end`.
+    MatchEnd { match_start: usize, last_end: usize },
+    /// `every x y : T. body` (or `some`, `no`, or `every k. effect`): the head is `start..dot_end`,
+    /// the body ends at `body_end`; each binder with its written type, if any.
+    Quantifier { quantifier: Quantifier, start: usize, dot_end: usize, body_end: usize, binders: Vec<(Name, Option<String>)>, effect: bool },
+    /// `import l refer A, B` or `import core exclude a, b`: the names span `first..last_end`.
+    ImportList { first: usize, last_end: usize },
+    /// `action f(x, y) when ... then ...`: the parameters span `params` (none when there are
+    /// none), the first clause starts at `first_clause`, the action ends at `last_end`.
+    Action { action_start: usize, params: Option<(usize, usize)>, pattern: String, first_clause: usize, last_end: usize },
+    /// `some(t) <- e` in a guard, the conditions after it to the end of the guard.
+    GuardBind { start: usize, end: usize, binder: Option<String>, value: (usize, usize), rest: Vec<(usize, usize, bool)> },
 }
 
 /// The head of the pattern `(a, b)` over an event's parts in a handler's arm (internal).
@@ -131,8 +194,13 @@ fn reading_withdrawn_with_now() -> bool {
     surface_now().is_some_and(|d| d <= WITH_SURFACE)
 }
 
+/// Is `src` written in a surface of 2026-12-13 or earlier, by its own word or the reader's?
+pub fn dated_before_core_forms(src: &str) -> bool {
+    reading_withdrawn_deploy_now() || declared_surface(src).is_some_and(|d| d <= DEPLOY_SURFACE)
+}
+
 /// Are `deploy` and `emitted(...)` read (a file of 2026-12-13 or earlier)?
-fn reading_withdrawn_deploy_now() -> bool {
+pub fn reading_withdrawn_deploy_now() -> bool {
     surface_now().is_some_and(|d| d <= DEPLOY_SURFACE)
 }
 
@@ -141,6 +209,118 @@ pub const DEPLOY_WITHDRAWN: &str = "`deploy` is withdrawn (decided 2026-12-14): 
 
 /// `emitted(...)` withdrawn (decided 2026-12-13, no magic views; an error from 2026-12-14).
 pub const EMITTED_WITHDRAWN: &str = "`emitted(...)` is withdrawn (decided 2026-12-13: no magic views): a log's and a queue's views are names its contract publishes, used as `postings.appended`, `requests.sent`, `requests.delivered`, `replies.sent`";
+
+/// A contract's mapping, `satisfies Desk(sent := requests.sent)` (decided 2026-12-16, core forms
+/// Q4), read into the record later stages read: each mapping a positional `sent = requests.sent`,
+/// as the form before it was. In the old form the `=` was read as a comparison; the migration aid
+/// rewrites it `:=`.
+fn mapping_as_written(mut t: TypeExpr, from: usize) -> TypeExpr {
+    if old_forms() {
+        remark_as_label(from, t.span.end);
+        return t;
+    }
+    for (l, v) in std::mem::take(&mut t.labelled) {
+        let left = Expr { kind: ExprKind::Name(l.text.clone()), span: l.span };
+        let span = Span { end: v.span.end, ..l.span };
+        t.args.push(Expr { kind: ExprKind::Binary { op: BinaryOp::Eq, left: Box::new(left), right: Box::new(v) }, span });
+    }
+    t
+}
+
+/// A pattern guard `some(t) <- e` and the conditions after it (the old form, for the aid).
+fn mark_guard_binds(guard: &[Expr]) {
+    for (i, g) in guard.iter().enumerate() {
+        let ExprKind::Apply { function, args } = &g.kind else { continue };
+        if !matches!(&function.kind, ExprKind::Name(n) if n == BIND_GUARD) || args.len() != 2 {
+            continue;
+        }
+        let binder = match &args[0].value.kind {
+            ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "some") && args.len() == 1 => match &args[0].value.kind {
+                ExprKind::Name(x) if x != "_" => Some(x.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let rest = guard[i + 1..].iter().map(|c| (c.span.start, c.span.end, matches!(&c.kind, ExprKind::Binary { op, .. } if op.level() < BinaryOp::And.level()))).collect();
+        let end = guard.last().map(|c| c.span.end).unwrap_or(g.span.end);
+        let some = binder.is_some();
+        mark(Mark::GuardBind { start: g.span.start, end, binder, value: (args[1].value.span.start, args[1].value.span.end), rest });
+        if some {
+            return;
+        }
+    }
+}
+
+/// `T` read as a type where it is written as one: a capitalised name (`Payment`), applied
+/// (`Run(Self)`), or a type of a part (`source.Record`).
+pub fn as_type(e: &Expr) -> Option<TypeExpr> {
+    let upper = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
+    match &e.kind {
+        ExprKind::Name(n) if upper(n) => Some(TypeExpr::named(Name { text: n.clone(), span: e.span })),
+        // A placeholder where a type goes (2026-12-12): an opaque type named by its text.
+        ExprKind::Placeholder(p) => Some(TypeExpr::named(Name { text: placeholder_type_name(p), span: e.span })),
+        ExprKind::Field { target, field } if upper(field) => match &target.kind {
+            ExprKind::Name(t) => Some(TypeExpr::named(Name { text: format!("{t}.{field}"), span: e.span })),
+            _ => None,
+        },
+        ExprKind::Apply { function, args } if args.iter().all(|a| a.label.is_none()) => {
+            let mut t = as_type(function)?;
+            if !t.args.is_empty() {
+                return None;
+            }
+            t.args = args.iter().map(|a| a.value.clone()).collect();
+            t.span = e.span;
+            Some(t)
+        }
+        _ => None,
+    }
+}
+
+/// The parameters of a function, `p`, `(p : T)`, `(p, q)`: their names and written types.
+pub fn function_params(p: &Expr) -> Option<Vec<(Name, Option<TypeExpr>)>> {
+    match &p.kind {
+        ExprKind::Name(n) if n != "_" => Some(vec![(Name { text: n.clone(), span: p.span }, None)]),
+        ExprKind::Typed { expr, ty } => match &expr.kind {
+            ExprKind::Name(n) => Some(vec![(Name { text: n.clone(), span: expr.span }, Some((**ty).clone()))]),
+            _ => None,
+        },
+        ExprKind::Tuple(xs) => xs.iter().map(|x| function_params(x).and_then(|v| v.into_iter().next())).collect(),
+        _ => None,
+    }
+}
+
+/// `Payment |> all(p -> body)`, `Node |> any(n -> body)` (decided 2026-12-16, core forms Q2 and
+/// its follow-up): over a type, `all` and `any` range over its values (an entity type, its
+/// existing entities), read into the quantifier record every later stage reads. Directly nested
+/// ones of one kind are one record (`every r1, r2 : Run(Self).` as written before).
+fn quantified_over_type(lhs: &Expr, rhs: &Expr, span: Span) -> Option<Expr> {
+    quantified_over(as_type(lhs)?, rhs, span)
+}
+
+fn quantified_over(ty: TypeExpr, rhs: &Expr, span: Span) -> Option<Expr> {
+    let ExprKind::Apply { function, args } = &rhs.kind else { return None };
+    let ExprKind::Name(f) = &function.kind else { return None };
+    let quantifier = match f.as_str() {
+        "all" => Quantifier::Every,
+        "any" => Quantifier::Some,
+        _ => return None,
+    };
+    let [arg] = args.as_slice() else { return None };
+    if arg.label.is_some() {
+        return None;
+    }
+    let ExprKind::ArmFn { pattern, body } = &arg.value.kind else { return None };
+    let params = function_params(pattern)?;
+    let mut binders: Vec<Param> = params.into_iter().map(|(name, _)| Param { name, ty: Some(ty.clone()) }).collect();
+    let mut body = (**body).clone();
+    if let ExprKind::Quantified { quantifier: inner, binders: more, body: b } = &body.kind {
+        if *inner == quantifier {
+            binders.extend(more.iter().cloned());
+            body = (**b).clone();
+        }
+    }
+    Some(Expr { kind: ExprKind::Quantified { quantifier, binders, body: Box::new(body) }, span })
+}
 
 /// The names a pattern binds, read without knowing the constructors: every name in it but `_`
 /// and the built-in constructors, outside a constructor's head. The elaborator drops any that
@@ -363,6 +543,7 @@ impl Parser {
     /// or a pure definition `def` (a scope is one, 2026-12-11).
     fn at_world_start(&self) -> bool {
         matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "type" | "dimension" | "entity" | "given" | "def"))
+            || self.at_kw("asserts")
     }
 
     /// The contextual word `word` followed by a name.
@@ -569,7 +750,11 @@ impl Parser {
                 }
             }
         }
-        Spec { items }
+        let mut spec = Spec { items };
+        if !old_forms() {
+            crate::forms::read_as_before(&mut spec);
+        }
+        spec
     }
 
     /// `@[check fast: 2, thorough: 3]`: a tool instruction (2026-12-12; spelling open).
@@ -581,10 +766,21 @@ impl Parser {
         let mut args = Vec::new();
         while !self.at_sym("]") {
             let label = match (self.tok().clone(), self.tok_at(1)) {
-                (Tok::Ident(l), Tok::Sym(":")) => {
+                (Tok::Ident(l), Tok::Sym(":=")) if !old_forms() => {
                     self.advance();
                     self.advance();
                     Some(l)
+                }
+                (Tok::Ident(l), Tok::Sym(":")) if old_forms() => {
+                    let prev = self.span().end;
+                    self.advance();
+                    let t = self.advance();
+                    mark_label(&t, prev);
+                    Some(l)
+                }
+                (Tok::Ident(l), Tok::Sym(":")) => {
+                    self.fail(format!("a named argument is written `{l} := ...` (decided 2026-12-16, core forms Q4: `:` only gives a type), also in `@[{} ...]`", name.text));
+                    return None;
                 }
                 _ => None,
             };
@@ -667,6 +863,11 @@ impl Parser {
         // `import core exclude count, filter` (S-9, provisional 2026-12-16).
         if library.text == "core" && matches!(self.tok(), Tok::Ident(s) if s == "exclude") {
             self.advance();
+            if !self.open_import_list("exclude") {
+                self.sync_top();
+                return None;
+            }
+            let first = self.span().start;
             let mut exclude = Vec::new();
             loop {
                 match self.name("a core name to exclude") {
@@ -680,12 +881,20 @@ impl Parser {
                     break;
                 }
             }
+            if !self.close_import_list(first) {
+                self.sync_top();
+                return None;
+            }
             return Some(Import { library, names: Vec::new(), exclude, span: self.span_from(start) });
         }
         let result = (|| -> PResult<Vec<Referred>> {
             if !self.eat_kw("refer") {
                 return Err(self.expected(&format!("`refer` and the names to take from library `{}`", library.text)));
             }
+            if !self.open_import_list("refer") {
+                return Err(Failed);
+            }
+            let first = self.span().start;
             let mut names = Vec::new();
             loop {
                 let name = self.name(&format!("a name to take from library `{}`", library.text))?;
@@ -696,7 +905,7 @@ impl Parser {
                 };
                 names.push(Referred { name, local });
                 if !self.eat_sym(",") {
-                    return Ok(names);
+                    return if self.close_import_list(first) { Ok(names) } else { Err(Failed) };
                 }
             }
         })();
@@ -707,6 +916,32 @@ impl Parser {
                 None
             }
         }
+    }
+
+    /// The `[` opening an import list (decided 2026-12-16: `import queue refer [Queue, QueueIn]`).
+    fn open_import_list(&mut self, word: &str) -> bool {
+        if old_forms() {
+            return true;
+        }
+        if self.eat_sym("[") {
+            return true;
+        }
+        let d = self.decl_name();
+        self.fail(format!("the names after `{word}` are a list (decided 2026-12-16): `{word} [A, B]`, in {d}"));
+        false
+    }
+
+    /// The `]` closing an import list; in the old form, where it goes (`first` the first name).
+    fn close_import_list(&mut self, first: usize) -> bool {
+        if old_forms() {
+            mark(Mark::ImportList { first, last_end: self.prev_end() });
+            return true;
+        }
+        if self.eat_sym("]") {
+            return true;
+        }
+        self.expected("`,` or `]` closing the import list");
+        false
     }
 
     fn reopen(&mut self) -> Option<Reopen> {
@@ -764,8 +999,9 @@ impl Parser {
         if self.eat_kw("satisfies") {
             self.decl = Some(what.to_string());
             loop {
+                let from = self.span().start;
                 match self.type_expr(&format!("a contract after `satisfies` in {what}")) {
-                    Ok(t) => satisfies.push(t),
+                    Ok(t) => satisfies.push(mapping_as_written(t, from)),
                     Err(Failed) => {
                         self.sync_member();
                         break;
@@ -1095,6 +1331,13 @@ impl Parser {
                     }
                     narrowed.push(self.expr_level(BinaryOp::Pipe.level() + 1)?);
                 }
+                // `given decodes-big-endian : Record |> all(r -> ...)`: a fact (core forms Q2).
+                if !old_forms() && narrowed.len() == 1 && result.args.is_empty() && !result.maybe {
+                    if let Some(fact) = quantified_over(result.clone(), &narrowed[0], Span { end: self.prev_end(), ..result.span }) {
+                        let result = TypeExpr::named(Name { text: "Prop".into(), span: fact.span });
+                        return Ok(Member::Given(Given { name, params, result, narrowed: Vec::new(), where_clause: None, fact: Some(fact), span: self.span_from(start) }));
+                    }
+                }
                 let where_clause = self.where_clause()?;
                 Member::Given(Given { name, params, result, narrowed, where_clause, fact: None, span: self.span_from(start) })
             }
@@ -1115,8 +1358,15 @@ impl Parser {
                 } else {
                     None
                 };
-                let start_value = if self.eat_sym("=") {
-                    Some(self.expr(&format!("a start value after `=` in {}", self.decl_name()))?)
+                // `:= start` (decided 2026-12-16, core forms Q4: `:=` is a slot taking a value).
+                let start_value = if !old_forms() && self.at_sym("=") {
+                    return Err(self.fail(format!("a state's start value is written `:=` (decided 2026-12-16, core forms Q4): `state {} : ... := ...`{}", name.text, self.in_decl())));
+                } else if self.at_sym(if old_forms() { "=" } else { ":=" }) {
+                    let t = self.advance();
+                    if old_forms() {
+                        mark(Mark::Replace { start: t.span.start, end: t.span.end, with: ":=".into(), what: "start value" });
+                    }
+                    Some(self.expr(&format!("a start value after `:=` in {}", self.decl_name()))?)
                 } else {
                     None
                 };
@@ -1199,6 +1449,14 @@ impl Parser {
     }
 
     fn where_clause(&mut self) -> PResult<Option<Expr>> {
+        // `where` withdrawn (decided 2026-12-16, core forms Q10); a file of a surface of
+        // 2026-12-13 or earlier (`-- (surface: 2026-12-11)`) still reads it, as it reads `deploy`.
+        if self.at_kw("where") && !old_forms() && !reading_withdrawn_deploy_now() {
+            let d = self.decl_name();
+            return Err(self.fail(format!(
+                "`where` is withdrawn (decided 2026-12-16, core forms Q10): a condition on each value of a given is `|> filter(...)` on its type; a relation among its values is a named assumption in the world, `asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)`, in {d}"
+            )));
+        }
         if self.eat_kw("where") {
             Ok(Some(self.expr(&format!("a condition after `where` in {}", self.decl_name()))?))
         } else {
@@ -1286,14 +1544,25 @@ impl Parser {
         if self.eat_sym("(") {
             loop {
                 // `capacity: 8`: a labelled argument (2026-12-13), after the positional ones.
-                if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(":")) {
+                let label_mark = if old_forms() { ":" } else { ":=" };
+                if !old_forms() && matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(":")) {
+                    let l = self.name("a label")?;
+                    return Err(self.fail_at(l.span, format!(
+                        "a named argument is written `{} := ...` (decided 2026-12-16, core forms Q4: `:` only gives a type) in the type `{}`{}",
+                        l.text, name.text, self.in_decl()
+                    )));
+                }
+                if matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(s) if *s == label_mark) {
                     let label = self.name("a label")?;
-                    self.advance(); // `:`
+                    let t = self.advance(); // `:` (`:=`)
+                    if old_forms() {
+                        mark_label(&t, label.span.end);
+                    }
                     let value = self.expr(&format!("a value after `{}:` in the type `{}`{}", label.text, name.text, self.in_decl()))?;
                     labelled.push((label, value));
                 } else if !labelled.is_empty() {
                     return Err(self.expected(&format!(
-                        "a labelled argument (`label: value`) after `{}:` in the type `{}`: positional arguments come first{}",
+                        "a labelled argument (`label := value`) after `{} :=` in the type `{}`: positional arguments come first{}",
                         labelled.last().map(|(l, _)| l.text.clone()).unwrap_or_default(),
                         name.text,
                         self.in_decl()
@@ -1363,7 +1632,18 @@ impl Parser {
             };
             return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
         }
+        if !old_forms() {
+            let at = self.pos;
+            let r = self.action_arms(name, start);
+            if r.is_err() && self.pos >= at {
+                self.skip_to_block_ends(2);
+            }
+            return r;
+        }
+        let params_at = self.at_sym("(").then(|| self.span().start);
         let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+        let params_span = params_at.map(|a| (a, self.prev_end()));
+        let first_clause = self.span().start;
         if self.at_sym("=") {
             return Err(self.fail(format!(
                 "no `=` after the name of {d} (decided 2026-12-08): an action is its clauses, \
@@ -1413,6 +1693,7 @@ impl Parser {
                 while self.eat_sym(",") {
                     guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
                 }
+                mark_guard_binds(&guard);
                 let with_follows = with.is_none() && self.at_kw("with");
                 if !self.at_kw("then") && !with_follows {
                     return Err(self.expected(&format!("`then` after the guard of {d}")));
@@ -1426,7 +1707,7 @@ impl Parser {
         } else if with.is_some() || self.at_member_start() || self.at_container_boundary() {
             // No clauses: an action a contract publishes, by its event's type (`action deliver :
             // T`); the form with typed names is withdrawn (2026-12-16).
-            if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) && !reading_old_handlers_now() {
+            if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) {
                 let ty = |p: &Param| crate::printer::type_expr(p.ty.as_ref().unwrap());
                 let shown = match params.as_slice() {
                     [p] => ty(p),
@@ -1441,7 +1722,110 @@ impl Parser {
         } else {
             return Err(self.expected(&format!("`when` or `then` after the name of {d}")));
         };
+        if effects.is_some() || with.is_some() {
+            let pattern = match params.as_slice() {
+                [] => "()".to_string(),
+                [p] => crate::printer::param(p),
+                ps => format!("({})", ps.iter().map(crate::printer::param).collect::<Vec<_>>().join(", ")),
+            };
+            mark(Mark::Action { action_start: start.start, params: params_span, pattern, first_clause, last_end: self.prev_end() });
+        }
         Ok(Action { name, params, on: None, with, guard, effects, span: self.span_from(start) })
+    }
+
+    /// `action forget`, its arms `k -> when ... then ... end`, `end` (decided 2026-12-16, core
+    /// forms Q5): an action is a family of guarded steps, one per value of its parameters. Its
+    /// parameters are data, named only on the left of `->`: a name, `()` for none, `(m, n)` for
+    /// several. Read into the same record as before (`params`, `guard`, `effects`).
+    fn action_arms(&mut self, name: Name, start: Span) -> PResult<Action> {
+        let d = self.decl_name();
+        if self.at_sym("(") && !self.paren_then_arrow() {
+            let at = self.pos;
+            let ps = self.params().ok();
+            self.pos = at;
+            let names = ps.map(|ps| ps.iter().map(|p| p.name.text.clone()).collect::<Vec<_>>()).unwrap_or_default();
+            let pattern = match names.as_slice() {
+                [] => "()".to_string(),
+                [n] => n.clone(),
+                ns => format!("({})", ns.join(", ")),
+            };
+            return Err(self.fail(format!(
+                "an action's parameters are named on the left of `->` (decided 2026-12-16, core forms Q5: actions are written as arms): \
+                 `action {} {pattern} -> when ... then ... end end`, or on lines of their own, `action {}`, `{pattern} -> when ... then ... end`, `end`",
+                name.text, name.text
+            )));
+        }
+        // `action suspects` alone: an action a contract publishes, with no payload (as `on take`).
+        if self.at_member_start() || self.at_container_boundary() {
+            return Ok(Action { name, params: Vec::new(), on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+        }
+        if self.at_kw("when") || self.at_kw("then") {
+            return Err(self.fail(format!(
+                "an action is a list of arms closed by `end` (decided 2026-12-16, core forms Q5): `action {} () -> when ... then ... end end`, `()` where it takes no parameters",
+                name.text
+            )));
+        }
+        let mut arms: Vec<Action> = Vec::new();
+        loop {
+            let arm_start = self.span();
+            let pattern = if self.at_sym("(") && matches!(self.tok_at(1), Tok::Sym(")")) {
+                self.advance();
+                self.advance();
+                Ok(Expr { kind: ExprKind::Name("()".into()), span: self.span_from(arm_start) })
+            } else {
+                self.expr_level(BinaryOp::Pipe.level() + 1)
+            };
+            let pattern = match pattern {
+                Ok(p) => p,
+                Err(Failed) => return Err(Failed),
+            };
+            let params: Vec<Param> = match &pattern.kind {
+                ExprKind::Name(n) if n == "()" => Vec::new(),
+                _ => match function_params(&pattern) {
+                    Some(ps) => ps.into_iter().map(|(name, ty)| Param { name, ty }).collect(),
+                    None => {
+                        return Err(self.fail_at(arm_start, format!(
+                            "{d}: an action's arm names its parameters (`k ->`, `(m, n) ->`, `() ->`); a pattern that takes them apart is not yet read"
+                        )))
+                    }
+                },
+            };
+            self.expect_sym("->", &format!("`->` after the parameters of an arm of {d}"))?;
+            // `with` (withdrawn 2026-12-12), read only in a file of that surface.
+            let with = if reading_withdrawn_with_now() && self.eat_kw("with") { Some(self.expr(&format!("a provider's action after `with` in {d}"))?) } else { None };
+            let mut guard = Vec::new();
+            if self.eat_kw("when") {
+                guard.push(self.guard_condition(&format!("a condition after `when` in {d}"))?);
+                while self.eat_sym(",") {
+                    guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
+                }
+            }
+            let effects = if with.is_some() && !self.at_kw("then") {
+                None
+            } else if !self.eat_kw("then") {
+                return Err(self.expected(&format!("`then` and the effects of an arm of {d}")));
+            } else {
+                Some(self.then_effects(&d)?)
+            };
+            if !(self.at_kw("end") && !self.end_is_name()) {
+                return Err(self.expected(&format!("`,` or `end` closing the arm of {d} opened at {}:{} (core forms Q8: every block that opens is closed with `end`)", arm_start.line, arm_start.column)));
+            }
+            self.advance();
+            arms.push(Action { name: name.clone(), params, on: None, with, guard, effects, span: self.span_from(start) });
+            if self.at_kw("end") && !self.end_is_name() {
+                self.advance();
+                break;
+            }
+            if self.at_member_start() || self.at_container_boundary() {
+                return Err(self.fail_at(start, format!("{d}: expected `end` closing the action opened at {}:{} (core forms Q8)", start.line, start.column)));
+            }
+        }
+        if arms.len() > 1 {
+            return Err(self.fail_at(start, format!("{d}: an action of several arms is not yet read; write one action per arm for now")));
+        }
+        let mut a = arms.pop().unwrap();
+        a.span = self.span_from(start);
+        Ok(a)
     }
 
     /// A guard condition, or a pattern guard `some(t) <- recorded-at(k)` (decided 2026-12-14,
@@ -1449,6 +1833,20 @@ impl Parser {
     /// of the action. Read as `$bind-guard(pattern, value)`; the printer shows the arrow.
     fn guard_condition(&mut self, what: &str) -> PResult<Expr> {
         let e = self.expr(what)?;
+        // A file of a surface of 2026-12-13 or earlier still reads a pattern guard on a value
+        // that is not a maybe (`keep-for(n) <- dedup`), which has no decided form yet.
+        let dated_sum_guard = reading_withdrawn_deploy_now() && !matches!(&e.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(n) if n == "some"));
+        if !old_forms() && self.at_sym("<-") && !dated_sum_guard {
+            let pat = crate::printer::expr(&e);
+            let inner = match &e.kind {
+                ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "some") && args.len() == 1 => crate::printer::expr(&args[0].value),
+                _ => "x".into(),
+            };
+            return Err(self.fail(format!(
+                "`{pat} <- ...` in a guard is withdrawn (decided 2026-12-16, core forms Q9): a maybe is a collection of at most one, so write `when m |> any({inner} -> ...)`{}",
+                self.in_decl()
+            )));
+        }
         if !self.eat_sym("<-") {
             return Ok(e);
         }
@@ -1499,9 +1897,10 @@ impl Parser {
         };
         self.decl = Some(format!("input `on {}`", head.text));
         let d = self.decl_name();
-        // `on e(m)`: the withdrawn form (a `(` on a later line starts an arm, `() ->`).
-        if (self.at_sym("(") && self.span().line == head.span.line) || self.at_kw("then") {
-            return self.old_input(start, head, head_expr);
+        // `on e(m) then ...`: the withdrawn form; `(` starts an arm (`() ->`, `(s, v) ->`) when
+        // `->` follows its `)` (no line break decides, core forms Q8).
+        if (self.at_sym("(") && !self.paren_then_arrow()) || self.at_kw("then") {
+            return self.old_input(start, head);
         }
         if self.at_kw("when") {
             return Err(self.fail(format!(
@@ -1556,6 +1955,51 @@ impl Parser {
         Ok(handler_from_arms(head, head_expr, arms, binder, span))
     }
 
+    /// Recovery inside a block closed by `end`: skip past `ends` closing `end`s (an arm's and its
+    /// action's), counting the blocks opened on the way, or to the next declaration.
+    fn skip_to_block_ends(&mut self, ends: usize) {
+        let (mut depth, mut seen) = (0usize, 0usize);
+        while !matches!(self.tok(), Tok::Eof) {
+            if depth == 0 && (self.at_member_start() || self.at_top_start()) {
+                return;
+            }
+            if self.at_kw("match") || (self.at_kw("do") && !self.end_is_name()) {
+                depth += 1;
+            } else if self.at_kw("end") && !self.end_is_name() {
+                if depth > 0 {
+                    depth -= 1;
+                } else {
+                    seen += 1;
+                    self.advance();
+                    if seen == ends {
+                        return;
+                    }
+                    continue;
+                }
+            }
+            self.advance();
+        }
+    }
+
+    /// Is the `(` here closed by a `)` followed by `->`?
+    fn paren_then_arrow(&self) -> bool {
+        let mut depth = 0usize;
+        for i in self.pos..self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Sym("(") => depth += 1,
+                Tok::Sym(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.toks.get(i + 1).map(|t| &t.tok), Some(Tok::Sym("->")));
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Record an error at `at`.
     fn fail_at(&mut self, at: Span, message: String) -> Failed {
         self.errors.push(ParseError { line: at.line, column: at.column, declaration: self.decl.clone(), message });
@@ -1591,7 +2035,6 @@ impl Parser {
     /// A handler's arms: as a `match`'s (one column, each on a line of its own), with two more
     /// patterns: `()` (an event with no payload) and `(a, b)` (its parts).
     fn handler_arms(&mut self, d: &str, on: Span) -> PResult<Vec<Arm>> {
-        let column = self.span().column;
         let mut arms = Vec::new();
         loop {
             let patterns = if self.at_sym("(") {
@@ -1623,24 +2066,8 @@ impl Parser {
             }
             arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
             if self.at_kw("end") && !self.end_is_name() {
-                // Read without `end` only by the migration aid (handlers of the morning of
-                // 2026-12-16, ended by layout): there `end` at another column is the container's.
-                if !(reading_old_handlers_now() && self.span().column != on.column) {
-                    self.advance();
-                    return Ok(arms);
-                }
-            }
-            if reading_old_handlers_now() {
-                let next = self.span();
-                let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
-                let is_arm = on_new_line
-                    && next.column == column
-                    && (matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) || s == "some") || self.at_sym("("))
-                    && !self.at_member_start();
-                if !is_arm {
-                    return Ok(arms);
-                }
-                continue;
+                self.advance();
+                return Ok(arms);
             }
             if self.at_member_start() || self.at_container_boundary() {
                 return Err(self.fail_at(on, format!(
@@ -1653,7 +2080,7 @@ impl Parser {
 
     /// The handler form withdrawn on 2026-12-16 (`on e(m) then ...`; a contract's `on send(m :
     /// T)`): an error showing the new form, or, for the migration aid, read as it was.
-    fn old_input(&mut self, start: Span, head: Name, head_expr: Expr) -> PResult<Action> {
+    fn old_input(&mut self, start: Span, head: Name) -> PResult<Action> {
         let d = self.decl_name();
         let at_head = self.pos;
         let mut args = Vec::new();
@@ -1677,8 +2104,7 @@ impl Parser {
                 break;
             }
         }
-        if !reading_old_handlers_now() {
-            let typed = !args.is_empty() && args.iter().all(|(_, t)| t.is_some());
+        let typed = !args.is_empty() && args.iter().all(|(_, t)| t.is_some());
             let message = if typed && !self.at_kw("then") {
                 let ty = |p: &Param| p.ty.as_ref().map(crate::printer::type_expr).unwrap_or_default();
                 let shown = match args.as_slice() {
@@ -1697,43 +2123,12 @@ impl Parser {
                 };
                 let written = if args.is_empty() { format!("on {}", head.text) } else { format!("on {}({})", head.text, args.iter().map(|(p, _)| crate::printer::expr(p)).collect::<Vec<_>>().join(", ")) };
                 format!(
-                    "`{written} then ...` is withdrawn: {HANDLERS_DECIDED}, so a handler is a list of arms, as in `match`, closed by `end`. Write `on {}`, then its arms, `{pattern} -> ...` (a `match` on the payload becomes the arms themselves: `pay(p) -> ...`), then `end`. `allium-explore --migrate FILE` rewrites a spec",
+                    "`{written} then ...` is withdrawn: {HANDLERS_DECIDED}, so a handler is a list of arms, as in `match`, closed by `end`. Write `on {}`, then its arms, `{pattern} -> ...` (a `match` on the payload becomes the arms themselves: `pay(p) -> ...`), then `end`.",
                     head.text
                 )
             };
-            let _ = at_head;
-            return Err(self.fail_at(start, message));
-        }
-        // `on send(m : T)` with no `then`: an input a contract declares (its satisfier handles it).
-        let effects = if self.eat_kw("then") {
-            Some(self.then_effects(&d)?)
-        } else if self.at_member_start() || self.at_container_boundary() {
-            None
-        } else {
-            return Err(self.expected(&format!("`then` after the event of {d} (an input takes no `when`)")));
-        };
-        // The names the patterns bind are the handler's parameters, in order.
-        let mut params: Vec<Param> = Vec::new();
-        for (pat, typed) in &args {
-            match typed {
-                Some(p) => params.push(p.clone()),
-                // `on append(_)`: the event still has this part, unnamed (2026-12-16: a name a
-                // handler never uses is written `_`).
-                None if matches!(&pat.kind, ExprKind::Name(n) if n == "_") => params.push(Param { name: Name { text: "_".into(), span: pat.span }, ty: None }),
-                None => {
-                    for n in pattern_binders(pat) {
-                        if !params.iter().any(|p| p.name.text == n.text) {
-                            params.push(Param { name: n, ty: None });
-                        }
-                    }
-                }
-            }
-        }
-        let call = Expr {
-            kind: ExprKind::Apply { function: Box::new(head_expr), args: args.into_iter().map(|(p, _)| Arg { label: None, value: p }).collect() },
-            span: self.span_from(start),
-        };
-        Ok(Action { name: head, params, on: Some(call), with: None, guard: Vec::new(), effects, span: self.span_from(start) })
+        let _ = at_head;
+        Err(self.fail_at(start, message))
     }
 
     /// The effects after `then`: a list, `nothing changes`, or `()`.
@@ -1765,6 +2160,19 @@ impl Parser {
         if self.at_kw("do") {
             return self.do_effect(what);
         }
+        // `Natural |> all(k -> held(k) := none)`: an effect on every value at once (2026-12-16,
+        // core forms Q2; `all` over a type, as in a claim; spelling provisional).
+        if !old_forms() {
+            if let Some(e) = self.every_effect(what)? {
+                return Ok(e);
+            }
+            if self.at_kw("every") {
+                return Err(self.fail(format!(
+                    "`every k. ...` is withdrawn (decided 2026-12-16, core forms Q2): write the effect on every value as `K |> all(k -> ...)`, `K` the type `k` ranges over{}",
+                    self.in_decl()
+                )));
+            }
+        }
         // `every k. not held(k)`: an effect on every value at once.
         if self.at_kw("every") {
             let at = self.span();
@@ -1781,7 +2189,16 @@ impl Parser {
                 return Err(self.expected(&format!("a name to bind after `every`{}", self.in_decl())));
             }
             self.expect_sym(".", &format!("`.` after the names bound by `every`{}", self.in_decl()))?;
+            let dot_end = self.prev_end();
             let effect = self.effect(what)?;
+            mark(Mark::Quantifier {
+                quantifier: Quantifier::Every,
+                start: at.start,
+                dot_end,
+                body_end: self.prev_end(),
+                binders: binders.iter().map(|b| (b.name.clone(), b.ty.as_ref().map(crate::printer::type_expr))).collect(),
+                effect: true,
+            });
             return Ok(Effect::Every { binders, effect: Box::new(effect) });
         }
         let target = self.expr(what)?;
@@ -1794,6 +2211,34 @@ impl Parser {
         } else {
             Ok(Effect::Bare(target))
         }
+    }
+
+    /// `K |> all(k -> effect)` at the cursor: the effect on every value of `K`. None (and the
+    /// cursor where it was) when the effect does not start so.
+    fn every_effect(&mut self, what: &str) -> PResult<Option<Effect>> {
+        if !matches!(self.tok(), Tok::Ident(s) if s.starts_with(|c: char| c.is_ascii_uppercase())) {
+            return Ok(None);
+        }
+        let (at, errs) = (self.pos, self.errors.len());
+        let ty = self.type_expr("a type");
+        let ahead = matches!(self.tok(), Tok::Sym("|>")) && matches!(self.tok_at(1), Tok::Ident(s) if s == "all") && matches!(self.tok_at(2), Tok::Sym("("));
+        let Ok(ty) = ty.ok().filter(|_| ahead).ok_or(()) else {
+            self.pos = at;
+            self.errors.truncate(errs);
+            return Ok(None);
+        };
+        self.advance();
+        self.advance();
+        self.advance(); // `|>`, `all`, `(`
+        let params = self.expr_level(BinaryOp::Pipe.level() + 1)?;
+        let Some(names) = function_params(&params) else {
+            return Err(self.expected(&format!("the names `{} |> all(` binds, then `->`{}", crate::printer::type_expr(&ty), self.in_decl())));
+        };
+        self.expect_sym("->", &format!("`->` after the names bound by `all`{}", self.in_decl()))?;
+        let effect = self.effect(what)?;
+        self.expect_sym(")", &format!("`)` closing `{} |> all(`{}", crate::printer::type_expr(&ty), self.in_decl()))?;
+        let binders = names.into_iter().map(|(name, _)| Param { name, ty: Some(ty.clone()) }).collect();
+        Ok(Some(Effect::Every { binders, effect: Box::new(effect) }))
     }
 
     /// `name <- step` at the cursor?
@@ -1870,6 +2315,9 @@ impl Parser {
     /// `match e` and its arms. The arms start at one column, each on a line of its own; the
     /// match ends at the first token that is not on a new line at that column.
     fn match_effect(&mut self) -> PResult<Match> {
+        if !old_forms() {
+            return self.match_effect_closed();
+        }
         let start = self.advance().span; // `match`
         let d = self.decl_name();
         let scrutinee = self.expr(&format!("a value to match after `match` in {d}"))?;
@@ -1906,6 +2354,38 @@ impl Parser {
                     )));
                 }
                 break;
+            }
+        }
+        mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
+        Ok(Match { scrutinee, arms, span: self.span_from(start) })
+    }
+
+    /// `match e`, its arms, `end` (decided 2026-12-16, core forms Q8: every block that opens is
+    /// closed with `end`; whitespace carries no structure). An arm's effects, separated by commas,
+    /// run to the next arm or the `end`.
+    fn match_effect_closed(&mut self) -> PResult<Match> {
+        let start = self.advance().span; // `match`
+        let d = self.decl_name();
+        let scrutinee = self.expr(&format!("a value to match after `match` in {d}"))?;
+        let mut arms = Vec::new();
+        loop {
+            let patterns = self.arm_patterns(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}, or `end` closing the match opened at {}:{}", start.line, start.column))?;
+            let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
+            self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
+            let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
+            while self.eat_sym(",") {
+                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+            }
+            arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
+            if self.at_kw("end") && !self.end_is_name() {
+                self.advance();
+                break;
+            }
+            if self.at_member_start() || self.at_container_boundary() {
+                return Err(self.fail_at(start, format!(
+                    "{d}: expected `end` closing the match opened at {}:{} (decided 2026-12-16, core forms Q8: every block that opens is closed with `end`)",
+                    start.line, start.column
+                )));
             }
         }
         Ok(Match { scrutinee, arms, span: self.span_from(start) })
@@ -2017,9 +2497,11 @@ impl Parser {
                 _ => return None,
             },
             Tok::Sym(s) => match *s {
-                "=" => BinaryOp::Eq,
+                "==" if !old_forms() => BinaryOp::Eq,
+                "!=" if !old_forms() => BinaryOp::NotEq,
+                "=" if old_forms() => BinaryOp::Eq,
+                "<>" if old_forms() => BinaryOp::NotEq,
                 "|>" => BinaryOp::Pipe,
-                "<>" => BinaryOp::NotEq,
                 "<" => BinaryOp::Lt,
                 "<=" => BinaryOp::Le,
                 ">" => BinaryOp::Gt,
@@ -2068,10 +2550,23 @@ impl Parser {
             if self.at_kw("in") {
                 return Err(self.fail(format!("{REJECTED_IN}{}", self.in_decl())));
             }
+            // `=` only defines and `<>` is withdrawn (decided 2026-12-16, core forms Q7, Q10).
+            if !old_forms() && (self.at_sym("=") || self.at_sym("<>")) && BinaryOp::Eq.level() >= min {
+                let shown = crate::printer::expr(&lhs);
+                return Err(self.fail(if self.at_sym("=") {
+                    format!("`=` only defines (decided 2026-12-16, core forms Q7); to compare, write `==`: `{shown} == ...`{}", self.in_decl())
+                } else {
+                    format!("`<>` is withdrawn (decided 2026-12-16, core forms Q10); not equal is written `!=`: `{shown} != ...`{}", self.in_decl())
+                }));
+            }
             let Some(op) = self.binary_op() else { break };
             let level = op.level();
             if level < min {
                 break;
+            }
+            if old_forms() && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+                let t = self.span();
+                mark(Mark::Replace { start: t.start, end: t.end, with: if op == BinaryOp::Eq { "==".into() } else { "!=".into() }, what: "comparison" });
             }
             if let Some(prev) = last_non_assoc {
                 if prev.level() == level {
@@ -2097,6 +2592,12 @@ impl Parser {
             };
             last_non_assoc = if op.assoc() == Assoc::None { Some(op) } else { None };
             let span = Span { end: self.prev_end(), ..lhs.span };
+            if op == BinaryOp::Pipe && !old_forms() {
+                if let Some(q) = quantified_over_type(&lhs, &rhs, span) {
+                    lhs = q;
+                    continue;
+                }
+            }
             lhs = Expr {
                 kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) },
                 span,
@@ -2124,6 +2625,20 @@ impl Parser {
             None
         };
         if let Some(q) = quantifier {
+            if !old_forms() {
+                // `every p. ...` withdrawn (decided 2026-12-16, core forms Q2): quantifiers are
+                // functions; `all` and `any` range over any collection, types included.
+                let shown = match q {
+                    Quantifier::Every => "`Payment |> all(p -> ...)`",
+                    Quantifier::Some => "`Payment |> any(p -> ...)`",
+                    Quantifier::No => "`not (Payment |> any(p -> ...))`",
+                };
+                return Err(self.fail(format!(
+                    "`{} x. ...` is withdrawn (decided 2026-12-16, core forms Q2): quantifiers are functions taking a function, and `all` and `any` range over any collection, a type included: write {shown}{}",
+                    q.keyword(),
+                    self.in_decl()
+                )));
+            }
             self.advance();
             return self.quantified(q, start);
         }
@@ -2185,6 +2700,7 @@ impl Parser {
             return Err(self.expected(&format!("a name to bind after `{kw}`{}", self.in_decl())));
         }
         self.expect_sym(".", &format!("`.` after the names bound by `{kw}`{}", self.in_decl()))?;
+        let dot_end = self.prev_end();
         if !self.can_start_expr() {
             return Err(self.expected(&format!("the body of `{kw}` after `.`{}", self.in_decl())));
         }
@@ -2195,7 +2711,10 @@ impl Parser {
             let (save_pos, save_errs) = (self.pos, self.errors.len());
             let mut premises = vec![body.clone()];
             let mut ok = false;
-            while self.eat_sym(",") {
+            let marks_before = MARKS.with(|m| m.borrow().as_ref().map(|v| v.len()));
+            while self.at_sym(",") {
+                let t = self.advance();
+                mark(Mark::Replace { start: t.span.start, end: t.span.end, with: " and".into(), what: "premise" });
                 if !self.can_start_expr() {
                     break;
                 }
@@ -2225,8 +2744,19 @@ impl Parser {
             } else {
                 self.pos = save_pos;
                 self.errors.truncate(save_errs);
+                if let Some(n) = marks_before {
+                    MARKS.with(|m| m.borrow_mut().as_mut().map(|v| v.truncate(n)));
+                }
             }
         }
+        mark(Mark::Quantifier {
+            quantifier,
+            start: start.start,
+            dot_end: dot_end,
+            body_end: self.prev_end(),
+            binders: binders.iter().map(|b| (b.name.clone(), b.ty.as_ref().map(crate::printer::type_expr))).collect(),
+            effect: false,
+        });
         Ok(Expr {
             kind: ExprKind::Quantified { quantifier, binders, body: Box::new(body) },
             span: self.span_from(start),
@@ -2415,6 +2945,9 @@ impl Parser {
     /// (as a `match` among an action's effects). The match ends at the first token that is not
     /// on a new line at that column.
     fn match_expr(&mut self) -> PResult<Expr> {
+        if !old_forms() {
+            return self.match_expr_closed();
+        }
         let start = self.advance().span; // `match`
         let d = self.in_decl();
         let scrutinee = self.expr(&format!("a value to match after `match`{d}"))?;
@@ -2442,7 +2975,68 @@ impl Parser {
                 break;
             }
         }
+        mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
         Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span: self.span_from(start) })
+    }
+
+    /// `match e`, its arms `pattern -> value`, `end` (core forms Q8).
+    fn match_expr_closed(&mut self) -> PResult<Expr> {
+        let start = self.advance().span; // `match`
+        let d = self.in_decl();
+        let scrutinee = self.expr(&format!("a value to match after `match`{d}"))?;
+        let mut arms = Vec::new();
+        loop {
+            let patterns = self.arm_patterns(&format!("a pattern (`true ->`, `some(t) ->`, `_ ->`) in the match{d}, or `end` closing the match opened at {}:{}", start.line, start.column))?;
+            let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
+            self.expect_sym("->", &format!("`->` after the pattern `{shown}`{d}"))?;
+            let body = self.expr(&format!("a value after `->`{d}"))?;
+            arms.extend(patterns.into_iter().map(|pattern| ExprArm { pattern, body: body.clone() }));
+            if self.at_kw("end") && !self.end_is_name() {
+                self.advance();
+                break;
+            }
+            if self.at_member_start() || self.at_container_boundary() || matches!(self.tok(), Tok::Sym(")") | Tok::Sym(",") | Tok::Sym("]")) {
+                return Err(self.fail_at(start, format!(
+                    "expected `end` closing the match opened at {}:{}{d} (decided 2026-12-16, core forms Q8: every block that opens is closed with `end`)",
+                    start.line, start.column
+                )));
+            }
+        }
+        Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span: self.span_from(start) })
+    }
+
+    /// The label of a named argument, `label := value` (decided 2026-12-16, core forms Q4); the
+    /// withdrawn `label: value` and `label = value` are errors showing it.
+    fn call_label(&mut self, callee: &str) -> PResult<Option<String>> {
+        let Tok::Ident(l) = self.tok().clone() else { return Ok(None) };
+        if is_keyword(&l) {
+            return Ok(None);
+        }
+        match self.tok_at(1) {
+            Tok::Sym(":=") if !old_forms() => {
+                self.advance();
+                self.advance();
+                Ok(Some(l))
+            }
+            Tok::Sym(":") if old_forms() => {
+                let prev = self.toks[self.pos].span.end;
+                self.advance();
+                let t = self.advance();
+                mark_label(&t, prev);
+                Ok(Some(l))
+            }
+            Tok::Sym(":") | Tok::Sym("=") if !old_forms() => {
+                let at = self.span();
+                self.advance();
+                self.advance();
+                let shown = if self.can_start_expr() { self.expr_level(BinaryOp::Range.level()).map(|v| crate::printer::expr(&v)).unwrap_or_else(|_| "...".into()) } else { "...".into() };
+                let d = self.in_decl();
+                Err(self.fail_at(at, format!(
+                    "a named argument is written `{l} := {shown}` (decided 2026-12-16, core forms Q4: `:` only gives a type, `=` only defines) in the arguments of {callee}{d}"
+                )))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Application `f(args)`, field access `.name` and the context `@ ctx`.
@@ -2457,14 +3051,7 @@ impl Parser {
                 let mut args = Vec::new();
                 if !self.eat_sym(")") {
                     loop {
-                        let label = match (self.tok().clone(), self.tok_at(1)) {
-                            (Tok::Ident(l), Tok::Sym(":")) if !is_keyword(&l) => {
-                                self.advance();
-                                self.advance();
-                                Some(l)
-                            }
-                            _ => None,
-                        };
+                        let label = self.call_label(&callee)?;
                         let mut value =
                             self.expr(&format!("an argument of {callee}{}", self.in_decl()))?;
                         // `ack-point: on-take | on-applied`: alternatives, in a deployment's call.

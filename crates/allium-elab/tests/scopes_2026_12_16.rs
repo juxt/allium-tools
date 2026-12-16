@@ -175,7 +175,7 @@ fn declaring_a_core_name_without_excluding_it_is_rejected() {
 /// Why: a file may take a core name for itself once it says so; the exclusion is visible.
 #[test]
 fn an_excluded_core_name_may_be_declared_and_the_core_one_is_reached_qualified() {
-    let base = format!("import core exclude count\n{}\ndef count = 1\n", payments());
+    let base = format!("import core exclude [count]\n{}\ndef count = 1\n", payments());
     let spec = allium_surface::parse(&base).unwrap();
     assert!(allium_elab::check_scopes(&spec, &libs(&PAYMENT_LIBRARIES)).is_empty());
     // Excluded and not declared: the bare name is an error, the qualified one is not.
@@ -198,8 +198,8 @@ fn a_core_name_reached_qualified_means_the_same() {
 #[test]
 fn declaration_order_at_the_top_level_does_not_change_the_composition() {
     let src = payments();
-    let moved = variant(&src, "def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)\n", "");
-    let moved = format!("{moved}\ndef same-currency-as(b : Account) = a -> ccy(a) = ccy(b)\n");
+    let moved = variant(&src, "def same-currency-as(b : Account) = a -> ccy(a) == ccy(b)\n", "");
+    let moved = format!("{moved}\ndef same-currency-as(b : Account) = a -> ccy(a) == ccy(b)\n");
     let a = composed(&src, &PAYMENT_LIBRARIES).unwrap();
     let b = composed(&moved, &PAYMENT_LIBRARIES).unwrap();
     assert_eq!(a.len(), b.len());

@@ -1,20 +1,22 @@
 -- DEMO: a team extends library providers with added behaviour and with assertions (CONSTITUTION SEAL-2, METHOD-6).
 
-import kafka-3-7-1 refer Kafka-3-7-1
-import store refer VolatileStore
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import store refer [VolatileStore]
 
 -- A Kafka build with a known bug that re-hands a record after a leader change, and a known wire encoding.
 component OurKafka extends Kafka-3-7-1
-  action leader-changes-and-rehands(c, r, o)
-    when <placeholder: hand(c, r, o) has happened>
-    then <placeholder: the provider emits hand(c, r, o) again: an extension emitting one of the extended provider's
-          own published events>
+  action leader-changes-and-rehands
+    (c, r, o) -> when <placeholder: hand(c, r, o) has happened>
+                 then <placeholder: the provider emits hand(c, r, o) again: an extension emitting one of the extended provider's
+                       own published events>
+                 end
+  end
 
   type Encoding = big-endian | little-endian
   given encoding(r : Record) : Encoding
 
   asserts numbers-big-endian :
-    every r. encoding(r) = big-endian
+    Record |> all(r -> encoding(r) == big-endian)
 end
 
 -- A reader bound to the team's extended provider.
@@ -22,24 +24,24 @@ component AmountReader(source : OurKafka)
   given decoded(r : source.Record) : Money
   given sent-amount(r : source.Record) : Money
   given decodes-big-endian :
-    every r. source.encoding(r) = big-endian implies decoded(r) = sent-amount(r)
+    source.Record |> all(r -> source.encoding(r) == big-endian implies decoded(r) == sent-amount(r))
 
-  state counted(r : source.Record) : Natural = 0
+  state counted(r : source.Record) : Natural := 0
 
   on source.hand
     (c, r, o) -> counted(r) := counted(r) + 1
   end
 
-  guarantee amounts-read-correctly : every r. decoded(r) = sent-amount(r)
+  guarantee amounts-read-correctly : source.Record |> all(r -> decoded(r) == sent-amount(r))
     by decodes-big-endian
 
-  guarantee each-record-counted-once : every r. counted(r) <= 1
+  guarantee each-record-counted-once : source.Record |> all(r -> counted(r) <= 1)
 end
 
 deploy
-  reader = AmountReader(source: OurKafka(acks: all, min-in-sync-replicas: 2, replicas: 3,
-                                         unclean-leader-election: false, auto-commit: false,
-                                         offset-reset: earliest, cleanup: delete))
+  reader = AmountReader(source := OurKafka(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,
+                                         unclean-leader-election-enabled := false, auto-commit := false,
+                                         offset-reset := earliest, cleanup := delete))
 end
 
 -- An assertion the provider's own model contradicts: a volatile cache that never restarts.

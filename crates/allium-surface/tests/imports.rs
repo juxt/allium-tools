@@ -5,8 +5,8 @@ use allium_surface::ast::*;
 use allium_surface::{parse, parse_with_recovery, print};
 
 const HEADER: &str = "library kafka-3-7-1
-import log refer DurableLog
-import store refer VolatileStore as Volatile, DurableStore
+import log refer [DurableLog]
+import store refer [VolatileStore as Volatile, DurableStore]
 
 component Kafka-3-7-1 satisfies DurableLog
 end
@@ -36,7 +36,7 @@ fn imports_print_together_and_round_trip() {
     let spec = parse(HEADER).unwrap();
     let printed = print(&spec);
     assert!(
-        printed.starts_with("library kafka-3-7-1\nimport log refer DurableLog\nimport store refer VolatileStore as Volatile, DurableStore\n\ncomponent"),
+        printed.starts_with("library kafka-3-7-1\nimport log refer [DurableLog]\nimport store refer [VolatileStore as Volatile, DurableStore]\n\ncomponent"),
         "{printed}"
     );
     assert_eq!(parse(&printed).unwrap(), spec);

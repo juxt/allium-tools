@@ -74,7 +74,7 @@ fn fixture_parses() {
     let Item::Deploy(d) = &spec.items[1] else { panic!("expected deploy") };
     let bindings: Vec<&Binding> = d.members.iter().filter_map(|m| match m { DeployMember::Binding(b) => Some(b), _ => None }).collect();
     assert_eq!(bindings.len(), 5);
-    assert_eq!(printer_expr(&bindings[0].alternatives[0]), "Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)");
+    assert_eq!(printer_expr(&bindings[0].alternatives[0]), "Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)");
     // Alternatives explored as the design space; several names sharing one binding.
     assert_eq!(bindings[1].alternatives.len(), 3);
     let names: Vec<&str> = bindings[2].names.iter().map(|n| n.text.as_str()).collect();
@@ -256,22 +256,22 @@ fn printer_canonical_form() {
     let printed = print(&parse_ok(FIXTURE));
     let printed = format!("{printed}{}{}", print(&parse_ok(LOG)), print(&parse_ok(STORE)));
     for expected in [
-        "  action apply(t)\n    when waiting(t),\n         not seen(key(t)),\n         balance(from(t)) >= amount(t)\n    then balance(from(t)) becomes balance(from(t)) - amount(t),",
-        "  action take(t)\n    with source.hand(me, carried-by(t))\n    then waiting(t)\n",
-        "  action commit(p)\n    with source.commit(me, p)\n",
+        "  action apply\n    t -> when waiting(t),\n              not seen(key(t)),\n              balance(from(t)) >= amount(t)\n         then balance(from(t)) becomes balance(from(t)) - amount(t),",
+        "  action take\n    t -> with source.hand(me, carried-by(t))\n         then waiting(t)\n",
+        "  action commit\n    p -> with source.commit(me, p)\n         end\n  end\n",
         "  ghost state applied(t : Transfer) : Count\n",
-        "  guarantee exactly-once : every t. applied(t) <= 1\n    by lockstep\n",
-        "  guarantee conserved : every c. total(balance, c) = total(balance, c) @ initial\n",
-        "  guarantee prompt-answer : ack-point = on-applied implies every t. (acked(t) or declined(t)) before source.committed(me) passes source.offset(carried-by(t))\n",
+        "  guarantee exactly-once : Transfer |> all(t -> applied(t) <= 1)\n    by lockstep\n",
+        "  guarantee conserved : Currency |> all(c -> total(balance, c) == total(balance, c) @ initial)\n",
+        "  guarantee prompt-answer : ack-point == on-applied implies Transfer |> all(t -> (acked(t) or declined(t)) before source.committed(me) passes source.offset(carried-by(t)))\n",
         "  balance, seen = db\n",
         "  db = VolatileStore | DurableStore | TransactionalStore\n",
-        "reopen VolatileStore version 1\n  guarantee crash-preserves-lockstep : (every t. seen(key(t)) = (applied(t) >= 1)) @ after process-restarts\nend\n",
+        "reopen VolatileStore version 1\n  guarantee crash-preserves-lockstep : (Transfer |> all(t -> seen(key(t)) == (applied(t) >= 1))) @ after process-restarts\nend\n",
         "library log version 1\n",
         "component Kafka-3-7-1 satisfies DurableLog\n",
-        "  guarantees kept : every r. acknowledged(r) implies appended(r)\n",
+        "  guarantees kept : Record |> all(r -> acknowledged(r) implies appended(r))\n",
         "  guarantee in-order\n",
-        "  action process-restarts\n    then every k. not held(k)\n",
-        "  action process-restarts\n    then nothing changes\n",
+        "  action process-restarts\n    () -> then Key |> all(k -> not held(k))\n",
+        "  action process-restarts\n    () -> then nothing changes\n",
     ] {
         assert!(printed.contains(expected), "missing:\n{expected}\n--- printed ---\n{printed}");
     }
@@ -281,25 +281,25 @@ fn printer_canonical_form() {
 #[test]
 fn printer_parenthesises_by_structure() {
     let src = "component C
-      guarantee a : (every t. p(t)) implies q
+      guarantee a : (T |> all(t -> p(t))) implies q
       guarantee b : (x implies y) implies z
       guarantee c : x implies (y implies z)
       guarantee d : not (a and b)
-      guarantee e : (a - b) - c = a - (b - c)
-      guarantee f : (x + y) @ previous = x
-      guarantee g : every (n : Node) r. no v. vote(n, r, v) and some q. member(n, q)
+      guarantee e : (a - b) - c == a - (b - c)
+      guarantee f : (x + y) @ previous == x
+      guarantee g : Node |> all(n -> R |> all(r -> not (V |> any(v -> vote(n, r, v) and Q |> any(q -> member(n, q))))))
     end";
     let spec = parse_ok(src);
     let printed = print(&spec);
     assert_eq!(parse_ok(&printed), spec);
     for expected in [
-        "guarantee a : (every t. p(t)) implies q",
+        "guarantee a : T |> all(t -> p(t)) implies q",
         "guarantee b : (x implies y) implies z",
         "guarantee c : x implies y implies z",
         "guarantee d : not (a and b)",
-        "guarantee e : a - b - c = a - (b - c)",
-        "guarantee f : (x + y) @ previous = x",
-        "guarantee g : every (n : Node) r. no v. vote(n, r, v) and some q. member(n, q)",
+        "guarantee e : a - b - c == a - (b - c)",
+        "guarantee f : (x + y) @ previous == x",
+        "guarantee g : Node |> all(n -> R |> all(r -> not (V |> any(v -> vote(n, r, v) and Q |> any(q -> member(n, q))))))",
     ] {
         assert!(printed.contains(expected), "missing `{expected}` in\n{printed}");
     }
@@ -311,9 +311,9 @@ fn printer_parenthesises_by_structure() {
 fn hyphens_join_names_and_spaces_make_subtraction() {
     let spec = parse_ok(
         "component C
-          guarantee a : x-y = x - y
-          guarantee b : f(x)-y = x-1
-          guarantee c : x -y = 2-x -- a comment, not part of `x`
+          guarantee a : x-y == x - y
+          guarantee b : f(x)-y == x-1
+          guarantee c : x -y == 2-x -- a comment, not part of `x`
         end",
     );
     let c = component(&spec);
@@ -336,6 +336,6 @@ fn hyphens_join_names_and_spaces_make_subtraction() {
     assert!(matches!(right.kind, ExprKind::Binary { op: BinaryOp::Sub, .. }));
     // The printer writes a subtraction with spaces, so it reads back the same.
     let printed = print(&spec);
-    assert!(printed.contains("guarantee a : x-y = x - y"), "{printed}");
+    assert!(printed.contains("guarantee a : x-y == x - y"), "{printed}");
     assert_eq!(parse_ok(&printed), spec);
 }

@@ -57,7 +57,9 @@ def start(s : Slot) =
       match placed-at-start(d)
         true  -> some(amount(d))
         false -> none
+      end
     counter(_) -> 0
+  end
 
 -- A predicate read is a request and a reply, like any read. Its argument and the reply's rows still have no type
 -- (F3-03, unchanged).
@@ -76,7 +78,7 @@ def held-on(f : Facility, postings) =
            |> scan(<placeholder: the sum of amount(d) over every d with facility(d) = f and placed-at-start(d); a sum
                     over a set of world values, not over a log, has no form (F3-02)>,
                    (t, x) -> match x
-                     held(_, _, m) -> t + m)
+                     held(_, _, m) -> t + m end)
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
 
@@ -85,7 +87,7 @@ def held-on(f : Facility, postings) =
 -- facility, and this claim no longer counts it. Over `emitted` it counts every hold placed (E03-1).
 contract CreditDesk(postings : AppendLog(Posting))
   guarantee within-limit :
-    every f. held-on(f, postings) |> all(t -> t <= limit(f))
+    Facility |> all(f -> held-on(f, postings) |> all(t -> t <= limit(f)))
 end
 
 -- ── WHAT THE STORE MUST OFFER: A READ OVER A PREDICATE ───────────────────────────────────────────────────
@@ -108,40 +110,46 @@ end
 --                        with. Phantom ALLOWED.
 component PredicateSnapshotStore extends SnapshotStore
   satisfies PredicateReads(requests, replies)
-  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
+  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? := none
 
   on requests.deliver
     read-where(tx, p) -> pred-asked(tx) := some(p)
     _                 -> <placeholder: SnapshotStore's own handler for every other request>
   end
 
-  action answer-where(tx)
-    when open(tx) and pred-asked(tx) <> none
-    then pred-asked(tx) := none,
-         replies.send(matched(tx, <placeholder: the predicate in pred-asked(tx)>,
-                              <placeholder: the matching slots with a value, from tx's snapshot>)),
-         every s. match <placeholder: s matches the predicate>
-                    true  -> read-it(tx, s) := true           -- with or without a value: unbounded in the world,
-                    false -> ()                               -- bounded only by the scope (R03-2)
+  action answer-where
+    tx -> when open(tx) and pred-asked(tx) != none
+          then pred-asked(tx) := none,
+               replies.send(matched(tx, <placeholder: the predicate in pred-asked(tx)>,
+                                    <placeholder: the matching slots with a value, from tx's snapshot>)),
+               Slot |> all(s -> match <placeholder: s matches the predicate>
+                          true  -> read-it(tx, s) := true           -- with or without a value: unbounded in the world,
+                          false -> ()                               -- bounded only by the scope (R03-2)
+                        end)
+          end
+  end
 end
 
 component PredicateLockingStore extends LockingStore
   satisfies PredicateReads(requests, replies)
-  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? = none
+  state pred-asked(tx : Attempt) : <placeholder: the predicate asked for>? := none
 
   on requests.deliver
     read-where(tx, p) -> pred-asked(tx) := some(p)
     _                 -> <placeholder: LockingStore's own handler for every other request>
   end
 
-  action answer-where(tx)
-    when open(tx) and pred-asked(tx) <> none
-         and <placeholder: no other transaction holds a matching slot exclusively>
-    then pred-asked(tx) := none,
-         replies.send(matched(tx, <placeholder: the predicate>, <placeholder: the matching slots with a value>)),
-         every s. match <placeholder: s matches the predicate> and start(s) <> none   -- rows that exist only
-                    true  -> shares(tx, s) := true
-                    false -> ()
+  action answer-where
+    tx -> when open(tx) and pred-asked(tx) != none
+               and <placeholder: no other transaction holds a matching slot exclusively>
+          then pred-asked(tx) := none,
+               replies.send(matched(tx, <placeholder: the predicate>, <placeholder: the matching slots with a value>)),
+               Slot |> all(s -> match <placeholder: s matches the predicate> and start(s) != none   -- rows that exist only
+                          true  -> shares(tx, s) := true
+                          false -> ()
+                        end)
+          end
+  end
 end
 
 -- ── THE CREDIT OFFICER ─────────────────────────────────────────────────────────────────────────────────
@@ -150,8 +158,8 @@ type Step = idle | summing | reading-counter | committing | done
 
 contract OfficerDuty(me : Till, requests : Queue(Request))
   guarantee takes-every-drawdown :
-    every d. till(d) = me and not(placed-at-start(d)) implies
-      eventually(emitted(requests) |> contains(begin(attempt(d, _))))
+    Drawdown |> all(d -> till(d) == me and not(placed-at-start(d)) implies
+      eventually(emitted(requests) |> contains(begin(attempt(d, _)))))
 end
 
 component Officer(
@@ -162,15 +170,17 @@ component Officer(
   touch-counter  : Boolean)                    -- the design choice: also bump a counter row on the facility
   satisfies OfficerDuty(me, requests)
 
-  state scratch.step(d : Drawdown)  : Step    = idle
-  state scratch.tries(d : Drawdown) : Natural = 0
-  state scratch.total(d : Drawdown) : Money(ccy(facility(d)))? = none
+  state scratch.step(d : Drawdown)  : Step    := idle
+  state scratch.tries(d : Drawdown) : Natural := 0
+  state scratch.total(d : Drawdown) : Money(ccy(facility(d)))? := none
 
-  action take(d)
-    when till(d) = me and step(d) = idle and not(placed-at-start(d))
-    then requests.send(begin(attempt(d, tries(d)))),
-         requests.send(read-where(attempt(d, tries(d)), <placeholder: hold(e) with facility(e) = facility(d)>)),
-         step(d) := summing
+  action take
+    d -> when till(d) == me and step(d) == idle and not(placed-at-start(d))
+         then requests.send(begin(attempt(d, tries(d)))),
+              requests.send(read-where(attempt(d, tries(d)), <placeholder: hold(e) with facility(e) = facility(d)>)),
+              step(d) := summing
+         end
+  end
 
   -- `decide` was its own action, fired once the sum and (if asked) the counter were in. With every reply now handled
   -- where it arrives, the decision moved into the handler, written twice: once after the sum when no counter is read,
@@ -178,7 +188,7 @@ component Officer(
   -- shared lock that makes two officers deadlock rather than both commit.
   on replies.deliver
     matched(attempt(d, n), _, found) ->
-      match till(d) = me and n = tries(d) and step(d) = summing
+      match till(d) == me and n == tries(d) and step(d) == summing
         true ->
           total(d) := some(<placeholder: the sum of the values in `found`; `found` is not a log, so `reduce` may
                             not apply (F3-03)>),
@@ -192,9 +202,12 @@ component Officer(
                          requests.send(commit(attempt(d, n))),
                          step(d) := committing
                 false -> step(d) := done
+              end
+          end
         false -> ()
+      end
     read-value(attempt(d, n), counter(_), c) ->
-      match till(d) = me and n = tries(d) and step(d) = reading-counter and total(d) <> none
+      match till(d) == me and n == tries(d) and step(d) == reading-counter and total(d) != none
         true ->
           match own-or(total(d), 0) + amount(d) <= limit(facility(d))
             true  -> requests.send(write(attempt(d, n), hold(d), some(amount(d)))),
@@ -203,17 +216,21 @@ component Officer(
                      requests.send(commit(attempt(d, n))),
                      step(d) := committing
             false -> step(d) := done
+          end
         false -> ()
+      end
     read-value(_, hold(_), _) -> ()                  -- this officer never reads a hold by its row
     outcome(attempt(d, n), o) ->
-      match till(d) = me and n = tries(d) and step(d) = committing
+      match till(d) == me and n == tries(d) and step(d) == committing
         true ->
           match o
             committed -> step(d) := done
             aborted   -> step(d) := idle,
                          tries(d) := tries(d) + 1,
                          total(d) := none
+          end
         false -> ()
+      end
   end
 end
 
@@ -227,24 +244,24 @@ component CreditSystem(
   touch-counter : Boolean)
   satisfies CreditDesk(postings)
 
-  officer-1 = Officer(requests: requests, replies: replies, scratch: scratch-1, me: till-1, touch-counter: touch-counter)
-  officer-2 = Officer(requests: requests, replies: replies, scratch: scratch-2, me: till-2, touch-counter: touch-counter)
+  officer-1 = Officer(requests := requests, replies := replies, scratch := scratch-1, me := till-1, touch-counter := touch-counter)
+  officer-2 = Officer(requests := requests, replies := replies, scratch := scratch-2, me := till-2, touch-counter := touch-counter)
 end
 
 deploy
-  requests = Queue(Request, capacity: 0, full: block)
-  replies  = Queue(DbReply, capacity: 0, full: block)
-  postings = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,   -- its losses fire on their own;
-                         unclean-leader-election: false, auto-commit: false) -- not load-bearing here
-  db  = PredicateSnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write)
-      | PredicateLockingStore(requests: requests, replies: replies, changes: postings)
-      | PredicateSnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)
-  system = CreditSystem(postings: postings, requests: requests, replies: replies, books: db,
-                        scratch-1: SteadyMemory, scratch-2: SteadyMemory, touch-counter: false | true)
+  requests = Queue(Request, capacity := 0, full := block)
+  replies  = Queue(DbReply, capacity := 0, full := block)
+  postings = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,   -- its losses fire on their own;
+                         unclean-leader-election-enabled := false, auto-commit := false) -- not load-bearing here
+  db  = PredicateSnapshotStore(requests := requests, replies := replies, changes := postings, check := write-write)
+      | PredicateLockingStore(requests := requests, replies := replies, changes := postings)
+      | PredicateSnapshotStore(requests := requests, replies := replies, changes := postings, check := read-write)
+  system = CreditSystem(postings := postings, requests := requests, replies := replies, books := db,
+                        scratch-1 := SteadyMemory, scratch-2 := SteadyMemory, touch-counter := false | true)
 end
 
 -- Two drawdowns placed at the start (30 + 30 = 60) and two new ones of 30 each.
-def two-officers = scope(sizes: { Facility: 1, Drawdown: 4 }, depth: 14)
+def two-officers = scope(sizes := { Facility: 1, Drawdown: 4 }, depth := 14)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
 

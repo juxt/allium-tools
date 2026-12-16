@@ -61,7 +61,7 @@ fn true_false_and_underscore_are_arms_and_a_unit_stays_on_its_line() {
     // A handler whose arm takes its payload apart is a `match` on the payload (2026-12-16).
     assert_eq!(arms("replies.deliver"), ["answered(p, a)"]);
     // `tries(p) + 1` ends its line: the `false` below starts an arm, not a quantity `1 false`.
-    let src = "component C\n  action a(p)\n    then match x\n      true  -> n := n + 1\n      false -> n := 0\nend\n";
+    let src = "component C\n  action a\n    p -> then match x\n           true  -> n := n + 1\n           false -> n := 0\n         end\n         end\n  end\nend\n";
     assert_eq!(errors(src), Vec::<String>::new());
 }
 

@@ -88,21 +88,3 @@ fn a_contract_states_an_events_type() {
     }
 }
 
-#[test]
-fn the_migration_rewrites_each_old_form_and_checks_it_reads_the_same() {
-    let old = "contract Q(T : Type)\n  on send(m : T)\n  action deliver(m : T)   -- the consumer's end\nend\n\ncomponent C(r : QueueOut(Request), timer : Timeout(P))\n  state taken : Natural = 0\n\n  on r.deliver(m) then\n    match m\n      pay(p) ->\n        taken := taken + 1\n\n  on timer.fires(p)\n    then taken := 0\n\n  on crash then ()\nend\n";
-    let m = migrate::handlers(old).unwrap();
-    assert_eq!(
-        m.text,
-        "contract Q(T : Type)\n  on send : T\n  action deliver : T   -- the consumer's end\nend\n\ncomponent C(r : QueueOut(Request), timer : Timeout(P))\n  state taken : Natural = 0\n\n  on r.deliver\n    pay(p) ->\n      taken := taken + 1\n  end\n\n  on timer.fires\n    p -> taken := 0\n  end\n\n  on crash\n    () -> ()\n  end\nend\n"
-    );
-    assert_eq!(m.notes.len(), 5, "{:?}", m.notes);
-    assert!(m.notes[2].starts_with("line 9: `on r.deliver(m) then` -> `on r.deliver` with the arms of `match m`, and `end`"), "{:?}", m.notes);
-    // The new text reads; the old one does not.
-    assert!(errors(&m.text).is_empty());
-    assert_eq!(errors(old).len(), 5);
-    // Run again, it changes nothing.
-    let again = migrate::handlers(&m.text).unwrap();
-    assert_eq!(again.text, m.text);
-    assert!(again.notes.is_empty());
-}

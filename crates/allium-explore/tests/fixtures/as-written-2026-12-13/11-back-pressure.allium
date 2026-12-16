@@ -43,13 +43,13 @@
 -- designs are one binding of the queue's full policy each, so "fixing a parameter by extension" (11-6) is no longer
 -- needed: a composition binds the queue.
 
-import buffer refer FullPolicy, block, reject, drop-newest, drop-oldest   -- the policy names; Queue is not written
-import time refer Timeout, AnyTimeTimeout
-import network refer Site, PartitionedLink
-import channel refer UnreliableChannel
-import kafka-3-7-1 refer Kafka-3-7-1
-import store refer RecordStore, Memory
-import log refer AppendLog
+import buffer refer [FullPolicy, block, reject, drop-newest, drop-oldest]   -- the policy names; Queue is not written
+import time refer [Timeout, AnyTimeTimeout]
+import network refer [Site, PartitionedLink]
+import channel refer [UnreliableChannel]
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import store refer [RecordStore, Memory]
+import log refer [AppendLog]
 -- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)`, the effect `q.send(x)`, room granted by a
 -- blocking queue, and refusal and dropping as the queue's own events; it names none of those events. Written here as
 -- `<placeholder: delivery from q>(x)`, `<placeholder: rejection by q>(x)`, `<placeholder: drop by q>(x)` and
@@ -65,11 +65,12 @@ type Outcome = processed(x : Request) | turned-away(x : Request) | discarded(x :
 
 type Caller = client-1 | client-2
 given x1 : Request
-given x2 : Request |> filter(x -> x <> x1)
+given x2 : Request |> filter(x -> x != x1)
 def client-of(x : Request) : Caller =
-  match x = x1
+  match x == x1
     true  -> client-1
     false -> client-2
+  end
 
 -- The design space: the four full policies on a bounded queue, and a queue with no bound living in finite memory.
 type QueueDesign = bounded(policy : FullPolicy) | in-memory
@@ -103,10 +104,10 @@ component InMemoryQueue(Item : Type, memory : Natural)
   satisfies <placeholder: the Queue contract with capacity unbounded, whose promise never to fill this breaks>
 
   -- sealed: the model
-  state held(n : Natural) : Item? = none
-  state head : Natural = 0
-  state tail : Natural = 0
-  state up : Boolean = true
+  state held(n : Natural) : Item? := none
+  state head : Natural := 0
+  state tail : Natural := 0
+  state up : Boolean := true
 
   on <placeholder: a producer's send to this queue>
     x ->
@@ -122,6 +123,8 @@ component InMemoryQueue(Item : Type, memory : Natural)
               up := false,
               head := tail,
               <placeholder: every held(n) := none: an assignment over all keys>
+          end
+      end
   end
 
   action <placeholder: this queue's delivery to its consumer>(x)
@@ -130,8 +133,10 @@ component InMemoryQueue(Item : Type, memory : Natural)
          head := head + 1
 
   action restarts
-    when up = false
-    then up := true
+    () -> when up == false
+          then up := true
+          end
+  end
 end
 
 -- ── THE WORKER ─────────────────────────────────────────────────────────────────────────────────────────
@@ -140,9 +145,9 @@ end
 -- It hears the queue's refusals and drops as well as the producer does: an output reaches every component that
 -- takes it as input.
 component Worker(
-  requests : Queue(Request, capacity: _, full: _),
-  to-1     : Queue(Request, capacity: _, full: _),
-  to-2     : Queue(Request, capacity: _, full: _),
+  requests : Queue(Request, capacity := _, full := _),
+  to-1     : Queue(Request, capacity := _, full := _),
+  to-2     : Queue(Request, capacity := _, full := _),
   order    : Order,
   sent     : AppendLog(Request, order),            -- the clients' log, here only for the contract
   outcomes : AppendLog(Outcome, order))
@@ -154,6 +159,7 @@ component Worker(
       match client-of(x)
         client-1 -> to-1.send(x)
         client-2 -> to-2.send(x)
+      end
   end
 
   on <placeholder: rejection by requests>
@@ -176,17 +182,17 @@ component RetryingClient(
   x        : Request,
   full     : FullPolicy,
   retry    : Retry,
-  requests : Queue(Request, capacity: _, full: _),
-  replies  : Queue(Request, capacity: _, full: _),
+  requests : Queue(Request, capacity := _, full := _),
+  replies  : Queue(Request, capacity := _, full := _),
   timer    : Timeout(Request),
   order    : Order,
   sent     : AppendLog(Request, order),
   scratch  : RecordStore)
 
-  state scratch.tries : Natural = 0                -- messages sent for x
-  state scratch.owed  : Boolean = true             -- a message to send: the first, or a retry
-  state scratch.room  : Boolean = false            -- room held on a blocking queue
-  state scratch.done  : Boolean = false
+  state scratch.tries : Natural := 0                -- messages sent for x
+  state scratch.owed  : Boolean := true             -- a message to send: the first, or a retry
+  state scratch.room  : Boolean := false            -- room held on a blocking queue
+  state scratch.done  : Boolean := false
 
   on <placeholder: room granted by requests to this producer>
     () ->
@@ -194,17 +200,19 @@ component RetryingClient(
   end
 
   action sends
-    when owed = true, done = false, full <> block or room = true
-    then owed := false,
-         room := false,
-         tries := tries + 1,
-         sent.append(x),
-         requests.send(x),
-         timer.set(x)
+    () -> when owed == true, done == false, full != block or room == true
+          then owed := false,
+               room := false,
+               tries := tries + 1,
+               sent.append(x),
+               requests.send(x),
+               timer.set(x)
+          end
+  end
 
   on timer.fires
     k ->
-      match done = false and owed = false
+      match done == false and owed == false
         false ->
           ()                                         -- a firing after the outcome, or while a send is still owed
         true ->
@@ -215,13 +223,17 @@ component RetryingClient(
               match tries <= n
                 true  -> owed := true
                 false -> done := true
+              end
+          end
+      end
   end
 
   on <placeholder: rejection by requests>
     y ->
-      match y = x and done = false
+      match y == x and done == false
         true  -> done := true, timer.cancel(x)       -- turned away: an answer
         false -> ()                                  -- another client's message, or after I gave up
+      end
   end
 
   -- A late reply (I gave up, then the worker reached one of my messages) is ignored: useless work, not an error.
@@ -230,6 +242,7 @@ component RetryingClient(
       match done
         false -> done := true, timer.cancel(x)
         true  -> ()
+      end
   end
 end
 
@@ -245,21 +258,22 @@ component OverloadedIntake(
   satisfies Intake(order, sent, outcomes)
 
   requests = match design
-               bounded(p) -> Queue(Request, capacity: 3, full: p)
-               in-memory  -> InMemoryQueue(Item: Request, memory: 3)    -- the catalogue's "memory holds 3"
-  reply-1  = Queue(Request, capacity: unbounded, full: block)
-  reply-2  = Queue(Request, capacity: unbounded, full: block)
+               bounded(p) -> Queue(Request, capacity := 3, full := p)
+               in-memory  -> InMemoryQueue(Item := Request, memory := 3)    -- the catalogue's "memory holds 3"
+             end
+  reply-1  = Queue(Request, capacity := unbounded, full := block)
+  reply-2  = Queue(Request, capacity := unbounded, full := block)
   timer-1  = AnyTimeTimeout(Request)
   timer-2  = AnyTimeTimeout(Request)
 
-  worker   = Worker(requests: requests, to-1: reply-1, to-2: reply-2, sent: sent, outcomes: outcomes)
-  caller-1 = RetryingClient(x: x1, full: <placeholder: the policy of `requests`; for in-memory anything but block, since a
+  worker   = Worker(requests := requests, to-1 := reply-1, to-2 := reply-2, sent := sent, outcomes := outcomes)
+  caller-1 = RetryingClient(x := x1, full := <placeholder: the policy of `requests`; for in-memory anything but block, since a
                                                    queue with no bound grants no room, as I read it>,
-                            retry: retry, requests: requests, replies: reply-1, timer: timer-1, sent: sent,
-                            scratch: client-memory)
-  caller-2 = RetryingClient(x: x2, full: <placeholder: as for caller-1>,
-                            retry: retry, requests: requests, replies: reply-2, timer: timer-2, sent: sent,
-                            scratch: client-memory)
+                            retry := retry, requests := requests, replies := reply-1, timer := timer-1, sent := sent,
+                            scratch := client-memory)
+  caller-2 = RetryingClient(x := x2, full := <placeholder: as for caller-1>,
+                            retry := retry, requests := requests, replies := reply-2, timer := timer-2, sent := sent,
+                            scratch := client-memory)
 end
 -- The client's `full` is the queue's policy, which the composition chose a line above inside a `match` on `design`;
 -- there is no way to read it back out of `requests`.
@@ -276,31 +290,33 @@ entity ClerkRecord
 -- it can hand only while it holds room; that wait is the pipeline stall the FAQ says never happens.
 component ClerkSide(
   full     : FullPolicy,
-  outbound : Queue(ClerkRecord, capacity: _, full: _),
+  outbound : Queue(ClerkRecord, capacity := _, full := _),
   order    : Order,
   handed   : AppendLog(ClerkRecord, order),
   scratch  : RecordStore)
 
-  state scratch.given(r : ClerkRecord) : Boolean = false
-  state scratch.room : Boolean = false
+  state scratch.given(r : ClerkRecord) : Boolean := false
+  state scratch.room : Boolean := false
 
   on <placeholder: room granted by outbound to this producer>
     () ->
       room := true
   end
 
-  action hands(r)
-    when given(r) = false, full <> block or room = true
-    then given(r) := true,
-         room := false,
-         handed.append(r),
-         outbound.send(r)
+  action hands
+    r -> when given(r) == false, full != block or room == true
+         then given(r) := true,
+              room := false,
+              handed.append(r),
+              outbound.send(r)
+         end
+  end
 end
 
 -- The writer thread: takes from the outbound queue and puts each record on the wire. The drop counter: Achronic's
 -- `dropCount`, a counter, not a record of which.
 component WriterThread(
-  outbound : Queue(ClerkRecord, capacity: _, full: _),
+  outbound : Queue(ClerkRecord, capacity := _, full := _),
   wire     : <placeholder: Channel(ClerkRecord, …), its sites, orders and logs>)
 
   on <placeholder: delivery from outbound>
@@ -309,8 +325,8 @@ component WriterThread(
   end
 end
 
-component DropCounter(outbound : Queue(ClerkRecord, capacity: _, full: _), scratch : RecordStore)
-  state scratch.drops : Natural = 0
+component DropCounter(outbound : Queue(ClerkRecord, capacity := _, full := _), scratch : RecordStore)
+  state scratch.drops : Natural := 0
 
   on <placeholder: drop by outbound>
     r ->
@@ -343,17 +359,17 @@ component FederatedPair(
   satisfies <placeholder: NothingDropped(handed, delivered) when policy = block; SlowPeerIsolated when policy is not
              block>
 
-  outbound = Queue(ClerkRecord, capacity: capacity, full: policy)
-  clerk    = ClerkSide(full: policy, outbound: outbound, handed: handed, scratch: Memory)
-  writer   = WriterThread(outbound: outbound, wire: wire)
-  counter  = DropCounter(outbound: outbound, scratch: Memory)
+  outbound = Queue(ClerkRecord, capacity := capacity, full := policy)
+  clerk    = ClerkSide(full := policy, outbound := outbound, handed := handed, scratch := Memory)
+  writer   = WriterThread(outbound := outbound, wire := wire)
+  counter  = DropCounter(outbound := outbound, scratch := Memory)
 end
 
 -- The code as written, and the code as the docs describe it. The docs' version is knowledge asserted about the
 -- code's; the tool checks it against what the component does.
 component FederationAsCoded(wire : <placeholder: as in WriterThread>, order : Order,
                             handed : AppendLog(ClerkRecord, order), delivered : AppendLog(ClerkRecord, _))
-  pair = FederatedPair(policy: drop-newest, capacity: 8192, wire: wire, handed: handed, delivered: delivered)
+  pair = FederatedPair(policy := drop-newest, capacity := 8192, wire := wire, handed := handed, delivered := delivered)
 end
 
 component FederationAsDocumented extends FederationAsCoded
@@ -366,33 +382,33 @@ end
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
 
 deploy
-  log = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                    auto-commit: false)
+  log = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                    auto-commit := false)
 
   intake = OverloadedIntake(
-    design:        in-memory | bounded(block) | bounded(reject) | bounded(drop-newest) | bounded(drop-oldest),
-    retry:         none | fixed(2),
-    client-memory: Memory | SteadyMemory,
-    sent:          log,
-    outcomes:      log)
+    design :=        in-memory | bounded(block) | bounded(reject) | bounded(drop-newest) | bounded(drop-oldest),
+    retry :=         none | fixed(2),
+    client-memory := Memory | SteadyMemory,
+    sent :=          log,
+    outcomes :=      log)
 
   here = <placeholder: a Site>
   peer = <placeholder: a Site>
   federation = FederatedPair(
-    policy:    drop-newest | block,                 -- the code, and what the docs say
-    capacity:  8192,                                -- <placeholder: explored at 2 as a stand-in for 8192; no way to
+    policy :=    drop-newest | block,                 -- the code, and what the docs say
+    capacity :=  8192,                                -- <placeholder: explored at 2 as a stand-in for 8192; no way to
                                                     --  say "this value, shrunk for exploration">
-    wire:      UnreliableChannel(Message: ClerkRecord, from: here, to: peer,
-                                 link: PartitionedLink(first: here, second: peer, one-way: false, may-heal: true),
-                                 sender-order: <placeholder>, receiver-order: <placeholder>,
-                                 sent: <placeholder>, delivered: <placeholder>,
-                                 may-lose: false, may-duplicate: false, may-reorder: false),
-    handed:    log,
-    delivered: <placeholder: the wire's `delivered` log, the same log as the channel's parameter above>)
+    wire :=      UnreliableChannel(Message := ClerkRecord, from := here, to := peer,
+                                 link := PartitionedLink(first := here, second := peer, one-way := false, may-heal := true),
+                                 sender-order := <placeholder>, receiver-order := <placeholder>,
+                                 sent := <placeholder>, delivered := <placeholder>,
+                                 may-lose := false, may-duplicate := false, may-reorder := false),
+    handed :=    log,
+    delivered := <placeholder: the wire's `delivered` log, the same log as the channel's parameter above>)
   <placeholder: also deploy FederationAsDocumented, so its assertions are checked against FederationAsCoded>
 end
 
-def small = scope(sizes: { Request: 2, ClerkRecord: 3 }, depth: 14)
+def small = scope(sizes := { Request: 2, ClerkRecord: 3 }, depth := 14)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand, not tool output) ──────────────────────────────────────
 --

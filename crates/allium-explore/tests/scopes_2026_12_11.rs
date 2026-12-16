@@ -18,11 +18,11 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 const MORE: &str = "
 def deep        = quick |> deeper(20) |> with-size(IdempotencyKey, 2)
 def shallower   = quick |> deeper(5)
-def misspelt    = scope(sizes: { Transfr: 1 }, depth: 3)
-def closed      = scope(sizes: { Answer: 2 }, depth: 3)
-def none-at-all = scope(sizes: { Transfer: 0 }, depth: 3)
-def shared-keys = scope(sizes: { Transfer: 2, IdempotencyKey: 1 }, depth: 3)
-def one-account = scope(sizes: { Account: 1 }, depth: 3)
+def misspelt    = scope(sizes := { Transfr: 1 }, depth := 3)
+def closed      = scope(sizes := { Answer: 2 }, depth := 3)
+def none-at-all = scope(sizes := { Transfer: 0 }, depth := 3)
+def shared-keys = scope(sizes := { Transfer: 2, IdempotencyKey: 1 }, depth := 3)
+def one-account = scope(sizes := { Account: 1 }, depth := 3)
 ";
 
 fn spec_text(extra: &str) -> String {
@@ -232,7 +232,7 @@ fn only_values_that_pass_the_filters_are_built() {
         "  |> filter(a -> a <> from(t))",
         "  |> filter(differs-from(from(t)))",
         1,
-    ) + "\ndef differs-from(b : Account, a : Account) : Boolean = a <> b\n";
+    ) + "\ndef differs-from(b : Account, a : Account) : Boolean = a != b\n";
     assert_eq!(filtered(&named), as_written);
     // Without the second filter, the explorer also builds transfers to the debited account.
     let open = spec_text("").replacen("\n  |> filter(a -> a <> from(t))", "", 1);
@@ -291,6 +291,6 @@ fn a_filter_named_by_a_definition_discards_partners_in_another_currency() {
 /// explorer reported that the author's filter discards every candidate.
 #[test]
 fn a_filter_excluding_the_given_s_parameter_still_admits_instances() {
-    let (n, keeps) = partnered("def other-than(b : Account) = a -> a <> b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))", |_, _, same| !same);
+    let (n, keeps) = partnered("def other-than(b : Account) = a -> a != b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))", |_, _, same| !same);
     assert!(n > 0 && keeps, "{n} {keeps}");
 }

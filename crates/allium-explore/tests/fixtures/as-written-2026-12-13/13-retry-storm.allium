@@ -42,9 +42,9 @@
 -- that fail together retry together) beside the rate watch that says what the bank means. Friction:
 -- friction/probability-and-bounded.md (PB-*).
 
-import time refer Clock, ReferenceClock, Timer, ClockTimer
-import store refer RecordStore, Memory
-import log refer AppendLog
+import time refer [Clock, ReferenceClock, Timer, ClockTimer]
+import store refer [RecordStore, Memory]
+import log refer [AppendLog]
 -- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)`, the effect `q.send(x)`, and refusal as the
 -- queue's own event; it names none of those events, and says nothing of how a consumer takes its next item. Written
 -- here as `<placeholder: delivery from q>(x)`, `<placeholder: rejection by q>(x)` and the effect
@@ -86,16 +86,18 @@ def refill(r : Retry, t : Natural) : Natural =
       match t < n
         true  -> t + 1
         false -> t
+      end
     none        -> t
     fixed(_)    -> t
     backoff(_)  -> t
     breaker(_)  -> t
     jittered(_) -> t
+  end
 
 def count-completed(log) = log |> filter(completed(_)) |> reduce(0, (n, _) -> n + 1)
 -- <placeholder: the type of `log`, a view of a log of Activity>
 
-def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+def before(log, y) = log |> take-while(e -> id(e) != id(y))
 -- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
 
 -- ── THE CONFIGURATION CHECK ────────────────────────────────────────────────────────────────────────────
@@ -111,6 +113,7 @@ def worst-messages(r : Retry) : Natural =
     budget(n)  -> 1 + n
     breaker(_) -> 1
     jittered(n) -> 1 + n
+  end
 
 -- ── RANDOM DELAYS (2026-12-13) ─────────────────────────────────────────────────────────────────────────
 
@@ -127,6 +130,7 @@ def retry-delay(r : Retry, k : Natural) : Distribution(Natural) =
     budget(_)   -> uniform([0])
     none        -> uniform([0])
     breaker(_)  -> uniform([0])
+  end
 
 def retries-after-failure(r : Retry) : Boolean =
   match r
@@ -136,13 +140,14 @@ def retries-after-failure(r : Retry) : Boolean =
     backoff(_)  -> true
     budget(_)   -> true
     jittered(_) -> true
+  end
 
 -- Two gateways that failed in the same tick, each drawing its k-th delay: do their retries land in the same tick?
 def same-tick(r : Retry, k : Natural) : Distribution(Boolean) =
   do
     first  <- retry-delay(r, k)
     second <- retry-delay(r, k)
-    first = second
+    first == second
   end
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
@@ -173,8 +178,8 @@ contract Drains(order : Order, work : AppendLog(Work, order), activity : AppendL
 
   -- Everything it takes, it answers within 14 ticks: 2 of work, and a slowdown of at most 12.
   guarantee drains :
-    every x. emitted(work) |> contains(took(x)) implies
-      emitted(work) |> responds(took(x), answered(x), within(clock, 14))
+    Authorisation |> all(x -> emitted(work) |> contains(took(x)) implies
+      emitted(work) |> responds(took(x), answered(x), within(clock, 14)))
 
   -- A slowdown ends within 12 ticks.
   guarantee recovers :
@@ -191,9 +196,9 @@ end
 -- ── THE AUTHORISER (the callee) ────────────────────────────────────────────────────────────────────────
 
 component Authoriser(
-  requests : Queue(Authorisation, capacity: _, full: _),
-  to-1     : Queue(Answer, capacity: _, full: _),
-  to-2     : Queue(Answer, capacity: _, full: _),
+  requests : Queue(Authorisation, capacity := _, full := _),
+  to-1     : Queue(Answer, capacity := _, full := _),
+  to-2     : Queue(Answer, capacity := _, full := _),
   order    : Order,
   work     : AppendLog(Work, order),
   activity : AppendLog(Activity, order),
@@ -201,17 +206,19 @@ component Authoriser(
   clock    : Clock)
   satisfies Drains(order, work, activity, clock)
 
-  state scratch.working  : Authorisation? = none
-  state scratch.asked    : Boolean = false            -- asked the queue for its next item, not yet delivered
-  state scratch.slowed   : Boolean = false
-  state scratch.was-slow : Boolean = false
+  state scratch.working  : Authorisation? := none
+  state scratch.asked    : Boolean := false            -- asked the queue for its next item, not yet delivered
+  state scratch.slowed   : Boolean := false
+  state scratch.was-slow : Boolean := false
 
   -- Pulls one item at a time. A queue that pushed would hand it items it cannot refuse while it is busy, and its own
   -- state would become the unbounded buffer.
   action asks-for-next
-    when working = none, asked = false, slowed = false
-    then asked := true,
-         <placeholder: ask requests for its next item>
+    () -> when working == none, asked == false, slowed == false
+          then asked := true,
+               <placeholder: ask requests for its next item>
+          end
+  end
 
   on <placeholder: delivery from requests>
     x ->
@@ -221,25 +228,32 @@ component Authoriser(
   end
 
   -- Answers whether or not anyone is still waiting: it cannot know. That is the wasted work.
-  action answers(x)
-    when working = some(x), slowed = false
-    then working := none,
-         work.append(answered(x)),
-         match gateway-of(x)
-           gateway-1 -> to-1.send(authorised(x))
-           gateway-2 -> to-2.send(authorised(x))
+  action answers
+    x -> when working == some(x), slowed == false
+         then working := none,
+              work.append(answered(x)),
+              match gateway-of(x)
+                gateway-1 -> to-1.send(authorised(x))
+                gateway-2 -> to-2.send(authorised(x))
+              end
+         end
+  end
 
   -- The trigger.
   action slows
-    when slowed = false, was-slow = false
-    then slowed := true,
-         was-slow := true,
-         activity.append(slowed-down)
+    () -> when slowed == false, was-slow == false
+          then slowed := true,
+               was-slow := true,
+               activity.append(slowed-down)
+          end
+  end
 
   action restores
-    when slowed = true
-    then slowed := false,
-         activity.append(recovered)
+    () -> when slowed == true
+          then slowed := false,
+               activity.append(recovered)
+          end
+  end
 
   asserts slows-once :
     <placeholder: slows happens at most once in a run. A real dependency can slow again at any time; one trigger is
@@ -252,8 +266,8 @@ component Gateway(
   me       : GatewayName,
   retry    : Retry,
   clock    : Clock,
-  requests : Queue(Authorisation, capacity: _, full: _),
-  answers  : Queue(Answer, capacity: _, full: _),
+  requests : Queue(Authorisation, capacity := _, full := _),
+  answers  : Queue(Answer, capacity := _, full := _),
   timeout  : Timer(Authorisation, clock),
   backoff  : Timer(Authorisation, clock),
   pace     : Timer(GatewayName, clock),
@@ -262,12 +276,12 @@ component Gateway(
   activity : AppendLog(Activity, order),
   scratch  : RecordStore)
 
-  state scratch.started : Boolean = false
-  state scratch.next    : Natural = 0
-  state scratch.waiting(x : Authorisation) : Boolean = false
-  state scratch.tries(x : Authorisation)   : Natural = 0
-  state scratch.failed(x : Authorisation)  : Boolean = false   -- a timeout or a refusal, not yet acted on
-  state scratch.tokens  : Natural =
+  state scratch.started : Boolean := false
+  state scratch.next    : Natural := 0
+  state scratch.waiting(x : Authorisation) : Boolean := false
+  state scratch.tries(x : Authorisation)   : Natural := 0
+  state scratch.failed(x : Authorisation)  : Boolean := false   -- a timeout or a refusal, not yet acted on
+  state scratch.tokens  : Natural :=
     match retry
       budget(n)   -> n
       none        -> 0
@@ -275,13 +289,16 @@ component Gateway(
       backoff(_)  -> 0
       breaker(_)  -> 0
       jittered(_) -> 0
-  state scratch.failures : Natural = 0                         -- failures in a row, for the breaker
-  state scratch.open     : Boolean = false                     -- the breaker is open: fail fast
+    end
+  state scratch.failures : Natural := 0                         -- failures in a row, for the breaker
+  state scratch.open     : Boolean := false                     -- the breaker is open: fail fast
 
   action starts
-    when started = false
-    then started := true,
-         pace.set-for(me, 0)
+    () -> when started == false
+          then started := true,
+               pace.set-for(me, 0)
+          end
+  end
 
   -- Demand: a new authorisation every 6 ticks, whatever happened to the last. The load the bank's customers make.
   on pace.fires
@@ -295,7 +312,8 @@ component Gateway(
           tries(nth(me, next)) := 1,
           activity.append(sent(nth(me, next))),
           requests.send(nth(me, next)),
-          timeout.set-for(nth(me, next), 6),
+          timeout.set-for(nth(me, next), 6)
+      end,
       next := next + 1
   end
 
@@ -306,70 +324,80 @@ component Gateway(
       match waiting(x)
         true  -> failed(x) := true
         false -> ()                                             -- answered already, or given up
+      end
   end
 
   on <placeholder: rejection by requests>
     x ->
-      match gateway-of(x) = me and waiting(x)
+      match gateway-of(x) == me and waiting(x)
         true  -> failed(x) := true, timeout.cancel(x)
         false -> ()                                             -- the other gateway's message, or one I gave up on
+      end
   end
 
-  action reacts(x)
-    when failed(x) = true
-    then failed(x) := false,
-         match retry
-           none ->
-             waiting(x) := false,
-             activity.append(gave-up(x))
-           fixed(n) ->
-             match tries(x) <= n
-               true ->
-                 tries(x) := tries(x) + 1,
-                 activity.append(sent(x)),
-                 requests.send(x),
-                 timeout.set-for(x, 6)
-               false ->
-                 waiting(x) := false,
-                 activity.append(gave-up(x))
-           backoff(n) ->
-             match tries(x) <= n
-               true ->
-                 backoff.set-for(x, 6 * tries(x)),
-                 tries(x) := tries(x) + 1
-                 -- fixed delay: the gateways' retries stay in step. Jitter is `jittered`, below (2026-12-13).
-               false ->
-                 waiting(x) := false,
-                 activity.append(gave-up(x))
-           jittered(n) ->
-             match tries(x) <= n
-               true ->
-                 do
-                   delay <- retry-delay(retry, tries(x))
-                   tries(x) := tries(x) + 1,
-                   backoff.set-for(x, delay)
-                 end
-               false ->
-                 waiting(x) := false,
-                 activity.append(gave-up(x))
-           budget(n) ->
-             match tokens >= 1
-               true ->
-                 tokens := tokens - 1,
-                 tries(x) := tries(x) + 1,
-                 activity.append(sent(x)),
-                 requests.send(x),
-                 timeout.set-for(x, 6)
-               false ->
-                 waiting(x) := false,
-                 activity.append(gave-up(x))
-           breaker(n) ->
-             waiting(x) := false,
-             activity.append(gave-up(x)),
-             failures := failures + 1,
-             match failures >= n and open = false
-               true  -> open := true, cooldown.set-for(me, 6)
-               false -> ()
+  action reacts
+    x -> when failed(x) == true
+         then failed(x) := false,
+              match retry
+                none ->
+                  waiting(x) := false,
+                  activity.append(gave-up(x))
+                fixed(n) ->
+                  match tries(x) <= n
+                    true ->
+                      tries(x) := tries(x) + 1,
+                      activity.append(sent(x)),
+                      requests.send(x),
+                      timeout.set-for(x, 6)
+                    false ->
+                      waiting(x) := false,
+                      activity.append(gave-up(x))
+                  end
+                backoff(n) ->
+                  match tries(x) <= n
+                    true ->
+                      backoff.set-for(x, 6 * tries(x)),
+                      tries(x) := tries(x) + 1
+                      -- fixed delay: the gateways' retries stay in step. Jitter is `jittered`, below (2026-12-13).
+                    false ->
+                      waiting(x) := false,
+                      activity.append(gave-up(x))
+                  end
+                jittered(n) ->
+                  match tries(x) <= n
+                    true ->
+                      do
+                        delay <- retry-delay(retry, tries(x))
+                        tries(x) := tries(x) + 1,
+                        backoff.set-for(x, delay)
+                      end
+                    false ->
+                      waiting(x) := false,
+                      activity.append(gave-up(x))
+                  end
+                budget(n) ->
+                  match tokens >= 1
+                    true ->
+                      tokens := tokens - 1,
+                      tries(x) := tries(x) + 1,
+                      activity.append(sent(x)),
+                      requests.send(x),
+                      timeout.set-for(x, 6)
+                    false ->
+                      waiting(x) := false,
+                      activity.append(gave-up(x))
+                  end
+                breaker(n) ->
+                  waiting(x) := false,
+                  activity.append(gave-up(x)),
+                  failures := failures + 1,
+                  match failures >= n and open == false
+                    true  -> open := true, cooldown.set-for(me, 6)
+                    false -> ()
+                  end
+              end
+         end
+  end
 
   on backoff.fires
     x ->
@@ -380,6 +408,7 @@ component Gateway(
           timeout.set-for(x, 6)
         false ->
           ()
+      end
   end
 
   on cooldown.fires
@@ -400,6 +429,7 @@ component Gateway(
           activity.append(completed(x))
         false ->
           ()
+      end
   end
 end
 
@@ -414,27 +444,27 @@ component CardAuthorisation(
   activity : AppendLog(Activity, order))
   satisfies AuthorisationService(order, activity, clock)
 
-  requests = Queue(Authorisation, capacity: 6, full: reject)
-  to-1     = Queue(Answer, capacity: unbounded, full: block)
-  to-2     = Queue(Answer, capacity: unbounded, full: block)
+  requests = Queue(Authorisation, capacity := 6, full := reject)
+  to-1     = Queue(Answer, capacity := unbounded, full := block)
+  to-2     = Queue(Answer, capacity := unbounded, full := block)
 
-  timeout-1  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
-  backoff-1  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
-  pace-1     = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
-  cooldown-1 = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
-  timeout-2  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
-  backoff-2  = ClockTimer(Key: Authorisation, clock: clock, may-fire-late: false, lateness: 0)
-  pace-2     = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
-  cooldown-2 = ClockTimer(Key: GatewayName, clock: clock, may-fire-late: false, lateness: 0)
+  timeout-1  = ClockTimer(Key := Authorisation, clock := clock, may-fire-late := false, lateness := 0)
+  backoff-1  = ClockTimer(Key := Authorisation, clock := clock, may-fire-late := false, lateness := 0)
+  pace-1     = ClockTimer(Key := GatewayName, clock := clock, may-fire-late := false, lateness := 0)
+  cooldown-1 = ClockTimer(Key := GatewayName, clock := clock, may-fire-late := false, lateness := 0)
+  timeout-2  = ClockTimer(Key := Authorisation, clock := clock, may-fire-late := false, lateness := 0)
+  backoff-2  = ClockTimer(Key := Authorisation, clock := clock, may-fire-late := false, lateness := 0)
+  pace-2     = ClockTimer(Key := GatewayName, clock := clock, may-fire-late := false, lateness := 0)
+  cooldown-2 = ClockTimer(Key := GatewayName, clock := clock, may-fire-late := false, lateness := 0)
 
-  authoriser = Authoriser(requests: requests, to-1: to-1, to-2: to-2, work: work, activity: activity,
-                          scratch: memory, clock: clock)
-  gateway-a  = Gateway(me: gateway-1, retry: retry, clock: clock, requests: requests, answers: to-1,
-                       timeout: timeout-1, backoff: backoff-1, pace: pace-1, cooldown: cooldown-1,
-                       activity: activity, scratch: memory)
-  gateway-b  = Gateway(me: gateway-2, retry: retry, clock: clock, requests: requests, answers: to-2,
-                       timeout: timeout-2, backoff: backoff-2, pace: pace-2, cooldown: cooldown-2,
-                       activity: activity, scratch: memory)
+  authoriser = Authoriser(requests := requests, to-1 := to-1, to-2 := to-2, work := work, activity := activity,
+                          scratch := memory, clock := clock)
+  gateway-a  = Gateway(me := gateway-1, retry := retry, clock := clock, requests := requests, answers := to-1,
+                       timeout := timeout-1, backoff := backoff-1, pace := pace-1, cooldown := cooldown-1,
+                       activity := activity, scratch := memory)
+  gateway-b  = Gateway(me := gateway-2, retry := retry, clock := clock, requests := requests, answers := to-2,
+                       timeout := timeout-2, backoff := backoff-2, pace := pace-2, cooldown := cooldown-2,
+                       activity := activity, scratch := memory)
 
   -- The amplification bound as checkable configuration: worst-case work offered per 6-tick period, in ticks of the
   -- authoriser's time, against the period. A claim about two numbers, not about any run.
@@ -445,8 +475,8 @@ component CardAuthorisation(
   -- retries in the same tick with probability at most 1 in 7. About the gateways' own draws, not about the queue:
   -- a local stand-in for "retries do not arrive in bursts", which is a rate (PB-32).
   guarantee retries-spread :
-    every k : Natural. k >= 1 and retries-after-failure(retry) implies
-      probability(same-tick(retry, k), true) <= 1 / 7
+    Natural |> all(k -> k >= 1 and retries-after-failure(retry) implies
+      probability(same-tick(retry, k), true) <= 1 / 7)
 end
 
 component SteadyMemory extends Memory
@@ -458,14 +488,14 @@ end
 deploy
   reference = ReferenceClock
   system = CardAuthorisation(
-    retry:    none | fixed(1) | backoff(1) | budget(1) | breaker(2) | jittered(1),
-    clock:    reference,
-    memory:   SteadyMemory,
-    work:     <placeholder: a log>,
-    activity: <placeholder: a log>)
+    retry :=    none | fixed(1) | backoff(1) | budget(1) | breaker(2) | jittered(1),
+    clock :=    reference,
+    memory :=   SteadyMemory,
+    work :=     <placeholder: a log>,
+    activity := <placeholder: a log>)
 end
 
-def storm = scope(sizes: { Authorisation: 24 }, depth: 400)
+def storm = scope(sizes := { Authorisation: 24 }, depth := 400)
 -- <placeholder: the loop repeats with fresh authorisations each period, so no state of it repeats exactly. The
 --  explorer can close it only by treating states that differ in which authorisations they hold, and not in their
 --  shape, as the same. With a fixed number of authorisations the run ends when they run out, before any loop>

@@ -71,12 +71,17 @@ Room for the search (the ledger says when either cut a search short):
   --time-cap SECS    wall-clock limit for the search of each design (default {time_cap})
 
 Migration (a tool, not language):
-  --migrate FILE...  rewrite each file into the surface of 2026-12-16 in place, printing every
-                     change (handlers as arms; contract events by type); a rewrite that does not
-                     read back the same is refused. In a file still in the old surface, every
-                     effect whose meaning changes now that effects happen in order (it reads what
-                     an earlier effect of the step writes) is listed and rewritten to keep its
-                     meaning; one it cannot rewrite is listed as NOT rewritten and fails the run
+  --migrate [--libraries DIR] [--surface DATE] [--types FILE] FILE...
+                     rewrite each file from the core forms withdrawn on 2026-12-16 into the decided
+                     ones, in place, printing every change: `==` and `!=`, `label := value`, a state's
+                     start `:=`, `end` closing every match, `T |> all(x -> ...)` for `every x.`
+                     (the type the elaborator infers, reading the libraries in DIR), actions as arms,
+                     `m |> any(t -> ...)` for a pattern guard, import lists in `[...]`, `p.key`. A
+                     rewrite that does not read back the same is refused; what the aid cannot rewrite
+                     with certainty is listed and fails the run. `--surface DATE` reads the files in an
+                     earlier surface; `--types FILE` gives types by hand (`PATH:LINE:COL NAME TYPE`)
+  --parse-errors FILE...
+                     the number of parse errors of each file in the old core forms and in the decided ones
   --reads-after-writes FILE...
                      list every effect that reads what an earlier effect of its step writes
 
@@ -164,12 +169,61 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// `allium-explore --migrate FILE...`: rewrite each file into the surface of 2026-12-16 in place
-/// (a tool, not language), printing every change. A file that does not read back the same is
-/// left as it was, and the run fails.
-fn migrate(files: &[String]) -> ExitCode {
+/// `allium-explore --migrate [--libraries DIR] FILE...`: rewrite each file from the core forms
+/// withdrawn on 2026-12-16 into the decided ones, in place (a tool, not language), printing every
+/// change. `--libraries DIR` (a directory of libraries, each in its own directory with its
+/// `allium.library`) is what the files import, read to infer the type of each quantified name the
+/// rewrite must show. A file that does not read back the same, or that holds a form the aid cannot
+/// rewrite with certainty, is left as it was, and the run fails, listing what to do by hand.
+fn migrate(args: &[String]) -> ExitCode {
+    let mut files = Vec::new();
+    let mut opts = Options::default();
+    let mut surface: Option<u32> = None;
+    let mut by_hand: Vec<(String, u32, u32, String, String)> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        // `--types FILE`: types given by hand, one per line, `PATH:LINE:COLUMN NAME TYPE`, for a
+        // quantified name the elaborator could not reach.
+        if args[i] == "--types" {
+            let Some(t) = args.get(i + 1).and_then(|p| std::fs::read_to_string(p).ok()) else { return usage() };
+            for l in t.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+                let mut parts = l.splitn(3, ' ');
+                let (Some(at), Some(n), Some(ty)) = (parts.next(), parts.next(), parts.next().map(str::trim)) else { continue };
+                let mut it = at.rsplitn(3, ':');
+                let (Some(c), Some(ln), Some(path)) = (it.next(), it.next(), it.next()) else { continue };
+                if let (Ok(ln), Ok(c)) = (ln.parse::<u32>(), c.parse::<u32>()) {
+                    by_hand.push((path.to_string(), ln, c, n.to_string(), ty.to_string()));
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if args[i] == "--surface" {
+            let Some(d) = args.get(i + 1).and_then(|d| d.replace('-', "").parse::<u32>().ok()) else { return usage() };
+            surface = Some(d);
+            i += 2;
+            continue;
+        }
+        if args[i] == "--libraries" {
+            let Some(dir) = args.get(i + 1) else { return usage() };
+            match loaded_from(std::path::Path::new(dir)) {
+                Ok(l) => opts.imports = Some(l),
+                Err(e) => {
+                    eprintln!("{dir}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        files.push(args[i].clone());
+        i += 1;
+    }
     let mut ok = true;
-    for f in files {
+    // Every file is read before any is written: a library migrated in the same run is still
+    // read in the old forms while the files importing it are elaborated.
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for f in &files {
         let src = match std::fs::read_to_string(f) {
             Ok(s) => s,
             Err(e) => {
@@ -178,23 +232,40 @@ fn migrate(files: &[String]) -> ExitCode {
                 continue;
             }
         };
-        match allium_surface::migrate::migrate(&src) {
+        let in_surface = |f: &mut dyn FnMut()| match surface {
+            Some(d) => allium_surface::parser::reading_surface_of(d, f),
+            None => f(),
+        };
+        let mut inferred = Vec::new();
+        in_surface(&mut || inferred = allium_explore::ledger::inferred_binder_types(&src, &opts));
+        let types = |name: &str, line: u32, column: u32| {
+            let found: std::collections::BTreeSet<&String> = inferred.iter().filter(|(n, l, c, _)| n == name && *l == line && *c == column).map(|(_, _, _, t)| t).collect();
+            if let Some((.., t)) = by_hand.iter().find(|(p, l, c, n, _)| f.ends_with(p.as_str()) && *l == line && *c == column && n == name) {
+                return Some(t.clone());
+            }
+            (found.len() == 1).then(|| found.into_iter().next().unwrap().clone())
+        };
+        let mut result = Err(String::new());
+        in_surface(&mut || result = allium_surface::migrate::migrate(&src, &types));
+        match result {
             Ok(m) => {
                 for n in &m.notes {
-                    println!("{f}:{n}");
+                    println!("{f}: {n}");
                 }
-                // An effect left to rewrite by hand fails the run, the file rewritten all the same.
                 if m.notes.iter().any(|n| n.contains("NOT rewritten")) {
                     ok = false;
                 }
-                if m.text != src {
-                    if let Err(e) = std::fs::write(f, &m.text) {
-                        eprintln!("{f}: {e}");
-                        ok = false;
-                    }
-                }
+                out.push((f.clone(), src, m.text));
             }
             Err(e) => {
+                eprintln!("{f}: {e}");
+                ok = false;
+            }
+        }
+    }
+    for (f, src, text) in out {
+        if text != src {
+            if let Err(e) = std::fs::write(&f, &text) {
                 eprintln!("{f}: {e}");
                 ok = false;
             }
@@ -203,10 +274,47 @@ fn migrate(files: &[String]) -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// The libraries in `dir`, one directory each with its `allium.library` and `NAME.allium`.
+fn loaded_from(dir: &std::path::Path) -> Result<allium_pkg::Loaded, String> {
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let d = entry.map_err(|e| e.to_string())?.path();
+        let Ok(manifest) = std::fs::read_to_string(d.join("allium.library")) else { continue };
+        let m = allium_pkg::formats::LibraryManifest::parse("allium.library", &manifest).map_err(|e| format!("{}: {e:?}", d.display()))?;
+        let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let file = d.join(format!("{name}.allium"));
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        libraries.push(allium_pkg::LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(allium_pkg::Loaded { project: dir.to_path_buf(), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--migrate") {
         return migrate(&args[1..]);
+    }
+    // The parse errors of each file, read in the core forms withdrawn on 2026-12-16 and in the
+    // decided ones (a tool for the migration, not language).
+    if args.first().map(String::as_str) == Some("--parse-errors") {
+        for f in &args[1..] {
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            let old = allium_surface::parser::reading_old_core_forms(|| allium_surface::parse_with_recovery(&src)).errors;
+            let new = allium_surface::parse_with_recovery(&src).errors;
+            println!("{f}: old {} new {}", old.len(), new.len());
+            if std::env::var_os("SHOW_OLD").is_some() {
+                for e in &old {
+                    println!("  old {e}");
+                }
+            }
+            if std::env::var_os("SHOW").is_some() {
+                for e in &new {
+                    println!("  {e}");
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
     }
     // Every effect that reads what an earlier effect of its step writes (effects in order,
     // 2026-12-16): to review a file, changing nothing.

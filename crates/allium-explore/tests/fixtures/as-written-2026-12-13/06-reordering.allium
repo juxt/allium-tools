@@ -20,12 +20,12 @@
 --   5. the matching engine reads cancel then open: rejects the cancel, opens O, which executes.
 -- The two-partition variant: open keyed by order, cancel keyed by account; two partitions, either order.
 
-import network refer Site, SoundLink
-import kafka-producer-0-10-2 refer KafkaProducer-0-10-2
-import kafka-producer-0-11-0 refer KafkaProducer-0-11-0
-import channel refer Channel
-import log refer AppendLog
-import store refer RecordStore, TransactionalStore
+import network refer [Site, SoundLink]
+import kafka-producer-0-10-2 refer [KafkaProducer-0-10-2]
+import kafka-producer-0-11-0 refer [KafkaProducer-0-11-0]
+import channel refer [Channel]
+import log refer [AppendLog]
+import store refer [RecordStore, TransactionalStore]
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -54,6 +54,7 @@ def cancel-partition(k : Keying, o : ClientOrder) =
   match k
     by-order -> partition-of-order(o)
     by-kind  -> partition-of-account(owner(o))
+  end
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
 
@@ -70,13 +71,13 @@ contract OrderEntry(
   -- explorer state, a consistent cut; a monitor reading the two logs at different lags reports it late, never
   -- falsely (FM-08).
   guarantee cause-before-effect :
-    every o. (emitted(sent) |> take-while(not(cancel(o))) |> contains(open(o, _))) implies
-      not(emitted(outcomes) |> contains(unknown-order(o)))
+    ClientOrder |> all(o -> (emitted(sent) |> take-while(not(cancel(o))) |> contains(open(o, _))) implies
+      not(emitted(outcomes) |> contains(unknown-order(o))))
 
   -- Once the engine has received a cancel for o, accepted or rejected, o does not execute after it.
   guarantee cancel-stops-execution :
-    every o. emitted(outcomes) |> contains(executed(o)) implies
-      not(emitted(outcomes) |> take-while(not(executed(o))) |> contains(cancelled(o) | unknown-order(o)))
+    ClientOrder |> all(o -> emitted(outcomes) |> contains(executed(o)) implies
+      not(emitted(outcomes) |> take-while(not(executed(o))) |> contains(cancelled(o) | unknown-order(o))))
 end
 
 -- ── THE GATEWAY ────────────────────────────────────────────────────────────────────────────────────────
@@ -94,19 +95,25 @@ component Gateway(
 
   -- `sent` duplicates what each producer records as its own sends (R06-4, unchanged): the contract needs one log in
   -- the gateway's order across both partitions, which neither producer's log is.
-  action send-open(o)
-    when not(emitted(sent) |> contains(open(o, _)))
-    then sent.append(open(o, size(o))),
-         match partition-of-order(o)
-           partition-0 -> p0.send(open(o, size(o)))
-           partition-1 -> p1.send(open(o, size(o)))
+  action send-open
+    o -> when not(emitted(sent) |> contains(open(o, _)))
+         then sent.append(open(o, size(o))),
+              match partition-of-order(o)
+                partition-0 -> p0.send(open(o, size(o)))
+                partition-1 -> p1.send(open(o, size(o)))
+              end
+         end
+  end
 
-  action send-cancel(o)
-    when emitted(sent) |> contains(open(o, _)) and not(emitted(sent) |> contains(cancel(o)))
-    then sent.append(cancel(o)),
-         match cancel-partition(keying, o)
-           partition-0 -> p0.send(cancel(o))
-           partition-1 -> p1.send(cancel(o))
+  action send-cancel
+    o -> when emitted(sent) |> contains(open(o, _)) and not(emitted(sent) |> contains(cancel(o)))
+         then sent.append(cancel(o)),
+              match cancel-partition(keying, o)
+                partition-0 -> p0.send(cancel(o))
+                partition-1 -> p1.send(cancel(o))
+              end
+         end
+  end
 
   -- A buffer full is never reached in this scope (two messages). A real gateway would tell its client the order was
   -- not accepted; this one has no client to tell (E06-1).
@@ -135,7 +142,7 @@ component Engine(
   outcomes      : AppendLog(Outcome, engine-order))
 
   type Status = absent | resting | gone              -- gone: cancelled or executed
-  state book.status(o : ClientOrder) : Status = absent
+  state book.status(o : ClientOrder) : Status := absent
 
   -- The same body for both partitions, written out twice: a handler names one input, and a `def` is pure, so it
   -- cannot carry assignments or appends (V06-2, unchanged). A duplicate open, a late cancel: ignored, visibly.
@@ -146,12 +153,14 @@ component Engine(
                    outcomes.append(opened(o))
         resting -> ()
         gone    -> ()
+      end
     cancel(o) ->
       match status(o)
         absent  -> outcomes.append(unknown-order(o))          -- the business decision: reject, do not remember
         resting -> status(o) := gone,
                    outcomes.append(cancelled(o))
         gone    -> ()
+      end
   end
 
   on p1.deliver
@@ -161,12 +170,14 @@ component Engine(
                    outcomes.append(opened(o))
         resting -> ()
         gone    -> ()
+      end
     cancel(o) ->
       match status(o)
         absent  -> outcomes.append(unknown-order(o))
         resting -> status(o) := gone,
                    outcomes.append(cancelled(o))
         gone    -> ()
+      end
   end
 
   on outcomes.acknowledged
@@ -175,10 +186,12 @@ component Engine(
 
   -- The market crosses a resting order. Abstracted: any resting order may execute. No liveness promise: the engine
   -- may never execute, which no claim here minds.
-  action execute(o)
-    when status(o) = resting
-    then status(o) := gone,
-         outcomes.append(executed(o))
+  action execute
+    o -> when status(o) == resting
+         then status(o) := gone,
+              outcomes.append(executed(o))
+         end
+  end
 end
 
 -- ── THE COMPOSITION AND DEPLOYMENT ─────────────────────────────────────────────────────────────────────
@@ -186,8 +199,8 @@ end
 component OrderEntrySystem(keying : Keying, p0 : Channel(Instruction, _), p1 : Channel(Instruction, _),
                            book : RecordStore, <placeholder: orders and logs>)
   satisfies OrderEntry(gateway-order, engine-order, sent, outcomes)
-  gateway = Gateway(keying: keying, gateway-order: gateway-order, sent: sent, p0: p0, p1: p1)
-  engine  = Engine(book: book, p0: p0, p1: p1, engine-order: engine-order, outcomes: outcomes)
+  gateway = Gateway(keying := keying, gateway-order := gateway-order, sent := sent, p0 := p0, p1 := p1)
+  engine  = Engine(book := book, p0 := p0, p1 := p1, engine-order := engine-order, outcomes := outcomes)
 end
 
 -- ── SIMPLIFICATIONS (METHOD-6) ─────────────────────────────────────────────────────────────────────────
@@ -206,22 +219,22 @@ end
 deploy
   gw-site     = <placeholder: a Site>
   broker-site = <placeholder: a Site>
-  link        = SoundLink(first: gw-site, second: broker-site)       -- asserts never-cut (library `network`)
-  producer    = KafkaProducer-0-10-2(acks: all, retries: 3, max-in-flight: 5,
-                                     capacity: <placeholder: buffer.memory, counted in messages>, full: reject,
+  link        = SoundLink(first := gw-site, second := broker-site)       -- asserts never-cut (library `network`)
+  producer    = KafkaProducer-0-10-2(acks := all-in-sync, retries := 3, max-in-flight := 5,
+                                     capacity := <placeholder: buffer.memory, counted in messages>, full := reject,
                                      <placeholder: the rest>)
-              | OneSessionProducer(acks: all, retries: 3, max-in-flight: 5, idempotence: true,
-                                   capacity: <placeholder: as above>, full: reject, <placeholder: the rest>)
+              | OneSessionProducer(acks := all-in-sync, retries := 3, max-in-flight := 5, idempotence := true,
+                                   capacity := <placeholder: as above>, full := reject, <placeholder: the rest>)
   -- I want p0 and p1 to be two instances of the same chosen producer kind, each with its own partition log.
   -- `producer` above is one value (unchanged).
   system = OrderEntrySystem(
-    keying: by-order | by-kind,
-    p0:     <placeholder: producer, instance for partition 0>,
-    p1:     <placeholder: producer, instance for partition 1>,
-    book:   TransactionalStore)                                      -- its restart changes nothing
+    keying := by-order | by-kind,
+    p0 :=     <placeholder: producer, instance for partition 0>,
+    p1 :=     <placeholder: producer, instance for partition 1>,
+    book :=   TransactionalStore)                                      -- its restart changes nothing
 end
 
-def one-order = scope(sizes: { ClientOrder: 1, TradingAccount: 1 }, depth: 8)
+def one-order = scope(sizes := { ClientOrder: 1, TradingAccount: 1 }, depth := 8)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ─────────────────────────────────────────
 

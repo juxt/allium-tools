@@ -34,7 +34,7 @@ def otp-character(alphabet : List(Alphanumeric)) : Distribution(Alphanumeric) = 
 
 contract UniformCharacters(character : Distribution(Alphanumeric))
   guarantee each-character-equally-likely :
-    every ch : Alphanumeric. probability(character, ch) = 1 / 36
+    Alphanumeric |> all(ch -> probability(character, ch) == 1 / 36)
 end
 
 -- FIXTURE 2.
@@ -52,32 +52,34 @@ end
 component RandomOtpGenerator(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))
   satisfies UniformCharacters(otp-character(alphabet)), NoLikelyToken(to-user)
 
-  state issued(rq : OtpRequest) : Boolean = false
+  state issued(rq : OtpRequest) : Boolean := false
 
   -- FIXTURE 3.
-  action issue(rq)
-    when issued(rq) = false
-    then do
-           first <- otp-character(alphabet)
-           second <- otp-character(alphabet)
-           to-user.append(sms(rq, first, second)),
-           issued(rq) := true
-         end
+  action issue
+    rq -> when issued(rq) == false
+          then do
+                 first <- otp-character(alphabet)
+                 second <- otp-character(alphabet)
+                 to-user.append(sms(rq, first, second)),
+                 issued(rq) := true
+               end
+          end
+  end
 
   -- FIXTURE 4: the Lean ground truth.
-  guarantee q-twice : probability(otp-character(alphabet), q) = 2 / 36
-  guarantee w-never : probability(otp-character(alphabet), w) = 0
+  guarantee q-twice : probability(otp-character(alphabet), q) == 2 / 36
+  guarantee w-never : probability(otp-character(alphabet), w) == 0
 end
 
 component OtpService(alphabet : List(Alphanumeric), to-user : AppendLog(Sms))
   satisfies NoLikelyToken(to-user)
-  otp = RandomOtpGenerator(alphabet: alphabet, to-user: to-user)
+  otp = RandomOtpGenerator(alphabet := alphabet, to-user := to-user)
 end
 
 deploy
-  system = OtpService(alphabet: fineract-alphabet | intended-alphabet, to-user: Ledger(Sms))
+  system = OtpService(alphabet := fineract-alphabet | intended-alphabet, to-user := Ledger(Sms))
 end
 
-def one-token = scope(sizes: { OtpRequest: 1 }, depth: 2)
+def one-token = scope(sizes := { OtpRequest: 1 }, depth := 2)
 
 -- (surface: 2026-12-13)

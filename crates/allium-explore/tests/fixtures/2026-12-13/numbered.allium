@@ -1,7 +1,7 @@
 -- FIXTURE (allium-tools), 2026-12-13: state keyed by a number (unblocks race-gallery specimen 10). A keeper writes
 -- each item it is given into the next numbered slot; the slots are kept for the numbers the scope allows, and a
 -- write beyond them is reported, never dropped.
-import core exclude Event
+import core exclude [Event]
 entity Item
 type Event = kept(t : Item, at : Natural)
 
@@ -20,31 +20,35 @@ end
 
 component Keeper(out : AppendLog(Event))
   satisfies Keeps(out)
-  state length : Natural = 0
-  state slot(i : Natural) : Item? = none
-  state placed(t : Item) : Boolean = false
+  state length : Natural := 0
+  state slot(i : Natural) : Item? := none
+  state placed(t : Item) : Boolean := false
 
-  action put(t)
-    when placed(t) = false
-    then slot(length) := some(t),
-         placed(t) := true,
-         out.append(kept(t, length)),
-         length := length + 1
+  action put
+    t -> when placed(t) == false
+         then slot(length) := some(t),
+              placed(t) := true,
+              out.append(kept(t, length)),
+              length := length + 1
+         end
+  end
 
-  action takes-back(i, t)
-    when slot(i) = some(t)
-    then slot(i) := none
+  action takes-back
+    (i, t) -> when slot(i) == some(t)
+              then slot(i) := none
+              end
+  end
 end
 
 component Shelf(out : AppendLog(Event))
   satisfies Keeps(out)
-  keeper = Keeper(out: out)
+  keeper = Keeper(out := out)
 end
 
 deploy
-  system = Shelf(out: Ledger(Event))
+  system = Shelf(out := Ledger(Event))
 end
 
-def two = scope(sizes: { Item: 2 }, depth: 6)
+def two = scope(sizes := { Item: 2 }, depth := 6)
 
 -- (surface: 2026-12-13)

@@ -156,7 +156,7 @@ fn a_component_may_satisfy_two_contracts() {
 fn a_condition_on_one_value_is_a_filter_not_a_where() {
     let src = variant(
         &spec_text(),
-        "given to(t : Transfer)     : Account\n  |> filter(same-currency-as(from(t)))\n  |> filter(a -> a <> from(t))",
+        "given to(t : Transfer)     : Account\n  |> filter(same-currency-as(from(t)))\n  |> filter(a -> a != from(t))",
         "given to(t : Transfer)     : Account\n  where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)",
     );
     let e = errors(&src);
@@ -172,7 +172,7 @@ fn the_filters_become_one_fact_about_the_given_s_value() {
     let line = e.world.iter().find(|w| w.contains("built by filtering")).unwrap();
     assert_eq!(
         line,
-        "given to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a <> from(t)) (built by filtering): ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)"
+        "given to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a != from(t)) (built by filtering): ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)"
     );
     // The fact still shows the two credits of one settle never name the same account.
     assert!(e.notes.iter().any(|n| n.text.contains("they never name the same value: the filter on the type of `to` says so")), "{:?}", e.notes);

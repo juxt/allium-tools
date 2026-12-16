@@ -31,13 +31,14 @@ def after(dn : DeskName) : DeskName =
     desk-1 -> desk-2
     desk-2 -> desk-3
     desk-3 -> desk-1
+  end
 
 -- Every desk, written out by hand (PB-9).
 def all-desks : List(DeskName) = [desk-1, desk-2, desk-3]
 
 def first(xs) = xs |> reduce(none, (found, x) -> match found
                                                  none     -> some(x)
-                                                 some(_)  -> found)
+                                                 some(_)  -> found end)
 -- <placeholder: the type of `xs`, a list; the combinators are documented over logs>
 
 def count(xs) = xs |> reduce(0, (n, _) -> n + 1)
@@ -57,9 +58,9 @@ contract FairLock(order : Order, events : AppendLog(LockEvent, order))
   -- Bounded, in the lock's own frame: its grants. The escape, `timed-out`, is the lock's own event; the desk must
   -- handle it (PRIN-6: what a desk does when sent away is a business decision, here "ask again").
   guarantee served-within-four-grants :
-    every dn : DeskName, ev. emitted(events) |> filter(asked(dn)) |> contains(ev) implies
+    DeskName |> all(dn -> Event(LockEvent) |> all(ev -> emitted(events) |> filter(asked(dn)) |> contains(ev) implies
       emitted(events) |> responds(ev, granted(dn) | timed-out(dn),
-                                  within(emitted(events) |> filter(granted(_)), 4))
+                                  within(emitted(events) |> filter(granted(_)), 4))))
 
   -- Qualitative (strong fairness: a desk that waits is served). Its kind has no form now that `eventually` is
   -- withdrawn (PB-10).
@@ -78,21 +79,21 @@ end
 
 component Lock(
   pick     : Pick,
-  requests : Queue(DeskName, capacity: _, full: _),
-  releases : Queue(DeskName, capacity: _, full: _),
-  to-1     : Queue(Answer, capacity: _, full: _),
-  to-2     : Queue(Answer, capacity: _, full: _),
-  to-3     : Queue(Answer, capacity: _, full: _),
+  requests : Queue(DeskName, capacity := _, full := _),
+  releases : Queue(DeskName, capacity := _, full := _),
+  to-1     : Queue(Answer, capacity := _, full := _),
+  to-2     : Queue(Answer, capacity := _, full := _),
+  to-3     : Queue(Answer, capacity := _, full := _),
   order    : Order,
   events   : AppendLog(LockEvent, order),
   scratch  : RecordStore)
   satisfies FairLock(order, events)
 
-  state scratch.holder               : DeskName? = none
-  state scratch.waiting(dn : DeskName) : Boolean  = false
-  state scratch.since(dn : DeskName)   : Natural  = 0       -- arrival stamp, for oldest-first
-  state scratch.passed(dn : DeskName)  : Natural  = 0       -- grants to others since dn asked
-  state scratch.arrivals             : Natural  = 0
+  state scratch.holder               : DeskName? := none
+  state scratch.waiting(dn : DeskName) : Boolean  := false
+  state scratch.since(dn : DeskName)   : Natural  := 0       -- arrival stamp, for oldest-first
+  state scratch.passed(dn : DeskName)  : Natural  := 0       -- grants to others since dn asked
+  state scratch.arrivals             : Natural  := 0
 
   def waiting-desks : List(DeskName) = all-desks |> filter(dn -> waiting(dn))
 
@@ -101,7 +102,7 @@ component Lock(
                                                   none     -> some(dn)
                                                   some(bd) -> match since(dn) < since(bd)
                                                                 true  -> some(dn)
-                                                                false -> best)
+                                                                false -> best end end)
 
   -- The choice, as a distribution over "who next". `none` only when nobody waits, which the guard on `grants` rules
   -- out; the type still has to say what happens then (PB-13).
@@ -115,21 +116,24 @@ component Lock(
           first([start, after(start), after(after(start))] |> filter(dn -> waiting(dn)))
         end
       uniform-waiting ->
-        match count(waiting-desks) = 0
+        match count(waiting-desks) == 0
           true  -> uniform([none])
           false -> uniform(waiting-desks |> map(dn -> some(dn)))
+        end
+    end
 
   -- Probabilistic, as the working form states it: about the lock's own choice, in every state where it chooses.
   -- Private, a step towards equal-chance-seen-from-outside, which I cannot write (PB-11).
   guarantee equal-chance :
-    every dn : DeskName. holder = none and waiting(dn) implies
-      probability(next-holder, some(dn)) = 1 / count(waiting-desks)
+    DeskName |> all(dn -> holder == none and waiting(dn) implies
+      probability(next-holder, some(dn)) == 1 / count(waiting-desks))
 
   def tell(dn : DeskName, ans : Answer) =
     match dn
       desk-1 -> to-1.send(ans)
       desk-2 -> to-2.send(ans)
       desk-3 -> to-3.send(ans)
+    end
   -- <placeholder: a `def` whose body is an effect, to be used in `then`; SYNTAX-NOW's defs are pure (PB-14)>
 
   on requests.deliver
@@ -149,28 +153,34 @@ component Lock(
 
   -- Grant only while nobody has been passed over three times: the escape is taken first.
   action grants
-    when holder = none, count(waiting-desks) >= 1, every dn : DeskName. passed(dn) < 3 or not(waiting(dn))
-    then do
-           choice <- next-holder
-           match choice
-             some(dn) ->
-               holder := some(dn),
-               waiting(dn) := false,
-               events.append(granted(dn)),
-               tell(dn, go),
-               every other : DeskName. match waiting(other) and other <> dn
-                                         true  -> passed(other) := passed(other) + 1
-                                         false -> ()
-             none ->
-               ()
-         end
+    () -> when holder == none, count(waiting-desks) >= 1, DeskName |> all(dn -> passed(dn) < 3 or not(waiting(dn)))
+          then do
+                 choice <- next-holder
+                 match choice
+                   some(dn) ->
+                     holder := some(dn),
+                     waiting(dn) := false,
+                     events.append(granted(dn)),
+                     tell(dn, go),
+                     DeskName |> all(other -> match waiting(other) and other != dn
+                                               true  -> passed(other) := passed(other) + 1
+                                               false -> ()
+                                             end)
+                   none ->
+                     ()
+                 end
+               end
+          end
+  end
 
   -- The escape: passed over three times, sent away.
-  action sends-away(dn)
-    when waiting(dn), passed(dn) >= 3
-    then waiting(dn) := false,
-         events.append(timed-out(dn)),
-         tell(dn, waited-too-long)
+  action sends-away
+    dn -> when waiting(dn), passed(dn) >= 3
+          then waiting(dn) := false,
+               events.append(timed-out(dn)),
+               tell(dn, waited-too-long)
+          end
+  end
 end
 
 -- ── A DESK ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -178,18 +188,20 @@ end
 -- A desk asks, posts while it holds the lock, and releases. Sent away, it asks again: its handling of the escape.
 component Desk(
   me       : DeskName,
-  requests : Queue(DeskName, capacity: _, full: _),
-  releases : Queue(DeskName, capacity: _, full: _),
-  answers  : Queue(Answer, capacity: _, full: _),
+  requests : Queue(DeskName, capacity := _, full := _),
+  releases : Queue(DeskName, capacity := _, full := _),
+  answers  : Queue(Answer, capacity := _, full := _),
   scratch  : RecordStore)
 
-  state scratch.asking  : Boolean = false
-  state scratch.holding : Boolean = false
+  state scratch.asking  : Boolean := false
+  state scratch.holding : Boolean := false
 
   action asks
-    when asking = false, holding = false
-    then asking := true,
-         requests.send(me)
+    () -> when asking == false, holding == false
+          then asking := true,
+               requests.send(me)
+          end
+  end
 
   on answers.deliver
     go              -> asking := false, holding := true
@@ -197,9 +209,11 @@ component Desk(
   end
 
   action releases-lock
-    when holding = true
-    then holding := false,
-         releases.send(me)
+    () -> when holding == true
+          then holding := false,
+               releases.send(me)
+          end
+  end
 end
 
 -- ── THE SYSTEM AND THE DEPLOYMENT ──────────────────────────────────────────────────────────────────────
@@ -207,17 +221,17 @@ end
 component NostroPosting(pick : Pick, memory : RecordStore, order : Order, events : AppendLog(LockEvent, order))
   satisfies FairLock(order, events)
 
-  requests = SteadyQueue(DeskName, capacity: 3, full: block, delivery: push)
-  releases = SteadyQueue(DeskName, capacity: 3, full: block, delivery: push)
-  to-1     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
-  to-2     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
-  to-3     = SteadyQueue(Answer, capacity: 1, full: block, delivery: push)
+  requests = SteadyQueue(DeskName, capacity := 3, full := block, delivery := push)
+  releases = SteadyQueue(DeskName, capacity := 3, full := block, delivery := push)
+  to-1     = SteadyQueue(Answer, capacity := 1, full := block, delivery := push)
+  to-2     = SteadyQueue(Answer, capacity := 1, full := block, delivery := push)
+  to-3     = SteadyQueue(Answer, capacity := 1, full := block, delivery := push)
 
-  lock   = Lock(pick: pick, requests: requests, releases: releases, to-1: to-1, to-2: to-2, to-3: to-3,
-                order: order, events: events, scratch: memory)
-  desk-a = Desk(me: desk-1, requests: requests, releases: releases, answers: to-1, scratch: memory)
-  desk-b = Desk(me: desk-2, requests: requests, releases: releases, answers: to-2, scratch: memory)
-  desk-c = Desk(me: desk-3, requests: requests, releases: releases, answers: to-3, scratch: memory)
+  lock   = Lock(pick := pick, requests := requests, releases := releases, to-1 := to-1, to-2 := to-2, to-3 := to-3,
+                order := order, events := events, scratch := memory)
+  desk-a = Desk(me := desk-1, requests := requests, releases := releases, answers := to-1, scratch := memory)
+  desk-b = Desk(me := desk-2, requests := requests, releases := releases, answers := to-2, scratch := memory)
+  desk-c = Desk(me := desk-3, requests := requests, releases := releases, answers := to-3, scratch := memory)
 end
 
 component SteadyMemory extends Memory
@@ -225,12 +239,12 @@ component SteadyMemory extends Memory
 end
 
 deploy
-  system = NostroPosting(pick: oldest-first | random-probe | uniform-waiting,
-                         memory: SteadyMemory,
-                         events: <placeholder: a log>)
+  system = NostroPosting(pick := oldest-first | random-probe | uniform-waiting,
+                         memory := SteadyMemory,
+                         events := <placeholder: a log>)
 end
 
-def contention = scope(sizes: { }, depth: 24)          -- three desks by their type; only the depth varies
+def contention = scope(sizes := { }, depth := 24)          -- three desks by their type; only the depth varies
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ────────────────────────────────────────
 --

@@ -3,11 +3,11 @@
 --         max.in.flight.requests.per.connection)
 
 library kafka-producer-0-10-2
-import channel refer Channel, AtMostOnce, InOrder
-import network refer Site, Link
-import log refer AppendLog
+import channel refer [Channel, AtMostOnce, InOrder]
+import network refer [Site, Link]
+import log refer [AppendLog]
 
-type Acks = all | leader-only | none
+type Acks = all-in-sync | leader-only | none
 type Told = ok | error
 
 -- The callbacks a producer gives its application, at most one per send.
@@ -37,16 +37,16 @@ component KafkaProducer-0-10-2(
                 InOrder(Message, sent, partition) when retries = 0 or max-in-flight = 1, over the sends of one
                 session only>
 
-  state message(n : Natural) : Message? = none
-  state next : Natural = 0
-  state session : Natural = 0
-  state session-of(n : Natural) : Natural = 0
-  state written(n : Natural) : Natural = 0
-  state told(n : Natural) : Told? = none
-  state outlived(n : Natural) : Boolean = false
-  state open : Boolean = true
+  state message(n : Natural) : Message? := none
+  state next : Natural := 0
+  state session : Natural := 0
+  state session-of(n : Natural) : Natural := 0
+  state written(n : Natural) : Natural := 0
+  state told(n : Natural) : Told? := none
+  state outlived(n : Natural) : Boolean := false
+  state open : Boolean := true
 
-  def in-order-mode : Boolean = retries = 0 or max-in-flight = 1
+  def in-order-mode : Boolean = retries == 0 or max-in-flight == 1
 
   on send
     m -> message(next) := some(m),
@@ -55,36 +55,46 @@ component KafkaProducer-0-10-2(
          sent.append(m)
   end
 
-  action deliver(m, n)
-    when open = true,
-         message(n) = some(m),
-         (written(n) = 0
-            and (told(n) <> some(error) or outlived(n))
-            and (in-order-mode = false
-                 or (every k. k < n and session-of(k) = session-of(n)
-                       implies written(k) >= 1 or told(k) = some(error))))
-         or (written(n) >= 1
-            and retries > 0 and told(n) = none
-            and (in-order-mode = false
-                 or (every k. k > n and session-of(k) = session-of(n) implies written(k) = 0)))
-    then written(n) := written(n) + 1,
-         partition.append(m)
+  action deliver
+    (m, n) -> when open == true,
+                   message(n) == some(m),
+                   (written(n) == 0
+                      and (told(n) != some(error) or outlived(n))
+                      and (in-order-mode == false
+                           or (Natural |> all(k -> k < n and session-of(k) == session-of(n)
+                                 implies written(k) >= 1 or told(k) == some(error)))))
+                   or (written(n) >= 1
+                      and retries > 0 and told(n) == none
+                      and (in-order-mode == false
+                           or (Natural |> all(k -> k > n and session-of(k) == session-of(n) implies written(k) == 0))))
+              then written(n) := written(n) + 1,
+                   partition.append(m)
+              end
+  end
 
-  action acknowledged(m, n)
-    when message(n) = some(m), told(n) = none, session-of(n) = session,
-         acks <> all or written(n) >= 1
-    then told(n) := some(ok)
+  action acknowledged
+    (m, n) -> when message(n) == some(m), told(n) == none, session-of(n) == session,
+                   acks != all-in-sync or written(n) >= 1
+              then told(n) := some(ok)
+              end
+  end
 
-  action failed(m, n)
-    when message(n) = some(m), told(n) = none, session-of(n) = session
-    then told(n) := some(error)
+  action failed
+    (m, n) -> when message(n) == some(m), told(n) == none, session-of(n) == session
+              then told(n) := some(error)
+              end
+  end
 
-  action outlives-failure(n)
-    when message(n) <> none, told(n) = none
-    then outlived(n) := true
+  action outlives-failure
+    n -> when message(n) != none, told(n) == none
+         then outlived(n) := true
+         end
+  end
 
   action restarts
-    then session := session + 1
+    () -> then session := session + 1
+          end
+  end
 
   on link.cuts
     forwards ->

@@ -577,6 +577,33 @@ fn parse_libraries(opts: &Options) -> (Vec<LibraryFile>, Vec<String>) {
     (libs, errs)
 }
 
+/// The type the elaborator infers for each quantified name written without one, read in the
+/// core forms withdrawn on 2026-12-16: for the migration aid, which writes it (`Payment |>
+/// all(p -> ...)`). Whatever elaborates is read; a design that does not is skipped. A tool, not
+/// language.
+pub fn inferred_binder_types(src: &str, opts: &Options) -> Vec<(String, u32, u32, String)> {
+    allium_surface::parser::reading_old_core_forms(|| {
+        allium_elab::inferring_binder_types(|| {
+            let mut spec = allium_surface::parse_with_recovery(src).spec;
+            let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref()).unwrap_or_default();
+            let (mut libs, _) = parse_libraries(opts);
+            libs.extend(imported);
+            let composed = (needs_composition(&spec) || !libs.is_empty()).then(|| compose(&spec, &libs).ok()).flatten();
+            match composed {
+                Some(comps) => {
+                    for c in &comps {
+                        let _ = allium_elab::elaborate_composition(c);
+                    }
+                }
+                None => {
+                    let _ = allium_elab::elaborate(&spec);
+                }
+            }
+        })
+        .1
+    })
+}
+
 fn needs_composition(spec: &Spec) -> bool {
     spec.items.iter().any(|i| match i {
         Item::Deploy(_) | Item::Reopen(_) => true,

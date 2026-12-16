@@ -15,39 +15,43 @@ end
 
 contract Answers(asks : AppendLog(Ask), answers : AppendLog(Answer))
   guarantee answers-every-ask :
-    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x = j), (done(x) | gave-up(x)) -> x = j, within(emitted(answers), 1))
+    Job |> all(j -> emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x == j), (done(x) | gave-up(x)) -> x == j, within(emitted(answers), 1)))
 end
 
 component Desk(asks : AppendLog(Ask), answers : AppendLog(Answer))
   satisfies Answers(asks, answers)
-  state asked(j : Job) : Boolean = false
-  state answered(j : Job) : Boolean = false
-  state turns : Natural = 0
+  state asked(j : Job) : Boolean := false
+  state answered(j : Job) : Boolean := false
+  state turns : Natural := 0
 
-  action take(j)
-    when asked(j) = false
-    then asks.append(ask(j)),
-         asked(j) := true
+  action take
+    j -> when asked(j) == false
+         then asks.append(ask(j)),
+              asked(j) := true
+         end
+  end
 
-  action answer(j)
-    when asked(j) = true, answered(j) = false
-    then answers.append(done(j)),
-         answered(j) := true,
-         turns := turns + 1
+  action answer
+    j -> when asked(j) == true, answered(j) == false
+         then answers.append(done(j)),
+              answered(j) := true,
+              turns := turns + 1
+         end
+  end
 
   guarantee within-two-turns :
-    every j. emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x = j), done(x) -> x = j, within(turns, 2))
+    Job |> all(j -> emitted(answers) |> responds(emitted(asks) |> contains(ask(x) -> x == j), done(x) -> x == j, within(turns, 2)))
 end
 
 component Office(asks : AppendLog(Ask), answers : AppendLog(Answer))
   satisfies Answers(asks, answers)
-  desk = Desk(asks: asks, answers: answers)
+  desk = Desk(asks := asks, answers := answers)
 end
 
 deploy
-  system = Office(asks: Ledger(Ask), answers: Ledger(Answer))
+  system = Office(asks := Ledger(Ask), answers := Ledger(Answer))
 end
 
-def small = scope(sizes: { Job: 2 }, depth: 8)
+def small = scope(sizes := { Job: 2 }, depth := 8)
 
 -- (surface: 2026-12-13)

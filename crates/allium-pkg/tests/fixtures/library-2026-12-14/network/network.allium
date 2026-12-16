@@ -16,15 +16,19 @@ end
 
 -- A host that can crash and recover.
 component CrashingHost(site : Site) satisfies Host(site)
-  state up : Boolean = true
+  state up : Boolean := true
 
   action crashes
-    when up = true
-    then up := false
+    () -> when up == true
+          then up := false
+          end
+  end
 
   action recovers
-    when up = false
-    then up := true
+    () -> when up == false
+          then up := true
+          end
+  end
 end
 
 -- A host that never crashes.
@@ -43,15 +47,19 @@ end
 
 -- A link a partition may cut in one direction or both, and that may heal.
 component PartitionedLink(first : Site, second : Site) satisfies Link(first, second)
-  state open(d : Direction) : Boolean = true
+  state open(d : Direction) : Boolean := true
 
-  action cuts(d)
-    when open(d) = true
-    then open(d) := false
+  action cuts
+    d -> when open(d) == true
+         then open(d) := false
+         end
+  end
 
-  action heals(d)
-    when open(d) = false
-    then open(d) := true
+  action heals
+    d -> when open(d) == false
+         then open(d) := true
+         end
+  end
 end
 
 -- A link that is never cut: two parts on one site, or a choice to ignore the network.

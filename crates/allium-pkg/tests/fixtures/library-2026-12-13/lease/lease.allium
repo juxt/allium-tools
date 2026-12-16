@@ -2,8 +2,8 @@
 -- source: Kleppmann, "How to do distributed locking", 2016; Burrows, "The Chubby lock service", OSDI 2006 (sequencers)
 
 library lease
-import time refer Clock
-import log refer AppendLog
+import time refer [Clock]
+import log refer [AppendLog]
 
 type Holder
 
@@ -51,32 +51,39 @@ type Applied(Item : Type) = done(k : Natural, x : Item)
 component TokenCheckingResource(Item : Type, order : Order, applied-log : AppendLog(Applied(Item), order))
   <placeholder: satisfies FencedResource(Item, order, applied-log) only as `ReliableTokenCheck` below>
 
-  state highest : Natural = 0
-  state asking(x : Item) : Natural? = none
-  state passed(x : Item) : Boolean = false
+  state highest : Natural := 0
+  state asking(x : Item) : Natural? := none
+  state passed(x : Item) : Boolean := false
 
   on write
     (k, x) -> asking(x) := some(k)
   end
 
-  action checks-early(k, x)
-    when asking(x) = some(k), k >= highest
-    then passed(x) := true
+  action checks-early
+    (k, x) -> when asking(x) == some(k), k >= highest
+              then passed(x) := true
+              end
+  end
 
-  action answers(k, x, v)
-    when asking(x) = some(k),
-         (v = applied) = (k >= highest or passed(x))
-    then asking(x) := none,
-         passed(x) := false,
-         match v
-           applied ->
-             highest := k,
-             applied-log.append(done(k, x))
-           stale ->
-             ()
+  action answers
+    (k, x, v) -> when asking(x) == some(k),
+                      (v == applied) == (k >= highest or passed(x))
+                 then asking(x) := none,
+                      passed(x) := false,
+                      match v
+                        applied ->
+                          highest := k,
+                          applied-log.append(done(k, x))
+                        stale ->
+                          ()
+                      end
+                 end
+  end
 
   action restarts
-    then highest := 0
+    () -> then highest := 0
+          end
+  end
 end
 
 -- A resource that keeps its highest token durably and checks and applies in one step.
@@ -92,11 +99,11 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
   <placeholder: satisfies Leases(clock), or FencedLeases(clock, order, grants) when fenced = true with
    `granted-with-token` in place of `granted`, only as `ReplicatedLeaseServer` below>
 
-  state holder  : Holder? = none
-  state expires : clock.Ticks = 0
-  state now     : clock.Ticks = 0
-  state token   : Natural = 0
-  state asking(h : Holder) : Boolean = false
+  state holder  : Holder? := none
+  state expires : clock.Ticks := 0
+  state now     : clock.Ticks := 0
+  state token   : Natural := 0
+  state asking(h : Holder) : Boolean := false
 
   on clock.reads
     v -> now := v
@@ -106,31 +113,38 @@ component LeaseServer(clock : Clock, fenced : Boolean, order : Order, grants : A
     h -> asking(h) := true
   end
 
-  action granted(h, t)
-    when asking(h) = true, t = ttl,
-         holder = none or now >= expires
-    then holder := some(h),
-         expires := now + ttl,
-         token := token + 1,
-         asking(h) := false,
-         grants.append(grant(h, ttl, token))
+  action granted
+    (h, t) -> when asking(h) == true, t == ttl,
+                   holder == none or now >= expires
+              then holder := some(h),
+                   expires := now + ttl,
+                   token := token + 1,
+                   asking(h) := false,
+                   grants.append(grant(h, ttl, token))
+              end
+  end
 
-  action refused(h)
-    when asking(h) = true, holder <> none, now < expires
-    then asking(h) := false
+  action refused
+    h -> when asking(h) == true, holder != none, now < expires
+         then asking(h) := false
+         end
+  end
 
   on releases
-    h -> match holder = some(h)
+    h -> match holder == some(h)
       true ->
         holder := none
       false ->
         ()
+         end
   end
 
   action restarts
-    then holder := none,
-         expires := 0,
-         token := 0
+    () -> then holder := none,
+               expires := 0,
+               token := 0
+          end
+  end
 end
 
 -- A lease service whose state survives (a replicated consensus group).

@@ -92,16 +92,22 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
     () -> <placeholder: delivery: pull: one more message asked for>
   end
 
-  action deliver(m)
-    then <placeholder: the first held message, m, leaves the queue; under pull, only while a take is outstanding,
-          which it answers>
+  action deliver
+    m -> then <placeholder: the first held message, m, leaves the queue; under pull, only while a take is outstanding,
+               which it answers>
+         end
+  end
 
   action room
-    then <placeholder: full: block, while the messages held and the room granted are fewer than the capacity:
-          one more room granted>
+    () -> then <placeholder: full: block, while the messages held and the room granted are fewer than the capacity:
+                one more room granted>
+          end
+  end
 
-  action rejected(m)
-    then <placeholder: full: reject: the first message kept to reject, m, is rejected>
+  action rejected
+    m -> then <placeholder: full: reject: the first message kept to reject, m, is rejected>
+         end
+  end
 
   guarantee sends-only-with-room :
     <placeholder: full: block: every send uses room granted and not yet used>

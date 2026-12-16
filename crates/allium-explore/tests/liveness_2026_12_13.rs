@@ -118,37 +118,41 @@ component Ledger(T : Type) satisfies AppendLog(T)
 end
 
 contract SendsX(xs : AppendLog(X))
-  guarantee sends-x : every j. emitted(xs) |> responds(want-x(i) -> i = j, x(i) -> i = j, within(_, 2))
+  guarantee sends-x : Job |> all(j -> emitted(xs) |> responds(want-x(i) -> i == j, x(i) -> i == j, within(_, 2)))
 end
 
 contract SendsY(ys : AppendLog(Y))
-  guarantee sends-y : every j. emitted(ys) |> responds(want-y(i) -> i = j, y(i) -> i = j, within(_, 2))
+  guarantee sends-y : Job |> all(j -> emitted(ys) |> responds(want-y(i) -> i == j, y(i) -> i == j, within(_, 2)))
 end
 
 component P(peer : SendsY, xs : AppendLog(X)) satisfies SendsX(xs)
-  state sent(j : Job) : Boolean = false
-  action send(j)
-    when sent(j) = false
-    then xs.append(x(j)), sent(j) := true
+  state sent(j : Job) : Boolean := false
+  action send
+    j -> when sent(j) == false
+         then xs.append(x(j)), sent(j) := true
+         end
+  end
 end
 
 component Q(peer : SendsX, ys : AppendLog(Y)) satisfies SendsY(ys)
-  state sent(j : Job) : Boolean = false
-  action send(j)
-    when sent(j) = false
-    then ys.append(y(j)), sent(j) := true
+  state sent(j : Job) : Boolean := false
+  action send
+    j -> when sent(j) == false
+         then ys.append(y(j)), sent(j) := true
+         end
+  end
 end
 
 component Pair(xs : AppendLog(X), ys : AppendLog(Y))
-  p = P(peer: q, xs: xs)
-  q = Q(peer: p, ys: ys)
+  p = P(peer := q, xs := xs)
+  q = Q(peer := p, ys := ys)
 end
 
 deploy
-  system = Pair(xs: Ledger(X), ys: Ledger(Y))
+  system = Pair(xs := Ledger(X), ys := Ledger(Y))
 end
 
-def small = scope(sizes: { Job: 1 }, depth: 6)
+def small = scope(sizes := { Job: 1 }, depth := 6)
 -- (surface: 2026-12-13)
 "#;
     let errs = run(src).map(|_| ()).unwrap_err().join("\n");

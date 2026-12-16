@@ -88,12 +88,12 @@ fn store_fault(a: &Action) -> Option<StoreFault> {
     let effects: Vec<String> = a.effect_list().iter().map(printer::effect).collect();
     let [s] = a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>()[..] else {
         let [s, v] = a.params.iter().map(|p| p.name.text.as_str()).collect::<Vec<_>>()[..] else { return None };
-        return (shown == [format!("pending({s}) <> none")] && effects == [format!("landed({s}) := some({v})"), format!("pending({s}) := none")]).then_some(StoreFault::Tears);
+        return (shown == [format!("pending({s}) != none")] && effects == [format!("landed({s}) := some({v})"), format!("pending({s}) := none")]).then_some(StoreFault::Tears);
     };
-    if shown == [format!("pending({s}) <> none")] && effects == [format!("pending({s}) := none")] {
+    if shown == [format!("pending({s}) != none")] && effects == [format!("pending({s}) := none")] {
         return Some(StoreFault::DropsPending);
     }
-    if shown == [format!("landed({s}) <> none")] && effects == [format!("landed({s}) := none")] {
+    if shown == [format!("landed({s}) != none")] && effects == [format!("landed({s}) := none")] {
         return Some(StoreFault::LosesLanded);
     }
     None

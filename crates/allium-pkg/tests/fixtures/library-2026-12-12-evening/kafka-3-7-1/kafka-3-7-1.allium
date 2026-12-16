@@ -37,15 +37,15 @@
 -- whether KIP-966's eligible leader replicas are usable in 3.7.1 (I believe they are not enabled by default).
 
 library kafka-3-7-1
-import log refer OrderedLog, DurableLog, AppendLog
+import log refer [OrderedLog, DurableLog, AppendLog]
 
-type Acks = all | leader-only | none
+type Acks = all-in-sync | leader-only | none
 
 component Kafka-3-7-1(
   acks                    : Acks,       -- the producer's `acks`
   min-in-sync-replicas    : Natural,    -- `min.insync.replicas`
   replicas                : Natural,    -- the topic's replication factor
-  unclean-leader-election : Boolean,    -- `unclean.leader.election.enable`; false by default since 0.11
+  unclean-leader-election-enabled : Boolean,    -- `unclean.leader.election.enable`; false by default since 0.11
   auto-commit             : Boolean)    -- the consumer's `enable.auto.commit`; true by default
   satisfies OrderedLog, AppendLog
   <placeholder: also satisfies DurableLog when acks = all, min-in-sync-replicas >= 2 and unclean-leader-election =
@@ -74,14 +74,14 @@ component Kafka-3-7-1(
   -- only while it is still past the end); and the high-water mark may advance as fast as the model likes.
 
   -- sealed: the model. One leader's log per partition; how many replicas are in sync, not which.
-  state at(p : Partition, o : Offset) : Record? = none   -- the record at offset o in the leader's log
-  state end(p : Partition) : Offset = 0                  -- the next offset the leader assigns
-  state high-water(p : Partition) : Offset = 0           -- every in-sync replica holds the records below it
-  state in-sync(p : Partition) : Natural = replicas      -- the leader counts as one
-  state owed(p : Partition, o : Offset) : Boolean = false   -- an append stored at o, not yet answered
-  state turned-away(r : Record) : Boolean = false        -- an append not stored, not yet answered
-  state position(c : Consumer, p : Partition) : Offset = 0
-  state committed(c : Consumer, p : Partition) : Offset = 0
+  state at(p : Partition, o : Offset) : Record? := none   -- the record at offset o in the leader's log
+  state end(p : Partition) : Offset := 0                  -- the next offset the leader assigns
+  state high-water(p : Partition) : Offset := 0           -- every in-sync replica holds the records below it
+  state in-sync(p : Partition) : Natural := replicas      -- the leader counts as one
+  state owed(p : Partition, o : Offset) : Boolean := false   -- an append stored at o, not yet answered
+  state turned-away(r : Record) : Boolean := false        -- an append not stored, not yet answered
+  state position(c : Consumer, p : Partition) : Offset := 0
+  state committed(c : Consumer, p : Partition) : Offset := 0
 
   -- WRITERS ────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -89,84 +89,106 @@ component Kafka-3-7-1(
   -- message, or the same record sent again, is stored again at the next offset. Too few replicas in sync for
   -- `acks: all` and it is not stored (NotEnoughReplicas); the answer follows as `refused`.
   on append
-    r -> match acks = all and in-sync(partition-of(r)) < min-in-sync-replicas
+    r -> match acks == all-in-sync and in-sync(partition-of(r)) < min-in-sync-replicas
       true ->
         turned-away(r) := true
       false ->
         at(partition-of(r), end(partition-of(r))) := some(r),
         owed(partition-of(r), end(partition-of(r))) := true,
         end(partition-of(r)) := end(partition-of(r)) + 1
+         end
   end
 
-  action acknowledged(r, o)
-    when owed(partition-of(r), o),
-         at(partition-of(r), o) = some(r),
-         match acks
-           all         -> o < high-water(partition-of(r)) and in-sync(partition-of(r)) >= min-in-sync-replicas
-           leader-only -> true
-           none        -> true      -- with acks: none the client reports success once the request is written out
-    then owed(partition-of(r), o) := false
+  action acknowledged
+    (r, o) -> when owed(partition-of(r), o),
+                   at(partition-of(r), o) == some(r),
+                   match acks
+                     all-in-sync         -> o < high-water(partition-of(r)) and in-sync(partition-of(r)) >= min-in-sync-replicas
+                     leader-only -> true
+                     none        -> true      -- with acks: none the client reports success once the request is written out
+                   end
+              then owed(partition-of(r), o) := false
+              end
+  end
 
-  action refused(r)
-    when turned-away(r)
-    then turned-away(r) := false
+  action refused
+    r -> when turned-away(r)
+         then turned-away(r) := false
+         end
+  end
 
   -- Stored, then the in-sync set shrank below the minimum before the record was acknowledged
   -- (NotEnoughReplicasAfterAppend). Kafka answers with an error although the record is in the log; consumers may
   -- yet be handed it, and a writer that retries stores it twice. The contract's `refused(r)`; `o` is the model's.
-  action refused-after-append(r, o)
-    when owed(partition-of(r), o),
-         at(partition-of(r), o) = some(r),
-         acks = all,
-         in-sync(partition-of(r)) < min-in-sync-replicas
-    then owed(partition-of(r), o) := false
+  action refused-after-append
+    (r, o) -> when owed(partition-of(r), o),
+                   at(partition-of(r), o) == some(r),
+                   acks == all-in-sync,
+                   in-sync(partition-of(r)) < min-in-sync-replicas
+              then owed(partition-of(r), o) := false
+              end
+  end
 
   -- REPLICATION ────────────────────────────────────────────────────────────────────────────────────────────
 
-  action high-water-advances(p)
-    when high-water(p) < end(p)
-    then high-water(p) := high-water(p) + 1
+  action high-water-advances
+    p -> when high-water(p) < end(p)
+         then high-water(p) := high-water(p) + 1
+         end
+  end
 
   -- A follower falls behind (`replica.lag.time.max.ms`) and leaves the in-sync set; later it catches up.
-  action follower-leaves(p)
-    when in-sync(p) > 1
-    then in-sync(p) := in-sync(p) - 1
+  action follower-leaves
+    p -> when in-sync(p) > 1
+         then in-sync(p) := in-sync(p) - 1
+         end
+  end
 
-  action follower-rejoins(p)
-    when in-sync(p) < replicas
-    then in-sync(p) := in-sync(p) + 1
+  action follower-rejoins
+    p -> when in-sync(p) < replicas
+         then in-sync(p) := in-sync(p) + 1
+         end
+  end
 
   -- WHAT AN APPLICATION MUST COPE WITH ─────────────────────────────────────────────────────────────────────
 
   -- The leader fails and another in-sync replica takes over. It holds everything below the high-water mark and
   -- perhaps some of what is above; the rest is cut from the log, acknowledged or not.
-  action leader-changes(p, keep)
-    when in-sync(p) >= 2, high-water(p) <= keep, keep <= end(p)
-    then end(p) := keep,
-         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>      -- an effect on every key
+  action leader-changes
+    (p, keep) -> when in-sync(p) >= 2, high-water(p) <= keep, keep <= end(p)
+                 then end(p) := keep,
+                      <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>      -- an effect on every key
+                 end
+  end
 
   -- The only in-sync replica fails and a replica that was not in sync takes over: cut back to what it held.
-  action unclean-leader-election(p, keep)
-    when unclean-leader-election = true, in-sync(p) = 1, keep <= end(p)
-    then end(p) := keep,
-         high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
-         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+  action unclean-leader-election
+    (p, keep) -> when unclean-leader-election-enabled == true, in-sync(p) == 1, keep <= end(p)
+                 then end(p) := keep,
+                      high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
+                      <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+                 end
+  end
 
   -- Every in-sync replica loses what it had not flushed to disk, at once.
-  action in-sync-replicas-lose-tail(p, keep)
-    when keep <= end(p)
-    then end(p) := keep,
-         high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
-         <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+  action in-sync-replicas-lose-tail
+    (p, keep) -> when keep <= end(p)
+                 then end(p) := keep,
+                      high-water(p) := <placeholder: the smaller of high-water(p) and keep>,
+                      <placeholder: every o >= keep: at(p, o) := none, owed(p, o) := false>
+                 end
+  end
 
   -- CONSUMERS ──────────────────────────────────────────────────────────────────────────────────────────────
 
   -- A consumer is handed the record at its position, once every in-sync replica holds it, then moves on.
-  action hand(c, r, o)
-    when o = position(c, partition-of(r)),
-         at(partition-of(r), o) = some(r),
-         o < high-water(partition-of(r))
-    then position(c, partition-of(r)) := o + 1
+  action hand
+    (c, r, o) -> when o == position(c, partition-of(r)),
+                      at(partition-of(r), o) == some(r),
+                      o < high-water(partition-of(r))
+                 then position(c, partition-of(r)) := o + 1
+                 end
+  end
 
   -- The consumer's own commit (manual). With auto-commit on, the client also commits on its own (below).
   on commit
@@ -174,9 +196,11 @@ component Kafka-3-7-1(
   end
 
   -- Auto-commit commits the position, which may be past records the application has not finished with.
-  action auto-commits(c, p)
-    when auto-commit = true
-    then committed(c, p) := position(c, p)
+  action auto-commits
+    (c, p) -> when auto-commit == true
+              then committed(c, p) := position(c, p)
+              end
+  end
 
   on replay
     (c, p) -> position(c, p) := 0
@@ -185,9 +209,11 @@ component Kafka-3-7-1(
   -- The consumer resumes from its last commit: after its process restarts, after a rebalance, or after it misses
   -- the poll deadline (`max.poll.interval.ms`) and rejoins. Anything handed after that commit is handed again.
   -- After a truncation, a consumer past the new end resumes at or below it.
-  action resumes(c, p, o)
-    when o = committed(c, p) or (o <= end(p) and end(p) < position(c, p))
-    then position(c, p) := o
+  action resumes
+    (c, p, o) -> when o == committed(c, p) or (o <= end(p) and end(p) < position(c, p))
+                 then position(c, p) := o
+                 end
+  end
 end
 
 -- ── KNOWLEDGE A TEAM ADDS ABOUT THIS VERSION ─────────────────────────────────────────────────────────────

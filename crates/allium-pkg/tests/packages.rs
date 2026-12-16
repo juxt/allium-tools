@@ -72,7 +72,7 @@ impl World {
     /// A small library that uses `log` at `log_min`.
     fn publish_user_of_log(&self, name: &str, version: u32, log_min: u32) {
         let manifest = format!("library {name}\nversion {version}\nuses log {log_min}\n");
-        let spec = format!("library {name}\nimport log refer DurableLog\n\ncontract Audit-{version}\nend\n");
+        let spec = format!("library {name}\nimport log refer [DurableLog]\n\ncontract Audit-{version}\nend\n");
         self.remote.commit_library(name, &[("allium.library", &manifest), (&format!("{name}.allium"), &spec)], "audit").unwrap();
         self.remote.publish(name).unwrap();
     }
@@ -118,7 +118,7 @@ fn publish_refuses_a_file_that_states_its_version_or_imports_unused_libraries() 
     show("publish bad", &r);
     assert!(r.unwrap_err().contains("bad.allium writes a version on its `library` line; a library's version lives only in allium.library"));
     w.remote
-        .commit_library("bad", &[("bad.allium", "library bad\nimport log refer DurableLog\n")], "bad")
+        .commit_library("bad", &[("bad.allium", "library bad\nimport log refer [DurableLog]\n")], "bad")
         .unwrap();
     let r = w.remote.publish("bad");
     show("publish bad", &r);

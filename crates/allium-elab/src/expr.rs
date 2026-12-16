@@ -1225,10 +1225,17 @@ impl<'s> Elab<'s> {
         let mark = cx.locals.len();
         let mut ids = Vec::new();
         for b in binders {
-            let ty = match &b.ty {
-                Some(t) => self.type_expr(cx, t).map_err(|_| {
-                    self.errors.pop().unwrap_or_else(|| self.e(cx, e.span, "bad type"))
-                })?,
+            // A written type the composition has not qualified (a library's own `Record` inside
+            // a contract it is bound through) is read as the old form read an untyped name:
+            // inferred (2026-12-16; the composition does not yet rename a binder's type).
+            let written = b.ty.as_ref().and_then(|t| {
+                let n = self.errors.len();
+                let r = self.type_expr(cx, t).ok();
+                self.errors.truncate(n);
+                r
+            });
+            let ty = match written {
+                Some(t) => t,
                 None => self.core.new_meta(
                     core::type0(),
                     &format!("the type of `{}` in `{}`", b.name.text, printer::expr(e)),
@@ -1240,6 +1247,16 @@ impl<'s> Elab<'s> {
         }
         let p = self.truth(cx, body);
         cx.locals.truncate(mark);
+        if crate::asking_binder_types() {
+            for (b, id) in binders.iter().zip(&ids) {
+                if b.ty.is_none() {
+                    let ty = self.core.local_info(*id).ty.clone();
+                    if let Some(t) = self.surface_type(&ty) {
+                        crate::note_binder_type(&b.name, t);
+                    }
+                }
+            }
+        }
         let p = p?;
         let t = match q {
             Quantifier::Every => self.core.pis(&ids, p),
@@ -1311,6 +1328,14 @@ impl<'s> Elab<'s> {
             }
             _ => "@statement".into(),
         }
+    }
+
+    /// A type as the surface writes it (`Payment`, `Natural`, `Run(Self)`), where it can.
+    pub(crate) fn surface_type(&mut self, ty: &Ex) -> Option<String> {
+        let t = self.core.zonk(ty);
+        let s = self.render_in(&t);
+        let s = if s == "@number" { "Natural".to_string() } else { s };
+        (!s.contains('@') && !s.contains('$') && s.starts_with(|c: char| c.is_ascii_uppercase())).then_some(s)
     }
 
     fn call(&mut self, f: &str, args: &[&Ex]) -> String {

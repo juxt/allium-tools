@@ -22,9 +22,9 @@
 -- <placeholder: ...>. The outcomes the tool should report are at the end: they are the target for reworking
 -- the toolchain.
 
-import log refer DurableLog, AppendLog                                          -- FIXTURE: + AppendLog
-import kafka-3-7-1 refer Kafka-3-7-1
-import store refer VolatileStore, DurableStore, TransactionalStore, Memory, RecordStore, Outbox   -- FIXTURE: + RecordStore, Outbox
+import log refer [DurableLog, AppendLog]                                          -- FIXTURE: + AppendLog
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import store refer [VolatileStore, DurableStore, TransactionalStore, Memory, RecordStore, Outbox]   -- FIXTURE: + RecordStore, Outbox
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 -- Declared outside the component (2026-12-11), so the component's header can refer to it.
@@ -40,15 +40,15 @@ type IdempotencyKey
 
 entity Transfer
 given key(t : Transfer)    : IdempotencyKey
-  where every u. key(u) = key(t) implies u = t      -- no two transfers share a key
+  where Transfer |> all(u -> key(u) == key(t) implies u == t)      -- no two transfers share a key
 given from(t : Transfer)   : Account
 -- A return type narrowed with the same combinators as a log (2026-12-11; replaces `where`). Inline and named
 -- conditions are both legitimate: a `def` is just a named function.
-def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)
+def same-currency-as(b : Account) = a -> ccy(a) == ccy(b)
 
 given to(t : Transfer)     : Account
   |> filter(same-currency-as(from(t)))
-  |> filter(a -> a <> from(t))
+  |> filter(a -> a != from(t))
 given amount(t : Transfer) : Money(ccy(from(t)))
 
 type Answer   = paid | declined
@@ -82,13 +82,16 @@ def ledger-balance(a : Account, s) : Integer =           -- FIXTURE (provisional
 def ledger-step(a : Account, b : Integer, p) : Integer =
   match p
     entry(_, debit, credit, m) ->
-      match a = credit
+      match a == credit
         true -> b + m
         false ->
-          match a = debit
+          match a == debit
             true -> b - m
             false -> b
+          end
+      end
     _ -> b
+  end
 
 contract PaymentService(
   source   : DurableLog,
@@ -108,32 +111,33 @@ contract PaymentService(
 
   -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
-    every t, u. key(t) = key(u) implies
-      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
+    Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies
+      replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))
 
   -- What an account holder and an auditor rely on. An entry may be published more than once (an outbox relays
   -- at least once); readers count each transfer once, so every copy must be the same entry.
   guarantee same-entry-for-each-transfer :
-    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal
+    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal)
 
   -- Conservation holds by construction: one entry carries the debit and the credit, of one amount. The former
   -- `conserved` guarantee is removed; the explorer reported it false between two separate appends.
 
   -- Fixed 2026-12-11 (the explorer found it failing at 0 steps): stated only for transfers answered paid.
   guarantee paid-means-debited :
-    every t. replies |> contains(answered(x, paid) -> x = t) implies
-      merge(postings, replies) |> take-while(not(answered(x, paid) -> x = t)) |> contains(entry(x, _, _, _) -> x = t)
+    Transfer |> all(t -> replies |> contains(answered(x, paid) -> x == t) implies
+      merge(postings, replies) |> take-while(not(answered(x, paid) -> x == t)) |> contains(entry(x, _, _, _) -> x == t))
 
   -- A double debit inside the store shows from outside as a decision the published ledger does not support.
   guarantee decisions-match-ledger :
-    every t, a. replies |> contains(answered(x, y) -> x = t and y = a) implies
+    Transfer |> all(t -> Answer |> all(a -> replies |> contains(answered(x, y) -> x == t and y == a) implies
       -- the ledger as it stood before t's own entry or answer (fixed 2026-12-11: the prefix had included t's
       -- own entry, so every plain payment looked unsupported)
-      a = match (merge(postings, replies)
-                   |> take-while(not((entry(x, _, _, _) | answered(x, _)) -> x = t))
+      a == match (merge(postings, replies)
+                   |> take-while(not((entry(x, _, _, _) | answered(x, _)) -> x == t))
                    |> ledger-balance(from(t))) >= amount(t)
             true  -> paid
             false -> declined
+          end))
 
   -- Measured on the monitor's own clock (PRIN-8): from the record being handed over to its answer.
   watch answer-latency :
@@ -165,9 +169,9 @@ component PaymentIntake(
 
   -- The intake is the sole writer of balances (ownership rule, 2026-12-11): the tool checks at the call that no
   -- other component is given `ledger` and writes `balance`. So `opening-balance` is an honest start value.
-  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
-  state ledger.answer(k : IdempotencyKey) : Answer? = none      -- the answer this key got, if any
-  state scratch.waiting(t : Transfer) : Boolean = false         -- taken, not yet dealt with
+  state ledger.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state ledger.answer(k : IdempotencyKey) : Answer? := none      -- the answer this key got, if any
+  state scratch.waiting(t : Transfer) : Boolean := false         -- taken, not yet dealt with
 
   -- ── THE BEHAVIOUR ────────────────────────────────────────────────────────────────────────────────────
 
@@ -175,47 +179,57 @@ component PaymentIntake(
   -- (principle sweep, item 1): this action and Kafka's `hand` are one event. Requiring a log gives the
   -- component its own consumer's view, so no consumer identity is named (decided 2026-12-11). The match must
   -- cover every case: leaving out `none` is an error. `match`, `some`, `none` and `->` are provisional.
-  action receive(r)
-    with source.hand(r)                        -- provisional spelling of "together with"
-    then match parse(r)
-      some(t) ->
-        waiting(t) := true,
-        match ack-point
-          on-take    -> replies.append(accepted(t))       -- "got it": all the intake knows at this point (HTTP 202)
-          on-applied -> <placeholder: nothing more>
-      none ->
-        dead-letters.append(r)                    -- a poison record: set aside and reported (business decision)
+  action receive
+    r -> with source.hand(r)                        -- provisional spelling of "together with"
+         then match parse(r)
+           some(t) ->
+             waiting(t) := true,
+             match ack-point
+               on-take    -> replies.append(accepted(t))       -- "got it": all the intake knows at this point (HTTP 202)
+               on-applied -> <placeholder: nothing more>
+             end
+           none ->
+             dead-letters.append(r)                    -- a poison record: set aside and reported (business decision)
+              end
+         end
+  end
 
   -- Settle a waiting transfer: one decision, complete by construction (2026-12-11; replaces apply, decline
   -- and skip, whose three guards had to cover every case between them). Trying a match on a Boolean in place
   -- of `if … then … else`, to see which reads better. A duplicate keeps its original answer; whether to replay
   -- it to the client, and when to answer at all, is settled with the ack point (outputs are emitted events).
-  action settle(t)
-    when waiting(t)
-    then match answer(key(t))
-      some(a) ->
-        waiting(t) := false,                                  -- a duplicate: it gets its original answer again
-        replies.append(answered(t, a))
-      none ->
-        match balance(from(t)) >= amount(t)
-          true ->
-            balance(from(t)) := balance(from(t)) - amount(t),
-            balance(to(t))   := balance(to(t))   + amount(t),
-            answer(key(t))   := some(paid),
-            waiting(t)       := false,
-            postings.append(entry(t, from(t), to(t), amount(t))),   -- both legs in one journal entry
-            replies.append(answered(t, paid))
-          false ->                                            -- the source cannot cover it (PRIN-6)
-            answer(key(t))   := some(declined),
-            waiting(t)       := false,
-            replies.append(answered(t, declined))
+  action settle
+    t -> when waiting(t)
+         then match answer(key(t))
+           some(a) ->
+             waiting(t) := false,                                  -- a duplicate: it gets its original answer again
+             replies.append(answered(t, a))
+           none ->
+             match balance(from(t)) >= amount(t)
+               true ->
+                 balance(from(t)) := balance(from(t)) - amount(t),
+                 balance(to(t))   := balance(to(t))   + amount(t),
+                 answer(key(t))   := some(paid),
+                 waiting(t)       := false,
+                 postings.append(entry(t, from(t), to(t), amount(t))),   -- both legs in one journal entry
+                 replies.append(answered(t, paid))
+               false ->                                            -- the source cannot cover it (PRIN-6)
+                 answer(key(t))   := some(declined),
+                 waiting(t)       := false,
+                 replies.append(answered(t, declined))
+             end
+              end
+         end
+  end
 
   -- Tell the log how far the intake has got, so a restart resumes from here (Kafka's own `commit`).
   -- KNOWN BUG: no guard, so the intake may commit past a record it has not answered (the tool found it through
   -- `prompt-answer`). The guard needs "every record before p has been answered", a claim about history: it waits
   -- on the history vocabulary.
-  action commit(p)
-    with source.commit(p)
+  action commit
+    p -> with source.commit(p)
+         end
+  end
 
   -- ── PRIVATE: HOW THE PROMISES ARE KEPT ───────────────────────────────────────────────────────────────
 
@@ -225,7 +239,7 @@ component PaymentIntake(
   -- The other direction compared the store now with a log that lags it, mixing two frames; the explorer
   -- reported it failing everywhere.
   guarantee lockstep :
-    every t. postings |> contains(entry(x, _, _, _) -> x = t) implies answer(key(t)) = some(paid)
+    Transfer |> all(t -> postings |> contains(entry(x, _, _, _) -> x == t) implies answer(key(t)) == some(paid))
 
   -- A bound in the log's own frame (PRIN-8): no global steps. Stated per record, so it covers records that do
   -- not parse. FINDING (2026-12-11): under the shared-order rule this cannot be stated from outside as written:
@@ -234,9 +248,9 @@ component PaymentIntake(
   -- committing consumer offsets and produced messages together). Otherwise the guard on `commit` is internal,
   -- which is why this stays private.
   guarantee prompt-answer :
-    ack-point = on-applied implies
-      (every r. <placeholder: r has been answered, or set aside as undecodable>
-         before source.committed passes source.offset(r))
+    ack-point == on-applied implies
+      (source.Record |> all(r -> <placeholder: r has been answered, or set aside as undecodable>
+         before source.committed passes source.offset(r)))
 end
 
 -- ── HOW SAME-KEY-SAME-ANSWER IS KEPT (FIXTURE, 2026-12-12) ──────────────────────────────────────────────
@@ -249,7 +263,7 @@ end
 -- waiting ones, by the design cell).
 proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer)
   holds(s) do
-    every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x = t and y = a) implies s.answer(key(t)) = some(a)
+    Transfer |> all(t -> Answer |> all(a -> (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x == t and y == a) implies s.answer(key(t)) == some(a)))
   end
 end
 
@@ -263,16 +277,16 @@ same-key-same-answer by replies-match-store
 -- position); each provider's spec says whether it lives inside or stands alone.
 deploy
   ledger-db    = VolatileStore | DurableStore | TransactionalStore        -- explored as the design space
-  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)
+  payments-out = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)
   out          = payments-out | Outbox(ledger-db, payments-out)            -- dual write, or the outbox
   intake = PaymentIntake(
-    source:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2),
-    ack-point:    on-take | on-applied,
-    ledger:       ledger-db,
-    scratch:      Memory,
-    replies:      out,
-    postings:     out,
-    dead-letters: payments-out)
+    source :=       Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2),
+    ack-point :=    on-take | on-applied,
+    ledger :=       ledger-db,
+    scratch :=      Memory,
+    replies :=      out,
+    postings :=     out,
+    dead-letters := payments-out)
 end
 
 -- ── SCOPES ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -280,8 +294,8 @@ end
 -- A scope is a value made by calling a library function (2026-12-11): sizes as a map from types to counts, depth
 -- as a separate argument. Every ledger line names the scope it ran at. With no scope given, the tool derives a
 -- small default; symmetry is inferred from the types, never declared.
-def quick         = scope(sizes: { Transfer: 1, Account: 2 }, depth: 12)
-def two-transfers = scope(sizes: { Transfer: 2, Account: 2 }, depth: 9)
+def quick         = scope(sizes := { Transfer: 1, Account: 2 }, depth := 12)
+def two-transfers = scope(sizes := { Transfer: 2, Account: 2 }, depth := 9)
 
 -- ── WHAT THE DESIGNERS ORIGINALLY ASSUMED ──────────────────────────────────────────────────────────────
 
@@ -292,7 +306,7 @@ def two-transfers = scope(sizes: { Transfer: 2, Account: 2 }, depth: 9)
 -- rests on the contradicted assertion.
 component TrustedCache extends VolatileStore
   asserts keeps-writes-across-restarts :
-    every s. read(s) = last-written(s)                     -- FIXTURE (provisional): `read(s)`, `last-written(s)`
+    Slot |> all(s -> read(s) == last-written(s))                     -- FIXTURE (provisional): `read(s)`, `last-written(s)`
 end
 
 -- ── WHAT THE TOOL SHOULD REPORT (the target for reworking the toolchain) ───────────────────────────────

@@ -36,11 +36,11 @@
 -- reason written. Claims are over `emitted(applied-log)`, what the store appended: the invariant behind the date
 -- check now holds both ways, because the writer's view loses nothing.
 
-import lease refer Holder, Grant, grant
-import time refer Clock, DriftingClock, ReferenceClock
-import kafka-3-7-1 refer Kafka-3-7-1
-import store refer RecordStore, Memory, TransactionalStore
-import log refer AppendLog
+import lease refer [Holder, Grant, grant]
+import time refer [Clock, DriftingClock, ReferenceClock]
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import store refer [RecordStore, Memory, TransactionalStore]
+import log refer [AppendLog]
 -- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
 -- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
 
@@ -48,7 +48,7 @@ import log refer AppendLog
 
 type BusinessDate
 given runner-1 : Holder
-given runner-2 : Holder |> filter(h -> h <> runner-1)     -- two distinct runners; Holder is abstract in the library
+given runner-2 : Holder |> filter(h -> h != runner-1)     -- two distinct runners; Holder is abstract in the library
 
 -- One posting stands for the whole run for a date (interest on every account), so a second posting for a date is the
 -- double run.
@@ -57,6 +57,7 @@ type Posting = interest(d : BusinessDate, by : Holder)
 def date-of(p : Posting) : BusinessDate =
   match p
     interest(d, _) -> d
+  end
 
 -- What the store publishes: each posting it applied, with the token it was written under.
 type Applied = done(k : Natural, p : Posting)
@@ -73,7 +74,7 @@ type FromLock  = granted(ttl : Natural, k : Natural) | refused
 type ToStore   = is-done(d : BusinessDate) | write(k : Natural, p : Posting)
 type FromStore = tells-done(d : BusinessDate, b : Boolean) | answers(k : Natural, p : Posting, v : Verdict)
 
-def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+def before(log, y) = log |> take-while(e -> id(e) != id(y))
 -- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content)>
 
 -- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
@@ -85,7 +86,7 @@ contract InterestRun(order : Order, applied-log : AppendLog(Applied, order))
   -- Interest is posted at most once for each business date. Each entry is counted: two postings with the same
   -- content are two events, and two postings.
   guarantee once-per-date :
-    every d. emitted(applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1) <= 1
+    BusinessDate |> all(d -> emitted(applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1) <= 1)
 end
 
 -- The lock's own purpose, seen at the store: once a write from a later grant has landed, no write from an earlier
@@ -93,8 +94,8 @@ end
 -- separate promise, kept only by designs that use the lock.
 contract FencedWrites(order : Order, applied-log : AppendLog(Applied, order))
   guarantee no-write-from-an-earlier-holder :
-    every y, k. emitted(applied-log) |> filter(done(k, _)) |> contains(y) implies
-      before(emitted(applied-log), y) |> map(done(j, _) -> j) |> all(j -> j <= k)
+    Event(Applied) |> all(y -> Natural |> all(k -> emitted(applied-log) |> filter(done(k, _)) |> contains(y) implies
+      before(emitted(applied-log), y) |> map(done(j, _) -> j) |> all(j -> j <= k)))
   -- The token is still the store's own report of which grant a write came under (H-01, H-17): the promise is about
   -- the check as much as about the lock.
 end
@@ -107,19 +108,19 @@ end
 component TokenLeaseServer(
   clock    : Clock,
   ttl      : clock.Ticks,
-  inbox    : Queue(ToLock, capacity: _, full: _),
-  to-1     : Queue(FromLock, capacity: _, full: _),
-  to-2     : Queue(FromLock, capacity: _, full: _),
+  inbox    : Queue(ToLock, capacity := _, full := _),
+  to-1     : Queue(FromLock, capacity := _, full := _),
+  to-2     : Queue(FromLock, capacity := _, full := _),
   order    : Order,
   grants   : AppendLog(Grant, order),
   db       : RecordStore)
   <placeholder: satisfies FencedLeases from the lease library, whose actions are the version-2 call actions
    (`asks`, `granted-with-token`, …), not queue messages; the library has not been converted>
 
-  state db.holder  : Holder? = none
-  state db.expires : clock.Ticks = 0
-  state db.now     : clock.Ticks = 0
-  state db.token   : Natural = 0
+  state db.holder  : Holder? := none
+  state db.expires : clock.Ticks := 0
+  state db.now     : clock.Ticks := 0
+  state db.token   : Natural := 0
 
   on clock.reads
     v ->
@@ -129,23 +130,27 @@ component TokenLeaseServer(
   -- All of one handler's assignments read the state before it: the grant carries token + 1, and so does the log.
   on <placeholder: delivery from inbox>
     asks(h) ->
-      match holder = none or now >= expires
+      match holder == none or now >= expires
         true ->
           holder := some(h),
           expires := now + ttl,
           token := token + 1,
           grants.append(grant(h, ttl, token)),
-          match h = runner-1
+          match h == runner-1
             true  -> to-1.send(granted(ttl, token))
             false -> to-2.send(granted(ttl, token))
+          end
         false ->
-          match h = runner-1
+          match h == runner-1
             true  -> to-1.send(refused)
             false -> to-2.send(refused)
+          end
+      end
     releases(h) ->
-      match holder = some(h)
+      match holder == some(h)
         true  -> holder := none
         false -> ()                               -- a release from a holder whose lease has passed to another
+      end
   end
 end
 
@@ -159,6 +164,7 @@ def verdict(check : Check, highest : Natural, already : Boolean, k : Natural) : 
       match k >= highest
         true  -> applied
         false -> stale
+      end
     token-and-date-check ->
       match k >= highest
         false -> stale
@@ -166,22 +172,25 @@ def verdict(check : Check, highest : Natural, already : Boolean, k : Natural) : 
           match already
             true  -> already-done
             false -> applied
+          end
+      end
+  end
 
 -- A write is a request on the runner's queue and a reply on the way back. Refusing is the store's own reply.
 -- Two inboxes, one per runner, and so two handlers with the same body: a handler names one queue.
 component InterestStore(
   check       : Check,
-  from-1      : Queue(ToStore, capacity: _, full: _),
-  to-1        : Queue(FromStore, capacity: _, full: _),
-  from-2      : Queue(ToStore, capacity: _, full: _),
-  to-2        : Queue(FromStore, capacity: _, full: _),
+  from-1      : Queue(ToStore, capacity := _, full := _),
+  to-1        : Queue(FromStore, capacity := _, full := _),
+  from-2      : Queue(ToStore, capacity := _, full := _),
+  to-2        : Queue(FromStore, capacity := _, full := _),
   db          : RecordStore,
   order       : Order,
   applied-log : AppendLog(Applied, order))
   satisfies <placeholder: a contract over these four queues; FencedResource in the library is still in call form>
 
-  state db.highest : Natural = 0
-  state db.posted(d : BusinessDate) : Boolean = false
+  state db.highest : Natural := 0
+  state db.posted(d : BusinessDate) : Boolean := false
 
   on <placeholder: delivery from from-1>
     is-done(d) ->
@@ -197,6 +206,7 @@ component InterestStore(
           to-1.send(answers(k, p, stale))
         already-done ->
           to-1.send(answers(k, p, already-done))
+      end
   end
 
   on <placeholder: delivery from from-2>
@@ -213,6 +223,7 @@ component InterestStore(
           to-2.send(answers(k, p, stale))
         already-done ->
           to-2.send(answers(k, p, already-done))
+      end
   end
 end
 
@@ -225,17 +236,17 @@ type Step = idle | asking-lock | checking | ready | posting | finished
 component InterestRunner(
   me         : Holder,
   d          : BusinessDate,
-  to-lock    : Queue(ToLock, capacity: _, full: _),
-  from-lock  : Queue(FromLock, capacity: _, full: _),
-  to-store   : Queue(ToStore, capacity: _, full: _),
-  from-store : Queue(FromStore, capacity: _, full: _),
+  to-lock    : Queue(ToLock, capacity := _, full := _),
+  from-lock  : Queue(FromLock, capacity := _, full := _),
+  to-store   : Queue(ToStore, capacity := _, full := _),
+  from-store : Queue(FromStore, capacity := _, full := _),
   clock      : Clock,                                -- the runner's own clock
   scratch    : RecordStore)
 
-  state scratch.step       : Step = idle
-  state scratch.token      : Natural = 0
-  state scratch.lease-ends : clock.Ticks = 0         -- on my clock
-  state scratch.now        : clock.Ticks = 0
+  state scratch.step       : Step := idle
+  state scratch.token      : Natural := 0
+  state scratch.lease-ends : clock.Ticks := 0         -- on my clock
+  state scratch.now        : clock.Ticks := 0
 
   on clock.reads
     v ->
@@ -243,9 +254,11 @@ component InterestRunner(
   end
 
   action start
-    when step = idle
-    then step := asking-lock,
-         to-lock.send(asks(me))
+    () -> when step == idle
+          then step := asking-lock,
+               to-lock.send(asks(me))
+          end
+  end
 
   -- Late replies. My memory restarts on its own, so a grant can reach me after I forgot asking, or while I wait for
   -- a newer grant. Replies carry no reference to the request they answer, so I cannot tell which. Decided: I ignore
@@ -262,35 +275,44 @@ component InterestRunner(
           to-store.send(is-done(d))
         _ ->
           ()
+      end
     refused ->
       match step
         asking-lock -> step := idle
         _           -> ()
+      end
   end
 
   on <placeholder: delivery from from-store>
     tells-done(e, b) ->
-      match step = checking and e = d
+      match step == checking and e == d
         true ->
           match b
             true  -> step := finished, to-lock.send(releases(me))
             false -> step := ready
+          end
         false ->
           ()                                       -- an answer to a check I made before a restart
+      end
     answers(k, p, v) ->
-      match step = posting and k = token
+      match step == posting and k == token
         true  -> step := finished, to-lock.send(releases(me))
         false -> ()                                -- an answer to a write I made before a restart
+      end
   end
 
   action posts
-    when step = ready, now < lease-ends
-    then step := posting,
-         to-store.send(write(token, interest(d, me)))
+    () -> when step == ready, now < lease-ends
+          then step := posting,
+               to-store.send(write(token, interest(d, me)))
+          end
+  end
 
   action lease-gone
-    when step = ready, now >= lease-ends
-    then step := idle
+    () -> when step == ready, now >= lease-ends
+          then step := idle
+          end
+  end
 end
 
 -- ── THE SYSTEM ─────────────────────────────────────────────────────────────────────────────────────────
@@ -312,23 +334,23 @@ component NightlyInterest(
   <placeholder: also satisfies FencedWrites(order, applied-log) when check is token-check or token-and-date-check>
 
   -- Every queue unbounded: a declared simplification. Runner 1's queue to the store is where the paused write waits.
-  to-lock      = Queue(ToLock,    capacity: unbounded, full: block)
-  lock-to-1    = Queue(FromLock,  capacity: unbounded, full: block)
-  lock-to-2    = Queue(FromLock,  capacity: unbounded, full: block)
-  to-store-1   = Queue(ToStore,   capacity: unbounded, full: block)
-  to-store-2   = Queue(ToStore,   capacity: unbounded, full: block)
-  store-to-1   = Queue(FromStore, capacity: unbounded, full: block)
-  store-to-2   = Queue(FromStore, capacity: unbounded, full: block)
+  to-lock      = Queue(ToLock,    capacity := unbounded, full := block)
+  lock-to-1    = Queue(FromLock,  capacity := unbounded, full := block)
+  lock-to-2    = Queue(FromLock,  capacity := unbounded, full := block)
+  to-store-1   = Queue(ToStore,   capacity := unbounded, full := block)
+  to-store-2   = Queue(ToStore,   capacity := unbounded, full := block)
+  store-to-1   = Queue(FromStore, capacity := unbounded, full := block)
+  store-to-2   = Queue(FromStore, capacity := unbounded, full := block)
 
-  lock   = TokenLeaseServer(clock: server-clock, inbox: to-lock, to-1: lock-to-1, to-2: lock-to-2,
-                            order: grant-order, grants: grants, db: lock-db,
-                            ttl: <placeholder: 10 seconds in the server clock's ticks>)
-  store  = InterestStore(check: check, from-1: to-store-1, to-1: store-to-1, from-2: to-store-2, to-2: store-to-2,
-                         db: store-db, order: order, applied-log: applied-log)
-  first  = InterestRunner(me: runner-1, d: d, to-lock: to-lock, from-lock: lock-to-1, to-store: to-store-1,
-                          from-store: store-to-1, clock: clock-1, scratch: runner-mem)
-  second = InterestRunner(me: runner-2, d: d, to-lock: to-lock, from-lock: lock-to-2, to-store: to-store-2,
-                          from-store: store-to-2, clock: clock-2, scratch: runner-mem)
+  lock   = TokenLeaseServer(clock := server-clock, inbox := to-lock, to-1 := lock-to-1, to-2 := lock-to-2,
+                            order := grant-order, grants := grants, db := lock-db,
+                            ttl := <placeholder: 10 seconds in the server clock's ticks>)
+  store  = InterestStore(check := check, from-1 := to-store-1, to-1 := store-to-1, from-2 := to-store-2, to-2 := store-to-2,
+                         db := store-db, order := order, applied-log := applied-log)
+  first  = InterestRunner(me := runner-1, d := d, to-lock := to-lock, from-lock := lock-to-1, to-store := to-store-1,
+                          from-store := store-to-1, clock := clock-1, scratch := runner-mem)
+  second = InterestRunner(me := runner-2, d := d, to-lock := to-lock, from-lock := lock-to-2, to-store := to-store-2,
+                          from-store := store-to-2, clock := clock-2, scratch := runner-mem)
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
@@ -338,21 +360,21 @@ end
 deploy
   reference = ReferenceClock
   system = NightlyInterest(
-    check:        no-check | token-check | token-and-date-check,
-    d:            <placeholder: one business date>,
-    server-clock: reference,
-    clock-1:      reference | DriftingClock(reference: reference, ppm: 100, slack: 0),
-    clock-2:      reference,
-    lock-db:      TransactionalStore,
-    store-db:     TransactionalStore,
-    runner-mem:   Memory,
-    grants:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                              auto-commit: false),
-    applied-log:  Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                              auto-commit: false))
+    check :=        no-check | token-check | token-and-date-check,
+    d :=            <placeholder: one business date>,
+    server-clock := reference,
+    clock-1 :=      reference | DriftingClock(reference := reference, ppm := 100, slack := 0),
+    clock-2 :=      reference,
+    lock-db :=      TransactionalStore,
+    store-db :=     TransactionalStore,
+    runner-mem :=   Memory,
+    grants :=       Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                              auto-commit := false),
+    applied-log :=  Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                              auto-commit := false))
 end
 
-def one-date = scope(sizes: { Holder: 2, BusinessDate: 1 }, depth: 18)
+def one-date = scope(sizes := { Holder: 2, BusinessDate: 1 }, depth := 18)
 
 -- ── PROOFS ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -365,8 +387,8 @@ def one-date = scope(sizes: { Holder: 2, BusinessDate: 1 }, depth: 18)
 proof date-guards-the-log satisfies Invariant(NightlyInterest, once-per-date)
   <placeholder: in the cells where check = token-and-date-check>
   holds(s) do
-    every d. (emitted(s.applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1)) <= 1
-      and (emitted(s.applied-log) |> contains(done(_, interest(d, _)))) = s.store.posted(d)
+    BusinessDate |> all(d -> (emitted(s.applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1)) <= 1
+      and (emitted(s.applied-log) |> contains(done(_, interest(d, _)))) == s.store.posted(d))
   end
 end
 

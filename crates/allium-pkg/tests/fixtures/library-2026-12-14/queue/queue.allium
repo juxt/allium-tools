@@ -44,19 +44,20 @@ end
 component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
   satisfies QueueIn(T), BlockingQueueIn(T), RejectingQueueIn(T), QueueOut(T), PullQueueOut(T), FifoQueue(T)
 
-  state held(n : Natural) : T? = none
-  state delivered(n : Natural) : T? = none
-  state refusing(n : Natural) : T? = none
-  state next : Natural = 0
-  state count : Natural = 0
-  state granted : Natural = 0
-  state asked : Natural = 0
-  state overrun : Boolean = false
+  state held(n : Natural) : T? := none
+  state delivered(n : Natural) : T? := none
+  state refusing(n : Natural) : T? := none
+  state next : Natural := 0
+  state count : Natural := 0
+  state granted : Natural := 0
+  state asked : Natural := 0
+  state overrun : Boolean := false
 
   def has-room : Boolean =
     match capacity
       bounded(n) -> count + granted < n
       unbounded  -> true
+    end
 
   on send
     m -> match full
@@ -66,27 +67,33 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
             held(next) := some(m), next := next + 1, count := count + 1, granted := granted - 1
           false ->
             held(next) := some(m), next := next + 1, count := count + 1, overrun := true
+        end
       reject ->
         match has-room
           true ->
             held(next) := some(m), next := next + 1, count := count + 1
           false ->
             refusing(next) := some(m), next := next + 1
+        end
       drop-newest ->
         match has-room
           true ->
             held(next) := some(m), next := next + 1, count := count + 1
           false ->
             next := next + 1
+        end
       drop-oldest ->
         match has-room
           true ->
             held(next) := some(m), next := next + 1, count := count + 1
           false ->
-            every k. match held(k) <> none and (every j. j < k implies held(j) = none)
+            Natural |> all(k -> match held(k) != none and (Natural |> all(j -> j < k implies held(j) == none))
               true -> held(k) := none
-              false -> (),
+              false -> ()
+                     end),
             held(next) := some(m), next := next + 1
+        end
+         end
   end
 
   on take
@@ -95,42 +102,54 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
          asked := asked + 1
        push ->
          ()
+          end
   end
 
-  action deliver(m, n)
-    when held(n) = some(m), count >= 1,
-         every k. k < n implies held(k) = none,
-         delivery = push or asked >= 1
-    then held(n) := none,
-         delivered(n) := some(m),
-         count := count - 1,
-         match delivery
-           pull ->
-             asked := asked - 1
-           push ->
-             ()
+  action deliver
+    (m, n) -> when held(n) == some(m), count >= 1,
+                   Natural |> all(k -> k < n implies held(k) == none),
+                   delivery == push or asked >= 1
+              then held(n) := none,
+                   delivered(n) := some(m),
+                   count := count - 1,
+                   match delivery
+                     pull ->
+                       asked := asked - 1
+                     push ->
+                       ()
+                   end
+              end
+  end
 
   action room
-    when full = block, has-room
-    then granted := granted + 1
+    () -> when full == block, has-room
+          then granted := granted + 1
+          end
+  end
 
-  action rejected(m, n)
-    when refusing(n) = some(m)
-    then refusing(n) := none
+  action rejected
+    (m, n) -> when refusing(n) == some(m)
+              then refusing(n) := none
+              end
+  end
 
-  action lose(m, n)
-    when held(n) = some(m), count >= 1
-    then held(n) := none,
-         count := count - 1
+  action lose
+    (m, n) -> when held(n) == some(m), count >= 1
+              then held(n) := none,
+                   count := count - 1
+              end
+  end
 
-  action redelivers(m, n)
-    when delivered(n) = some(m)
-    then delivered(n) := none,
-         held(n) := some(m),
-         count := count + 1
+  action redelivers
+    (m, n) -> when delivered(n) == some(m)
+              then delivered(n) := none,
+                   held(n) := some(m),
+                   count := count + 1
+              end
+  end
 
   guarantee sends-only-with-room :
-    full = block implies overrun = false
+    full == block implies overrun == false
 end
 
 -- A queue that never loses a message it holds.

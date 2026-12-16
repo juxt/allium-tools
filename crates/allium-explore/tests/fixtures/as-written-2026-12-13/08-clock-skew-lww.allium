@@ -30,10 +30,10 @@
 -- small blocking queue to the store) would split every forwarding handler in two (see friction). The verdicts keep
 -- their kinds; each run is longer, because each hop is now a delivery.
 
-import network refer Site
-import time refer Clock, DriftingClock, ReferenceClock
-import store refer RecordStore, TransactionalStore, Memory
-import log refer AppendLog
+import network refer [Site]
+import time refer [Clock, DriftingClock, ReferenceClock]
+import store refer [RecordStore, TransactionalStore, Memory]
+import log refer [AppendLog]
 -- Queue: SYNTAX-NOW (evening) names `Queue(T, capacity: …, full: …)` and the effect `q.send(x)`; it names none of
 -- the queue's own events. Its delivery to a consumer is written `<placeholder: delivery from q>(x)` throughout.
 
@@ -65,7 +65,7 @@ type Report     = confirmed-at(s : StandingOrder, p : Payee)
                 | showed-at(s : StandingOrder, p : Payee)
                 | showed-empty(s : StandingOrder)
 
-def before(log, y) = log |> take-while(e -> id(e) <> id(y))
+def before(log, y) = log |> take-while(e -> id(e) != id(y))
 -- <placeholder: the types of `log` (a view of a log) and `y` (an event, not its content); SYNTAX-NOW names neither>
 
 -- ── THE PUBLIC PROMISE ─────────────────────────────────────────────────────────────────────────────────
@@ -75,14 +75,14 @@ def before(log, y) = log |> take-while(e -> id(e) <> id(y))
 contract PayeeRegister(desk-order : Order, desk : AppendLog(DeskEvent, desk-order))
 
   guarantee later-change-wins :
-    every s, p1, p2, p3, a2, c2, y.
+    StandingOrder |> all(s -> Payee |> all(p1 -> Payee |> all(p2 -> Payee |> all(p3 -> Event(DeskEvent) |> all(a2 -> Event(DeskEvent) |> all(c2 -> Event(DeskEvent) |> all(y ->
       emitted(desk) |> filter(asked(s, p2))     |> contains(a2) and
       emitted(desk) |> filter(confirmed(s, p2)) |> contains(c2) and
       emitted(desk) |> filter(showed(s, p3))    |> contains(y)  and
       before(emitted(desk), a2) |> contains(confirmed(s, p1)) and
       before(emitted(desk), y)  |> contains(c2)
       implies
-        p3 = p2 or not(before(emitted(desk), a2) |> contains(asked(s, p3)))
+        p3 == p2 or not(before(emitted(desk), a2) |> contains(asked(s, p3))))))))))
   -- Each event is now bound through a `filter` on its content, so `a2` is an event and `asked(s, p2)` a pattern, as
   -- the decision on events asks. `contains(a2)` (this very entry) and `contains(confirmed(s, p1))` (an entry with
   -- this content) still look alike. The last line still says "p3 was not asked before the correction" where I mean
@@ -103,19 +103,20 @@ def later(x : Stamp, y : Stamp) : Stamp =
   match x >= y
     true  -> x
     false -> y
+  end
 
 component Writer(
   me         : Terminal,
   clock      : Clock,
   ordering   : Ordering,
-  from-desk  : Queue(ToTerminal, capacity: _, full: _),
-  to-store   : Queue(ToStore, capacity: _, full: _),
-  from-store : Queue(FromStore, capacity: _, full: _),
-  to-desk    : Queue(Report, capacity: _, full: _),
+  from-desk  : Queue(ToTerminal, capacity := _, full := _),
+  to-store   : Queue(ToStore, capacity := _, full := _),
+  from-store : Queue(FromStore, capacity := _, full := _),
+  to-desk    : Queue(Report, capacity := _, full := _),
   scratch    : RecordStore)
 
-  state scratch.now      : Stamp = 0                -- the last reading this writer heard
-  state scratch.hlc-high : Stamp = 0                -- the highest stamp seen, from the clock or from the store
+  state scratch.now      : Stamp := 0                -- the last reading this writer heard
+  state scratch.hlc-high : Stamp := 0                -- the highest stamp seen, from the clock or from the store
 
   -- The clock is a provider, not a queue: every reading it publishes reaches the writer, which cannot ask for one.
   on clock.reads
@@ -133,6 +134,7 @@ component Writer(
           to-store.send(put(me, s, p, hlc-high))
         single-sequencer ->
           to-store.send(put(me, s, p, 0))         -- the store assigns the stamp; 0 is ignored
+      end
     look(s) ->
       to-store.send(read(me, s))
   end
@@ -160,6 +162,7 @@ def wins(o : Ordering, k : Stamp, current : Stamp) : Boolean =
     single-sequencer     -> true                    -- the sequencer's own stamp is always the newest
     wall-timestamp       -> k > current
     hybrid-logical-clock -> k > current
+  end
 -- A tie keeps the old value. Cassandra breaks ties by comparing the values; this store does not.
 
 def stamp-given(o : Ordering, k : Stamp, sequence : Stamp) : Stamp =
@@ -167,17 +170,18 @@ def stamp-given(o : Ordering, k : Stamp, sequence : Stamp) : Stamp =
     single-sequencer     -> sequence + 1
     wall-timestamp       -> k
     hybrid-logical-clock -> k
+  end
 
 component LwwStore(
   db    : RecordStore,
   ordering : Ordering,
-  inbox : Queue(ToStore, capacity: _, full: _),
-  to-a  : Queue(FromStore, capacity: _, full: _),
-  to-b  : Queue(FromStore, capacity: _, full: _))
+  inbox : Queue(ToStore, capacity := _, full := _),
+  to-a  : Queue(FromStore, capacity := _, full := _),
+  to-b  : Queue(FromStore, capacity := _, full := _))
 
-  state db.value(s : StandingOrder) : Payee? = none
-  state db.stamp(s : StandingOrder) : Stamp = 0
-  state db.sequence : Stamp = 0
+  state db.value(s : StandingOrder) : Payee? := none
+  state db.stamp(s : StandingOrder) : Stamp := 0
+  state db.sequence : Stamp := 0
 
   on <placeholder: delivery from inbox>
     put(t, s, p, k) ->
@@ -187,22 +191,28 @@ component LwwStore(
           stamp(s) := stamp-given(ordering, k, sequence),
           match t
             terminal-a -> to-a.send(ack(s, p, stamp-given(ordering, k, sequence)))
-            terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence))),
+            terminal-b -> to-b.send(ack(s, p, stamp-given(ordering, k, sequence)))
+          end,
           sequence := sequence + 1
         false ->                                  -- silently keeps the old value; still acknowledges
           match t
             terminal-a -> to-a.send(ack(s, p, stamp(s)))
             terminal-b -> to-b.send(ack(s, p, stamp(s)))
+          end
+      end
     read(t, s) ->
       match value(s)
         some(p) ->
           match t
             terminal-a -> to-a.send(shows(s, p, stamp(s)))
             terminal-b -> to-b.send(shows(s, p, stamp(s)))
+          end
         none ->
           match t
             terminal-a -> to-a.send(empty(s))
             terminal-b -> to-b.send(empty(s))
+          end
+      end
   end
   -- Six sends, each inside `match t`: the reply goes back on the queue of the terminal that asked, and the only way
   -- from a terminal to its queue is to spell out both.
@@ -213,29 +223,35 @@ end
 -- The happened-before edge, made a component.
 component Operator(
   procedure  : Procedure,
-  to-a       : Queue(ToTerminal, capacity: _, full: _),
-  to-b       : Queue(ToTerminal, capacity: _, full: _),
-  reports    : Queue(Report, capacity: _, full: _),
+  to-a       : Queue(ToTerminal, capacity := _, full := _),
+  to-b       : Queue(ToTerminal, capacity := _, full := _),
+  reports    : Queue(Report, capacity := _, full := _),
   scratch    : RecordStore,
   desk-order : Order,
   desk       : AppendLog(DeskEvent, desk-order))
   satisfies PayeeRegister(desk-order, desk)
 
-  state scratch.seen-confirmed(s : StandingOrder) : Boolean = false
-  state scratch.looked(s : StandingOrder)         : Boolean = false   -- looked since the last confirmation
+  state scratch.seen-confirmed(s : StandingOrder) : Boolean := false
+  state scratch.looked(s : StandingOrder)         : Boolean := false   -- looked since the last confirmation
 
-  action asks-at(t, s, p)
-    when procedure = asks-directly or seen-confirmed(s) = false or looked(s) = true
-    then looked(s) := false,
-         desk.append(asked(s, p)),
-         match t
-           terminal-a -> to-a.send(ask(s, p))
-           terminal-b -> to-b.send(ask(s, p))
+  action asks-at
+    (t, s, p) -> when procedure == asks-directly or seen-confirmed(s) == false or looked(s) == true
+                 then looked(s) := false,
+                      desk.append(asked(s, p)),
+                      match t
+                        terminal-a -> to-a.send(ask(s, p))
+                        terminal-b -> to-b.send(ask(s, p))
+                      end
+                 end
+  end
 
-  action looks-at(t, s)
-    then match t
-      terminal-a -> to-a.send(look(s))
-      terminal-b -> to-b.send(look(s))
+  action looks-at
+    (t, s) -> then match t
+                terminal-a -> to-a.send(look(s))
+                terminal-b -> to-b.send(look(s))
+         end
+              end
+  end
 
   -- Late reports are ordinary here: a confirmation of a change asked long ago is written down when it arrives.
   on <placeholder: delivery from reports>
@@ -261,21 +277,21 @@ component PayeeSystem(ordering : Ordering, procedure : Procedure, clock-a : Cloc
 
   -- Every connection unbounded: a declared simplification (PRIN-12). A person at a terminal is really a rendezvous
   -- (capacity 0), and a terminal's connection to the store a small blocking queue.
-  desk-to-a  = Queue(ToTerminal, capacity: unbounded, full: block)
-  desk-to-b  = Queue(ToTerminal, capacity: unbounded, full: block)
-  to-store   = Queue(ToStore,    capacity: unbounded, full: block)
-  store-to-a = Queue(FromStore,  capacity: unbounded, full: block)
-  store-to-b = Queue(FromStore,  capacity: unbounded, full: block)
-  to-desk    = Queue(Report,     capacity: unbounded, full: block)
+  desk-to-a  = Queue(ToTerminal, capacity := unbounded, full := block)
+  desk-to-b  = Queue(ToTerminal, capacity := unbounded, full := block)
+  to-store   = Queue(ToStore,    capacity := unbounded, full := block)
+  store-to-a = Queue(FromStore,  capacity := unbounded, full := block)
+  store-to-b = Queue(FromStore,  capacity := unbounded, full := block)
+  to-desk    = Queue(Report,     capacity := unbounded, full := block)
   -- `full: block` on an unbounded queue never applies; SYNTAX-NOW shows no form without it.
 
-  store    = LwwStore(db: db, ordering: ordering, inbox: to-store, to-a: store-to-a, to-b: store-to-b)
-  writer-a = Writer(me: terminal-a, clock: clock-a, ordering: ordering, from-desk: desk-to-a, to-store: to-store,
-                    from-store: store-to-a, to-desk: to-desk, scratch: writer-memory)
-  writer-b = Writer(me: terminal-b, clock: clock-b, ordering: ordering, from-desk: desk-to-b, to-store: to-store,
-                    from-store: store-to-b, to-desk: to-desk, scratch: writer-memory)
-  desk-op  = Operator(procedure: procedure, to-a: desk-to-a, to-b: desk-to-b, reports: to-desk,
-                      scratch: desk-memory, desk-order: desk-order, desk: desk)
+  store    = LwwStore(db := db, ordering := ordering, inbox := to-store, to-a := store-to-a, to-b := store-to-b)
+  writer-a = Writer(me := terminal-a, clock := clock-a, ordering := ordering, from-desk := desk-to-a, to-store := to-store,
+                    from-store := store-to-a, to-desk := to-desk, scratch := writer-memory)
+  writer-b = Writer(me := terminal-b, clock := clock-b, ordering := ordering, from-desk := desk-to-b, to-store := to-store,
+                    from-store := store-to-b, to-desk := to-desk, scratch := writer-memory)
+  desk-op  = Operator(procedure := procedure, to-a := desk-to-a, to-b := desk-to-b, reports := to-desk,
+                      scratch := desk-memory, desk-order := desk-order, desk := desk)
 end
 -- `writer-memory` is one parameter bound into two writers. I mean each writer's own process memory; as written they
 -- may share one store, and one restart would wipe both. The six queues above are one instance per name; a store
@@ -290,18 +306,18 @@ end
 deploy
   reference = ReferenceClock
   -- Nothing real fills the reference here (no GPS in the model); the library says the tool marks it as notional.
-  clock-a   = DriftingClock(reference: reference, ppm: 0, slack: 0)
-  clock-b   = DriftingClock(reference: reference, ppm: 0, slack: 0)
-            | DriftingClock(reference: reference, ppm: 0, slack: 5)
-  system = PayeeSystem(ordering: wall-timestamp | single-sequencer | hybrid-logical-clock,
-                       procedure: looks-first | asks-directly,
-                       clock-a: clock-a, clock-b: clock-b, db: TransactionalStore,
-                       writer-memory: Memory | SteadyMemory, desk-memory: SteadyMemory,
-                       desk-order: <placeholder>, desk: <placeholder>)
+  clock-a   = DriftingClock(reference := reference, ppm := 0, slack := 0)
+  clock-b   = DriftingClock(reference := reference, ppm := 0, slack := 0)
+            | DriftingClock(reference := reference, ppm := 0, slack := 5)
+  system = PayeeSystem(ordering := wall-timestamp | single-sequencer | hybrid-logical-clock,
+                       procedure := looks-first | asks-directly,
+                       clock-a := clock-a, clock-b := clock-b, db := TransactionalStore,
+                       writer-memory := Memory | SteadyMemory, desk-memory := SteadyMemory,
+                       desk-order := <placeholder>, desk := <placeholder>)
 end
 
 -- Depth raised from 14: every hop is now a delivery, and the longest run below has 23 events.
-def one-order = scope(sizes: { StandingOrder: 1, Payee: 2 }, depth: 24)
+def one-order = scope(sizes := { StandingOrder: 1, Payee: 2 }, depth := 24)
 
 -- ── THE MONITOR ────────────────────────────────────────────────────────────────────────────────────────
 

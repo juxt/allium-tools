@@ -88,6 +88,34 @@ thread_local! {
     static PRELUDE_OVERRIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// The types inferred for quantified names written without one, when asked: the name, its
+    /// 1-based line and column, and the type as the surface writes it (for the migration aid).
+    static BINDER_TYPES: std::cell::RefCell<Option<Vec<(String, u32, u32, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f`, and return with its result the type inferred for each quantified name written
+/// without one (`every p. ...`, the form withdrawn 2026-12-16), as the surface writes it: what
+/// the migration aid writes in `Payment |> all(p -> ...)`. A tool, not language.
+pub fn inferring_binder_types<R>(f: impl FnOnce() -> R) -> (R, Vec<(String, u32, u32, String)>) {
+    let saved = BINDER_TYPES.with(|b| b.replace(Some(Vec::new())));
+    let r = f();
+    let out = BINDER_TYPES.with(|b| b.replace(saved)).unwrap_or_default();
+    (r, out)
+}
+
+pub(crate) fn note_binder_type(name: &allium_surface::ast::Name, ty: String) {
+    BINDER_TYPES.with(|b| {
+        if let Some(v) = b.borrow_mut().as_mut() {
+            v.push((name.text.clone(), name.span.line, name.span.column, ty));
+        }
+    });
+}
+
+pub(crate) fn asking_binder_types() -> bool {
+    BINDER_TYPES.with(|b| b.borrow().is_some())
+}
+
 /// Run `f` with the prelude replaced by `src` on this thread: what a run sees when a library fact
 /// changes (the proof record's tests, 2026-12-12).
 pub fn with_prelude<R>(src: &str, f: impl FnOnce() -> R) -> R {

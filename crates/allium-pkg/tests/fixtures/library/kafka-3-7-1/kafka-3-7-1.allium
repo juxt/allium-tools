@@ -11,62 +11,78 @@
 -- Draft for the authority's readability test, 2026-12-08. Split from `log` 2026-12-11 (package process).
 
 library kafka-3-7-1
-import log refer DurableLog
+import log refer [DurableLog]
 
 -- ── KAFKA 3.7.1 AS A PROVIDER ────────────────────────────────────────────────────────────────────────────
 
 component Kafka-3-7-1 satisfies DurableLog
   -- How it is configured. These are part of any design that binds to it, so the tool explores them.
   setting min-in-sync-replicas : Count
-  setting acks                 : Acks = all | leader-only
+  setting acks                 : Acks = all-in-sync | leader-only
 
   state replicated(r : Record) : Count            -- how many in-sync replicas hold r
   state committed(c : Consumer, p : Partition) : Offset   -- where c will resume after a restart
 
   -- A producer appends; the record is acknowledged once enough replicas hold it.
-  action append(r)
-    when not appended(r)
-    then appended(r), replicated(r) becomes 1
+  action append
+    r -> when not appended(r)
+         then appended(r), replicated(r) becomes 1
+         end
+  end
 
-  action replicate(r)
-    when appended(r)
-    then replicated(r) becomes replicated(r) + 1
+  action replicate
+    r -> when appended(r)
+         then replicated(r) becomes replicated(r) + 1
+         end
+  end
 
-  action acknowledge(r)
-    when appended(r),
-         acks = leader-only or replicated(r) >= min-in-sync-replicas
-    then acknowledged(r)
+  action acknowledge
+    r -> when appended(r),
+              acks == leader-only or replicated(r) >= min-in-sync-replicas
+         then acknowledged(r)
+         end
+  end
 
   -- A consumer is handed the record at its position, then moves on.
-  action hand(c, r)
-    when appended(r), offset(r) = position(c, partition-of(r))
-    then handed(c, r) becomes handed(c, r) + 1,
-         position(c, partition-of(r)) becomes position(c, partition-of(r)) + 1
+  action hand
+    (c, r) -> when appended(r), offset(r) == position(c, partition-of(r))
+              then handed(c, r) becomes handed(c, r) + 1,
+                   position(c, partition-of(r)) becomes position(c, partition-of(r)) + 1
+              end
+  end
 
   -- A consumer records where it has got to.
-  action commit(c, p)
-    then committed(c, p) becomes position(c, p)
+  action commit
+    (c, p) -> then committed(c, p) becomes position(c, p)
+              end
+  end
 
   -- WHAT AN APPLICATION MUST COPE WITH ─────────────────────────────────────────────────────────────────
 
   -- A consumer restarts and resumes from its last commit. Anything handed after that commit is handed
   -- again: this is why Kafka delivers at least once, not exactly once.
-  action consumer-restarts(c, p)
-    then position(c, p) becomes committed(c, p)
+  action consumer-restarts
+    (c, p) -> then position(c, p) becomes committed(c, p)
+              end
+  end
 
   -- A consumer replays a partition from the start, deliberately.
-  action replay(c, p)
-    then position(c, p) becomes 0, committed(c, p) becomes 0
+  action replay
+    (c, p) -> then position(c, p) becomes 0, committed(c, p) becomes 0
+              end
+  end
 
   -- A broker fails. A record held by only one replica may be lost with it.
-  action broker-fails(r)
-    when appended(r), replicated(r) = 1
-    then not appended(r)
+  action broker-fails
+    r -> when appended(r), replicated(r) == 1
+         then not appended(r)
+         end
+  end
 
   -- Kafka keeps the contract's promises only when configured for them. The tool checks each against the
   -- actions above, for every setting, and reports which settings keep which promise.
   guarantee kept :
-    acks = all and min-in-sync-replicas >= 2 implies (every r. acknowledged(r) implies appended(r))
+    acks == all-in-sync and min-in-sync-replicas >= 2 implies (Record |> all(r -> acknowledged(r) implies appended(r)))
   guarantee in-order
   guarantee nothing-skipped
 end

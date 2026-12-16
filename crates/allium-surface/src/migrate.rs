@@ -1,64 +1,250 @@
-//! The migration aid for the surface decisions of 2026-12-16 (a tool, not language).
+//! The migration aid for the core forms decided on 2026-12-16 (a tool, not language).
 //!
-//! **Handlers are functions of their event** (DECISIONS 2026-12-16): `on timer.fires(p) then
-//! ...` becomes `on timer.fires` with the arm `p -> ...` on the line below; a handler that
-//! matches its payload at once (`on replies.deliver(m) then match m ...`) loses the name and
-//! the `match`, its arms becoming the handler's; a contract's `on send(m : T)` and `action
-//! deliver(m : T)` become `on send : T` and `action deliver : T`.
+//! Rewrites a spec written in the forms withdrawn that day into the decided ones: `=` as a test
+//! becomes `==` and `<>` `!=` (Q7, Q10); a named argument, a contract's mapping and a state's start
+//! value take `:=` (Q4); every `match` is closed with `end` (Q8); `every x. P` becomes
+//! `T |> all(x -> P)`, `some x. P` `T |> any(x -> P)` and `no x. P` `not (T |> any(x -> P))`, the
+//! type shown (Q2 and its follow-up); `action f(x) when ... then ...` becomes the arm `x -> when
+//! ... then ... end` of `action f ... end` (Q5); a pattern guard `some(t) <- e, c` becomes
+//! `e |> any(t -> c)` (Q9); an import list is written `[A, B]`; an entity's identity is read as a
+//! field, `p.key` for `key(p)`.
 //!
-//! The rewrite is textual, so comments and layout outside the rewritten lines stay as written.
-//! Every rewrite is checked: the new text is read in the current surface and must give the same
-//! tree as the old text read in the old one, up to the name of a matched payload (which the new
-//! form no longer writes) and with a handler whose head was a pattern (`on requests.deliver(
-//! pay(p)) then ...`) read as the `match` its arm now is.
+//! The rewrite is textual, so comments and layout elsewhere stay as written; a short arm stays on
+//! its line. Every rewrite is checked: the old text read in the old forms and the new text read in
+//! the decided ones must give the same tree, up to the readings listed at [`canonical`], or the
+//! file is left alone. Running it again changes nothing (a file in the decided forms has no old
+//! form left to rewrite).
 
 use crate::ast::*;
-use crate::lexer::{lex, Tok, Token};
-use crate::parser::{self, reading_old_handlers};
+use crate::lexer::{lex, Tok};
+use crate::parser::{self, Mark};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A rewritten file and what the rewrite did, line by line.
 #[derive(Debug, Default)]
 pub struct Migration {
     pub text: String,
-    /// Was any handler in the form withdrawn on 2026-12-16 (`on e(m) then ...`)?
+    /// Was any old form found?
     pub old_surface: bool,
     /// One line per change, `line N: ...` (line numbers of the old text).
     pub notes: Vec<String>,
 }
 
-/// Rewrite every handler and every contract event declared with names into the forms of
-/// 2026-12-16. An error if the old text does not parse, or if the new text does not read back
-/// to the same handlers.
-pub fn handlers(src: &str) -> Result<Migration, String> {
-    // A file with errors elsewhere is still rewritten: what parses is checked, and the new text
-    // must have the same errors as the old.
-    let old_parsed = reading_old_handlers(|| parser::parse_with_recovery(src));
-    let old = old_parsed.spec;
-    let (toks, _) = lex(src);
-    let lines: Vec<&str> = src.split('\n').collect();
-    // Replacements of whole line ranges (0-based, inclusive), applied from the bottom up.
-    let mut edits: Vec<(usize, usize, Vec<String>)> = Vec::new();
-    let mut notes = Vec::new();
-    for members in containers(&old) {
-        for m in members {
-            let Member::Action(a) = m else { continue };
-            if let Some(e) = rewrite_action(a, &toks, &lines, src, &mut notes)? {
-                edits.push(e);
+/// One edit of the old text: `start..end` replaced by `text`. Insertions at one place are made in
+/// `order` (an inner block's `end` before an outer one's).
+#[derive(Clone, Debug)]
+struct Edit {
+    start: usize,
+    end: usize,
+    text: String,
+    order: i64,
+}
+
+/// The type of a quantified name whose type was not written, as the elaborator inferred it:
+/// asked by the name and its 1-based line and column.
+pub type BinderTypes<'a> = &'a dyn Fn(&str, u32, u32) -> Option<String>;
+
+/// Rewrite the old core forms of `src` into the decided ones (see the module's comment). Where a
+/// quantified name's type was not written, `types` gives the one the elaborator inferred; failing
+/// that, the type the file declares for that name everywhere it declares it (the note says so).
+pub fn migrate(src: &str, types: BinderTypes) -> Result<Migration, String> {
+    // A file already in the decided forms is left alone (so a second run changes nothing): it
+    // reads with no error saying an old form is withdrawn, and no more errors than in the old forms.
+    let (old_parsed, marks) = parser::marks_of_old_forms(|| parser::parse_with_recovery(src));
+    let now = parser::parse_with_recovery(src);
+    if !now.errors.iter().any(|e| e.message.contains("decided 2026-12-16")) && now.errors.len() <= old_parsed.errors.len() {
+        return Ok(Migration { text: src.to_string(), old_surface: false, notes: Vec::new() });
+    }
+    let old = old_parsed.spec.clone();
+    if marks.is_empty() && !has_identity_calls(&old) {
+        return Ok(Migration { text: src.to_string(), old_surface: false, notes: Vec::new() });
+    }
+    let lines = LineIndex::new(src);
+    let declared = declared_types(&old);
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut by_hand: Vec<String> = Vec::new();
+    // Actions first: a region shifted right, which the `end`s inserted inside it must follow.
+    let mut shifts: Vec<(usize, usize, usize)> = Vec::new();
+    // Lines each kind of rewrite adds, for the report.
+    let mut added: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in &marks {
+        if let Mark::Action { action_start, params, pattern, first_clause, last_end } = m {
+            let (al, ac) = lines.pos(*action_start);
+            let (cl, cc) = lines.pos(*first_clause);
+            let (ll, _) = lines.pos(*last_end);
+            if let Some((a, b)) = params {
+                edits.push(Edit { start: *a, end: *b, text: String::new(), order: 0 });
+            }
+            let arm = format!("{pattern} -> ");
+            if cl == al {
+                // `action f(x) when ... then ...` on one line: the arm goes after the name.
+                edits.push(Edit { start: *first_clause, end: *first_clause, text: arm.clone(), order: 0 });
+            } else {
+                edits.push(Edit { start: *first_clause, end: *first_clause, text: arm.clone(), order: 0 });
+                let by = arm.chars().count();
+                for l in cl + 1..=ll {
+                    let at = lines.start(l);
+                    if !lines.text(src, l).trim().is_empty() {
+                        edits.push(Edit { start: at, end: at, text: " ".repeat(by), order: i64::MIN });
+                    }
+                }
+                shifts.push((lines.start(cl + 1), lines.end(src, ll), by));
+            }
+            let end_text = if ll == al {
+                " end end".to_string()
+            } else {
+                let by = if cl == al { 0 } else { arm.chars().count() };
+                format!("\n{}end\n{}end", " ".repeat(cc as usize - 1 + by), " ".repeat(ac as usize - 1))
+            };
+            let at = if ll == al { *last_end } else { lines.end(src, ll) };
+            *added.entry("`end` closing an action and its arm").or_default() += end_text.matches('\n').count();
+            edits.push(Edit { start: at, end: at, text: end_text, order: -(*action_start as i64) });
+            notes.push(format!("line {al}: action as arms, `{pattern} -> ... end` inside `action ... end`"));
+        }
+    }
+    let shift_at = |pos: usize| shifts.iter().filter(|(a, b, _)| pos >= *a && pos <= *b).map(|(_, _, n)| *n).sum::<usize>();
+    let mut guard_binds = Vec::new();
+    // Where a match ending at a byte has its `end` put at the end of the line: a quantifier's `)`
+    // ending there goes after it.
+    let mut moved: HashMap<usize, usize> = HashMap::new();
+    for m in &marks {
+        if let Mark::MatchEnd { match_start, last_end } = m {
+            let (ml, _) = lines.pos(*match_start);
+            let (ll, _) = lines.pos(*last_end);
+            let r = src[*last_end..lines.end(src, ll)].trim_start();
+            if ml != ll && (r.is_empty() || r.starts_with("--")) {
+                moved.insert(*last_end, lines.end(src, ll));
             }
         }
     }
-    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    for (lo, hi, new) in edits {
-        out.splice(lo..=hi, new);
+    for m in &marks {
+        match m {
+            Mark::Replace { start, end, with, what } => {
+                edits.push(Edit { start: *start, end: *end, text: with.clone(), order: 0 });
+                let _ = what;
+            }
+            Mark::ImportList { first, last_end } => {
+                edits.push(Edit { start: *first, end: *first, text: "[".into(), order: 0 });
+                edits.push(Edit { start: *last_end, end: *last_end, text: "]".into(), order: 0 });
+            }
+            Mark::MatchEnd { match_start, last_end } => {
+                let (ml, mc) = lines.pos(*match_start);
+                let (ll, _) = lines.pos(*last_end);
+                let rest = &src[*last_end..lines.end(src, ll)];
+                let order = -(*match_start as i64);
+                if ml == ll {
+                    edits.push(Edit { start: *last_end, end: *last_end, text: " end".into(), order });
+                } else {
+                    let indent = " ".repeat(mc as usize - 1 + shift_at(*match_start));
+                    let r = rest.trim_start();
+                    *added.entry("`end` closing a match").or_default() += 1;
+                    if r.starts_with(',') {
+                        edits.push(Edit { start: *last_end, end: *last_end, text: format!("\n{indent}end"), order });
+                    } else if r.is_empty() || r.starts_with("--") {
+                        let at = lines.end(src, ll);
+                        edits.push(Edit { start: at, end: at, text: format!("\n{indent}end"), order });
+                    } else {
+                        *added.entry("`end` closing a match").or_default() -= 1;
+                        edits.push(Edit { start: *last_end, end: *last_end, text: " end".into(), order });
+                    }
+                }
+            }
+            Mark::Quantifier { quantifier, start, dot_end, body_end, binders, effect } => {
+                let (l, c) = lines.pos(*start);
+                let mut tys = Vec::new();
+                for (name, written) in binders {
+                    let ty = match written {
+                        Some(t) => Some(t.clone()),
+                        None => match types(&name.text, name.span.line, name.span.column).or_else(|| types(&name.text, l as u32, c)) {
+                            Some(t) => Some(t),
+                            None => match declared.get(&name.text).or_else(|| declared.get(name.text.trim_end_matches(|c: char| c.is_ascii_digit()))) {
+                                Some(set) if set.len() == 1 => {
+                                    let t = set.iter().next().unwrap().clone();
+                                    notes.push(format!("line {l}: the type of `{}` is `{t}`, as the file declares `{}` everywhere it names it (not inferred: the elaborator did not reach it)", name.text, name.text));
+                                    Some(t)
+                                }
+                                _ => None,
+                            },
+                        },
+                    };
+                    match ty {
+                        Some(t) => tys.push((name.text.clone(), t)),
+                        None => by_hand.push(format!("line {l}:{c}: the type `{}` ranges over is not known (not inferred, not declared once); write it by hand", name.text)),
+                    }
+                }
+                if tys.len() != binders.len() {
+                    continue;
+                }
+                let (word, open, close) = match (quantifier, effect) {
+                    (Quantifier::Every, _) => ("all", "", ")"),
+                    (Quantifier::Some, _) => ("any", "", ")"),
+                    (Quantifier::No, _) => ("any", "not (", "))"),
+                };
+                let head: Vec<String> = tys.iter().map(|(x, t)| format!("{t} |> {word}({x} ->")).collect();
+                edits.push(Edit { start: *start, end: *dot_end, text: format!("{open}{}", head.join(" ")), order: 0 });
+                let closes = close.repeat(1) + &")".repeat(tys.len() - 1);
+                let closes = if *quantifier == Quantifier::No { format!("{}))", ")".repeat(tys.len() - 1)) } else { closes };
+                let at = moved.get(body_end).copied().unwrap_or(*body_end);
+                edits.push(Edit { start: at, end: at, text: closes, order: -(*start as i64) });
+            }
+            Mark::GuardBind { .. } => guard_binds.push(m.clone()),
+            Mark::Action { .. } => {}
+        }
     }
-    let text = out.join("\n");
-    if notes.is_empty() {
-        return Ok(Migration { text, old_surface: notes.iter().any(|n| n.contains("` -> `")), notes });
+    // An entity's identity read as a field: `key(p)` is `p.key`.
+    identity_fields(&old, src, &mut edits);
+    // Pattern guards: built from the text of their parts, each with its own edits made.
+    for g in guard_binds {
+        let Mark::GuardBind { start, end, binder, value, rest } = g else { continue };
+        let (l, _) = lines.pos(start);
+        let Some(x) = binder else {
+            if parser::dated_before_core_forms(src) {
+                notes.push(format!("line {l}: a pattern guard on a value that is not a maybe, left as written (its file's surface, of 2026-12-13 or earlier, reads it; the decided forms have none)"));
+            } else {
+                by_hand.push(format!("line {l}: a pattern guard other than `some(x) <- e`; rewrite it by hand"));
+            }
+            continue;
+        };
+        if rest.is_empty() || action_effects_mention(&old, start, &x) {
+            by_hand.push(format!("line {l}: the pattern guard binding `{x}` {}; rewrite it by hand (`|> any`, and a `match` in the effects)", if rest.is_empty() { "has no condition after it" } else { "names a value its effects use" }));
+            continue;
+        }
+        let inner: Vec<Edit> = edits.iter().filter(|e| e.start >= start && e.end <= end).cloned().collect();
+        edits.retain(|e| !(e.start >= start && e.end <= end));
+        let piece = |a: usize, b: usize| apply(&src[a..b], &inner.iter().filter(|e| e.start >= a && e.end <= b).map(|e| Edit { start: e.start - a, end: e.end - a, ..e.clone() }).collect::<Vec<_>>());
+        let conds: Vec<String> = rest.iter().map(|(a, b, paren)| if *paren { format!("({})", piece(*a, *b)) } else { piece(*a, *b) }).collect();
+        let text = format!("{} |> any({x} -> {})", piece(value.0, value.1), conds.join(" and "));
+        edits.push(Edit { start, end, text, order: 0 });
+        notes.push(format!("line {l}: pattern guard `some({x}) <- ...` as `|> any({x} -> ...)`"));
     }
+    if !by_hand.is_empty() {
+        return Err(format!("not rewritten, by hand:\n  {}", by_hand.join("\n  ")));
+    }
+    let text = apply(src, &edits);
     let new_parsed = parser::parse_with_recovery(&text);
-    let messages = |es: &[crate::ParseError]| es.iter().map(|e| e.message.clone()).collect::<Vec<_>>();
-    if messages(&new_parsed.errors) != messages(&old_parsed.errors) {
+    // A file the old reading could not read whole: what it read is rewritten; what it skipped is
+    // listed for rewriting by hand (each place the decided reading still finds an old form), and
+    // the rest of the errors must be no more than before. The trees are not compared.
+    if !old_parsed.errors.is_empty() {
+        let (left, other): (Vec<_>, Vec<_>) = new_parsed.errors.iter().partition(|e| e.message.contains("decided 2026-12-16"));
+        if other.len() > old_parsed.errors.len() {
+            return Err(format!(
+                "the rewritten file has more errors than the old one:\n  old: {}\n  new: {}",
+                old_parsed.errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n       "),
+                other.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n       ")
+            ));
+        }
+        let mut counts = summarise(&marks);
+        counts.extend(added.iter().filter(|(_, n)| **n > 0).map(|(k, n)| format!("lines added by {k}: {n}")));
+        notes.splice(0..0, counts);
+        notes.push(format!("the old reading has {} error(s), so the rewrite is checked by its errors only, not by comparing trees", old_parsed.errors.len()));
+        for e in left {
+            notes.push(format!("NOT rewritten (a part the old reading skipped), by hand: {e}"));
+        }
+        return Ok(Migration { text, old_surface: true, notes });
+    }
+    if old_parsed.errors.is_empty() != new_parsed.errors.is_empty() || old_parsed.errors.len() != new_parsed.errors.len() {
         if std::env::var_os("ALLIUM_MIGRATE_DEBUG").is_some() {
             eprintln!("{text}");
         }
@@ -68,33 +254,275 @@ pub fn handlers(src: &str) -> Result<Migration, String> {
             new_parsed.errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n       ")
         ));
     }
-    let new = new_parsed.spec;
-    if canonical(&old) != canonical(&new) {
-        let a = crate::printer::print(&canonical(&old));
-        let b = crate::printer::print(&canonical(&new));
-        let at = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(0);
+    let idents = identity_names(&old);
+    let (a, b) = (canonical(&old, &idents), canonical(&new_parsed.spec, &idents));
+    if a != b {
+        let pa = crate::printer::print(&a);
+        let pb = crate::printer::print(&b);
+        let at = pa.lines().zip(pb.lines()).position(|(x, y)| x != y).unwrap_or(0);
+        if std::env::var_os("ALLIUM_MIGRATE_DEBUG").is_some() {
+            eprintln!("{text}");
+        }
         return Err(format!(
             "the rewritten file reads differently from the old one (first difference at printed line {}):\n  old: {}\n  new: {}",
             at + 1,
-            a.lines().nth(at).unwrap_or(""),
-            b.lines().nth(at).unwrap_or("")
+            pa.lines().nth(at).unwrap_or(""),
+            pb.lines().nth(at).unwrap_or("")
         ));
     }
-    Ok(Migration { text, old_surface: notes.iter().any(|n| n.contains("` -> `")), notes })
+    let mut counts = summarise(&marks);
+    counts.extend(added.iter().filter(|(_, n)| **n > 0).map(|(k, n)| format!("lines added by {k}: {n}")));
+    notes.splice(0..0, counts);
+    Ok(Migration { text, old_surface: true, notes })
 }
 
-/// Every rewrite of 2026-12-16 in turn.
-///
-/// The effects are rewritten only in a file still in the old surface (one the handler rewrite
-/// changed): in a file already migrated, an effect reading an earlier write means what it says,
-/// and rewriting it again would change it. [`effects_in_order`] alone rewrites any file.
-pub fn migrate(src: &str) -> Result<Migration, String> {
-    let h = handlers(src)?;
-    if !h.old_surface {
-        return Ok(h);
+/// One line per kind of rewrite, with how many.
+fn summarise(marks: &[Mark]) -> Vec<String> {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in marks {
+        let k = match m {
+            Mark::Replace { what, .. } => *what,
+            Mark::MatchEnd { .. } => "`end` closing a match",
+            Mark::Quantifier { effect: true, .. } => "effect on every value",
+            Mark::Quantifier { .. } => "quantifier",
+            Mark::ImportList { .. } => "import list",
+            Mark::Action { .. } => "action as arms",
+            Mark::GuardBind { .. } => "pattern guard",
+        };
+        *by.entry(k).or_default() += 1;
     }
-    let e = effects_in_order(&h.text)?;
-    Ok(Migration { text: e.text, old_surface: true, notes: h.notes.into_iter().chain(e.notes).collect() })
+    by.into_iter().map(|(k, n)| format!("{n} x {k}")).collect()
+}
+
+/// The text with the edits made.
+fn apply(src: &str, edits: &[Edit]) -> String {
+    let mut es: Vec<&Edit> = edits.iter().collect();
+    es.sort_by_key(|e| (e.start, e.end != e.start, e.order));
+    let mut out = String::new();
+    let mut at = 0;
+    for e in es {
+        if e.start < at {
+            continue; // overlapping: the outer edit already covers it
+        }
+        out.push_str(&src[at..e.start]);
+        out.push_str(&e.text);
+        at = e.end;
+    }
+    out.push_str(&src[at..]);
+    out
+}
+
+/// Lines of a source: where each starts, and the 1-based line and column of a byte.
+struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(src: &str) -> Self {
+        let mut starts = vec![0];
+        starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
+        LineIndex { starts }
+    }
+    /// 1-based line and column (in characters) of byte `at`.
+    fn pos(&self, at: usize) -> (usize, u32) {
+        let l = self.starts.partition_point(|s| *s <= at);
+        (l, (at - self.starts[l - 1]) as u32 + 1)
+    }
+    fn start(&self, l: usize) -> usize {
+        self.starts[l - 1]
+    }
+    /// The byte where 1-based line `l` ends (its `\n`, or the end of the source).
+    fn end(&self, src: &str, l: usize) -> usize {
+        self.starts.get(l).map(|s| s - 1).unwrap_or(src.len())
+    }
+    fn text<'s>(&self, src: &'s str, l: usize) -> &'s str {
+        &src[self.start(l)..self.end(src, l)]
+    }
+}
+
+/// The types the file gives each parameter name, wherever it names one with its type.
+fn declared_types(spec: &Spec) -> HashMap<String, BTreeSet<String>> {
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut add = |ps: &[Param]| {
+        for p in ps {
+            if let Some(t) = &p.ty {
+                if !t.maybe && t.to.is_none() {
+                    out.entry(p.name.text.clone()).or_default().insert(crate::printer::type_expr(t));
+                }
+            }
+        }
+    };
+    let mut members: Vec<&Member> = Vec::new();
+    for i in &spec.items {
+        match i {
+            Item::Member(m) => members.push(m),
+            Item::Component(c) => {
+                members.extend(c.members.iter());
+            }
+            _ => {}
+        }
+    }
+    for m in members {
+        match m {
+            Member::Given(g) => add(g.params.as_deref().unwrap_or(&[])),
+            Member::State(s) => add(s.params.as_deref().unwrap_or(&[])),
+            Member::Definition(d) => add(&d.params),
+            Member::Entity(e) => add(&e.identity),
+            Member::Type(t) => {
+                if let Some(TypeDef::Sum(alts)) = &t.definition {
+                    for a in alts {
+                        add(&a.payload);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Does the action holding the byte `at` use `x` in its effects?
+fn action_effects_mention(spec: &Spec, at: usize, x: &str) -> bool {
+    for members in containers(spec) {
+        for m in members {
+            if let Member::Action(a) = m {
+                if a.span.start <= at && at <= a.span.end {
+                    return a.effect_list().iter().any(|e| effect_mentions(e, x));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The names of entities' identities declared in the file (`key` in `entity Payment(key : K)`).
+fn identity_names(spec: &Spec) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for i in &spec.items {
+        let ms: Vec<&Member> = match i {
+            Item::Member(m) => vec![m],
+            Item::Component(c) => c.members.iter().collect(),
+            _ => continue,
+        };
+        for m in ms {
+            if let Member::Entity(e) = m {
+                out.extend(e.identity.iter().map(|p| p.name.text.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn has_identity_calls(spec: &Spec) -> bool {
+    let names = identity_names(spec);
+    let mut found = false;
+    walk_spec_exprs(spec, &mut |e| {
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if matches!(&function.kind, ExprKind::Name(n) if names.contains(n)) && args.len() == 1 && args[0].label.is_none() {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// `key(p)` becomes `p.key` (decided 2026-12-16: an entity's identity is read as a field).
+fn identity_fields(spec: &Spec, src: &str, edits: &mut Vec<Edit>) {
+    let names = identity_names(spec);
+    walk_spec_exprs(spec, &mut |e| {
+        let ExprKind::Apply { function, args } = &e.kind else { return };
+        let ExprKind::Name(n) = &function.kind else { return };
+        if !names.contains(n) || args.len() != 1 || args[0].label.is_some() {
+            return;
+        }
+        let a = &args[0].value;
+        let simple = matches!(a.kind, ExprKind::Name(_) | ExprKind::Apply { .. } | ExprKind::Field { .. });
+        // The head `key(` is replaced by `` (or `(`), and `)` by `).key` (or `.key`).
+        let open = function.span.start;
+        let close = e.span.end; // just after `)`
+        if close == 0 || src.as_bytes().get(close - 1) != Some(&b')') {
+            return;
+        }
+        edits.push(Edit { start: open, end: a.span.start, text: if simple { String::new() } else { "(".into() }, order: 0 });
+        edits.push(Edit { start: close - 1, end: close, text: if simple { format!(".{n}") } else { format!(").{n}") }, order: 0 });
+    });
+}
+
+/// Every expression of the file, outermost first.
+fn walk_spec_exprs(spec: &Spec, f: &mut dyn FnMut(&Expr)) {
+    fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+        f(e);
+        for c in e.children() {
+            walk(c, f);
+        }
+    }
+    fn effects(es: &[Effect], f: &mut dyn FnMut(&Expr)) {
+        for e in es {
+            match e {
+                Effect::Becomes { target, value } | Effect::Assign { target, value } => {
+                    walk(target, f);
+                    walk(value, f);
+                }
+                Effect::Bare(x) => walk(x, f),
+                Effect::Match(m) => {
+                    walk(&m.scrutinee, f);
+                    for a in &m.arms {
+                        walk(&a.pattern, f);
+                        effects(&a.effects, f);
+                    }
+                }
+                Effect::Every { effect, .. } => effects(std::slice::from_ref(effect), f),
+                Effect::Nothing(_) => {}
+            }
+        }
+    }
+    fn member(m: &Member, f: &mut dyn FnMut(&Expr)) {
+        match m {
+            Member::Action(a) => {
+                for g in &a.guard {
+                    walk(g, f);
+                }
+                if let Some(on) = &a.on {
+                    walk(on, f);
+                }
+                effects(a.effect_list(), f);
+            }
+            Member::Claim(c) => {
+                if let Some(b) = &c.body {
+                    walk(b, f);
+                }
+            }
+            Member::Definition(d) => walk(&d.body, f),
+            Member::State(s) => {
+                if let Some(x) = &s.start {
+                    walk(x, f);
+                }
+            }
+            Member::Given(g) => {
+                for x in g.narrowed.iter().chain(g.where_clause.iter()).chain(g.fact.iter()) {
+                    walk(x, f);
+                }
+            }
+            Member::Instance(i) => walk(&i.call, f),
+            _ => {}
+        }
+    }
+    for i in &spec.items {
+        match i {
+            Item::Member(m) => member(m, f),
+            Item::Component(c) => {
+                for m in &c.members {
+                    member(m, f);
+                }
+            }
+            Item::Reopen(r) => {
+                for m in &r.members {
+                    member(m, f);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The member lists of every container in the file.
@@ -109,297 +537,163 @@ fn containers(spec: &Spec) -> Vec<&[Member]> {
         .collect()
 }
 
-/// The index of the token starting at byte `at`.
-fn token_at(toks: &[Token], at: usize) -> Option<usize> {
-    toks.iter().position(|t| t.span.start == at)
+fn effect_mentions(e: &Effect, x: &str) -> bool {
+    let ex = |y: &Expr| expr_mentions(y, x);
+    match e {
+        Effect::Becomes { target, value } | Effect::Assign { target, value } => ex(target) || ex(value),
+        Effect::Bare(y) => ex(y),
+        Effect::Match(m) => ex(&m.scrutinee) || m.arms.iter().any(|a| a.effects.iter().any(|e| effect_mentions(e, x))),
+        Effect::Every { effect, .. } => effect_mentions(effect, x),
+        Effect::Nothing(_) => false,
+    }
 }
 
-/// The index of the `)` closing the `(` at `open`.
-fn closing(toks: &[Token], open: usize) -> usize {
-    let mut depth = 0i32;
-    for (i, t) in toks.iter().enumerate().skip(open) {
-        match t.tok {
-            Tok::Sym("(") => depth += 1,
-            Tok::Sym(")") => {
-                depth -= 1;
-                if depth == 0 {
-                    return i;
+fn expr_mentions(e: &Expr, x: &str) -> bool {
+    matches!(&e.kind, ExprKind::Name(n) if n == x) || e.children().iter().any(|c| expr_mentions(c, x))
+}
+
+/// The tree as both readings give it, so the old and new readings of one spec are equal exactly
+/// when the migration kept its meaning: a quantifier's names without their types (the decided
+/// form shows each; the elaborator checks it), directly nested quantifiers of one kind as one,
+/// `no x. P` as `not (some x. P)`; a pattern guard `some(t) <- e, c1, c2` as `e |> any(t -> c1
+/// and c2)`; `key(p)` as `p.key` for an entity's identity `key`.
+pub fn canonical(spec: &Spec, identities: &BTreeSet<String>) -> Spec {
+    let mut s = spec.clone();
+    let fe = |e: &Expr| canonical_expr(e, identities);
+    for item in s.items.iter_mut() {
+        match item {
+            Item::Proof(p) => {
+                for b in p.blocks.iter_mut() {
+                    b.body = fe(&b.body);
+                }
+            }
+            Item::Member(m) => canonical_member(m, &fe),
+            Item::Component(c) => {
+                for m in c.members.iter_mut() {
+                    canonical_member(m, &fe);
+                }
+            }
+            Item::Reopen(r) => {
+                for m in r.members.iter_mut() {
+                    canonical_member(m, &fe);
                 }
             }
             _ => {}
         }
     }
-    toks.len() - 1
-}
-
-/// The 0-based line holding byte `at`.
-fn line_of(src: &str, at: usize) -> usize {
-    src[..at].matches('\n').count()
-}
-
-/// The comment ending a line, if any (`-- ...`), with the spaces before it.
-fn trailing_comment(line: &str) -> Option<&str> {
-    let at = line.find("--")?;
-    let before = line[..at].trim_end().len();
-    Some(&line[before..])
-}
-
-/// `line` moved right (`by > 0`) or left by `by` columns; a line with fewer leading spaces than
-/// it is moved left by loses only those.
-fn shift(line: &str, by: i64) -> String {
-    if line.trim().is_empty() {
-        return line.to_string();
-    }
-    if by >= 0 {
-        format!("{}{line}", " ".repeat(by as usize))
-    } else {
-        let lead = line.len() - line.trim_start_matches(' ').len();
-        line[lead.min((-by) as usize)..].to_string()
-    }
-}
-
-fn effect_mentions(e: &Effect, x: &str) -> bool {
-    fn ex(e: &Expr, x: &str) -> bool {
-        matches!(&e.kind, ExprKind::Name(n) if n == x) || e.children().into_iter().any(|c| ex(c, x))
-    }
-    match e {
-        Effect::Becomes { target, value } | Effect::Assign { target, value } => ex(target, x) || ex(value, x),
-        Effect::Bare(v) => ex(v, x),
-        Effect::Every { effect, .. } => effect_mentions(effect, x),
-        Effect::Match(m) => ex(&m.scrutinee, x) || m.arms.iter().any(|r| ex(&r.pattern, x) || r.effects.iter().any(|e| effect_mentions(e, x))),
-        Effect::Nothing(_) => false,
-    }
-}
-
-/// The rewrite of one action or handler, if it is in a withdrawn form: the 0-based line range it
-/// replaces and the new lines.
-fn rewrite_action(a: &Action, toks: &[Token], lines: &[&str], src: &str, notes: &mut Vec<String>) -> Result<Option<(usize, usize, Vec<String>)>, String> {
-    let Some(i0) = token_at(toks, a.span.start) else { return Ok(None) };
-    let lo = line_of(src, a.span.start);
-    let hi = line_of(src, a.span.end.max(a.span.start + 1) - 1);
-    let indent = lines[lo][..lines[lo].len() - lines[lo].trim_start().len()].to_string();
-    // The token after the event's (or the action's) name.
-    let mut k = i0 + 1;
-    if matches!(toks[k].tok, Tok::Placeholder(_)) {
-        k += 1;
-    } else {
-        k += 1;
-        while matches!(toks[k].tok, Tok::Sym(".")) && toks[k].span.start == toks[k - 1].span.end {
-            k += 2;
-        }
-    }
-    let head_end = toks[k - 1].span.end;
-    let head = &src[toks[i0].span.start..head_end];
-    let typed_decl = a.effects.is_none() && a.guard.is_empty() && a.with.is_none() && !a.params.is_empty() && a.params.iter().all(|p| p.ty.is_some());
-    // `action deliver(m : T)`, `on send(m : T)`: declared by type.
-    if typed_decl {
-        if !matches!(toks[k].tok, Tok::Sym("(")) {
-            return Ok(None);
-        }
-        let close = closing(toks, k);
-        let inside = &src[toks[k].span.end..toks[close].span.start];
-        let ty = match a.params.as_slice() {
-            [p] => {
-                let t = p.ty.as_ref().unwrap();
-                src[t.span.start..t.span.end.max(toks[close - 1].span.end)].to_string()
-            }
-            _ => format!("({inside})"),
-        };
-        let l = lines[lo];
-        let (a0, a1) = (toks[k].span.start - line_start(src, lo), toks[close].span.end - line_start(src, lo));
-        if line_of(src, toks[close].span.end) != lo {
-            return Err(format!("line {}: `{head}(...)` spans lines; rewrite it by hand", lo + 1));
-        }
-        let new = format!("{}{}{}", &l[..a0].trim_end(), format_args!(" : {ty}"), &l[a1..]);
-        notes.push(format!("line {}: `{}` -> `{}`", lo + 1, l.trim(), new.trim()));
-        return Ok(Some((lo, lo, vec![new])));
-    }
-    let Some(on) = &a.on else { return Ok(None) };
-    let Some(effects) = &a.effects else {
-        if matches!(toks[k].tok, Tok::Sym("(")) && a.params.iter().any(|p| p.ty.is_none()) {
-            notes.push(format!("line {}: `{}` declares an input with untyped names; left as written", lo + 1, lines[lo].trim()));
-        }
-        return Ok(None);
-    };
-    let args: Vec<&Expr> = match &on.kind {
-        ExprKind::Apply { args, .. } => args.iter().map(|x| &x.value).collect(),
-        _ => Vec::new(),
-    };
-    // The `then` token.
-    let mut t = k;
-    if matches!(toks[t].tok, Tok::Sym("(")) {
-        t = closing(toks, t) + 1;
-    }
-    if !matches!(&toks[t].tok, Tok::Ident(s) if s == "then") {
-        // A handler of the new form ended by layout (the morning of 2026-12-16): closed with
-        // `end` (core forms Q8).
-        let last = toks.iter().rposition(|x| x.span.end <= a.span.end).unwrap_or(i0);
-        // Closed already: an `end` at the handler's column (a `do ... end` inside ends elsewhere).
-        if matches!(&toks[last].tok, Tok::Ident(s) if s == "end") && toks[last].span.column == toks[i0].span.column {
-            return Ok(None);
-        }
-        let mut new: Vec<String> = lines[lo..=hi].iter().map(|l| l.to_string()).collect();
-        new.push(format!("{indent}end"));
-        notes.push(format!("line {}: `{}` closed with `end` (line {})", lo + 1, lines[lo].trim(), hi + 2));
-        return Ok(Some((lo, hi, new)));
-    }
-    let head_comment = if line_of(src, toks[t].span.start) == lo { trailing_comment(lines[lo]).map(str::to_string) } else { None };
-    let first = &toks[t + 1];
-    let arm_col = indent.len() + 2; // 0-based
-    let mut new = vec![format!("{indent}{head}{}", head_comment.clone().unwrap_or_default())];
-    // A handler matching its payload at once: its arms become the handler's.
-    let lift = match (args.as_slice(), effects.as_slice()) {
-        ([Expr { kind: ExprKind::Name(x), .. }], [Effect::Match(m)]) if x != "_" => {
-            matches!(&m.scrutinee.kind, ExprKind::Name(y) if y == x) && !m.arms.iter().any(|r| effect_mentions_arm(r, x))
-        }
-        _ => false,
-    };
-    if lift {
-        let Effect::Match(m) = &effects[0] else { unreachable!() };
-        let first_arm = m.arms[0].pattern.span;
-        let from = line_of(src, first_arm.start);
-        let by = arm_col as i64 - (first_arm.column as i64 - 1);
-        // Comments between `then` and the first arm, kept above it.
-        for l in &lines[line_of(src, first.span.start) + 1..from] {
-            new.push(shift(l, by));
-        }
-        if line_of(src, first.span.start) != lo {
-            if let Some(c) = trailing_comment(lines[line_of(src, first.span.start)]) {
-                new[0].push_str(c);
-            }
-        }
-        for l in &lines[from..=hi] {
-            new.push(shift(l, by));
-        }
-        new.push(format!("{indent}end"));
-        notes.push(format!("line {}: `{}` -> `{}` with the arms of `match {}`, and `end`", lo + 1, lines[lo].trim(), new[0].trim(), printer_expr(&m.scrutinee)));
-        return Ok(Some((lo, hi, new)));
-    }
-    let raw = |e: &Expr| src[e.span.start..e.span.end].to_string();
-    let pattern = match args.as_slice() {
-        [] => "()".to_string(),
-        [p] => raw(p),
-        many => format!("({})", many.iter().map(|p| raw(p)).collect::<Vec<_>>().join(", ")),
-    };
-    let body_line = line_of(src, first.span.start);
-    let body_col = first.span.column as i64 - 1;
-    if body_line == lo || body_line == line_of(src, toks[t].span.start) {
-        // The body starts on the line of `then`: it follows the arrow on the arm's line.
-        let arrow = format!("{}{pattern} -> ", " ".repeat(arm_col));
-        let by = arrow.len() as i64 - body_col;
-        let rest = &lines[body_line][body_col as usize..];
-        if body_line == lo {
-            new[0] = format!("{indent}{head}");
-            new.push(format!("{arrow}{rest}"));
-        } else {
-            new.push(format!("{arrow}{rest}"));
-        }
-        for l in &lines[body_line + 1..=hi] {
-            new.push(shift(l, by));
-        }
-    } else {
-        // The body on the lines below: the arm on its own line, the body two columns in.
-        new.push(format!("{}{pattern} ->", " ".repeat(arm_col)));
-        let by = (arm_col + 2) as i64 - body_col;
-        for l in &lines[line_of(src, toks[t].span.start) + 1..=hi] {
-            new.push(shift(l, by));
-        }
-    }
-    new.push(format!("{indent}end"));
-    notes.push(format!("line {}: `{}` -> `{}` with the arm `{pattern} -> ...`, and `end`", lo + 1, lines[lo].trim(), new[0].trim()));
-    Ok(Some((lo, hi, new)))
-}
-
-fn effect_mentions_arm(r: &Arm, x: &str) -> bool {
-    r.effects.iter().any(|e| effect_mentions(e, x)) || effect_mentions(&Effect::Bare(r.pattern.clone()), x)
-}
-
-fn printer_expr(e: &Expr) -> String {
-    crate::printer::expr(e)
-}
-
-/// The byte where 0-based line `l` starts.
-fn line_start(src: &str, l: usize) -> usize {
-    if l == 0 {
-        return 0;
-    }
-    src.match_indices('\n').nth(l - 1).map(|(i, _)| i + 1).unwrap_or(src.len())
-}
-
-/// A tree with every handler in the form the new surface reads it, its matched payload named
-/// `m`, and every event declared by one type with its part unnamed: the old and new readings of
-/// one spec are equal exactly when the migration kept its meaning.
-pub fn canonical(spec: &Spec) -> Spec {
-    let mut s = spec.clone();
-    for item in s.items.iter_mut() {
-        let members = match item {
-            Item::Component(c) => &mut c.members,
-            Item::Reopen(r) => &mut r.members,
-            _ => continue,
-        };
-        for m in members.iter_mut() {
-            let Member::Action(a) = m else { continue };
-            *a = canonical_action(a);
-        }
-    }
     s
 }
 
-fn canonical_action(a: &Action) -> Action {
-    let mut a = a.clone();
-    let typed_decl = a.effects.is_none() && a.guard.is_empty() && a.with.is_none() && a.params.len() == 1 && a.params[0].ty.is_some();
-    if typed_decl {
-        a.params[0].name.text = "_".into();
-        if let Some(Expr { kind: ExprKind::Apply { args, .. }, .. }) = &mut a.on {
-            if let [x] = args.as_mut_slice() {
-                x.value.kind = ExprKind::Name("_".into());
+fn canonical_member(m: &mut Member, fe: &dyn Fn(&Expr) -> Expr) {
+    match m {
+        Member::Action(a) => {
+            let mut guard: Vec<Expr> = Vec::new();
+            let mut i = 0;
+            while i < a.guard.len() {
+                let g = &a.guard[i];
+                if let ExprKind::Apply { function, args } = &g.kind {
+                    if matches!(&function.kind, ExprKind::Name(n) if n == parser::BIND_GUARD) && args.len() == 2 {
+                        if let ExprKind::Apply { function: sf, args: sargs } = &args[0].value.kind {
+                            if matches!(&sf.kind, ExprKind::Name(n) if n == "some") && sargs.len() == 1 && i + 1 < a.guard.len() {
+                                let mut body = a.guard[i + 1].clone();
+                                for c in &a.guard[i + 2..] {
+                                    body = Expr { span: body.span, kind: ExprKind::Binary { op: BinaryOp::And, left: Box::new(body), right: Box::new(c.clone()) } };
+                                }
+                                let lam = Expr { span: g.span, kind: ExprKind::ArmFn { pattern: Box::new(sargs[0].value.clone()), body: Box::new(body) } };
+                                let any = Expr { span: g.span, kind: ExprKind::Apply { function: Box::new(Expr { span: g.span, kind: ExprKind::Name("any".into()) }), args: vec![Arg { label: None, value: lam }] } };
+                                guard.push(fe(&Expr { span: g.span, kind: ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(args[1].value.clone()), right: Box::new(any) } }));
+                                break;
+                            }
+                        }
+                    }
+                }
+                guard.push(fe(g));
+                i += 1;
+            }
+            a.guard = guard;
+            if let Some(on) = &a.on {
+                a.on = Some(fe(on));
+            }
+            if let Some(es) = &mut a.effects {
+                for e in es.iter_mut() {
+                    *e = canonical_effect(e, fe);
+                }
             }
         }
-        return a;
-    }
-    let (Some(on), Some(effects)) = (&a.on, &a.effects) else { return a };
-    let (head_expr, args): (Expr, Vec<Expr>) = match &on.kind {
-        ExprKind::Apply { function, args } => ((**function).clone(), args.iter().map(|x| x.value.clone()).collect()),
-        _ => (on.clone(), Vec::new()),
-    };
-    // The handler's arms, as the new form writes them.
-    let lift = match (args.as_slice(), effects.as_slice()) {
-        ([Expr { kind: ExprKind::Name(x), .. }], [Effect::Match(m)]) if x != "_" => {
-            matches!(&m.scrutinee.kind, ExprKind::Name(y) if y == x) && !m.arms.iter().any(|r| effect_mentions_arm(r, x))
+        Member::Claim(c) => c.body = c.body.as_ref().map(fe),
+        Member::Definition(d) => d.body = fe(&d.body),
+        Member::State(s) => s.start = s.start.as_ref().map(fe),
+        Member::Given(g) => {
+            g.narrowed = g.narrowed.iter().map(fe).collect();
+            g.where_clause = g.where_clause.as_ref().map(fe);
+            g.fact = g.fact.as_ref().map(fe);
         }
-        _ => false,
-    };
-    let arms = if lift {
-        let Effect::Match(m) = &effects[0] else { unreachable!() };
-        m.arms.clone()
-    } else {
-        let pattern = match args.as_slice() {
-            [p] => p.clone(),
-            many => Expr {
-                kind: ExprKind::Apply {
-                    function: Box::new(Expr { kind: ExprKind::Name(parser::HANDLER_PARTS.into()), span: on.span }),
-                    args: many.iter().map(|v| Arg { label: None, value: v.clone() }).collect(),
-                },
-                span: on.span,
-            },
-        };
-        vec![Arm { pattern, effects: effects.clone() }]
-    };
-    parser::handler_from_arms(a.name.clone(), head_expr, arms, "m".into(), a.span)
+        Member::Instance(i) => i.call = fe(&i.call),
+        Member::Supply(b) => b.body = fe(&b.body),
+        _ => {}
+    }
+}
+
+fn canonical_effect(e: &Effect, fe: &dyn Fn(&Expr) -> Expr) -> Effect {
+    match e {
+        Effect::Becomes { target, value } => Effect::Becomes { target: fe(target), value: fe(value) },
+        Effect::Assign { target, value } => Effect::Assign { target: fe(target), value: fe(value) },
+        Effect::Bare(x) => Effect::Bare(fe(x)),
+        Effect::Match(m) => Effect::Match(Match {
+            scrutinee: fe(&m.scrutinee),
+            arms: m.arms.iter().map(|a| Arm { pattern: fe(&a.pattern), effects: a.effects.iter().map(|e| canonical_effect(e, fe)).collect() }).collect(),
+            span: m.span,
+        }),
+        Effect::Every { binders, effect } => Effect::Every {
+            binders: binders.iter().map(|b| Param { name: b.name.clone(), ty: None }).collect(),
+            effect: Box::new(canonical_effect(effect, fe)),
+        },
+        Effect::Nothing(s) => Effect::Nothing(*s),
+    }
+}
+
+fn canonical_expr(e: &Expr, ids: &BTreeSet<String>) -> Expr {
+    let e = e.map_children(&mut |c| canonical_expr(c, ids));
+    match e.kind {
+        ExprKind::Quantified { quantifier, binders, body } => {
+            let mut binders: Vec<Param> = binders.into_iter().map(|b| Param { name: b.name, ty: None }).collect();
+            let q = if quantifier == Quantifier::No { Quantifier::Some } else { quantifier };
+            let mut body = *body;
+            if let ExprKind::Quantified { quantifier: inner, binders: more, body: b } = &body.kind {
+                if *inner == q && quantifier != Quantifier::No {
+                    binders.extend(more.iter().cloned());
+                    body = (**b).clone();
+                }
+            }
+            let quant = Expr { span: e.span, kind: ExprKind::Quantified { quantifier: q, binders, body: Box::new(body) } };
+            if quantifier == Quantifier::No {
+                Expr { span: e.span, kind: ExprKind::Not(Box::new(quant)) }
+            } else {
+                quant
+            }
+        }
+        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if ids.contains(n)) && args.len() == 1 && args[0].label.is_none() => {
+            let ExprKind::Name(n) = &function.kind else { unreachable!() };
+            Expr { span: e.span, kind: ExprKind::Field { target: Box::new(args[0].value.clone()), field: n.clone() } }
+        }
+        kind => Expr { span: e.span, kind },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn none(_: &str, _: u32, _: u32) -> Option<String> {
+        None
+    }
+
     #[test]
-    fn a_handler_matching_its_payload_at_once_loses_the_name_and_the_match() {
-        let src = "component C(timer : T)\n  state step(p : P) : S = idle\n\n  on timer.fires(p) then\n    match step(p)\n      waiting -> step(p) := done\n      _ -> ()\n\n  on replies.deliver(m) then\n    match m\n      answered(p, _) -> ()\n\n  on outcomes.acknowledged(_) then ()\nend\n";
-        let m = handlers(src).unwrap();
-        assert_eq!(
-            m.text,
-            "component C(timer : T)\n  state step(p : P) : S = idle\n\n  on timer.fires\n    p ->\n      match step(p)\n        waiting -> step(p) := done\n        _ -> ()\n  end\n\n  on replies.deliver\n    answered(p, _) -> ()\n  end\n\n  on outcomes.acknowledged\n    _ -> ()\n  end\nend\n"
-        );
+    fn a_match_ended_by_layout_is_closed_with_end_and_a_short_arm_stays_on_its_line() {
+        let src = "def f(r : R) : Natural =\n  match r\n    none -> 1\n    fixed(n) -> n + 1\n";
+        let m = migrate(src, &none).unwrap();
+        assert_eq!(m.text, "def f(r : R) : Natural =\n  match r\n    none -> 1\n    fixed(n) -> n + 1\n  end\n");
+        assert_eq!(migrate(&m.text, &none).unwrap().text, m.text);
     }
 }
 
@@ -699,4 +993,9 @@ fn replace_text(text: &str, x: &str, by: &str) -> String {
         i += c.len_utf8();
     }
     out
+}
+
+/// The 0-based line holding byte `at`.
+fn line_of(src: &str, at: usize) -> usize {
+    src[..at].matches('\n').count()
 }

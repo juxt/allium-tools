@@ -43,8 +43,8 @@ fn an_attribute_belongs_to_the_declaration_after_it() {
 
 #[test]
 fn several_attributes_belong_to_the_one_declaration_after_them_in_order() {
-    let spec = parse("@[check fast: 1]
-@[budget fast: { requests.lose: 2 }]
+    let spec = parse("@[check fast := 1]
+@[budget fast := { requests.lose: 2 }]
 def d = 1
 ").unwrap();
     let attrs: Vec<(String, String)> = spec
@@ -71,7 +71,7 @@ fn an_attribute_with_nothing_after_it_is_an_error() {
 
 #[test]
 fn a_pattern_guard_binds_for_the_rest_of_the_action() {
-    let src = "component C(window : Natural)\n  state recorded-at(k : K) : Natural? = none\n  action forget(k)\n    when some(t) <- recorded-at(k), t >= window\n    then recorded-at(k) := none\nend\n";
+    let src = "component C(window : Natural)\n  state recorded-at(k : K) : Natural? := none\n  action forget\n    k -> when recorded-at(k) |> any(t -> t >= window)\n         then recorded-at(k) := none\n         end\n  end\nend\n";
     let spec = parse(src).unwrap();
     let Item::Component(c) = &spec.items[0] else { panic!() };
     let a = c.members.iter().find_map(|m| match m { Member::Action(a) => Some(a), _ => None }).unwrap();

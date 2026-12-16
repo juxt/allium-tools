@@ -23,11 +23,11 @@ end
 -- An HTTP/1.1 client whose connection pool may re-send a request on its own.
 -- source: https://square.github.io/okhttp/5.x/okhttp/okhttp3/-ok-http-client/-builder/retry-on-connection-failure.html
 component Http-1-1(Request : Type) satisfies Endpoint(Request)
-  state request(n : Natural) : Request? = none
-  state next : Natural = 0
-  state arrived(n : Natural) : Boolean = false
-  state responded(n : Natural) : Boolean = false
-  state waiting(n : Natural) : Boolean = false
+  state request(n : Natural) : Request? := none
+  state next : Natural := 0
+  state arrived(n : Natural) : Boolean := false
+  state responded(n : Natural) : Boolean := false
+  state waiting(n : Natural) : Boolean := false
 
   on send
     q -> request(next) := some(q),
@@ -35,26 +35,34 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
          next := next + 1
   end
 
-  action arrives(q, n)
-    when request(n) = some(q), arrived(n) = false
-    then arrived(n) := true
+  action arrives
+    (q, n) -> when request(n) == some(q), arrived(n) == false
+              then arrived(n) := true
+              end
+  end
 
-  action client-resends(n)
-    when arrived(n) = true, waiting(n) = true
-    then arrived(n) := false
+  action client-resends
+    n -> when arrived(n) == true, waiting(n) == true
+         then arrived(n) := false
+         end
+  end
 
   on responds
     q -> <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
           earlier event by identity, which a handler's parameters cannot bind>
   end
 
-  action succeeded(q, n)
-    when request(n) = some(q), waiting(n) = true, responded(n) = true
-    then waiting(n) := false
+  action succeeded
+    (q, n) -> when request(n) == some(q), waiting(n) == true, responded(n) == true
+              then waiting(n) := false
+              end
+  end
 
-  action timed-out(q, n)
-    when request(n) = some(q), waiting(n) = true
-    then waiting(n) := false
+  action timed-out
+    (q, n) -> when request(n) == some(q), waiting(n) == true
+              then waiting(n) := false
+              end
+  end
 end
 
 -- A client configured never to re-send a request on its own.

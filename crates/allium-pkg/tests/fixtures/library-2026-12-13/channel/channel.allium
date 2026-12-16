@@ -1,8 +1,8 @@
 -- LIBRARY channel: a channel over a link that may lose, duplicate, reorder and corrupt, and the narrower promises.
 
 library channel
-import network refer Site, Link, Direction
-import log refer AppendLog
+import network refer [Site, Link, Direction]
+import log refer [AppendLog]
 
 -- Nothing invented: a delivered message carries the identity of a send.
 contract Channel(Message : Type, from : Site, to : Site,
@@ -55,13 +55,13 @@ component UnreliableChannel(
   delivered      : AppendLog(Message, receiver-order))
   satisfies Channel(Message, from, to, sender-order, receiver-order, sent, delivered)
 
-  state message(n : Natural) : Message? = none
-  state next : Natural = 0
-  state times(n : Natural) : Natural = 0
-  state copies(n : Natural) : Natural = 1
-  state ahead(n : Natural) : Boolean = false
-  state lost(n : Natural) : Boolean = false
-  state open : Boolean = true
+  state message(n : Natural) : Message? := none
+  state next : Natural := 0
+  state times(n : Natural) : Natural := 0
+  state copies(n : Natural) : Natural := 1
+  state ahead(n : Natural) : Boolean := false
+  state lost(n : Natural) : Boolean := false
+  state open : Boolean := true
 
   on send
     m -> message(next) := some(m),
@@ -69,30 +69,40 @@ component UnreliableChannel(
          sent.append(m)
   end
 
-  action deliver(m, n)
-    when open = true,
-         message(n) = some(m),
-         lost(n) = false,
-         times(n) < copies(n),
-         ahead(n) or (every k. k < n implies times(k) >= 1 or lost(k))
-    then times(n) := times(n) + 1,
-         delivered.append(m)
+  action deliver
+    (m, n) -> when open == true,
+                   message(n) == some(m),
+                   lost(n) == false,
+                   times(n) < copies(n),
+                   ahead(n) or (Natural |> all(k -> k < n implies times(k) >= 1 or lost(k)))
+              then times(n) := times(n) + 1,
+                   delivered.append(m)
+              end
+  end
 
-  action lose(n)
-    when n < next, lost(n) = false, times(n) < copies(n)
-    then lost(n) := true
+  action lose
+    n -> when n < next, lost(n) == false, times(n) < copies(n)
+         then lost(n) := true
+         end
+  end
 
-  action duplicates(n)
-    when n < next, lost(n) = false
-    then copies(n) := copies(n) + 1
+  action duplicates
+    n -> when n < next, lost(n) == false
+         then copies(n) := copies(n) + 1
+         end
+  end
 
-  action overtakes(n)
-    when n < next, ahead(n) = false
-    then ahead(n) := true
+  action overtakes
+    n -> when n < next, ahead(n) == false
+         then ahead(n) := true
+         end
+  end
 
-  action corrupts(n, x)
-    when message(n) <> none, times(n) = 0
-    then message(n) := some(x)
+  action corrupts
+    (n, x) -> when message(n) != none, times(n) == 0
+              then message(n) := some(x)
+              end
+  end
 
   on link.cuts
     forwards ->

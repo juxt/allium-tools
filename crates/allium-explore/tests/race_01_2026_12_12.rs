@@ -16,9 +16,9 @@ use std::path::Path;
 const SPEC: &str = include_str!("fixtures/race-gallery/01-lost-update.allium");
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
 
-const READ_COMMITTED: &str = "ReadCommittedStore(requests: requests, replies: replies, changes: postings)";
+const READ_COMMITTED: &str = "ReadCommittedStore(requests := requests, replies := replies, changes := postings)";
 fn snapshot(check: &str) -> String {
-    format!("SnapshotStore(requests: requests, replies: replies, changes: postings, check: {check})")
+    format!("SnapshotStore(requests := requests, replies := replies, changes := postings, check := {check})")
 }
 
 /// `LEDGER_01_MEMO=off|check` and `LEDGER_01_JOBS=n` change how the search runs (for timing it).

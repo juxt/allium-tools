@@ -1,7 +1,7 @@
 -- LIBRARY buffer: a bounded buffer answering each offer, by full policy.
 
 library buffer
-import log refer AppendLog
+import log refer [AppendLog]
 
 type FullPolicy = block | reject | drop-newest | drop-oldest
 type Answer     = accepted | refused
@@ -52,52 +52,63 @@ component BoundedBuffer(Item : Type, capacity : Natural, policy : FullPolicy,
   <placeholder: also satisfies, by policy: reject, drop-newest, drop-oldest AnswersAtOnce(Item); reject
    RefusesOnlyWhenFull(Item, capacity)>
 
-  state held(n : Natural) : Item? = none
-  state head : Natural = 0
-  state tail : Natural = 0
-  state asking(x : Item) : Boolean = false
+  state held(n : Natural) : Item? := none
+  state head : Natural := 0
+  state tail : Natural := 0
+  state asking(x : Item) : Boolean := false
 
   on offer
     x -> asking(x) := true
   end
 
-  action answers(x, a)
-    when asking(x) = true,
-         (policy = block and a = accepted and tail - head < capacity)
-           or (policy = reject and (a = accepted) = (tail - head < capacity))
-           or ((policy = drop-newest or policy = drop-oldest) and a = accepted)
-    then asking(x) := false,
-         match tail - head < capacity
-           true ->
-             held(tail) := some(x), tail := tail + 1
-           false ->
-             match policy
-               drop-oldest ->
-                 held(head) := none, head := head + 1,
-                 held(tail) := some(x), tail := tail + 1
-               block ->
-                 ()
-               reject ->
-                 ()
-               drop-newest ->
-                 ()
+  action answers
+    (x, a) -> when asking(x) == true,
+                   (policy == block and a == accepted and tail - head < capacity)
+                     or (policy == reject and (a == accepted) == (tail - head < capacity))
+                     or ((policy == drop-newest or policy == drop-oldest) and a == accepted)
+              then asking(x) := false,
+                   match tail - head < capacity
+                     true ->
+                       held(tail) := some(x), tail := tail + 1
+                     false ->
+                       match policy
+                         drop-oldest ->
+                           held(head) := none, head := head + 1,
+                           held(tail) := some(x), tail := tail + 1
+                         block ->
+                           ()
+                         reject ->
+                           ()
+                         drop-newest ->
+                           ()
+                       end
+                   end
+              end
+  end
 
-  action take(x)
-    when held(head) = some(x)
-    then held(head) := none,
-         head := head + 1,
-         taken.append(x)
+  action take
+    x -> when held(head) == some(x)
+         then held(head) := none,
+              head := head + 1,
+              taken.append(x)
+         end
+  end
 
-  action overtakes(n)
-    when head < n, n < tail
-    then match held(head)
-           x -> held(head) := held(n),
-                held(n) := x
+  action overtakes
+    n -> when head < n, n < tail
+         then match held(head)
+                x -> held(head) := held(n),
+                     held(n) := x
+              end
+         end
+  end
 
   action restarts
-    then every n. held(n) := none,
-         every x. asking(x) := false,
-         head := tail
+    () -> then Natural |> all(n -> held(n) := none),
+               Item |> all(x -> asking(x) := false),
+               head := tail
+          end
+  end
 end
 
 -- A buffer whose process never restarts, with one taker: lossless under block and reject, and in order.

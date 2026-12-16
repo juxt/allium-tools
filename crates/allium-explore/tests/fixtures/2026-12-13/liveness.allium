@@ -3,7 +3,7 @@
 -- each job it starts within three of its own postings. The tests vary its manners: one that finishes; one that dithers between two states, in
 -- one of which it could finish (weak fairness lets it dither for ever); one that counts every turn (states never
 -- repeat, so the search cannot close a loop); and a pair that rely on each other.
-import core exclude Event
+import core exclude [Event]
 entity Job
 type Event = started(j : Job) | done(j : Job)
 
@@ -16,44 +16,52 @@ end
 
 contract Finishes(out : AppendLog(Event))
   guarantee finishes-every-job :
-    every j. emitted(out) |> responds(started(x) -> x = j, done(x) -> x = j, within(_, 3))
+    Job |> all(j -> emitted(out) |> responds(started(x) -> x == j, done(x) -> x == j, within(_, 3)))
 end
 
 component Worker(out : AppendLog(Event))
   satisfies Finishes(out)
-  state begun(j : Job) : Boolean = false
-  state finished(j : Job) : Boolean = false
-  state ready : Boolean = true
-  state turns : Natural = 0
+  state begun(j : Job) : Boolean := false
+  state finished(j : Job) : Boolean := false
+  state ready : Boolean := true
+  state turns : Natural := 0
 
-  action start(j)
-    when begun(j) = false
-    then out.append(started(j)),
-         begun(j) := true
+  action start
+    j -> when begun(j) == false
+         then out.append(started(j)),
+              begun(j) := true
+         end
+  end
 
-  action finish(j)
-    when ready = true, begun(j) = true, finished(j) = false
-    then out.append(done(j)),
-         finished(j) := true
+  action finish
+    j -> when ready == true, begun(j) == true, finished(j) == false
+         then out.append(done(j)),
+              finished(j) := true
+         end
+  end
 
   action pause
-    when ready = true
-    then ready := false
+    () -> when ready == true
+          then ready := false
+          end
+  end
 
   action resume
-    when ready = false
-    then ready := true
+    () -> when ready == false
+          then ready := true
+          end
+  end
 end
 
 component Shop(out : AppendLog(Event))
   satisfies Finishes(out)
-  worker = Worker(out: out)
+  worker = Worker(out := out)
 end
 
 deploy
-  system = Shop(out: Ledger(Event))
+  system = Shop(out := Ledger(Event))
 end
 
-def small = scope(sizes: { Job: 1 }, depth: 8)
+def small = scope(sizes := { Job: 1 }, depth := 8)
 
 -- (surface: 2026-12-13)

@@ -2,7 +2,7 @@
 -- day as bounded responses: what is checked as a run ending in a loop is that each response's frame advances. The office's
 -- promise that every job is finished needs the server to answer; the server promises that, with fairness on its own
 -- actions, and is checked first; the office's promise is then checked relying on it.
-import core exclude Event
+import core exclude [Event]
 entity Job
 type Ask = ask(j : Job)
 type Answer = answer(j : Job)
@@ -16,37 +16,41 @@ end
 
 contract Finishes(out : AppendLog(Event))
   guarantee finishes-every-job :
-    every j. emitted(out) |> responds(requested(x) -> x = j, done(x) -> x = j, within(_, 2))
+    Job |> all(j -> emitted(out) |> responds(requested(x) -> x == j, done(x) -> x == j, within(_, 2)))
 end
 
 contract Answers(asks : QueueOut(Ask), answers : QueueIn(Answer))
   guarantee answers-every-ask :
-    every j. emitted(asks) |> contains(ask(x) -> x = j) implies
-      emitted(answers) |> responds(ask(x) -> x = j, answer(x) -> x = j, within(emitted(answers), 1))
+    Job |> all(j -> emitted(asks) |> contains(ask(x) -> x == j) implies
+      emitted(answers) |> responds(ask(x) -> x == j, answer(x) -> x == j, within(emitted(answers), 1)))
 end
 
 component Server(asks : QueueOut(Ask), answers : QueueIn(Answer))
   satisfies Answers(asks, answers)
-  state pending(j : Job) : Boolean = false
+  state pending(j : Job) : Boolean := false
 
   on asks.deliver
     ask(j) -> pending(j) := true
   end
 
-  action reply(j)
-    when pending(j) = true
-    then answers.send(answer(j)),
-         pending(j) := false
+  action reply
+    j -> when pending(j) == true
+         then answers.send(answer(j)),
+              pending(j) := false
+         end
+  end
 end
 
 component Client(asks : QueueIn(Ask), answers : QueueOut(Answer), out : AppendLog(Event))
-  state asked(j : Job) : Boolean = false
+  state asked(j : Job) : Boolean := false
 
-  action ask(j)
-    when asked(j) = false
-    then asks.send(ask(j)),
-         out.append(requested(j)),
-         asked(j) := true
+  action ask
+    j -> when asked(j) == false
+         then asks.send(ask(j)),
+              out.append(requested(j)),
+              asked(j) := true
+         end
+  end
 
   on answers.deliver
     answer(j) -> out.append(done(j))
@@ -55,16 +59,16 @@ end
 
 component Office(asks : QueueIn(Ask), answers : QueueOut(Answer), server : Answers(asks, answers), out : AppendLog(Event))
   satisfies Finishes(out)
-  client = Client(asks: asks, answers: answers, out: out)
+  client = Client(asks := asks, answers := answers, out := out)
 end
 
 deploy
-  asks    = Queue(Ask, capacity: 0, full: drop-newest, delivery: push)
-  answers = Queue(Answer, capacity: 0, full: drop-newest, delivery: push)
-  srv     = Server(asks: asks, answers: answers)
-  system  = Office(asks: asks, answers: answers, server: srv, out: Ledger(Event))
+  asks    = Queue(Ask, capacity := 0, full := drop-newest, delivery := push)
+  answers = Queue(Answer, capacity := 0, full := drop-newest, delivery := push)
+  srv     = Server(asks := asks, answers := answers)
+  system  = Office(asks := asks, answers := answers, server := srv, out := Ledger(Event))
 end
 
-def small = scope(sizes: { Job: 1 }, depth: 8)
+def small = scope(sizes := { Job: 1 }, depth := 8)
 
 -- (surface: 2026-12-13)

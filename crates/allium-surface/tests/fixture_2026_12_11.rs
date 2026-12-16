@@ -105,14 +105,14 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
         let c = if name == "lockstep" || name == "prompt-answer" { intake } else { service };
         allium_surface::printer::expr(claim(c, name).body.as_ref().unwrap())
     };
-    assert_eq!(p("lockstep"), "every t. postings |> contains(entry(x, _, _, _) -> x = t) implies answer(key(t)) = some(paid)");
+    assert_eq!(p("lockstep"), "Transfer |> all(t -> postings |> contains(entry(x, _, _, _) -> x == t) implies answer(key(t)) == some(paid))");
     assert_eq!(
         p("same-key-same-answer"),
-        "every t u. key(t) = key(u) implies replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal"
+        "Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))"
     );
     assert_eq!(
         p("paid-means-debited"),
-        "every t. replies |> contains(answered(x, paid) -> x = t) implies merge(postings, replies) |> take-while(not(answered(x, paid) -> x = t)) |> contains(entry(x, _, _, _) -> x = t)"
+        "Transfer |> all(t -> replies |> contains(answered(x, paid) -> x == t) implies merge(postings, replies) |> take-while(not(answered(x, paid) -> x == t)) |> contains(entry(x, _, _, _) -> x == t))"
     );
     // `not((p1 | p2) -> c)`: the opposite of a predicate over alternatives, which print in
     // parentheses.
@@ -157,10 +157,10 @@ fn definitions_are_written_with_def() {
     assert_eq!(arms.len(), 2);
     assert!(matches!(arms[0].body.kind, ExprKind::Match { .. }));
     // A definition whose value is a function, written without a result type.
-    assert_eq!(allium_surface::printer::definition(defs[0]), "def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)");
+    assert_eq!(allium_surface::printer::definition(defs[0]), "def same-currency-as(b : Account) = a -> ccy(a) == ccy(b)");
     assert!(matches!(defs[0].result, ResultType::Omitted));
     // A scope: no parameters, a map of sizes.
-    assert_eq!(allium_surface::printer::definition(defs[3]), "def quick = scope(sizes: { Transfer: 1, Account: 2 }, depth: 12)");
+    assert_eq!(allium_surface::printer::definition(defs[3]), "def quick = scope(sizes := { Transfer: 1, Account: 2 }, depth := 12)");
     let ExprKind::Apply { args, .. } = &defs[3].body.kind else { panic!() };
     let ExprKind::Map(sizes) = &args[0].value.kind else { panic!() };
     assert_eq!(sizes.len(), 2);
@@ -172,7 +172,7 @@ fn a_given_s_type_is_narrowed_with_filter() {
     let to = spec.items.iter().find_map(|i| match i { Item::Member(Member::Given(g)) if g.name.text == "to" => Some(g), _ => None }).unwrap();
     assert!(to.where_clause.is_none());
     let steps: Vec<String> = to.narrowed.iter().map(allium_surface::printer::expr).collect();
-    assert_eq!(steps, ["filter(same-currency-as(from(t)))", "filter(a -> a <> from(t))"]);
+    assert_eq!(steps, ["filter(same-currency-as(from(t)))", "filter(a -> a != from(t))"]);
     // Uniqueness across all transfers keeps its `where`.
     let key = spec.items.iter().find_map(|i| match i { Item::Member(Member::Given(g)) if g.name.text == "key" => Some(g), _ => None }).unwrap();
     assert!(key.where_clause.is_some() && key.narrowed.is_empty());
@@ -191,14 +191,15 @@ fn the_contract_takes_parameters_and_the_component_satisfies_it() {
 #[test]
 fn a_qualified_name_after_by_and_a_claim_at_the_deployment() {
     let src = "component Auditor(intake : PaymentIntake)
-  guarantee g : every t. true
+  guarantee g : T |> all(t -> true)
     by intake.lockstep
 end
 
 deploy
-  a = Auditor(intake: i)
-  guarantee decided : every k. i.answer(k) = none
+  a = Auditor(intake := i)
+  guarantee decided : K |> all(k -> i.answer(k) == none)
 end
+-- (surface: 2026-12-13)
 ";
     let spec = parse_ok(src);
     assert_eq!(claim(component(&spec, "Auditor"), "g").by[0].text, "intake.lockstep");
@@ -219,7 +220,7 @@ fn the_spec_in_allium_rnd_parses_with_its_placeholders() {
 
 #[test]
 fn the_rejected_forms_say_what_replaces_them() {
-    for body in ["every t. entry(t, a, b, m) in postings", "every answered(t, a) in replies. a = a", "sum(m for each entry(t, a, b, m) in postings) = 0"] {
+    for body in ["T |> all(t -> entry(t, a, b, m) in postings)", "sum(m for each entry(t, a, b, m) in postings) == 0"] {
         let src = format!("component C\n  guarantee g : {body}\nend\n");
         let errs = parse_with_recovery(&src).errors;
         assert!(errs.iter().any(|e| e.message.contains("rejected (2026-12-11)") && e.message.contains("|>")), "{body}: {errs:?}");
@@ -261,26 +262,30 @@ fn the_libraries_publish_contracts_with_parameters() {
 }
 
 #[test]
-fn a_misaligned_arm_is_an_error() {
+fn a_misaligned_arm_reads_as_its_ends_say() {
+    // Whitespace carries no structure (core forms Q8): the arms are closed by `end`, not by their
+    // column, so an arm written further in is still an arm of the same match.
     let src = "component C
-  action a(x)
-    then match x
-      some(y) ->
-        b(y) := true
-        none ->
-          b(x) := false
+  action a
+    x -> then match x
+           some(y) ->
+             b(y) := true
+             none ->
+               b(x) := false
+         end
+         end
+  end
 end
 ";
     let errs = parse_with_recovery(src).errors;
-    assert!(!errs.is_empty(), "accepted a misaligned arm");
-    assert!(errs[0].message.contains("a new arm at column 7"), "{}", errs[0]);
+    assert!(errs.is_empty(), "{errs:?}");
 }
 
 #[test]
-fn some_is_both_a_constructor_and_a_quantifier() {
+fn some_is_the_maybe_and_any_the_existential() {
     let spec = parse_ok("component C
-  guarantee g : some x. x = some(y)
-  guarantee h : some (n : N). n = n
+  guarantee g : X |> any(x -> x == some(y))
+  guarantee h : N |> any(n -> n == n)
 end
 ");
     let c = components(&spec)[0];

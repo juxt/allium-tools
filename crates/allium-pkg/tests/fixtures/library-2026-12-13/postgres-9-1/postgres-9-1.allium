@@ -3,9 +3,9 @@
 --         https://www.postgresql.org/docs/9.1/hot-standby.html
 
 library postgres-9-1
-import isolation refer Event, Transactions, ReadCommitted, SnapshotIsolation, Serialisable,
-                       ReadCommittedStore, SnapshotStore, SerialStore
-import log refer AppendLog
+import isolation refer [Event, Transactions, ReadCommitted, SnapshotIsolation, Serialisable,
+                       ReadCommittedStore, SnapshotStore, SerialStore]
+import log refer [AppendLog]
 
 type Level = read-uncommitted | read-committed | repeatable-read | serializable
 type Role  = primary | hot-standby
@@ -30,19 +30,25 @@ component Postgres-9-1(default-level : Level, role : Role, order : Order, histor
   <placeholder: action update(t, s, f) where f computes the new value from the newest committed one (EvalPlanQual):
    a function supplied by the user, which the surface cannot pass>
 
-  action refuses-serializable(t)
-    when role = hot-standby, default-level = serializable,
-         <placeholder: t has begun and not ended: the phase of t, held in the part chosen by `default-level`>
-    then history.append(ended(t, aborted))
+  action refuses-serializable
+    t -> when role == hot-standby, default-level == serializable,
+              <placeholder: t has begun and not ended: the phase of t, held in the part chosen by `default-level`>
+         then history.append(ended(t, aborted))
+         end
+  end
 
   action loses-recent-commits
-    then <placeholder: the writes of the last committed transactions are undone in the part chosen by `default-level`,
-          whole transactions at a time, newest first; their ended(t, committed) stays in `history`>
+    () -> then <placeholder: the writes of the last committed transactions are undone in the part chosen by `default-level`,
+                whole transactions at a time, newest first; their ended(t, committed) stays in `history`>
+          end
+  end
 
-  action commit-unanswered(t)
-    when <placeholder: commit(t) has been received and t has not ended, in the part chosen by `default-level`>
-    then <placeholder: t ends committed or aborted in the part chosen by `default-level`, recorded in `history`, and
-          no ends(t, _) reply is sent>
+  action commit-unanswered
+    t -> when <placeholder: commit(t) has been received and t has not ended, in the part chosen by `default-level`>
+         then <placeholder: t ends committed or aborted in the part chosen by `default-level`, recorded in `history`, and
+               no ends(t, _) reply is sent>
+         end
+  end
 end
 
 -- A server that never loses a commit it has answered (no async failover, `fsync` and `synchronous_commit` on).

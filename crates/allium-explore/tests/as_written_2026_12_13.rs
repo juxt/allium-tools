@@ -324,11 +324,13 @@ fn a_balance_carried_by_integer_goes_below_zero_in_a_run() {
   type Currency
   dimension Balance(ccy : Currency) of Integer
   given home : Currency
-  state bal : Balance(home) = 0
-  state n : Natural = 0
+  state bal : Balance(home) := 0
+  state n : Natural := 0
   action spend
-    when n < 2
-    then bal := bal - 1, n := n + 1
+    () -> when n < 2
+          then bal := bal - 1, n := n + 1
+          end
+  end
   guarantee at-most-one-below : bal + 1 >= 0
 end
 ";
@@ -346,12 +348,15 @@ fn a_definition_matching_on_a_truth_value_runs() {
     match b
       true  -> red
       false -> green
-  state n : Natural = 0
-  state c : Colour = green
+    end
+  state n : Natural := 0
+  state c : Colour := green
   action step
-    when n < 2
-    then c := flip(n = 0), n := n + 1
-  guarantee red-only-after-the-first : c = red implies n = 1
+    () -> when n < 2
+          then c := flip(n == 0), n := n + 1
+          end
+  end
+  guarantee red-only-after-the-first : c == red implies n == 1
 end
 ";
     let l = ledger(src);
@@ -363,12 +368,14 @@ fn a_given_fact_narrows_the_instances() {
     let src = "component C
   type Colour = red | green
   given paint : Colour
-  given painted-red : every c : Colour. c = paint implies c = red
-  state n : Natural = 0
+  given painted-red : Colour |> all(c -> c == paint implies c == red)
+  state n : Natural := 0
   action step
-    when n < 1
-    then n := n + 1
-  guarantee red : paint = red
+    () -> when n < 1
+          then n := n + 1
+          end
+  end
+  guarantee red : paint == red
 end
 ";
     let l = ledger(src);
@@ -390,32 +397,36 @@ contract Shelf
 end
 
 component PaintedShelf(paint : Paint) satisfies Shelf
-  state used(s : Slot) : Boolean = false
-  state count : Natural = 0
+  state used(s : Slot) : Boolean := false
+  state count : Natural := 0
   on put
     _ -> count := count + 1
   end
   guarantee counted : count <= 5
-  action wears(s)
-    when used(s) = false, paint = matt
-    then used(s) := true
+  action wears
+    s -> when used(s) == false, paint == matt
+         then used(s) := true
+         end
+  end
 end
 ";
 
 const ROOM: &str = "component Filler(shelf : Shelf)
-  state done : Boolean = false
+  state done : Boolean := false
   action fill
-    when done = false
-    then done := true, shelf.put(1)
-  guarantee once : done = true or done = false
+    () -> when done == false
+          then done := true, shelf.put(1)
+          end
+  end
+  guarantee once : done == true or done == false
 end
 
 component Room(shelf : Shelf)
-  f = Filler(shelf: shelf)
+  f = Filler(shelf := shelf)
 end
 
 deploy
-  room = Room(shelf: PaintedShelf(paint: matt | gloss))
+  room = Room(shelf := PaintedShelf(paint := matt | gloss))
 end
 ";
 

@@ -22,10 +22,10 @@ component PaymentIntake
   entity Transfer
   given carried-by(t : Transfer) : source.Record      -- the log record that carries t
   given key(t : Transfer)    : IdempotencyKey
-    where every u. key(u) = key(t) implies u = t      -- no two transfers share a key
+    where Transfer |> all(u -> key(u) == key(t) implies u == t)      -- no two transfers share a key
   given from(t : Transfer)   : Account
   given to(t : Transfer)     : Account
-    where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)
+    where ccy(to(t)) == ccy(from(t)) and to(t) != from(t)
   given amount(t : Transfer) : Money(ccy(from(t)))
 
   given me : source.Consumer                          -- the intake's place among the log's consumers
@@ -44,57 +44,71 @@ component PaymentIntake
 
   -- Take a record when the log hands it over. A provider's state changes only through its own actions
   -- (principle sweep, item 1): this action and Kafka's `hand` are one event.
-  action take(t)
-    with source.hand(me, carried-by(t))        -- provisional spelling of "together with"
-    then waiting(t)
+  action take
+    t -> with source.hand(me, carried-by(t))        -- provisional spelling of "together with"
+         then waiting(t)
+         end
+  end
 
-  action apply(t)
-    when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)
-    then balance(from(t)) becomes balance(from(t)) - amount(t),
-         balance(to(t))   becomes balance(to(t))   + amount(t),
-         applied(t)       becomes applied(t) + 1,
-         seen(key(t)),
-         not waiting(t)
+  action apply
+    t -> when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)
+         then balance(from(t)) becomes balance(from(t)) - amount(t),
+              balance(to(t))   becomes balance(to(t))   + amount(t),
+              applied(t)       becomes applied(t) + 1,
+              seen(key(t)),
+              not waiting(t)
+         end
+  end
 
   -- The source cannot cover it: refuse it, and tell the client (a business decision, PRIN-6).
-  action decline(t)
-    when waiting(t), not seen(key(t)), balance(from(t)) < amount(t)
-    then declined(t), not waiting(t)
+  action decline
+    t -> when waiting(t), not seen(key(t)), balance(from(t)) < amount(t)
+         then declined(t), not waiting(t)
+         end
+  end
 
   -- A transfer whose key is already recorded is a duplicate: drop it.
-  action skip(t)
-    when waiting(t), seen(key(t))
-    then not waiting(t)
+  action skip
+    t -> when waiting(t), seen(key(t))
+         then not waiting(t)
+         end
+  end
 
   -- Tell the log how far the intake has got, so a restart resumes from here (Kafka's own `commit`).
-  action commit(p)
-    with source.commit(me, p)
+  action commit
+    p -> with source.commit(me, p)
+         end
+  end
 
-  action ack-on-take(t)
-    when ack-point = on-take, waiting(t)
-    then acked(t)
+  action ack-on-take
+    t -> when ack-point == on-take, waiting(t)
+         then acked(t)
+         end
+  end
 
-  action ack-on-applied(t)
-    when ack-point = on-applied, applied(t) >= 1
-    then acked(t)
+  action ack-on-applied
+    t -> when ack-point == on-applied, applied(t) >= 1
+         then acked(t)
+         end
+  end
 
   -- ── THE INTENT ───────────────────────────────────────────────────────────────────────────────────────
 
   -- Why exactly-once can hold: the dedup record and the debit move together.
-  guarantee lockstep : every t. seen(key(t)) = (applied(t) >= 1)
+  guarantee lockstep : Transfer |> all(t -> seen(key(t)) == (applied(t) >= 1))
 
-  guarantee exactly-once : every t. applied(t) <= 1
+  guarantee exactly-once : Transfer |> all(t -> applied(t) <= 1)
     by lockstep
 
-  guarantee conserved : every c. total(balance, c) = total(balance, c) @ initial
+  guarantee conserved : Currency |> all(c -> total(balance, c) == total(balance, c) @ initial)
 
-  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1
+  guarantee acked-means-applied : Transfer |> all(t -> acked(t) implies applied(t) >= 1)
 
   -- A bound in the log's own frame (PRIN-8): no global steps. (`source.offset`, not `offset`: the
   -- offset belongs to what `source` is bound to; the tool rejected the unqualified name, 2026-12-10.)
   guarantee prompt-answer :
-    ack-point = on-applied implies
-      (every t. (acked(t) or declined(t)) before source.committed(me) passes source.offset(carried-by(t)))
+    ack-point == on-applied implies
+      (Transfer |> all(t -> (acked(t) or declined(t)) before source.committed(me) passes source.offset(carried-by(t))))
 
   watch ack-latency : p99(ack-latency over 1h) < 200ms
 end
@@ -103,7 +117,7 @@ end
 
 deploy PaymentIntake
   -- Every line is a binding (PRIN-3): providers, stores, state and the process alike. Provisional shape.
-  source        = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)
+  source        = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)
   db            = VolatileStore | DurableStore | TransactionalStore     -- explored as the design space
   balance, seen = db                                                   -- where this state lives (PRIN-4)
   waiting       = memory                                               -- process memory is a provider too
@@ -119,7 +133,7 @@ end
 -- Provisional spelling of reopening a provider for this team, made against VolatileStore's library version 1.
 -- The parentheses matter: `@` binds tightly, so without them `@ after` would apply only to `(applied(t) >= 1)`.
 reopen VolatileStore version 1
-  guarantee crash-preserves-lockstep : (every t. seen(key(t)) = (applied(t) >= 1)) @ after process-restarts
+  guarantee crash-preserves-lockstep : (Transfer |> all(t -> seen(key(t)) == (applied(t) >= 1))) @ after process-restarts
 end
 
 -- ── WHAT THE TOOL SHOULD REPORT (the target for reworking the toolchain) ───────────────────────────────

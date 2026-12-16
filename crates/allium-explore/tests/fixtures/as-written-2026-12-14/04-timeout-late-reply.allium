@@ -1,24 +1,24 @@
-import queue refer Queue, QueueIn, QueueOut, FifoQueue
-import time refer Timeout, AnyTimeTimeout
-import store refer RecordStore, DurableStore, TransactionalStore
-import log refer AppendLog
-import kafka-3-7-1 refer Kafka-3-7-1
-import network refer Site, Host, CrashingHost
+import queue refer [Queue, QueueIn, QueueOut, FifoQueue]
+import time refer [Timeout, AnyTimeTimeout]
+import store refer [RecordStore, DurableStore, TransactionalStore]
+import log refer [AppendLog]
+import kafka-3-7-1 refer [Kafka-3-7-1]
+import network refer [Site, Host, CrashingHost]
 
 type Currency
 given minor-digits(c : Currency) : Natural
 
-@[check fast: 2, thorough: 2]
+@[check fast := 2, thorough := 2]
 dimension Money(ccy : Currency) of Natural
 
-@[check fast: 2, thorough: 2]
+@[check fast := 2, thorough := 2]
 entity Account
 given ccy(a : Account) : Currency
 given opening-balance(a : Account) : Money(ccy(a))
 
 type IdempotencyKey
 
-@[check fast: 1, thorough: 2]
+@[check fast := 1, thorough := 2]
 entity Payment(key : IdempotencyKey)
 given from(p : Payment) : Account
 given amount(p : Payment) : Money(ccy(from(p)))
@@ -35,10 +35,10 @@ contract PaymentService(
   answers : Sequence(Event(Reply)))
 
   guarantee debited-at-most-once :
-    every p. debits |> filter(d -> d.p = p) |> count <= 1
+    Payment |> all(p -> debits |> filter(d -> d.p == p) |> count <= 1)
 
   guarantee same-key-same-answer :
-    every p. answers |> filter(a -> a.p = p) |> map(answered(_, a) -> a) |> all-equal
+    Payment |> all(p -> answers |> filter(a -> a.p == p) |> map(answered(_, a) -> a) |> all-equal)
 end
 
 def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
@@ -46,14 +46,14 @@ def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
     |> map(pay(p) -> p)
 
 def arrive-within(h : Sequence(Event(Request)), w : Natural) : Boolean =
-  every p. h |> filter(x -> x.p = p)
-             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(x -> x.p <> p) |> count) + w)
+  Payment |> all(p -> h |> filter(x -> x.p == p)
+             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(x -> x.p != p) |> count) + w))
 
 def payments-debited(h : Sequence(Event(Posting))) : Sequence(Payment) =
   h |> map(debited(p, _, _) -> p)
 
 def answers-to(h : Sequence(Event(Reply)), p : Payment) : Sequence(Answer) =
-  h |> filter(a -> a.p = p)
+  h |> filter(a -> a.p == p)
     |> map(answered(_, a) -> a)
     |> distinct-by(a -> a)
 
@@ -63,13 +63,13 @@ contract Bank(
   answers : Sequence(Event(Reply)))
 
   guarantee idempotent :
-    every r1, r2 : Run(Self).
-      (first-arrivals(r1.arrived) = first-arrivals(r2.arrived)
+    Run(Self) |> all(r1 -> Run(Self) |> all(r2 ->
+      (first-arrivals(r1.arrived) == first-arrivals(r2.arrived)
         and arrive-within(r1.arrived, 8)
         and arrive-within(r2.arrived, 8))
       implies
-        (payments-debited(r1.debits) = payments-debited(r2.debits)
-          and (every p. answers-to(r1.answers, p) = answers-to(r2.answers, p)))
+        (payments-debited(r1.debits) == payments-debited(r2.debits)
+          and (Payment |> all(p -> answers-to(r1.answers, p) == answers-to(r2.answers, p))))))
 end
 
 contract Desk(
@@ -78,8 +78,8 @@ contract Desk(
   outcomes : Sequence(Event(Outcome)))
 
   guarantee answered-or-given-up :
-    every p. merge(merge(sent, heard), outcomes)
-      |> responds(pay(x) -> x = p, (answered(x, _) | gave-up(x)) -> x = p, within(sent |> filter(x -> x.p = p), 2))
+    Payment |> all(p -> merge(merge(sent, heard), outcomes)
+      |> responds(pay(x) -> x == p, (answered(x, _) | gave-up(x)) -> x == p, within(sent |> filter(x -> x.p == p), 2)))
 end
 
 type Retry = none | fixed(n : Natural)
@@ -88,6 +88,7 @@ def sends-allowed(r : Retry) : Natural =
   match r
     none     -> 1
     fixed(n) -> n + 1
+  end
 
 type Step = idle | waiting | done
 
@@ -100,19 +101,21 @@ component PaymentDesk(
   desk-order : Order,
   outcomes   : AppendLog(Outcome, desk-order))
   satisfies Desk(
-    sent     = requests.sent,
-    heard    = replies.delivered,
-    outcomes = outcomes.appended)
+    sent     := requests.sent,
+    heard    := replies.delivered,
+    outcomes := outcomes.appended)
 
-  state scratch.step(p : Payment)  : Step    = idle
-  state scratch.sends(p : Payment) : Natural = 0
+  state scratch.step(p : Payment)  : Step    := idle
+  state scratch.sends(p : Payment) : Natural := 0
 
-  action send(p)
-    when step(p) = idle
-    then requests.send(pay(p)),
-         timer.set(p),
-         step(p) := waiting,
-         sends(p) := 1
+  action send
+    p -> when step(p) == idle
+         then requests.send(pay(p)),
+              timer.set(p),
+              step(p) := waiting,
+              sends(p) := 1
+         end
+  end
 
   on replies.deliver
     answered(p, _) ->
@@ -120,6 +123,7 @@ component PaymentDesk(
         waiting -> step(p) := done,
                    timer.cancel(p)
         _       -> ()
+      end
   end
 
   on timer.fires
@@ -132,7 +136,9 @@ component PaymentDesk(
                      sends(p) := sends(p) + 1
             false -> step(p) := done,
                      outcomes.append(gave-up(p))
+          end
         _ -> ()
+      end
   end
 
   on outcomes.acknowledged
@@ -148,42 +154,46 @@ component PaymentServer(
   order    : Order,
   postings : AppendLog(Posting, order))
   satisfies PaymentService(
-    debits  = postings.appended,
-    answers = replies.sent)
+    debits  := postings.appended,
+    answers := replies.sent)
 
-  state ledger.balance(a : Account) : Money(ccy(a)) = opening-balance(a)
-  state ledger.answer(k : IdempotencyKey) : Answer? = none
-  state ledger.recorded-at(k : IdempotencyKey) : Natural? = none
-  state ledger.taken : Natural = 0
+  state ledger.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state ledger.answer(k : IdempotencyKey) : Answer? := none
+  state ledger.recorded-at(k : IdempotencyKey) : Natural? := none
+  state ledger.taken : Natural := 0
 
   on requests.deliver
     pay(p) ->
       taken := taken + 1,
-      match answer(key(p))
+      match answer(p.key)
         some(a) ->
           replies.send(answered(p, a))
         none ->
           match balance(from(p)) >= amount(p)
             true ->
               balance(from(p)) := balance(from(p)) - amount(p),
-              answer(key(p)) := some(paid),
-              recorded-at(key(p)) := some(taken),
+              answer(p.key) := some(paid),
+              recorded-at(p.key) := some(taken),
               postings.append(debited(p, from(p), amount(p))),
               replies.send(answered(p, paid))
             false ->
-              answer(key(p)) := some(declined),
-              recorded-at(key(p)) := some(taken),
+              answer(p.key) := some(declined),
+              recorded-at(p.key) := some(taken),
               replies.send(answered(p, declined))
+          end
+      end
   end
 
   on postings.acknowledged
     _ -> ()
   end
 
-  action forget(k)
-    when some(t) <- recorded-at(k), taken >= t + window
-    then answer(k) := none,
-         recorded-at(k) := none
+  action forget
+    k -> when recorded-at(k) |> any(t -> taken >= t + window)
+         then answer(k) := none,
+              recorded-at(k) := none
+         end
+  end
 end
 
 component PaymentSystem(
@@ -201,14 +211,14 @@ component PaymentSystem(
   desk-host    : Host,
   server-host  : Host)
   satisfies Bank(
-    arrived = requests.delivered,
-    debits  = postings.appended,
-    answers = replies.sent)
+    arrived := requests.delivered,
+    debits  := postings.appended,
+    answers := replies.sent)
 
-  desk   = PaymentDesk(requests: requests, replies: replies, timer: timer, scratch: desk-scratch, retry: retry,
-                       outcomes: outcomes, fails-with: desk-host)
-  server = PaymentServer(requests: requests, replies: replies, ledger: ledger, window: window,
-                         postings: postings, fails-with: server-host)
+  desk   = PaymentDesk(requests := requests, replies := replies, timer := timer, scratch := desk-scratch, retry := retry,
+                       outcomes := outcomes, fails-with := desk-host)
+  server = PaymentServer(requests := requests, replies := replies, ledger := ledger, window := window,
+                         postings := postings, fails-with := server-host)
 end
 
 given desk-site   : Site
@@ -217,19 +227,19 @@ given server-site : Site
 def desk-machine   = CrashingHost(desk-site)
 def server-machine = CrashingHost(server-site)
 
-@[check fast: 12, thorough: 24]
-@[budget thorough: 1]
+@[check fast := 12, thorough := 24]
+@[budget thorough := 1]
 def production = PaymentSystem(
-  requests:     Queue(Request, capacity: bounded(8), full: drop-newest, delivery: push),
-  replies:      Queue(Reply, capacity: bounded(8), full: drop-newest, delivery: push),
-  timer:        AnyTimeTimeout(Payment, fails-with: desk-machine),
-  desk-scratch: DurableStore(fails-with: desk-machine),
-  ledger:       TransactionalStore,
-  window:       8,
-  retry:        fixed(1),
-  postings:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                            auto-commit: false, offset-reset: earliest, cleanup: delete),
-  outcomes:     Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3, unclean-leader-election: false,
-                            auto-commit: false, offset-reset: earliest, cleanup: delete),
-  desk-host:    desk-machine,
-  server-host:  server-machine)
+  requests :=     Queue(Request, capacity := bounded(8), full := drop-newest, delivery := push),
+  replies :=      Queue(Reply, capacity := bounded(8), full := drop-newest, delivery := push),
+  timer :=        AnyTimeTimeout(Payment, fails-with := desk-machine),
+  desk-scratch := DurableStore(fails-with := desk-machine),
+  ledger :=       TransactionalStore,
+  window :=       8,
+  retry :=        fixed(1),
+  postings :=     Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                            auto-commit := false, offset-reset := earliest, cleanup := delete),
+  outcomes :=     Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,
+                            auto-commit := false, offset-reset := earliest, cleanup := delete),
+  desk-host :=    desk-machine,
+  server-host :=  server-machine)

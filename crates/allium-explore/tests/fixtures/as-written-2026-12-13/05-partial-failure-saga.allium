@@ -28,12 +28,12 @@
 -- in no library are written locally, each marked LOCAL PROVIDER. Queue vocabulary as in race 1 (E-1), plus
 -- `q.rejected(m)`, the queue's own event under `full: reject` (also borrowed; E-1).
 
-import network refer Site, PartitionedLink
-import channel refer Channel, UnreliableChannel
-import time refer Timeout, AnyTimeTimeout, Clock, ReferenceClock, Timer, FaithfulTimer
-import store refer RecordStore, TransactionalStore, Memory
-import log refer AppendLog
-import kafka-3-7-1 refer Kafka-3-7-1
+import network refer [Site, PartitionedLink]
+import channel refer [Channel, UnreliableChannel]
+import time refer [Timeout, AnyTimeTimeout, Clock, ReferenceClock, Timer, FaithfulTimer]
+import store refer [RecordStore, TransactionalStore, Memory]
+import log refer [AppendLog]
+import kafka-3-7-1 refer [Kafka-3-7-1]
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -81,19 +81,19 @@ contract WithdrawalService(
 
   -- Never both: a withdrawal the ATM dispensed is not reversed.
   guarantee not-both :
-    every w. emitted(journal) |> contains(dispensed(w)) implies not(emitted(postings) |> contains(reversal(w, _)))
+    Withdrawal |> all(w -> emitted(journal) |> contains(dispensed(w)) implies not(emitted(postings) |> contains(reversal(w, _))))
 
   -- Compensation is applied at most once. Each reversal is the core's own event, so each counts; no `distinct-by`.
   guarantee reversed-at-most-once :
-    every w. emitted(postings) |> filter(reversal(w, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    Withdrawal |> all(w -> emitted(postings) |> filter(reversal(w, _)) |> reduce(0, (n, _) -> n + 1) <= 1)
 
   -- The deadline, in the core's business days: once day d + 5 has closed, a withdrawal debited on day d was
   -- dispensed or was reversed before that close. `5` takes the unit of d (assumed, V05-6).
   guarantee matched-or-reversed-by-t-plus-5 :
-    every w, d. emitted(postings) |> contains(debit(w, d)) implies
+    Withdrawal |> all(w -> BusinessDay |> all(d -> emitted(postings) |> contains(debit(w, d)) implies
       (emitted(postings) |> contains(closed(d + 5)) implies
         (emitted(journal) |> contains(dispensed(w))
-         or (emitted(postings) |> take-while(not(closed(d + 5))) |> contains(reversal(w, _)))))
+         or (emitted(postings) |> take-while(not(closed(d + 5))) |> contains(reversal(w, _)))))))
 
   -- The penalty: Rs 100 per day after T+5. Nowhere to state a consequence of a broken promise (unchanged).
   <placeholder: a compensation owed when matched-or-reversed-by-t-plus-5 is late, accruing per business day>
@@ -105,8 +105,8 @@ end
 -- (PB-20). Day 0 has no earlier close to start from and is not covered (PB-21).
 contract BusinessDays(core-order : Order, postings : AppendLog(Posting, core-order), clock : Clock)
   guarantee days-close :
-    every d. emitted(postings) |> contains(closed(d)) implies
-      emitted(postings) |> responds(closed(d), closed(d + 1) | cob-stuck(d + 1), within(clock, 24 h))
+    BusinessDay |> all(d -> emitted(postings) |> contains(closed(d)) implies
+      emitted(postings) |> responds(closed(d), closed(d + 1) | cob-stuck(d + 1), within(clock, 24 h)))
 end
 
 -- ── LOCAL PROVIDER: a dispenser that may jam ─────────────────────────────────────────────────────────
@@ -121,19 +121,23 @@ contract Dispenser
 end
 
 component JammingDispenser(may-jam : Boolean) satisfies Dispenser
-  state asked(w : Withdrawal) : Boolean = false
+  state asked(w : Withdrawal) : Boolean := false
 
   on dispense
     w -> asked(w) := true
   end
 
-  action presents(w)
-    when asked(w)
-    then asked(w) := false
+  action presents
+    w -> when asked(w)
+         then asked(w) := false
+         end
+  end
 
-  action jams(w)
-    when may-jam = true and asked(w)
-    then asked(w) := false
+  action jams
+    w -> when may-jam == true and asked(w)
+         then asked(w) := false
+         end
+  end
 
   asserts answers-once :
     <placeholder: each dispense is answered by exactly one of presents and jams; a real dispenser can present part of
@@ -154,16 +158,18 @@ component Atm(
   atm-order   : Order,
   journal     : AppendLog(JournalLine, atm-order))
 
-  state memory.waiting(w : Withdrawal) : Boolean = false
-  state memory.paying(w : Withdrawal)  : Boolean = false
-  state disk.asked(w : Withdrawal)     : Boolean = false
+  state memory.waiting(w : Withdrawal) : Boolean := false
+  state memory.paying(w : Withdrawal)  : Boolean := false
+  state disk.asked(w : Withdrawal)     : Boolean := false
 
-  action ask(w)
-    when asked(w) = false
-    then asked(w) := true,
-         waiting(w) := true,
-         to-core.send(authorise(w)),
-         timer.set(w)
+  action ask
+    w -> when asked(w) == false
+         then asked(w) := true,
+              waiting(w) := true,
+              to-core.send(authorise(w)),
+              timer.set(w)
+         end
+  end
 
   -- A late approval, after the ATM gave up or restarted, is ignored: the decision PRIN-6 asks for, made visible.
   on from-core.deliver
@@ -174,11 +180,13 @@ component Atm(
                  timer.cancel(w),
                  dispenser.dispense(w)
         false -> ()
+      end
     refused(w) ->
       match waiting(w)
         true  -> waiting(w) := false,
                  timer.cancel(w)
         false -> ()
+      end
   end
 
   -- The dispenser's answers cannot be refused, so the ATM journals what the dispenser did even when it has forgotten
@@ -208,6 +216,7 @@ component Atm(
         true  -> waiting(w) := false,
                  to-core.send(reverse(w))
         false -> ()
+      end
   end
 
   -- The link's queue is full. Never in this scope (at most four messages in flight for one withdrawal). A real ATM
@@ -237,10 +246,10 @@ component Core(
   postings        : AppendLog(Posting, core-order))
   satisfies BusinessDays(core-order, postings, clock)
 
-  state ledger.debited(w : Withdrawal)        : BusinessDay? = none     -- the day it was debited
-  state ledger.reversed(w : Withdrawal)       : Boolean = false
-  state ledger.seen-dispensed(w : Withdrawal) : Boolean = false        -- the ATM's upload says it dispensed
-  state ledger.today                          : BusinessDay = 0
+  state ledger.debited(w : Withdrawal)        : BusinessDay? := none     -- the day it was debited
+  state ledger.reversed(w : Withdrawal)       : Boolean := false
+  state ledger.seen-dispensed(w : Withdrawal) : Boolean := false        -- the ATM's upload says it dispensed
+  state ledger.today                          : BusinessDay := 0
   -- the balance is elided: a withdrawal is always covered in this specimen (the failure is not about funds)
 
   on to-core.deliver
@@ -250,15 +259,18 @@ component Core(
         none    -> debited(w) := some(today),
                    postings.append(debit(w, today)),
                    from-core.send(approved(w))
+      end
     reverse(w) ->
-      match debited(w) <> none and not(reversal-guard = true and reversed(w))
+      match debited(w) != none and not(reversal-guard == true and reversed(w))
         true  -> reversed(w) := true,
                  postings.append(reversal(w, today))
         false -> ()                                -- never debited, or already reversed under the guard
+      end
     uploaded(l) ->
       match l
         dispensed(w)     -> seen-dispensed(w) := true
         not-dispensed(_) -> ()
+      end
   end
 
   on from-core.rejected
@@ -271,28 +283,33 @@ component Core(
 
   -- The core's own step: reverse a debit from an earlier day that no upload matches. The body repeats the reverse
   -- arm above, as no form shares an arm between a handler and an action (unchanged).
-  action reconcile-one(w)
-    when reconcile = true and debited(w) = some(d) and d < today
-         and not(reversed(w)) and not(seen-dispensed(w))
-    then reversed(w) := true,
-         postings.append(reversal(w, today))
+  action reconcile-one
+    w -> when reconcile == true and debited(w) == some(d) and d < today
+              and not(reversed(w)) and not(seen-dispensed(w))
+         then reversed(w) := true,
+              postings.append(reversal(w, today))
+         end
+  end
 
   -- The core's own step: close the business day. With reconciliation on, not while anything from an earlier day is
   -- unmatched and unreversed.
   action close-day
-    when reconcile = false
-         or (every w. debited(w) = none or debited(w) = some(today) or reversed(w) or seen-dispensed(w))
-    then postings.append(closed(today)),
-         today := today + 1,
-         cob-timer.set-for(today, 24 h)
+    () -> when reconcile == false
+               or (Withdrawal |> all(w -> debited(w) == none or debited(w) == some(today) or reversed(w) or seen-dispensed(w)))
+          then postings.append(closed(today)),
+               today := today + 1,
+               cob-timer.set-for(today, 24 h)
+          end
+  end
 
   -- The escape (2026-12-13). The day the timer was set for is still open: raise it. An earlier day's timer, its day
   -- since closed, is ignored.
   on cob-timer.fires
     d ->
-      match today = d
+      match today == d
         true  -> postings.append(cob-stuck(d))
         false -> ()
+      end
   end
 end
 
@@ -318,11 +335,11 @@ component CashNetwork(
   reversal-guard  : Boolean)
   satisfies WithdrawalService(core-order, atm-order, postings, journal)
 
-  atm  = Atm(to-core: to-core, from-core: from-core, dispenser: dispenser, timer: timer,
-             memory: atm-memory, disk: atm-disk, atm-order: atm-order, journal: journal)
-  core = Core(ledger: ledger, clock: clock, cob-timer: cob-timer, to-core: to-core, from-core: from-core,
-              reconcile: reconcile,
-              reversal-guard: reversal-guard, core-order: core-order, postings: postings)
+  atm  = Atm(to-core := to-core, from-core := from-core, dispenser := dispenser, timer := timer,
+             memory := atm-memory, disk := atm-disk, atm-order := atm-order, journal := journal)
+  core = Core(ledger := ledger, clock := clock, cob-timer := cob-timer, to-core := to-core, from-core := from-core,
+              reconcile := reconcile,
+              reversal-guard := reversal-guard, core-order := core-order, postings := postings)
 end
 
 -- ── THE DEPLOYMENT ─────────────────────────────────────────────────────────────────────────────────────
@@ -334,35 +351,35 @@ deploy
   core-clock = ReferenceClock                       -- the core's own clock, the only one here (PB-20)
   atm-site  = <placeholder: a Site value; nothing shows how a deployment makes one>
   core-site = <placeholder: as above>
-  link      = PartitionedLink(first: atm-site, second: core-site, one-way: true, may-heal: true)
-  to-core   = UnreliableChannel(Message: ToCore, from: atm-site, to: core-site, link: link,
-                                sender-order: <placeholder>, receiver-order: <placeholder>,
-                                sent: <placeholder: a log>, delivered: <placeholder: a log>,
-                                may-lose: true, may-duplicate: true, may-reorder: true,
-                                capacity: 8, full: reject)
-  from-core = UnreliableChannel(Message: ToAtm, from: core-site, to: atm-site, link: link,
-                                sender-order: <placeholder>, receiver-order: <placeholder>,
-                                sent: <placeholder>, delivered: <placeholder>,
-                                may-lose: true, may-duplicate: false, may-reorder: false,
-                                capacity: 8, full: reject)
+  link      = PartitionedLink(first := atm-site, second := core-site, one-way := true, may-heal := true)
+  to-core   = UnreliableChannel(Message := ToCore, from := atm-site, to := core-site, link := link,
+                                sender-order := <placeholder>, receiver-order := <placeholder>,
+                                sent := <placeholder: a log>, delivered := <placeholder: a log>,
+                                may-lose := true, may-duplicate := true, may-reorder := true,
+                                capacity := 8, full := reject)
+  from-core = UnreliableChannel(Message := ToAtm, from := core-site, to := atm-site, link := link,
+                                sender-order := <placeholder>, receiver-order := <placeholder>,
+                                sent := <placeholder>, delivered := <placeholder>,
+                                may-lose := true, may-duplicate := false, may-reorder := false,
+                                capacity := 8, full := reject)
   network = CashNetwork(
-    core-order:     <placeholder: the core's log order>,
-    atm-order:      <placeholder: the journal's order>,
-    postings:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
-                                unclean-leader-election: false, auto-commit: false),
-    journal:        <placeholder: the ATM's electronic journal, a file on its disk; no library provider is a local
+    core-order :=     <placeholder: the core's log order>,
+    atm-order :=      <placeholder: the journal's order>,
+    postings :=       Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,
+                                unclean-leader-election-enabled := false, auto-commit := false),
+    journal :=        <placeholder: the ATM's electronic journal, a file on its disk; no library provider is a local
                      append-only file. Every claim reads it as emitted, so what the file keeps does not matter here>,
-    to-core:        to-core,
-    from-core:      from-core,
-    dispenser:      JammingDispenser(may-jam: true),
-    timer:          AnyTimeTimeout(Key: Withdrawal),
-    atm-memory:     Memory,
-    atm-disk:       TransactionalStore,
-    ledger:         TransactionalStore,
-    clock:          core-clock,
-    cob-timer:      PromptTimer(Key: BusinessDay, clock: core-clock),
-    reconcile:      false | true,
-    reversal-guard: false | true)
+    to-core :=        to-core,
+    from-core :=      from-core,
+    dispenser :=      JammingDispenser(may-jam := true),
+    timer :=          AnyTimeTimeout(Key := Withdrawal),
+    atm-memory :=     Memory,
+    atm-disk :=       TransactionalStore,
+    ledger :=         TransactionalStore,
+    clock :=          core-clock,
+    cob-timer :=      PromptTimer(Key := BusinessDay, clock := core-clock),
+    reconcile :=      false | true,
+    reversal-guard := false | true)
 end
 
 -- A timer that fires when due, not late (2026-12-13). The library's FaithfulTimer promises it is not early and not
@@ -374,7 +391,7 @@ component PromptTimer extends FaithfulTimer
      fires(k) has happened>
 end
 
-def one-withdrawal = scope(sizes: { Withdrawal: 1, Account: 1 }, depth: 14)
+def one-withdrawal = scope(sizes := { Withdrawal: 1, Account: 1 }, depth := 14)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ─────────────────────────────────────────
 

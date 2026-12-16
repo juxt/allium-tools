@@ -863,7 +863,7 @@ impl Checker<'_> {
         };
         let v = self.fresh(&[&ctor[..1]], &[]);
         let (n, _, f) = &visible[0];
-        self.fixes.push((whole.span.start, whole.span.end, format!("{v} -> {v}.{f} <> {n}")));
+        self.fixes.push((whole.span.start, whole.span.end, format!("{v} -> {v}.{f} != {n}")));
     }
 
     /// The names of a pattern: those in scope (with the field each fills) and the new ones.

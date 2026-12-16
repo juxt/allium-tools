@@ -59,16 +59,16 @@ given ccy(a : Account) : Currency
 given opening-balance(a : Account) : Integer
   |> filter(b -> b >= 0)
 
-def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)
+def same-currency-as(b : Account) = a -> ccy(a) == ccy(b)
 
 -- A joint holding of exactly two accounts. "The other account in my holding" is the form the check needs.
 entity Holding
 given holding(a : Account) : Holding
 given partner(a : Account) : Account
-  |> filter(b -> b <> a)
+  |> filter(b -> b != a)
   |> filter(same-currency-as(a))
-  |> filter(b -> holding(b) = holding(a))
-  where every b. partner(b) = a implies partner(a) = b     -- symmetric (F2-02: guessed form, unchanged)
+  |> filter(b -> holding(b) == holding(a))
+  where Account |> all(b -> partner(b) == a implies partner(a) == b)     -- symmetric (F2-02: guessed form, unchanged)
 
 entity Withdrawal
 given from(w : Withdrawal)   : Account
@@ -83,6 +83,7 @@ def next-try(t : Try) : Try =
     first  -> second
     second -> third
     third  -> third
+  end
 type Attempt = attempt(w : Withdrawal, n : Try)
 type Outcome = committed | aborted
 
@@ -95,6 +96,7 @@ def start(s : Slot) =
   match s
     balance(a) -> opening-balance(a)
     stamp(_)   -> 0
+  end
 
 type Request = begin(tx : Attempt) | read(tx : Attempt, s : Slot) | write(tx : Attempt, s : Slot, v : Integer)
              | stage(tx : Attempt, m : Posting) | commit(tx : Attempt)
@@ -103,16 +105,17 @@ type DbReply = read-value(tx : Attempt, s : Slot, v : Integer) | outcome(tx : At
 -- The holding's running total as readers get it: both openings, less every debit on either account, each event once
 -- (`distinct-by(id)` removes a relay's redeliveries, not a second execution: C12).
 def holding-total(a : Account, postings) =
-  postings |> filter(d -> d.a = a or d.a = partner(a))
+  postings |> filter(d -> d.a == a or d.a == partner(a))
            |> distinct-by(id)
            |> scan(opening-balance(a) + opening-balance(partner(a)),
                    (b, x) -> match x
-                     debited(_, _, m) -> b - m)
+                     debited(_, _, m) -> b - m end)
 
 def own-or(mine, theirs) =
   match mine
     some(x) -> x
     none    -> theirs
+  end
 
 -- ── FIXTURE (change 1): RACE 1'S STORES, PASTED FROM ITS FIXTURE ─────────────────────────────────────────
 
@@ -127,11 +130,11 @@ contract TxStore(requests : QueueOut(Request), replies : QueueIn(DbReply), chang
   -- The store's liveness promise about its own outputs (fairness, DECISIONS 2026-12-12): every read and every commit
   -- asked for is eventually answered. Without it the store may stall for ever.
   guarantee answers-every-read :
-    every tx, s. emitted(requests) |> contains(read(x, y) -> x = tx and y = s) implies
-      emitted(replies) |> responds(read(x, y) -> x = tx and y = s, read-value(x, y, _) -> x = tx and y = s, within(emitted(replies), 2))
+    Attempt |> all(tx -> Slot |> all(s -> emitted(requests) |> contains(read(x, y) -> x == tx and y == s) implies
+      emitted(replies) |> responds(read(x, y) -> x == tx and y == s, read-value(x, y, _) -> x == tx and y == s, within(emitted(replies), 2))))
   guarantee answers-every-commit :
-    every tx. emitted(requests) |> contains(commit(x) -> x = tx) implies
-      emitted(replies) |> responds(commit(x) -> x = tx, outcome(x, _) -> x = tx, within(emitted(replies), 2))
+    Attempt |> all(tx -> emitted(requests) |> contains(commit(x) -> x == tx) implies
+      emitted(replies) |> responds(commit(x) -> x == tx, outcome(x, _) -> x == tx, within(emitted(replies), 2)))
 end
 
 -- The isolation levels, as what a client can observe. Still placeholders (F1-07, FM-06; narrowed to E-6).
@@ -170,17 +173,17 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
   <placeholder: also satisfies FirstCommitterWins when check <> unchecked, and Serializable when check = read-write
    (conditional satisfaction, FM-16)>
 
-  state value(s : Slot)            : Integer = start(s)
-  state commits                    : Natural  = 0                -- the store's own commit count: its frame
-  state last-commit(s : Slot)      : Natural  = 0                -- the commit that last wrote s
-  state began-at(tx : Attempt)     : Natural  = 0                -- meaningful while open(tx)
-  state snap(tx : Attempt, s : Slot)    : Integer? = none
-  state read-it(tx : Attempt, s : Slot) : Boolean = false
-  state asked(tx : Attempt, s : Slot)   : Boolean = false
-  state wrote(tx : Attempt, s : Slot)   : Integer? = none
-  state staged(tx : Attempt)  : Posting? = none
-  state open(tx : Attempt)    : Boolean = false
-  state closing(tx : Attempt) : Boolean = false
+  state value(s : Slot)            : Integer := start(s)
+  state commits                    : Natural  := 0                -- the store's own commit count: its frame
+  state last-commit(s : Slot)      : Natural  := 0                -- the commit that last wrote s
+  state began-at(tx : Attempt)     : Natural  := 0                -- meaningful while open(tx)
+  state snap(tx : Attempt, s : Slot)    : Integer? := none
+  state read-it(tx : Attempt, s : Slot) : Boolean := false
+  state asked(tx : Attempt, s : Slot)   : Boolean := false
+  state wrote(tx : Attempt, s : Slot)   : Integer? := none
+  state staged(tx : Attempt)  : Posting? := none
+  state open(tx : Attempt)    : Boolean := false
+  state closing(tx : Attempt) : Boolean := false
 
   on requests.deliver
     begin(tx)       -> open(tx) := true,
@@ -193,59 +196,73 @@ component SnapshotStore(requests : QueueOut(Request), replies : QueueIn(DbReply)
 
 
   -- The snapshot of a slot is taken at tx's first read of it, not at begin (F1-08): declared below.
-  action answer-read(tx, s)
-    when open(tx) and asked(tx, s)
-    then asked(tx, s) := false,
-         read-it(tx, s) := true,
-         replies.send(read-value(tx, s, own-or(wrote(tx, s), own-or(snap(tx, s), value(s))))),
-         match snap(tx, s)
-           some(_) -> ()
-           none    -> snap(tx, s) := some(value(s))
+  action answer-read
+    (tx, s) -> when open(tx) and asked(tx, s)
+               then asked(tx, s) := false,
+                    read-it(tx, s) := true,
+                    replies.send(read-value(tx, s, own-or(wrote(tx, s), own-or(snap(tx, s), value(s))))),
+                    match snap(tx, s)
+                      some(_) -> ()
+                      none    -> snap(tx, s) := some(value(s))
+                    end
+               end
+  end
 
-  action decide(tx)
-    when open(tx) and closing(tx)
-    then open(tx) := false,
-         closing(tx) := false,
-         match check
-           unchecked ->
-             commits := commits + 1,
-             replies.send(outcome(tx, committed)),
-             every s. match wrote(tx, s)
-                        some(x) -> value(s) := x,
-                                   last-commit(s) := commits
-                        none    -> (),
-             match staged(tx)
-               some(p) -> changes.append(p)
-               none    -> ()
-           write-write ->
-             match every s. wrote(tx, s) = none or last-commit(s) <= began-at(tx)
-               true ->
-                 commits := commits + 1,
-                 replies.send(outcome(tx, committed)),
-                 every s. match wrote(tx, s)
-                            some(x) -> value(s) := x,
-                                       last-commit(s) := commits
-                            none    -> (),
-                 match staged(tx)
-                   some(p) -> changes.append(p)
-                   none    -> ()
-               false ->
-                 replies.send(outcome(tx, aborted))
-           read-write ->
-             match (every s. wrote(tx, s) = none or last-commit(s) <= began-at(tx)) and
-                   (every s. not(read-it(tx, s)) or last-commit(s) <= began-at(tx))
-               true ->
-                 commits := commits + 1,
-                 replies.send(outcome(tx, committed)),
-                 every s. match wrote(tx, s)
-                            some(x) -> value(s) := x,
-                                       last-commit(s) := commits
-                            none    -> (),
-                 match staged(tx)
-                   some(p) -> changes.append(p)
-                   none    -> ()
-               false ->
-                 replies.send(outcome(tx, aborted))
+  action decide
+    tx -> when open(tx) and closing(tx)
+          then open(tx) := false,
+               closing(tx) := false,
+               match check
+                 unchecked ->
+                   commits := commits + 1,
+                   replies.send(outcome(tx, committed)),
+                   Slot |> all(s -> match wrote(tx, s)
+                              some(x) -> value(s) := x,
+                                         last-commit(s) := commits
+                              none    -> ()
+                            end),
+                   match staged(tx)
+                     some(p) -> changes.append(p)
+                     none    -> ()
+                   end
+                 write-write ->
+                   match Slot |> all(s -> wrote(tx, s) == none or last-commit(s) <= began-at(tx))
+                     true ->
+                       commits := commits + 1,
+                       replies.send(outcome(tx, committed)),
+                       Slot |> all(s -> match wrote(tx, s)
+                                  some(x) -> value(s) := x,
+                                             last-commit(s) := commits
+                                  none    -> ()
+                                end),
+                       match staged(tx)
+                         some(p) -> changes.append(p)
+                         none    -> ()
+                       end
+                     false ->
+                       replies.send(outcome(tx, aborted))
+                   end
+                 read-write ->
+                   match (Slot |> all(s -> wrote(tx, s) == none or last-commit(s) <= began-at(tx))) and
+                         (Slot |> all(s -> not(read-it(tx, s)) or last-commit(s) <= began-at(tx)))
+                     true ->
+                       commits := commits + 1,
+                       replies.send(outcome(tx, committed)),
+                       Slot |> all(s -> match wrote(tx, s)
+                                  some(x) -> value(s) := x,
+                                             last-commit(s) := commits
+                                  none    -> ()
+                                end),
+                       match staged(tx)
+                         some(p) -> changes.append(p)
+                         none    -> ()
+                       end
+                     false ->
+                       replies.send(outcome(tx, aborted))
+                   end
+               end
+          end
+  end
 
   -- declared simplification `never-crashes`, not a claim the tool can read (FIXTURE 2026-12-13: an
   -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
@@ -270,7 +287,7 @@ end
 -- reconciling reader sees, and the choice costs nothing here.
 contract Bank(postings : AppendLog(Posting))
   guarantee holding-covered :
-    every a. holding-total(a, postings) |> all(b -> b >= 0)
+    Account |> all(a -> holding-total(a, postings) |> all(b -> b >= 0))
 
   -- Progress, as in race 1 (E-10: a decline is never published).
   guarantee every-withdrawal-settles :
@@ -297,15 +314,15 @@ end
 component LockingStore(requests : QueueOut(Request), replies : QueueIn(DbReply), changes : AppendLog(Posting))
   satisfies TxStore(requests, replies, changes), RepeatableRead
 
-  state value(s : Slot) : Integer = start(s)
-  state shares(tx : Attempt, s : Slot)  : Boolean = false        -- tx holds a shared lock on s
-  state owns(tx : Attempt, s : Slot)    : Boolean = false        -- tx holds the exclusive lock on s
-  state pending(tx : Attempt, s : Slot) : Integer? = none       -- a write requested and waiting for its lock
-  state wrote(tx : Attempt, s : Slot)   : Integer? = none
-  state asked(tx : Attempt, s : Slot)   : Boolean = false
-  state staged(tx : Attempt)  : Posting? = none
-  state open(tx : Attempt)    : Boolean = false
-  state closing(tx : Attempt) : Boolean = false
+  state value(s : Slot) : Integer := start(s)
+  state shares(tx : Attempt, s : Slot)  : Boolean := false        -- tx holds a shared lock on s
+  state owns(tx : Attempt, s : Slot)    : Boolean := false        -- tx holds the exclusive lock on s
+  state pending(tx : Attempt, s : Slot) : Integer? := none       -- a write requested and waiting for its lock
+  state wrote(tx : Attempt, s : Slot)   : Integer? := none
+  state asked(tx : Attempt, s : Slot)   : Boolean := false
+  state staged(tx : Attempt)  : Posting? := none
+  state open(tx : Attempt)    : Boolean := false
+  state closing(tx : Attempt) : Boolean := false
 
   on requests.deliver
     begin(tx)       -> open(tx) := true
@@ -318,47 +335,57 @@ component LockingStore(requests : QueueOut(Request), replies : QueueIn(DbReply),
   -- FIXTURE: no `on changes.acknowledged(e) then ()` (change 8).
 
   -- A read is answered once no other transaction holds the row exclusively; the shared lock is held to the end.
-  action answer-read(tx, s)
-    when open(tx) and asked(tx, s) and (every u. u = tx or not(owns(u, s)))
-    then asked(tx, s) := false,
-         shares(tx, s) := true,
-         replies.send(read-value(tx, s, own-or(wrote(tx, s), value(s))))
+  action answer-read
+    (tx, s) -> when open(tx) and asked(tx, s) and (Attempt |> all(u -> u == tx or not(owns(u, s))))
+               then asked(tx, s) := false,
+                    shares(tx, s) := true,
+                    replies.send(read-value(tx, s, own-or(wrote(tx, s), value(s))))
+               end
+  end
 
   -- A waiting write takes the exclusive lock once no other transaction holds any lock on s.
-  action lock-for-write(tx, s)
-    when open(tx) and pending(tx, s) <> none
-         and (every u. u = tx or (not(shares(u, s)) and not(owns(u, s))))
-    then owns(tx, s) := true,
-         wrote(tx, s) := pending(tx, s),
-         pending(tx, s) := none
+  action lock-for-write
+    (tx, s) -> when open(tx) and pending(tx, s) != none
+                    and (Attempt |> all(u -> u == tx or (not(shares(u, s)) and not(owns(u, s)))))
+               then owns(tx, s) := true,
+                    wrote(tx, s) := pending(tx, s),
+                    pending(tx, s) := none
+               end
+  end
 
   -- Commits once every write holds its lock.
-  action commit-one(tx)
-    when open(tx) and closing(tx) and (every s. pending(tx, s) = none)
-    then open(tx) := false,
-         closing(tx) := false,
-         replies.send(outcome(tx, committed)),
-         every s. shares(tx, s) := false,
-         every s. owns(tx, s) := false,
-         every s. match wrote(tx, s)
-                    some(x) -> value(s) := x
-                    none    -> (),
-         match staged(tx)
-           some(p) -> changes.append(p)
-           none    -> ()
+  action commit-one
+    tx -> when open(tx) and closing(tx) and (Slot |> all(s -> pending(tx, s) == none))
+          then open(tx) := false,
+               closing(tx) := false,
+               replies.send(outcome(tx, committed)),
+               Slot |> all(s -> shares(tx, s) := false),
+               Slot |> all(s -> owns(tx, s) := false),
+               Slot |> all(s -> match wrote(tx, s)
+                          some(x) -> value(s) := x
+                          none    -> ()
+                        end),
+               match staged(tx)
+                 some(p) -> changes.append(p)
+                 none    -> ()
+               end
+          end
+  end
 
   -- Aborts a deadlock victim. Only a transaction that has asked to commit is chosen.
-  action abort-victim(tx)
-    when open(tx) and closing(tx)
-         and (some u. u <> tx and open(u)                   -- FIXTURE (change 5): a cycle of two
-              and (some s. pending(tx, s) <> none and (shares(u, s) or owns(u, s)))
-              and (some s. pending(u, s) <> none and (shares(tx, s) or owns(tx, s))))
-    then open(tx) := false,
-         closing(tx) := false,
-         replies.send(outcome(tx, aborted)),
-         every s. shares(tx, s) := false,
-         every s. owns(tx, s) := false,
-         every s. pending(tx, s) := none
+  action abort-victim
+    tx -> when open(tx) and closing(tx)
+               and (Attempt |> any(u -> u != tx and open(u)                   -- FIXTURE (change 5): a cycle of two
+                    and (Slot |> any(s -> pending(tx, s) != none and (shares(u, s) or owns(u, s))))
+                    and (Slot |> any(s -> pending(u, s) != none and (shares(tx, s) or owns(tx, s))))))
+          then open(tx) := false,
+               closing(tx) := false,
+               replies.send(outcome(tx, aborted)),
+               Slot |> all(s -> shares(tx, s) := false),
+               Slot |> all(s -> owns(tx, s) := false),
+               Slot |> all(s -> pending(tx, s) := none)
+          end
+  end
 
   -- declared simplification `never-crashes`, not a claim the tool can read (FIXTURE 2026-12-13: an
   -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
@@ -387,22 +414,24 @@ component Teller(
   touch-holding : Boolean)                          -- the design choice: also write the holding's row
   satisfies TellerDuty(me, requests)
 
-  state scratch.step(w : Withdrawal)  : Step    = idle
-  state scratch.tries(w : Withdrawal) : Try = first
-  state scratch.own(w : Withdrawal)   : Integer? = none
+  state scratch.step(w : Withdrawal)  : Step    := idle
+  state scratch.tries(w : Withdrawal) : Try := first
+  state scratch.own(w : Withdrawal)   : Integer? := none
 
-  action take(w)
-    when till(w) = me and step(w) = idle
-    then requests.send(begin(attempt(w, tries(w)))),
-         requests.send(read(attempt(w, tries(w)), balance(from(w)))),
-         step(w) := reading-own
+  action take
+    w -> when till(w) == me and step(w) == idle
+         then requests.send(begin(attempt(w, tries(w)))),
+              requests.send(read(attempt(w, tries(w)), balance(from(w)))),
+              step(w) := reading-own
+         end
+  end
 
   -- The materialised conflict is a blind write of the stamp. The conditional write is now `()` in one arm, no longer
   -- a placeholder; it still sits last, because nothing shows how an effect list continues after a nested match
   -- (V02-2, narrowed). All requests made in one handler reach the store in this one step (V-2, E-4).
   on replies.deliver
     read-value(attempt(w, n), _, x) ->
-      match till(w) = me and n = tries(w)
+      match till(w) == me and n == tries(w)
         true ->
           match step(w)
             reading-own ->
@@ -420,19 +449,26 @@ component Teller(
                              match touch-holding
                                true  -> requests.send(write(attempt(w, n), stamp(holding(from(w))), 1))
                                false -> ()
+                             end
                     false -> step(w) := done
+                  end
                 none -> ()                         -- cannot happen: own(w) is set on the way to reading-partner
+              end
             _ -> ()                                -- a late reply to a read this attempt has moved past
+          end
         false -> ()                                -- another teller's, or a reply to an attempt this one has left
+      end
     outcome(attempt(w, n), o) ->
-      match till(w) = me and n = tries(w) and step(w) = committing
+      match till(w) == me and n == tries(w) and step(w) == committing
         true ->
           match o
             committed -> step(w) := done
             aborted   -> step(w) := idle,
                          tries(w) := next-try(tries(w)),
                          own(w) := none
+          end
         false -> ()
+      end
   end
 end
 
@@ -448,8 +484,8 @@ component BankSystem(
   touch-holding : Boolean)                         -- a design choice passed through to both tellers
   satisfies Bank(postings)
 
-  teller-1 = Teller(requests: requests, replies: replies, scratch: scratch-1, me: till-1, touch-holding: touch-holding)
-  teller-2 = Teller(requests: requests, replies: replies, scratch: scratch-2, me: till-2, touch-holding: touch-holding)
+  teller-1 = Teller(requests := requests, replies := replies, scratch := scratch-1, me := till-1, touch-holding := touch-holding)
+  teller-2 = Teller(requests := requests, replies := replies, scratch := scratch-2, me := till-2, touch-holding := touch-holding)
 end
 
 -- FIXTURE (changes 6 and 7): race 1's extensions.
@@ -458,22 +494,22 @@ component SteadyMemory extends Memory
 end
 
 component KeptKafka extends Kafka-3-7-1
-  asserts appended-is-kept : KeptKafka = emitted(KeptKafka)
+  asserts appended-is-kept : KeptKafka == emitted(KeptKafka)
 end
 
 deploy
-  requests = Queue(Request, capacity: 0, full: drop-newest, delivery: push)   -- FIXTURE (change 2)
-  replies  = Queue(DbReply, capacity: 0, full: drop-newest, delivery: push)
-  postings = KeptKafka(acks: all, min-in-sync-replicas: 2, replicas: 3,      -- FIXTURE (change 6)
-                       unclean-leader-election: false, auto-commit: false)
-  db  = SnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write) -- PostgreSQL RR
-      | LockingStore(requests: requests, replies: replies, changes: postings)                       -- SQL Server RR
-      | SnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)   -- serialisable
-  system = BankSystem(postings: postings, requests: requests, replies: replies, books: db,
-                      scratch-1: SteadyMemory, scratch-2: SteadyMemory, touch-holding: false | true)
+  requests = Queue(Request, capacity := 0, full := drop-newest, delivery := push)   -- FIXTURE (change 2)
+  replies  = Queue(DbReply, capacity := 0, full := drop-newest, delivery := push)
+  postings = KeptKafka(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,      -- FIXTURE (change 6)
+                       unclean-leader-election-enabled := false, auto-commit := false)
+  db  = SnapshotStore(requests := requests, replies := replies, changes := postings, check := write-write) -- PostgreSQL RR
+      | LockingStore(requests := requests, replies := replies, changes := postings)                       -- SQL Server RR
+      | SnapshotStore(requests := requests, replies := replies, changes := postings, check := read-write)   -- serialisable
+  system = BankSystem(postings := postings, requests := requests, replies := replies, books := db,
+                      scratch-1 := SteadyMemory, scratch-2 := SteadyMemory, touch-holding := false | true)
 end
 
-def joint = scope(sizes: { Holding: 1, Account: 2, Withdrawal: 2 }, depth: 14)
+def joint = scope(sizes := { Holding: 1, Account: 2, Withdrawal: 2 }, depth := 14)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
 

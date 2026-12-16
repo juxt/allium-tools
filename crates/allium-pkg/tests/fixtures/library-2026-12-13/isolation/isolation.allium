@@ -3,7 +3,7 @@
 --         SIGMOD 1995; Bernstein, Hadzilacos and Goodman, "Concurrency control and recovery", 1987 (MVSG)
 
 library isolation
-import log refer AppendLog
+import log refer [AppendLog]
 
 type Txn
 type Slot
@@ -32,9 +32,9 @@ contract Transactions(order : Order, history : AppendLog(Event, order))
   action ends : (t : Txn, o : Outcome)
 
   guarantee reads-own-writes :
-    every t, s, v, w. emitted(history) |> take-while(not(read(t, s, w))) |> filter(wrote(t, s, _)) |> <placeholder: last>
-                        = some(wrote(t, s, v))
-      implies <placeholder: w = v>
+    Txn |> all(t -> Slot |> all(s -> Value(s) |> all(v -> Value(s) |> all(w -> emitted(history) |> take-while(not(read(t, s, w))) |> filter(wrote(t, s, _)) |> <placeholder: last>
+                        == some(wrote(t, s, v))
+      implies <placeholder: w = v>))))
 
   guarantee alone-commits :
     <placeholder: a transaction that runs from begin to commit with no other transaction active ends committed>
@@ -52,12 +52,13 @@ end
 -- G1a and G1b, aborted and intermediate reads.
 contract NoDirtyRead(order : Order, history : AppendLog(Event, order))
   guarantee no-aborted-read :
-    every t, s, v. emitted(history) |> contains(read(t, s, v)) implies
+    Txn |> all(t -> Slot |> all(s -> Value(s) |> all(v -> emitted(history) |> contains(read(t, s, v)) implies
       match writer-of(s, v)
         some(u) ->
-          u = t or not(emitted(history) |> contains(ended(u, aborted)))
+          u == t or not(emitted(history) |> contains(ended(u, aborted)))
         none ->
           true
+      end)))
   guarantee no-intermediate-read :
     <placeholder: a value read from another transaction is the last that transaction wrote to that slot>
 end
@@ -129,13 +130,13 @@ type Phase = idle | active | done
 component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
   satisfies ReadCommitted(order, history)
 
-  state phase(t : Txn) : Phase = idle
-  state current(s : Slot) : Value(s) = start(s)
-  state buffered(t : Txn, s : Slot) : Value(s)? = none
-  state lock(s : Slot) : Txn? = none
-  state reading(t : Txn, s : Slot) : Boolean = false
-  state writing(t : Txn, s : Slot) : Value(s)? = none
-  state committing(t : Txn) : Boolean = false
+  state phase(t : Txn) : Phase := idle
+  state current(s : Slot) : Value(s) := start(s)
+  state buffered(t : Txn, s : Slot) : Value(s)? := none
+  state lock(s : Slot) : Txn? := none
+  state reading(t : Txn, s : Slot) : Boolean := false
+  state writing(t : Txn, s : Slot) : Value(s)? := none
+  state committing(t : Txn) : Boolean := false
 
   on begin
     t -> phase(t) := active,
@@ -146,25 +147,30 @@ component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
     (t, s) -> reading(t, s) := true
   end
 
-  action returns(t, s, v)
-    when reading(t, s), phase(t) = active,
-         v = match buffered(t, s)
-               some(w) -> w
-               none    -> current(s)
-    then reading(t, s) := false,
-         history.append(read(t, s, v))
+  action returns
+    (t, s, v) -> when reading(t, s), phase(t) == active,
+                      v == match buffered(t, s)
+                            some(w) -> w
+                            none    -> current(s)
+                          end
+                 then reading(t, s) := false,
+                      history.append(read(t, s, v))
+                 end
+  end
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
   end
 
-  action written(t, s, v)
-    when writing(t, s) = some(v), phase(t) = active,
-         lock(s) = none or lock(s) = some(t)
-    then writing(t, s) := none,
-         buffered(t, s) := some(v),
-         lock(s) := some(t),
-         history.append(wrote(t, s, v))
+  action written
+    (t, s, v) -> when writing(t, s) == some(v), phase(t) == active,
+                      lock(s) == none or lock(s) == some(t)
+                 then writing(t, s) := none,
+                      buffered(t, s) := some(v),
+                      lock(s) := some(t),
+                      history.append(wrote(t, s, v))
+                 end
+  end
 
   on select
     t -> <placeholder: matched against `current` and t's own buffered writes>
@@ -174,60 +180,69 @@ component ReadCommittedStore(order : Order, history : AppendLog(Event, order))
     t -> committing(t) := true
   end
 
-  action ends(t, o)
-    when phase(t) = active, o = aborted or committing(t)
-    then phase(t) := done,
-         committing(t) := false,
-         history.append(ended(t, o)),
-         <placeholder: when o = committed, every s with buffered(t, s) = some(w): current(s) := w;
-          in either case, every s with lock(s) = some(t): lock(s) := none. An effect on every slot at once>
+  action ends
+    (t, o) -> when phase(t) == active, o == aborted or committing(t)
+              then phase(t) := done,
+                   committing(t) := false,
+                   history.append(ended(t, o)),
+                   <placeholder: when o = committed, every s with buffered(t, s) = some(w): current(s) := w;
+                    in either case, every s with lock(s) = some(t): lock(s) := none. An effect on every slot at once>
+              end
+  end
 end
 
 -- Snapshot isolation, first committer wins; may abort any active transaction.
 component SnapshotStore(order : Order, history : AppendLog(Event, order))
   satisfies SnapshotIsolation(order, history)
 
-  state phase(t : Txn) : Phase = idle
-  state commits : Natural = 0
-  state value-at(s : Slot, n : Natural) : Value(s)? = none
-  state last-commit(s : Slot) : Natural = 0
-  state snapshot(t : Txn) : Natural? = none
-  state buffered(t : Txn, s : Slot) : Value(s)? = none
-  state reading(t : Txn, s : Slot) : Boolean = false
-  state writing(t : Txn, s : Slot) : Value(s)? = none
-  state committing(t : Txn) : Boolean = false
+  state phase(t : Txn) : Phase := idle
+  state commits : Natural := 0
+  state value-at(s : Slot, n : Natural) : Value(s)? := none
+  state last-commit(s : Slot) : Natural := 0
+  state snapshot(t : Txn) : Natural? := none
+  state buffered(t : Txn, s : Slot) : Value(s)? := none
+  state reading(t : Txn, s : Slot) : Boolean := false
+  state writing(t : Txn, s : Slot) : Value(s)? := none
+  state committing(t : Txn) : Boolean := false
 
   on begin
     t -> phase(t) := active,
          history.append(begun(t))
   end
 
-  action takes-snapshot(t)
-    when phase(t) = active, snapshot(t) = none
-    then snapshot(t) := some(commits)
+  action takes-snapshot
+    t -> when phase(t) == active, snapshot(t) == none
+         then snapshot(t) := some(commits)
+         end
+  end
 
   on read
     (t, s) -> reading(t, s) := true
   end
 
-  action returns(t, s, v)
-    when reading(t, s), phase(t) = active, snapshot(t) <> none,
-         v = match buffered(t, s)
-               some(w) -> w
-               none    -> <placeholder: value-at(s, n) for the largest n at most the snapshot where it is some,
-                                        or start(s)>
-    then reading(t, s) := false,
-         history.append(read(t, s, v))
+  action returns
+    (t, s, v) -> when reading(t, s), phase(t) == active, snapshot(t) != none,
+                      v == match buffered(t, s)
+                            some(w) -> w
+                            none    -> <placeholder: value-at(s, n) for the largest n at most the snapshot where it is some,
+                                                     or start(s)>
+                          end
+                 then reading(t, s) := false,
+                      history.append(read(t, s, v))
+                 end
+  end
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
   end
 
-  action written(t, s, v)
-    when writing(t, s) = some(v), phase(t) = active, snapshot(t) <> none
-    then writing(t, s) := none,
-         buffered(t, s) := some(v),
-         history.append(wrote(t, s, v))
+  action written
+    (t, s, v) -> when writing(t, s) == some(v), phase(t) == active, snapshot(t) != none
+                 then writing(t, s) := none,
+                      buffered(t, s) := some(v),
+                      history.append(wrote(t, s, v))
+                 end
+  end
 
   on select
     t -> <placeholder: matched against the snapshot and t's own buffered writes>
@@ -237,30 +252,32 @@ component SnapshotStore(order : Order, history : AppendLog(Event, order))
     t -> committing(t) := true
   end
 
-  action ends(t, o)
-    when phase(t) = active,
-         o = aborted
-           or (committing(t) and
-               <placeholder: every s. buffered(t, s) <> none implies last-commit(s) <= the snapshot of t>)
-    then phase(t) := done,
-         committing(t) := false,
-         history.append(ended(t, o)),
-         <placeholder: when o = committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
-          value-at(s, commits + 1) := some(w), last-commit(s) := commits + 1>
+  action ends
+    (t, o) -> when phase(t) == active,
+                   o == aborted
+                     or (committing(t) and
+                         <placeholder: every s. buffered(t, s) <> none implies last-commit(s) <= the snapshot of t>)
+              then phase(t) := done,
+                   committing(t) := false,
+                   history.append(ended(t, o)),
+                   <placeholder: when o = committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
+                    value-at(s, commits + 1) := some(w), last-commit(s) := commits + 1>
+              end
+  end
 end
 
 -- Repeatable read by item locks held to the end, which may also lock slots it never touched.
 component LockingStore(order : Order, history : AppendLog(Event, order))
   satisfies RepeatableRead(order, history)
 
-  state phase(t : Txn) : Phase = idle
-  state current(s : Slot) : Value(s) = start(s)
-  state buffered(t : Txn, s : Slot) : Value(s)? = none
-  state shared(t : Txn, s : Slot) : Boolean = false
-  state exclusive(s : Slot) : Txn? = none
-  state reading(t : Txn, s : Slot) : Boolean = false
-  state writing(t : Txn, s : Slot) : Value(s)? = none
-  state committing(t : Txn) : Boolean = false
+  state phase(t : Txn) : Phase := idle
+  state current(s : Slot) : Value(s) := start(s)
+  state buffered(t : Txn, s : Slot) : Value(s)? := none
+  state shared(t : Txn, s : Slot) : Boolean := false
+  state exclusive(s : Slot) : Txn? := none
+  state reading(t : Txn, s : Slot) : Boolean := false
+  state writing(t : Txn, s : Slot) : Value(s)? := none
+  state committing(t : Txn) : Boolean := false
 
   on begin
     t -> phase(t) := active,
@@ -271,28 +288,33 @@ component LockingStore(order : Order, history : AppendLog(Event, order))
     (t, s) -> reading(t, s) := true
   end
 
-  action returns(t, s, v)
-    when reading(t, s), phase(t) = active,
-         exclusive(s) = none or exclusive(s) = some(t),
-         v = match buffered(t, s)
-               some(w) -> w
-               none    -> current(s)
-    then reading(t, s) := false,
-         shared(t, s) := true,
-         history.append(read(t, s, v))
+  action returns
+    (t, s, v) -> when reading(t, s), phase(t) == active,
+                      exclusive(s) == none or exclusive(s) == some(t),
+                      v == match buffered(t, s)
+                            some(w) -> w
+                            none    -> current(s)
+                          end
+                 then reading(t, s) := false,
+                      shared(t, s) := true,
+                      history.append(read(t, s, v))
+                 end
+  end
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
   end
 
-  action written(t, s, v)
-    when writing(t, s) = some(v), phase(t) = active,
-         exclusive(s) = none or exclusive(s) = some(t),
-         every u. u = t or shared(u, s) = false
-    then writing(t, s) := none,
-         buffered(t, s) := some(v),
-         exclusive(s) := some(t),
-         history.append(wrote(t, s, v))
+  action written
+    (t, s, v) -> when writing(t, s) == some(v), phase(t) == active,
+                      exclusive(s) == none or exclusive(s) == some(t),
+                      Txn |> all(u -> u == t or shared(u, s) == false)
+                 then writing(t, s) := none,
+                      buffered(t, s) := some(v),
+                      exclusive(s) := some(t),
+                      history.append(wrote(t, s, v))
+                 end
+  end
 
   on select
     t -> <placeholder: matched against `current` and t's own buffered writes, taking no lock>
@@ -302,16 +324,20 @@ component LockingStore(order : Order, history : AppendLog(Event, order))
     t -> committing(t) := true
   end
 
-  action ends(t, o)
-    when phase(t) = active, o = aborted or committing(t)
-    then phase(t) := done,
-         committing(t) := false,
-         history.append(ended(t, o)),
-         <placeholder: when committed, install buffered writes; in either case release every lock t holds>
+  action ends
+    (t, o) -> when phase(t) == active, o == aborted or committing(t)
+              then phase(t) := done,
+                   committing(t) := false,
+                   history.append(ended(t, o)),
+                   <placeholder: when committed, install buffered writes; in either case release every lock t holds>
+              end
+  end
 
-  action escalates(t, s)
-    when phase(t) = active, exclusive(s) = none
-    then exclusive(s) := some(t)
+  action escalates
+    (t, s) -> when phase(t) == active, exclusive(s) == none
+              then exclusive(s) := some(t)
+              end
+  end
 end
 
 -- A locking store that locks only the items a transaction touches: no range, page or table locks.
@@ -323,14 +349,14 @@ end
 component SerialStore(order : Order, history : AppendLog(Event, order))
   satisfies Serialisable(order, history)
 
-  state phase(t : Txn) : Phase = idle
-  state commits : Natural = 0
-  state value-at(s : Slot, n : Natural) : Value(s)? = none
-  state read-from(t : Txn, s : Slot) : Natural? = none
-  state buffered(t : Txn, s : Slot) : Value(s)? = none
-  state reading(t : Txn, s : Slot) : Boolean = false
-  state writing(t : Txn, s : Slot) : Value(s)? = none
-  state committing(t : Txn) : Boolean = false
+  state phase(t : Txn) : Phase := idle
+  state commits : Natural := 0
+  state value-at(s : Slot, n : Natural) : Value(s)? := none
+  state read-from(t : Txn, s : Slot) : Natural? := none
+  state buffered(t : Txn, s : Slot) : Value(s)? := none
+  state reading(t : Txn, s : Slot) : Boolean := false
+  state writing(t : Txn, s : Slot) : Value(s)? := none
+  state committing(t : Txn) : Boolean := false
 
   on begin
     t -> phase(t) := active,
@@ -341,25 +367,30 @@ component SerialStore(order : Order, history : AppendLog(Event, order))
     (t, s) -> reading(t, s) := true
   end
 
-  action returns(t, s, v, n)
-    when reading(t, s), phase(t) = active, n <= commits,
-         v = match buffered(t, s)
-               some(w) -> w
-               none    -> <placeholder: value-at(s, n) if it is some; start(s) when n = 0; otherwise no such
-                                        version, and the reply is not enabled for this n>
-    then reading(t, s) := false,
-         read-from(t, s) := some(n),
-         history.append(read(t, s, v))
+  action returns
+    (t, s, v, n) -> when reading(t, s), phase(t) == active, n <= commits,
+                         v == match buffered(t, s)
+                               some(w) -> w
+                               none    -> <placeholder: value-at(s, n) if it is some; start(s) when n = 0; otherwise no such
+                                                        version, and the reply is not enabled for this n>
+                             end
+                    then reading(t, s) := false,
+                         read-from(t, s) := some(n),
+                         history.append(read(t, s, v))
+                    end
+  end
 
   on write
     (t, s, v) -> writing(t, s) := some(v)
   end
 
-  action written(t, s, v)
-    when writing(t, s) = some(v), phase(t) = active
-    then writing(t, s) := none,
-         buffered(t, s) := some(v),
-         history.append(wrote(t, s, v))
+  action written
+    (t, s, v) -> when writing(t, s) == some(v), phase(t) == active
+                 then writing(t, s) := none,
+                      buffered(t, s) := some(v),
+                      history.append(wrote(t, s, v))
+                 end
+  end
 
   on select
     t -> <placeholder: matched against any one committed state and t's own buffered writes, recorded as a
@@ -370,16 +401,18 @@ component SerialStore(order : Order, history : AppendLog(Event, order))
     t -> committing(t) := true
   end
 
-  action ends(t, o)
-    when phase(t) = active,
-         o = aborted
-           or (committing(t) and
-               <placeholder: the multiversion serialisation graph of the committed transactions and t, built from
-                read-from and the commit order of versions, predicate reads included, has no cycle: a test over a
-                graph, which the surface has no form for>)
-    then phase(t) := done,
-         committing(t) := false,
-         history.append(ended(t, o)),
-         <placeholder: when committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
-          value-at(s, commits + 1) := some(w)>
+  action ends
+    (t, o) -> when phase(t) == active,
+                   o == aborted
+                     or (committing(t) and
+                         <placeholder: the multiversion serialisation graph of the committed transactions and t, built from
+                          read-from and the commit order of versions, predicate reads included, has no cycle: a test over a
+                          graph, which the surface has no form for>)
+              then phase(t) := done,
+                   committing(t) := false,
+                   history.append(ended(t, o)),
+                   <placeholder: when committed: commits := commits + 1, and every s with buffered(t, s) = some(w):
+                    value-at(s, commits + 1) := some(w)>
+              end
+  end
 end

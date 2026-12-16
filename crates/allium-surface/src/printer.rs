@@ -43,7 +43,7 @@ pub fn print(spec: &Spec) -> String {
             }
             Item::Attribute(a) => {
                 let args: Vec<String> = a.args.iter().map(|x| match &x.label {
-                    Some(l) => format!("{l}: {}", expr(&x.value)),
+                    Some(l) => format!("{l} := {}", expr(&x.value)),
                     None => expr(&x.value),
                 }).collect();
                 out.push_str(&format!("@[{}{}{}]\n", a.name.text, if args.is_empty() { "" } else { " " }, args.join(", ")));
@@ -66,7 +66,7 @@ pub fn print(spec: &Spec) -> String {
 fn import(i: &Import) -> String {
     if !i.exclude.is_empty() {
         let names: Vec<&str> = i.exclude.iter().map(|n| n.text.as_str()).collect();
-        return format!("import {} exclude {}\n", i.library.text, names.join(", "));
+        return format!("import {} exclude [{}]\n", i.library.text, names.join(", "));
     }
     let names: Vec<String> = i
         .names
@@ -76,7 +76,7 @@ fn import(i: &Import) -> String {
             None => r.name.text.clone(),
         })
         .collect();
-    format!("import {} refer {}\n", i.library.text, names.join(", "))
+    format!("import {} refer [{}]\n", i.library.text, names.join(", "))
 }
 
 fn placeholder(p: &Placeholder) -> String {
@@ -104,7 +104,7 @@ fn component(c: &Component, out: &mut String) {
         out.push_str(&params(ps));
     }
     if !c.satisfies.is_empty() {
-        out.push_str(&format!(" satisfies {}", c.satisfies.iter().map(type_expr).collect::<Vec<_>>().join(", ")));
+        out.push_str(&format!(" satisfies {}", c.satisfies.iter().map(mapping).collect::<Vec<_>>().join(", ")));
     }
     if !c.extends.is_empty() {
         let shown: Vec<String> = c
@@ -121,6 +121,24 @@ fn component(c: &Component, out: &mut String) {
     out.push('\n');
     members(&c.members, out);
     out.push_str("end\n");
+}
+
+/// A contract a component satisfies, its mapping written `label := value` (core forms Q4).
+fn mapping(t: &TypeExpr) -> String {
+    let mut t = t.clone();
+    let mut labelled = Vec::new();
+    t.args.retain(|a| match &a.kind {
+        ExprKind::Binary { op: BinaryOp::Eq, left, right } => match &left.kind {
+            ExprKind::Name(n) => {
+                labelled.push((Name { text: n.clone(), span: left.span }, (**right).clone()));
+                false
+            }
+            _ => true,
+        },
+        _ => true,
+    });
+    t.labelled.extend(labelled);
+    type_expr(&t)
 }
 
 fn members(ms: &[Member], out: &mut String) {
@@ -215,7 +233,7 @@ fn member_at(m: &Member, col: usize) -> String {
                 s.push_str(&format!(" : {}", type_expr(r)));
             }
             if let Some(v) = &st.start {
-                s.push_str(&format!(" = {}", expr(v)));
+                s.push_str(&format!(" := {}", expr(v)));
             }
             s
         }
@@ -270,30 +288,66 @@ fn action(a: &Action, col: usize) -> String {
         s.push_str(&format!(" : {}", event_type(&a.params)));
         return s;
     }
-    if !a.params.is_empty() {
-        s.push_str(&params(&a.params));
-    }
-    // Clauses sit at `col + 2`; the items of a clause line up after its keyword.
-    let clause = col + 2;
+    // An arm (decided 2026-12-16, core forms Q5): `k -> when ... then ... end`, inside `action
+    // name ... end`. The arm sits at `col + 2`, its clauses after the arrow.
+    let pattern = match a.params.as_slice() {
+        [] => "()".to_string(),
+        [p] => param(p),
+        ps => format!("({})", ps.iter().map(param).collect::<Vec<_>>().join(", ")),
+    };
+    let arm_col = col + 2;
+    let clause = arm_col + pattern.len() + 4;
     let list = |keyword: &str, items: Vec<String>| -> String {
         let sep = format!(",\n{}", " ".repeat(clause + keyword.len() + 1));
-        format!("\n{}{keyword} {}", " ".repeat(clause), items.join(&sep))
+        format!("{keyword} {}", items.join(&sep))
+    };
+    s.push_str(&format!("\n{}{pattern} -> ", " ".repeat(arm_col)));
+    let mut first = true;
+    let mut next = |s: &mut String, text: String| {
+        if !first {
+            s.push_str(&format!("\n{}", " ".repeat(clause)));
+        }
+        first = false;
+        s.push_str(&text);
     };
     if let Some(w) = &a.with {
-        s.push_str(&format!("\n{}with {}", " ".repeat(clause), expr(w)));
+        next(&mut s, format!("with {}", expr(w)));
     }
     if !a.guard.is_empty() {
-        s.push_str(&list("when", a.guard.iter().map(expr).collect()));
+        next(&mut s, list("when", guard_items(&a.guard)));
     }
     match &a.effects {
         None => {}
-        Some(es) if es.is_empty() => s.push_str(&format!("\n{}then nothing changes", " ".repeat(clause))),
+        Some(es) if es.is_empty() => next(&mut s, "then nothing changes".to_string()),
         Some(es) => {
             let at = clause + "then ".len();
-            s.push_str(&list("then", es.iter().map(|e| effect_at(e, at)).collect()))
+            next(&mut s, list("then", es.iter().map(|e| effect_at(e, at)).collect()))
         }
     }
+    s.push_str(&format!("\n{}end\n{}end", " ".repeat(clause), " ".repeat(col)));
     s
+}
+
+/// A guard's conditions as written: a pattern guard `some(t) <- m` and the conditions after it
+/// read back as `m |> any(t -> c1 and c2)` (core forms Q9).
+fn guard_items(guard: &[Expr]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, g) in guard.iter().enumerate() {
+        if let ExprKind::Apply { function, args } = &g.kind {
+            if matches!(&function.kind, ExprKind::Name(n) if n == crate::parser::BIND_GUARD) && args.len() == 2 {
+                if let ExprKind::Apply { args: inner, .. } = &args[0].value.kind {
+                    if let [x] = inner.as_slice() {
+                        let rest: Vec<String> = guard[i + 1..].iter().map(|c| expr_at(c, BinaryOp::And.level() + 1, false)).collect();
+                        let body = if rest.is_empty() { "true".to_string() } else { rest.join(" and ") };
+                        out.push(format!("{} |> any({} -> {body})", expr_at(&args[1].value, BinaryOp::Pipe.level(), false), expr(&x.value)));
+                        return out;
+                    }
+                }
+            }
+        }
+        out.push(expr(g));
+    }
+    out
 }
 
 /// The type of an event: one part's type (`T`), or its parts named (`(s : Slot, v : Value(s))`).
@@ -370,11 +424,11 @@ fn effect_at(e: &Effect, col: usize) -> String {
         Effect::Assign { target, value } => format!("{} := {}", expr(target), expr(value)),
         Effect::Bare(e) => expr(e),
         Effect::Nothing(_) => "()".to_string(),
+        // `K |> all(k -> effect)` (core forms Q2; spelling provisional).
         Effect::Every { binders, effect: inner } => {
-            let bs: Vec<&str> = binders.iter().map(|b| b.name.text.as_str()).collect();
-            let head = format!("every {}. ", bs.join(" "));
+            let head: String = binders.iter().map(|b| format!("{} |> all({} -> ", b.ty.as_ref().map(type_expr).unwrap_or_else(|| "_".into()), b.name.text)).collect();
             let at = col + head.len();
-            format!("{head}{}", effect_at(inner, at))
+            format!("{head}{}{}", effect_at(inner, at), ")".repeat(binders.len()))
         }
         Effect::Match(m) => {
             let arm_col = col + 2;
@@ -385,6 +439,7 @@ fn effect_at(e: &Effect, col: usize) -> String {
                 let effects: Vec<String> = arm.effects.iter().map(|e| effect_at(e, body_col)).collect();
                 s.push_str(&format!("\n{}{} ->\n{}{}", " ".repeat(arm_col), expr(&arm.pattern), " ".repeat(body_col), effects.join(&sep)));
             }
+            s.push_str(&format!("\n{}end", " ".repeat(col)));
             s
         }
     }
@@ -419,7 +474,7 @@ fn where_clause(w: &Option<Expr>) -> String {
     }
 }
 
-fn param(p: &Param) -> String {
+pub fn param(p: &Param) -> String {
     match &p.ty {
         Some(t) => format!("{} : {}", p.name.text, type_expr(t)),
         None => p.name.text.clone(),
@@ -436,7 +491,7 @@ pub fn type_expr(t: &TypeExpr) -> String {
         .args
         .iter()
         .map(type_arg)
-        .chain(t.labelled.iter().map(|(l, v)| format!("{}: {}", l.text, expr(v))))
+        .chain(t.labelled.iter().map(|(l, v)| format!("{} := {}", l.text, expr(v))))
         .collect();
     let head = if args.is_empty() {
         format!("{}{q}", t.name.text)
@@ -473,7 +528,9 @@ fn precedence(e: &Expr) -> u8 {
         ExprKind::Not(_) => NOT_LEVEL,
         ExprKind::Before { .. } => BEFORE_LEVEL,
         // These run as far right as they can.
-        ExprKind::Quantified { .. } | ExprKind::ArmFn { .. } | ExprKind::Match { .. } => 0,
+        ExprKind::Quantified { quantifier: Quantifier::No, .. } => NOT_LEVEL,
+        ExprKind::Quantified { .. } => BinaryOp::Pipe.level(),
+        ExprKind::ArmFn { .. } | ExprKind::Match { .. } => 0,
         // Alternatives are parenthesised wherever an operator or `not` holds them.
         ExprKind::Choice(_) => 1,
         _ => POSTFIX_LEVEL,
@@ -484,7 +541,7 @@ fn precedence(e: &Expr) -> u8 {
 /// in its enclosing parentheses: a quantifier's body runs as far right as it can, so a
 /// quantifier in tail position needs no parentheses of its own.
 fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
-    let quantified = matches!(e.kind, ExprKind::Quantified { .. } | ExprKind::ArmFn { .. } | ExprKind::Match { .. });
+    let quantified = matches!(e.kind, ExprKind::ArmFn { .. } | ExprKind::Match { .. });
     let parens = precedence(e) < min && !(quantified && tail);
     let tail = parens || tail;
     let s = match &e.kind {
@@ -497,7 +554,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
             let args: Vec<String> = args
                 .iter()
                 .map(|a| match &a.label {
-                    Some(l) => format!("{l}: {}", expr(&a.value)),
+                    Some(l) => format!("{l} := {}", expr(&a.value)),
                     None => expr(&a.value),
                 })
                 .collect();
@@ -556,15 +613,21 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
                 expr_at(right, rmin, tail)
             )
         }
+        // `Payment |> all(p -> ...)`, `any`, and `not (... any ...)` for none (core forms Q2).
         ExprKind::Quantified { quantifier, binders, body } => {
-            let bs: Vec<String> = binders
-                .iter()
-                .map(|b| match &b.ty {
-                    Some(t) => format!("({} : {})", b.name.text, type_expr(t)),
-                    None => b.name.text.clone(),
-                })
-                .collect();
-            format!("{} {}. {}", quantifier.keyword(), bs.join(" "), expr_at(body, 0, tail))
+            let word = if *quantifier == Quantifier::Every { "all" } else { "any" };
+            let mut s = expr(body);
+            for b in binders.iter().rev() {
+                s = match &b.ty {
+                    Some(t) => format!("{} |> {word}({} -> {s})", type_expr(t), b.name.text),
+                    None => format!("{word}({} -> {s})", b.name.text),
+                };
+            }
+            if *quantifier == Quantifier::No {
+                format!("not ({s})")
+            } else {
+                s
+            }
         }
         ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
@@ -587,6 +650,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
                 let body = expr(&a.body).replace('\n', &format!("\n{}", " ".repeat(MATCH_INDENT)));
                 s.push_str(&format!("\n{}{} -> {body}", " ".repeat(MATCH_INDENT), expr_at(&a.pattern, POSTFIX_LEVEL, false)));
             }
+            s.push_str(&format!("\n{}end", " ".repeat(MATCH_INDENT - 2)));
             s
         }
     };

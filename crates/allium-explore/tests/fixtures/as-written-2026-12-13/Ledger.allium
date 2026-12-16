@@ -33,11 +33,11 @@
 -- breaks"); race gallery class 7 (timeout, late reply, retry) and 04-timeout-late-reply.allium; the ownership rule
 -- (DECISIONS 2026-12-11); events and identity (DECISIONS 2026-12-12).
 
-import queue refer Queue
-import time refer Timeout, AnyTimeTimeout
-import store refer RecordStore, Memory, TransactionalStore
-import log refer AppendLog
-import kafka-3-7-1 refer Kafka-3-7-1
+import queue refer [Queue]
+import time refer [Timeout, AnyTimeTimeout]
+import store refer [RecordStore, Memory, TransactionalStore]
+import log refer [AppendLog]
+import kafka-3-7-1 refer [Kafka-3-7-1]
 
 -- ── THE WORLD ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -113,7 +113,7 @@ def running-balance(a : Account, postings) =
                    (b, x) -> match x
                      debited(_, a, m)  -> b - m
                      credited(_, a, m) -> b + m
-                     _                 -> b)
+                     _                 -> b end)
 -- <placeholder: the type of `postings`, a view of a log of Posting (L-10)>
 
 -- The record the Ledger keeps of an answer, by design: under `off` it keeps nothing, so a repeat is never recognised.
@@ -121,6 +121,7 @@ def remembered(d : Dedup, x : Answer) : Answer? =
   match d
     by-key -> some(x)
     off    -> none
+  end
 
 -- The payment a request is about, if any; used by a producer to recognise its own rejected message.
 def about(m : Request) : Payment? =
@@ -130,6 +131,7 @@ def about(m : Request) : Payment? =
     debit-if-covered(p) -> some(p)
     debit-at(p, _)      -> some(p)
     credit(_)           -> none
+  end
 
 -- ── THE PUBLIC PROMISES ────────────────────────────────────────────────────────────────────────────────
 
@@ -138,17 +140,17 @@ contract Bank(order : Order, postings : AppendLog(Posting, order))
 
   -- No account is ever overdrawn by the Ledger's own postings.
   guarantee never-overdrawn :
-    every a. running-balance(a, emitted(postings)) |> all(b -> b >= 0)
+    Account |> all(a -> running-balance(a, emitted(postings)) |> all(b -> b >= 0))
 
   -- Race 2: each payment is debited at most once, however often it was asked for. A pattern on an entity compares
   -- business identity, so `debited(p, _, _)` counts every debit of the payment with p's key.
   guarantee debited-at-most-once :
-    every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    Payment |> all(p -> emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1)
 
   -- The same promise over what readers of the published ledger get. It carries over from `emitted` only through a
   -- durability promise of the log, and Kafka 3.7.1 makes none (DECISIONS 2026-12-12, log views).
   guarantee never-overdrawn-as-published :
-    every a. running-balance(a, postings) |> all(b -> b >= 0)
+    Account |> all(a -> running-balance(a, postings) |> all(b -> b >= 0))
 end
 
 -- The Ledger's own promises. Whether it can keep never-overdrawn alone depends on its interface: only when the check
@@ -156,12 +158,12 @@ end
 contract LedgerService(interface : Interface, dedup : Dedup, order : Order, postings : AppendLog(Posting, order))
 
   guarantee covers-every-debit :
-    interface = conditional implies
-      every a. running-balance(a, emitted(postings)) |> all(b -> b >= 0)
+    interface == conditional implies
+      Account |> all(a -> running-balance(a, emitted(postings)) |> all(b -> b >= 0))
 
   guarantee debits-each-payment-once :
-    dedup = by-key implies
-      every p. emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1
+    dedup == by-key implies
+      Payment |> all(p -> emitted(postings) |> filter(debited(p, _, _)) |> reduce(0, (n, _) -> n + 1) <= 1)
 end
 
 -- A desk's own promises about its own outputs (fairness decision, 2026-12-12).
@@ -169,19 +171,19 @@ contract DeskService(me : Desk, trail : Order, outcomes : AppendLog(Outcome, tra
 
   -- Race 3, unbounded: every payment this desk starts, it eventually settles or gives up on.
   guarantee settles-what-it-starts :
-    every p. desk-of(p) = me and emitted(outcomes) |> contains(started(p)) implies
-      eventually(emitted(outcomes) |> contains(settled(p, _) | gave-up(p)))
+    Payment |> all(p -> desk-of(p) == me and emitted(outcomes) |> contains(started(p)) implies
+      eventually(emitted(outcomes) |> contains(settled(p, _) | gave-up(p))))
 
   -- Race 3, bounded in the desk's own frame, for the live monitor: no payment is retried more than three times.
   watch retries-per-payment :
-    every p. desk-of(p) = me implies
-      emitted(outcomes) |> filter(retried(p)) |> reduce(0, (n, _) -> n + 1) <= 3
+    Payment |> all(p -> desk-of(p) == me implies
+      emitted(outcomes) |> filter(retried(p)) |> reduce(0, (n, _) -> n + 1) <= 3)
 end
 
 -- The feed's own promise about its own outputs: it sends every deposit. The starvation loop keeps this promise.
 contract FeedService(trail : Order, outcomes : AppendLog(Outcome, trail))
   guarantee sends-every-deposit :
-    every d. eventually(emitted(outcomes) |> contains(deposited(d)))
+    Deposit |> all(d -> eventually(emitted(outcomes) |> contains(deposited(d))))
 end
 
 -- ── THE LEDGER ─────────────────────────────────────────────────────────────────────────────────────────
@@ -189,17 +191,17 @@ end
 component Ledger(
   interface : Interface,
   dedup     : Dedup,
-  requests  : Queue(Request, capacity: _, full: _),
-  to-a      : Queue(Reply, capacity: _, full: _),
-  to-b      : Queue(Reply, capacity: _, full: _),
+  requests  : Queue(Request, capacity := _, full := _),
+  to-a      : Queue(Reply, capacity := _, full := _),
+  to-b      : Queue(Reply, capacity := _, full := _),
   books     : RecordStore,
   order     : Order,
   postings  : AppendLog(Posting, order))
   satisfies LedgerService(interface, dedup, order, postings)
 
-  state books.balance(a : Account) : Balance(ccy(a)) = opening-balance(a)
-  state books.version(a : Account) : Natural = 0              -- bumped by every posting to a, under every interface
-  state books.answer(p : Payment)  : Answer? = none           -- the dedup record; keyed by the payment, so by its key
+  state books.balance(a : Account) : Balance(ccy(a)) := opening-balance(a)
+  state books.version(a : Account) : Natural := 0              -- bumped by every posting to a, under every interface
+  state books.answer(p : Payment)  : Answer? := none           -- the dedup record; keyed by the payment, so by its key
 
   -- One handler, run to completion: under conditional the check and the debit are one step, which is the whole fix
   -- for race 1. A repeat of a payment already answered is answered again from the record, without a debit. Every
@@ -212,6 +214,8 @@ component Ledger(
           match desk-of(p)
             desk-a -> to-a.send(balance-is(p, balance(from(p)), version(from(p))))
             desk-b -> to-b.send(balance-is(p, balance(from(p)), version(from(p))))
+          end
+      end
 
     debit(p) ->
       match interface
@@ -222,6 +226,7 @@ component Ledger(
               match desk-of(p)
                 desk-a -> to-a.send(answered(p, x))
                 desk-b -> to-b.send(answered(p, x))
+              end
             none ->
               balance(from(p)) := balance(from(p)) - amount(p),
               version(from(p)) := version(from(p)) + 1,
@@ -230,6 +235,9 @@ component Ledger(
               match desk-of(p)
                 desk-a -> to-a.send(answered(p, paid))
                 desk-b -> to-b.send(answered(p, paid))
+              end
+          end
+      end
 
     debit-if-covered(p) ->
       match interface
@@ -240,6 +248,7 @@ component Ledger(
               match desk-of(p)
                 desk-a -> to-a.send(answered(p, x))
                 desk-b -> to-b.send(answered(p, x))
+              end
             none ->
               match balance(from(p)) >= amount(p)
                 true ->
@@ -250,11 +259,16 @@ component Ledger(
                   match desk-of(p)
                     desk-a -> to-a.send(answered(p, paid))
                     desk-b -> to-b.send(answered(p, paid))
+                  end
                 false ->
                   answer(p) := remembered(dedup, declined),
                   match desk-of(p)
                     desk-a -> to-a.send(answered(p, declined))
                     desk-b -> to-b.send(answered(p, declined))
+                  end
+              end
+          end
+      end
 
     debit-at(p, v) ->
       match interface
@@ -265,8 +279,9 @@ component Ledger(
               match desk-of(p)
                 desk-a -> to-a.send(answered(p, x))
                 desk-b -> to-b.send(answered(p, x))
+              end
             none ->
-              match version(from(p)) = v
+              match version(from(p)) == v
                 true ->                                      -- no check of the balance: that was the desk's
                   balance(from(p)) := balance(from(p)) - amount(p),
                   version(from(p)) := version(from(p)) + 1,
@@ -275,10 +290,15 @@ component Ledger(
                   match desk-of(p)
                     desk-a -> to-a.send(answered(p, paid))
                     desk-b -> to-b.send(answered(p, paid))
+                  end
                 false ->
                   match desk-of(p)
                     desk-a -> to-a.send(stale(p))
                     desk-b -> to-b.send(stale(p))
+                  end
+              end
+          end
+      end
 
     credit(d) ->                                             -- offered under every interface; cannot overdraw
       balance(into(d)) := balance(into(d)) + amount(d),
@@ -308,32 +328,35 @@ component PaymentDesk(
   me        : Desk,
   interface : Interface,
   retry     : Retry,
-  requests  : Queue(Request, capacity: _, full: _),
-  replies   : Queue(Reply, capacity: _, full: _),
+  requests  : Queue(Request, capacity := _, full := _),
+  replies   : Queue(Reply, capacity := _, full := _),
   timer     : Timeout(Payment),
   scratch   : RecordStore,
   trail     : Order,
   outcomes  : AppendLog(Outcome, trail))
   satisfies DeskService(me, trail, outcomes)
 
-  state scratch.step(p : Payment)   : Step    = idle
-  state scratch.tries(p : Payment)  : Natural = 0         -- sends of the current request, for the retry policy
-  state scratch.failed(p : Payment) : Boolean = false     -- timed out or turned away, not yet acted on
+  state scratch.step(p : Payment)   : Step    := idle
+  state scratch.tries(p : Payment)  : Natural := 0         -- sends of the current request, for the retry policy
+  state scratch.failed(p : Payment) : Boolean := false     -- timed out or turned away, not yet acted on
 
   -- Takes one of its payments. Under conditional it asks at once; otherwise it reads first. The timer covers the
   -- current request; it is set again with each new one.
-  action starts(p)
-    when desk-of(p) = me, step(p) = idle
-    then tries(p) := 1,
-         timer.set(p),
-         outcomes.append(started(p)),
-         match interface
-           conditional ->
-             step(p) := posting(0),
-             requests.send(debit-if-covered(p))
-           read-then-post | versioned ->
-             step(p) := reading,
-             requests.send(read(p))
+  action starts
+    p -> when desk-of(p) == me, step(p) == idle
+         then tries(p) := 1,
+              timer.set(p),
+              outcomes.append(started(p)),
+              match interface
+                conditional ->
+                  step(p) := posting(0),
+                  requests.send(debit-if-covered(p))
+                read-then-post | versioned ->
+                  step(p) := reading,
+                  requests.send(read(p))
+              end
+         end
+  end
 
   on replies.deliver
     -- Time of check: the desk decides on the balance it was told. Under versioned it posts at the version it saw.
@@ -349,12 +372,15 @@ component PaymentDesk(
                 read-then-post -> requests.send(debit(p))
                 versioned      -> requests.send(debit-at(p, v))
                 conditional    -> ()                          -- a conditional desk never reads
+              end
             false ->
               step(p) := finished,
               failed(p) := false,
               timer.cancel(p),
               outcomes.append(settled(p, declined))
+          end
         _ -> ()                                               -- a second reading, after a retried read
+      end
 
     answered(p, x) ->
       match step(p)
@@ -364,6 +390,7 @@ component PaymentDesk(
           timer.cancel(p),
           outcomes.append(settled(p, x))
         _ -> ()                                               -- a late reply: settled or given up already
+      end
 
     -- Under versioned, another posting landed between the read and the debit: read again. Not counted against the
     -- retry policy, which is about timeouts and rejections; nothing bounds these retries.
@@ -376,6 +403,7 @@ component PaymentDesk(
           outcomes.append(retried(p)),
           requests.send(read(p))
         _ -> ()                                               -- a stale reply to a resend, after the first was paid
+      end
   end
 
   -- A timeout stops the waiting, not the request. A rejection is the request queue's own event, announced to every
@@ -385,47 +413,57 @@ component PaymentDesk(
       match step(p)
         reading | posting(_) -> failed(p) := true
         _                    -> ()
+      end
   end
 
   on requests.rejected
     m ->
       match about(m)
         some(p) ->
-          match desk-of(p) = me
+          match desk-of(p) == me
             true ->
               match step(p)
                 reading | posting(_) -> failed(p) := true, timer.cancel(p)
                 _                    -> ()
+              end
             false -> ()                                           -- the other desk's message
+          end
         none -> ()                                                -- the feed's
+      end
   end
 
   -- The retry policy, written once for timeouts and rejections: resend the current request as it was.
-  action retries(p)
-    when failed(p)
-    then failed(p) := false,
-         match retry
-           none ->
-             step(p) := finished,
-             outcomes.append(gave-up(p))
-           fixed(n) ->
-             match tries(p) <= n
-               true ->
-                 tries(p) := tries(p) + 1,
-                 timer.set(p),
-                 outcomes.append(retried(p)),
-                 match step(p)
-                   reading -> requests.send(read(p))
-                   posting(v) ->
-                     match interface
-                       read-then-post -> requests.send(debit(p))
-                       conditional    -> requests.send(debit-if-covered(p))
-                       versioned      -> requests.send(debit-at(p, v))
-                   _ -> ()                                      -- not reached: failed only while reading or posting
-               false ->
-                 step(p) := finished,
-                 timer.cancel(p),
-                 outcomes.append(gave-up(p))
+  action retries
+    p -> when failed(p)
+         then failed(p) := false,
+              match retry
+                none ->
+                  step(p) := finished,
+                  outcomes.append(gave-up(p))
+                fixed(n) ->
+                  match tries(p) <= n
+                    true ->
+                      tries(p) := tries(p) + 1,
+                      timer.set(p),
+                      outcomes.append(retried(p)),
+                      match step(p)
+                        reading -> requests.send(read(p))
+                        posting(v) ->
+                          match interface
+                            read-then-post -> requests.send(debit(p))
+                            conditional    -> requests.send(debit-if-covered(p))
+                            versioned      -> requests.send(debit-at(p, v))
+                          end
+                        _ -> ()                                      -- not reached: failed only while reading or posting
+                      end
+                    false ->
+                      step(p) := finished,
+                      timer.cancel(p),
+                      outcomes.append(gave-up(p))
+                  end
+              end
+         end
+  end
 
   on outcomes.acknowledged
     e -> ()
@@ -436,19 +474,21 @@ end
 
 -- Sends each deposit once, as a one-way message; sends it again only if the request queue turned it away.
 component DepositFeed(
-  requests : Queue(Request, capacity: _, full: _),
+  requests : Queue(Request, capacity := _, full := _),
   scratch  : RecordStore,
   trail    : Order,
   outcomes : AppendLog(Outcome, trail))
   satisfies FeedService(trail, outcomes)
 
-  state scratch.sent(d : Deposit) : Boolean = false
+  state scratch.sent(d : Deposit) : Boolean := false
 
-  action deposits(d)
-    when sent(d) = false
-    then sent(d) := true,
-         outcomes.append(deposited(d)),
-         requests.send(credit(d))
+  action deposits
+    d -> when sent(d) == false
+         then sent(d) := true,
+              outcomes.append(deposited(d)),
+              requests.send(credit(d))
+         end
+  end
 
   on requests.rejected
     credit(d) -> sent(d) := false                             -- not taken: owed again
@@ -486,19 +526,19 @@ component BankSystem(
   outcomes         : AppendLog(Outcome, trail))
   satisfies Bank(order, postings)
 
-  requests = Queue(Request, capacity: request-capacity, full: reject)
-  to-a     = Queue(Reply, capacity: unbounded, full: reject)        -- declared simplification: never full
-  to-b     = Queue(Reply, capacity: unbounded, full: reject)
+  requests = Queue(Request, capacity := request-capacity, full := reject)
+  to-a     = Queue(Reply, capacity := unbounded, full := reject)        -- declared simplification: never full
+  to-b     = Queue(Reply, capacity := unbounded, full := reject)
   timer-a  = AnyTimeTimeout(Payment)
   timer-b  = AnyTimeTimeout(Payment)
 
-  ledger   = Ledger(interface: interface, dedup: dedup, requests: requests, to-a: to-a, to-b: to-b,
-                    books: books, postings: postings)
-  desk-1   = PaymentDesk(me: desk-a, interface: interface, retry: retry, requests: requests, replies: to-a,
-                         timer: timer-a, scratch: memory-a, outcomes: outcomes)
-  desk-2   = PaymentDesk(me: desk-b, interface: interface, retry: retry, requests: requests, replies: to-b,
-                         timer: timer-b, scratch: memory-b, outcomes: outcomes)
-  feed     = DepositFeed(requests: requests, scratch: feed-memory, outcomes: outcomes)
+  ledger   = Ledger(interface := interface, dedup := dedup, requests := requests, to-a := to-a, to-b := to-b,
+                    books := books, postings := postings)
+  desk-1   = PaymentDesk(me := desk-a, interface := interface, retry := retry, requests := requests, replies := to-a,
+                         timer := timer-a, scratch := memory-a, outcomes := outcomes)
+  desk-2   = PaymentDesk(me := desk-b, interface := interface, retry := retry, requests := requests, replies := to-b,
+                         timer := timer-b, scratch := memory-b, outcomes := outcomes)
+  feed     = DepositFeed(requests := requests, scratch := feed-memory, outcomes := outcomes)
 end
 
 -- ── THE DEPLOYMENT: PROVIDERS, AND THE DESIGN SPACE ────────────────────────────────────────────────────
@@ -506,25 +546,25 @@ end
 -- 3 interfaces × 2 dedup × 2 retry × 2 capacities = 24 cells.
 deploy
   system = BankSystem(
-    interface:        read-then-post | conditional | versioned,
-    dedup:            off | by-key,
-    retry:            none | fixed(1),
-    request-capacity: 1 | 4,
-    books:            TransactionalStore,
-    memory-a:         SteadyMemory,
-    memory-b:         SteadyMemory,
-    feed-memory:      SteadyMemory,
-    postings:         Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
-                                  unclean-leader-election: false, auto-commit: false),
-    outcomes:         Kafka-3-7-1(acks: all, min-in-sync-replicas: 2, replicas: 3,
-                                  unclean-leader-election: false, auto-commit: false))
+    interface :=        read-then-post | conditional | versioned,
+    dedup :=            off | by-key,
+    retry :=            none | fixed(1),
+    request-capacity := 1 | 4,
+    books :=            TransactionalStore,
+    memory-a :=         SteadyMemory,
+    memory-b :=         SteadyMemory,
+    feed-memory :=      SteadyMemory,
+    postings :=         Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,
+                                  unclean-leader-election-enabled := false, auto-commit := false),
+    outcomes :=         Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3,
+                                  unclean-leader-election-enabled := false, auto-commit := false))
 end
 
 -- Payment and IdempotencyKey are sized together: one key per payment (E04-3).
-def toctou     = scope(sizes: { Account: 1, Payment: 2, IdempotencyKey: 2, Deposit: 0 }, depth: 12)
-def late-reply = scope(sizes: { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 0 }, depth: 12)
-def published  = scope(sizes: { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 1 }, depth: 16)
-def contention = scope(sizes: { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 5 }, depth: 40)
+def toctou     = scope(sizes := { Account: 1, Payment: 2, IdempotencyKey: 2, Deposit: 0 }, depth := 12)
+def late-reply = scope(sizes := { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 0 }, depth := 12)
+def published  = scope(sizes := { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 1 }, depth := 16)
+def contention = scope(sizes := { Account: 1, Payment: 1, IdempotencyKey: 1, Deposit: 5 }, depth := 40)
 
 -- ── WHAT THE TOOL SHOULD REPORT (worked by hand; not tool output) ──────────────────────────────────────
 --

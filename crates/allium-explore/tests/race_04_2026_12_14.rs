@@ -135,7 +135,7 @@ fn a_view_a_provider_does_not_publish_is_an_error() {
 fn two_deployments_need_an_attribute_to_say_which_is_checked() {
     let src = SPEC.replace("@[check fast: 12, thorough: 24]\n", "");
     assert_ne!(src, SPEC);
-    let twice = format!("{src}\ndef other = PaymentSystem(window: 4)\n");
+    let twice = format!("{src}\ndef other = PaymentSystem(window := 4)\n");
     let errs = errors_of(&twice);
     assert!(errs.contains("`production`, `other` each apply a composition to providers; one deployment is checked at a time: mark it with `@[check ...]`"), "{errs}");
 }
@@ -203,7 +203,7 @@ fn the_version_printed_is_the_manifest_s_where_a_file_writes_another() {
     let path = dir.join("shelf.allium");
     std::fs::write(&path, lib).unwrap();
     let opts = Options { scope: Scope { steps: 1, ..Scope::default() }, libraries: vec![LibrarySource { name: path.display().to_string(), text: lib.into() }], ..Options::default() };
-    let spec = "contract RecordStore\nend\ncomponent C\n  state n : Natural = 0\n  action tick\n    when n = 0\n    then n := 1\n  guarantee small : n <= 1\nend\n";
+    let spec = "contract RecordStore\nend\ncomponent C\n  state n : Natural := 0\n  action tick\n    () -> when n == 0\n          then n := 1\n          end\n  end\n  guarantee small : n <= 1\nend\n";
     let l = run(spec, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(l.tool.iter().any(|t| t.contains("writes version 2 on its `library` line; its manifest says 4, which is the version run and printed")), "{:?}", l.tool);

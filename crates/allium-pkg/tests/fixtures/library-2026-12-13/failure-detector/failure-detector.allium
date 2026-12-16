@@ -2,9 +2,9 @@
 -- source: Chandra and Toueg, "Unreliable failure detectors for reliable distributed systems", JACM 43(2), 1996
 
 library failure-detector
-import network refer Site, Host, Link
-import channel refer Channel
-import time refer Timeout
+import network refer [Site, Host, Link]
+import channel refer [Channel]
+import time refer [Timeout]
 
 type Heartbeat = beat
 
@@ -41,20 +41,24 @@ component HeartbeatDetector(
   <placeholder: also satisfies EventuallyAccurate(watcher, watched, host, link) for the link under `heartbeats`;
    the channel's link is not one of its published parameters, so this component cannot name it>
 
-  state up       : Boolean = true
-  state started  : Boolean = false
-  state heard    : Boolean = false
-  state suspect  : Boolean = false
-  state told     : Boolean = false
+  state up       : Boolean := true
+  state started  : Boolean := false
+  state heard    : Boolean := false
+  state suspect  : Boolean := false
+  state told     : Boolean := false
 
   action starts-timer
-    when started = false
-    then started := true,
-         timer.set(beat)
+    () -> when started == false
+          then started := true,
+               timer.set(beat)
+          end
+  end
 
   action sends-beat
-    when up = true
-    then heartbeats.send(beat)
+    () -> when up == true
+          then heartbeats.send(beat)
+          end
+  end
 
   on host.crashes
     () -> up := false
@@ -77,21 +81,28 @@ component HeartbeatDetector(
       false ->
         suspect := true,
         timer.set(beat)
+         end
   end
 
   action suspects
-    when suspect = true, told = false
-    then told := true
+    () -> when suspect == true, told == false
+          then told := true
+          end
+  end
 
   action trusts
-    when suspect = false, told = true
-    then told := false
+    () -> when suspect == false, told == true
+          then told := false
+          end
+  end
 
   action watcher-restarts
-    then started := false,
-         heard := false,
-         suspect := false,
-         told := false
+    () -> then started := false,
+               heard := false,
+               suspect := false,
+               told := false
+          end
+  end
 end
 
 -- A detector whose watcher process never restarts.

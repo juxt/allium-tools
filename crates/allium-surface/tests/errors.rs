@@ -16,12 +16,14 @@ fn declarations(src: &str) -> Vec<Option<String>> {
 #[test]
 fn missing_then_after_guard() {
     let src = "component C
-  action apply(t)
-    when delivered(t) seen(key(t))
-    then acked(t)
+  action apply
+    t -> when delivered(t) seen(key(t))
+         then acked(t)
+         end
+  end
 end
 ";
-    assert_eq!(errors(src), ["3:23: expected `then` after the guard of action `apply`, found `seen`"]);
+    assert_eq!(errors(src), ["3:28: expected `then` and the effects of an arm of action `apply`, found `seen`"]);
     assert_eq!(declarations(src), [Some("action `apply`".to_string())]);
 }
 
@@ -53,7 +55,7 @@ end
 fn missing_alternative_in_setting() {
     let src = "component C
   setting ack-point : AckPoint = on-delivery |
-  action ack(t) then acked(t)
+  action ack t -> then acked(t) end end
 end
 ";
     assert_eq!(
@@ -65,24 +67,24 @@ end
 #[test]
 fn missing_value_after_becomes() {
     let src = "component C
-  action apply(t) when delivered(t) then applied(t) becomes , seen(key(t))
+  action apply t -> when delivered(t) then applied(t) becomes , seen(key(t)) end end
 end
 ";
     assert_eq!(
         errors(src),
-        ["2:61: expected an expression after `becomes` in action `apply`, found `,`"]
+        ["2:63: expected an expression after `becomes` in action `apply`, found `,`"]
     );
 }
 
 #[test]
 fn chained_comparison_needs_parentheses() {
     let src = "component C
-  guarantee lockstep : every t. seen(key(t)) = applied(t) >= 1
+  guarantee lockstep : T |> all(t -> seen(key(t)) == applied(t) >= 1)
 end
 ";
     assert_eq!(
         errors(src),
-        ["2:59: `>=` cannot follow `=` without parentheses in guarantee `lockstep`; add parentheses to show which comes first"]
+        ["2:65: `>=` cannot follow `==` without parentheses in guarantee `lockstep`; add parentheses to show which comes first"]
     );
 }
 
@@ -91,8 +93,8 @@ end
 fn withdrawn_words_say_where_their_content_belongs() {
     let src = "component C
   hazard crash withdraws persistence(seen)
-  rely r : every t. p(t)
-  guarantee g : every t. p(t)
+  rely r : T |> all(t -> p(t))
+  guarantee g : T |> all(t -> p(t))
     tolerates crash
   action apply(t) = when p(t) then q(t)
 end
@@ -161,7 +163,7 @@ end
 #[test]
 fn deploy_binding_without_equals() {
     let src = "deploy PaymentIntake
-  source Kafka(retention: 7d)
+  source Kafka(retention := 7d)
 end
 -- (surface: 2026-12-13)
 ";
@@ -176,9 +178,9 @@ end
 fn recovery_reports_several_errors() {
     let src = "component C
   given ccy(a : Account) Currency
-  guarantee g : every t. f(t
-  action apply(t) when delivered(t) then acked(t)
-  guarantee r : every . x
+  guarantee g : T |> all(t -> f(t
+  action apply t -> when delivered(t) then acked(t) end end
+  guarantee r : T |> all( -> x)
   guarantee h : p(t) by
 end
 ";
@@ -186,8 +188,8 @@ end
         errors(src),
         [
             "2:26: expected `:` before the result type of given `ccy`, found `Currency`",
-            "4:3: expected `,` or `)` to close the arguments of `f` opened at 3:27, found `action`",
-            "5:23: expected a name to bind after `every` in guarantee `r`, found `.`",
+            "4:3: expected `,` or `)` to close the arguments of `f` opened at 3:32, found `action`",
+            "5:27: expected an argument of `all` in guarantee `r`, found `->`",
             "7:1: expected a guarantee name after `by` in guarantee `h`, found `end`",
         ]
     );
@@ -225,7 +227,7 @@ fn recovery_on_the_fixture() {
 fn deploy_number_then_binding_is_not_misread() {
     let src = "deploy C
   replicas = 3
-  log = Kafka(retention: 7d)
+  log = Kafka(retention := 7d)
 end
 -- (surface: 2026-12-13)
 ";

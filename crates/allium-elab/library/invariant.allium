@@ -26,8 +26,8 @@ contract Invariant(sys : System, promise : sys.State -> Prop)
   guarantee init : holds(sys.init)
 
   -- Every event the system can take keeps it.
-  guarantee step : every s, e. holds(s) implies holds(sys.next(s, e))
+  guarantee step : sys.State |> all(s -> sys.Event |> all(e -> holds(s) implies holds(sys.next(s, e))))
 
   -- It gives the promise.
-  guarantee complete : every s. holds(s) implies promise(s)
+  guarantee complete : sys.State |> all(s -> holds(s) implies promise(s))
 end

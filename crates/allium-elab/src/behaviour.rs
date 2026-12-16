@@ -464,6 +464,14 @@ impl<'s> Elab<'s> {
                 }
                 let r = self.one_effect(cx, effect, &ids, fields, writes, written, after);
                 cx.locals.truncate(mark);
+                if crate::asking_binder_types() {
+                    for (b, id) in bs.iter().zip(&ids[binders.len()..]) {
+                        let ty = self.core.local_info(*id).ty.clone();
+                        if let Some(t) = self.surface_type(&ty) {
+                            crate::note_binder_type(&b.name, t);
+                        }
+                    }
+                }
                 return r;
             }
             Effect::Becomes { target, value } | Effect::Assign { target, value } => (target, Some(value), true),

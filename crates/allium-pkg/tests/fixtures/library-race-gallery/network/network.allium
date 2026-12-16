@@ -41,15 +41,19 @@ end
 
 component CrashingHost(site : Site, may-crash : Boolean) satisfies Host(site)
   -- sealed: the model
-  state up : Boolean = true
+  state up : Boolean := true
 
   action crashes
-    when may-crash = true, up = true
-    then up := false
+    () -> when may-crash == true, up == true
+          then up := false
+          end
+  end
 
   action recovers
-    when up = false
-    then up := true
+    () -> when up == false
+          then up := true
+          end
+  end
 
   -- ── WHERE THIS MODEL IS GENTLER THAN A REAL HOST (METHOD-6) ─────────────────────────────────────────────
 
@@ -93,13 +97,17 @@ component SoundLink(first : Site, second : Site) satisfies Link(first, second)
   -- `asserts` must assert; this one's body was a placeholder, so it is kept as a comment):
   --   cuts never happens, in either direction
 
-  action cuts(d)
-    when <placeholder: never: an action that is never enabled>
-    then ()
+  action cuts
+    d -> when <placeholder: never: an action that is never enabled>
+         then ()
+         end
+  end
 
-  action heals(d)
-    when <placeholder: never>
-    then ()
+  action heals
+    d -> when <placeholder: never>
+         then ()
+         end
+  end
 end
 
 -- A link that a partition may cut, in one direction or both. `one-way` admits asymmetric partitions, where A
@@ -108,26 +116,32 @@ component PartitionedLink(first : Site, second : Site, one-way : Boolean, may-he
   satisfies Link(first, second)
 
   -- sealed: the model
-  state open(d : Direction) : Boolean = true
+  state open(d : Direction) : Boolean := true
 
-  action cuts(d)
-    when open(d) = true,
-         one-way = true or open(opposite(d)) = true
-    then match one-way
-      true ->
-        open(d) := false
-      false ->
-        open(forwards)  := false,
-        open(backwards) := false
+  action cuts
+    d -> when open(d) == true,
+              one-way == true or open(opposite(d)) == true
+         then match one-way
+           true ->
+             open(d) := false
+           false ->
+             open(forwards)  := false,
+             open(backwards) := false
+              end
+         end
+  end
 
-  action heals(d)
-    when may-heal = true, open(d) = false
-    then match one-way
-      true ->
-        open(d) := true
-      false ->
-        open(forwards)  := true,
-        open(backwards) := true
+  action heals
+    d -> when may-heal == true, open(d) == false
+         then match one-way
+           true ->
+             open(d) := true
+           false ->
+             open(forwards)  := true,
+             open(backwards) := true
+              end
+         end
+  end
 
   -- ── WHERE THIS MODEL IS GENTLER THAN A REAL LINK (METHOD-6) ─────────────────────────────────────────────
 
@@ -150,6 +164,7 @@ def opposite(d : Direction) : Direction =
   match d
     forwards  -> backwards
     backwards -> forwards
+  end
 
 -- In production: a cut is not observable as an event. Nobody on either site sees `cuts`; they see messages not
 -- arriving, which looks the same as a slow link or a crashed peer. The model has the event; the monitor does not.

@@ -22,19 +22,21 @@ fn verdict(l: &Ledger, claim: &str) -> CellVerdict {
 
 /// A component on its own: `x := x + 1` then `y := x` sets `y` to the new `x`.
 const ALONE: &str = "component C
-  state x : Natural = 0
-  state y : Natural = 0
+  state x : Natural := 0
+  state y : Natural := 0
   action step
-    when x < 2
-    then x := x + 1,
-         y := x
-  guarantee y-is-the-new-x : y = x
-  guarantee y-is-the-old-x : y + 1 = x or x = 0
+    () -> when x < 2
+          then x := x + 1,
+               y := x
+          end
+  end
+  guarantee y-is-the-new-x : y == x
+  guarantee y-is-the-old-x : y + 1 == x or x == 0
 end
 ";
 
 /// The same step inside a composition, which flattens each step before it is run or proved.
-const COMPOSED: &str = "import core exclude Event
+const COMPOSED: &str = "import core exclude [Event]
 type Event = seen(n : Natural)
 
 component Ledger(T : Type) satisfies AppendLog(T)
@@ -44,21 +46,23 @@ component Ledger(T : Type) satisfies AppendLog(T)
 end
 
 component Counter(out : AppendLog(Event))
-  state x : Natural = 0
-  state y : Natural = 0
+  state x : Natural := 0
+  state y : Natural := 0
   action step
-    when x < 2
-    then x := x + 1,
-         y := x
-  guarantee y-is-the-new-x : y = x
-  guarantee y-is-the-old-x : y + 1 = x or x = 0
+    () -> when x < 2
+          then x := x + 1,
+               y := x
+          end
+  end
+  guarantee y-is-the-new-x : y == x
+  guarantee y-is-the-old-x : y + 1 == x or x == 0
 end
 
 component Sys(out : AppendLog(Event))
-  counter = Counter(out: out)
+  counter = Counter(out := out)
 end
 
-def production = Sys(out: Ledger(Event))
+def production = Sys(out := Ledger(Event))
 ";
 
 fn check(src: &str) {
@@ -87,7 +91,7 @@ fn a_later_effect_reads_what_an_earlier_one_set_in_a_composition() {
 /// A `match` after a change reads the changed value.
 #[test]
 fn a_match_after_a_change_reads_the_changed_value() {
-    let src = "import core exclude Event
+    let src = "import core exclude [Event]
 type Event = seen(n : Natural)
 
 component Ledger(T : Type) satisfies AppendLog(T)
@@ -97,28 +101,31 @@ component Ledger(T : Type) satisfies AppendLog(T)
 end
 
 contract Counts(out : AppendLog(Event))
-  guarantee never-zero : every n. out.appended |> filter(seen(k) -> k = n) |> count >= 0
+  guarantee never-zero : Natural |> all(n -> out.appended |> filter(seen(k) -> k == n) |> count >= 0)
 end
 
 component Counter(out : AppendLog(Event))
-  state x : Natural = 0
-  state big : Boolean = false
+  state x : Natural := 0
+  state big : Boolean := false
   action step
-    when x < 2
-    then x := x + 1,
-         match x = 2
-           true  -> big := true
-           false -> (),
-         out.append(seen(x))
-  guarantee big-once-x-is-two : big = true implies x = 2
-  guarantee big-when-x-is-two : x = 2 implies big = true
+    () -> when x < 2
+          then x := x + 1,
+               match x == 2
+                 true  -> big := true
+                 false -> ()
+               end,
+               out.append(seen(x))
+          end
+  end
+  guarantee big-once-x-is-two : big == true implies x == 2
+  guarantee big-when-x-is-two : x == 2 implies big == true
 end
 
 component Sys(out : AppendLog(Event))
-  counter = Counter(out: out)
+  counter = Counter(out := out)
 end
 
-def production = Sys(out: Ledger(Event))
+def production = Sys(out := Ledger(Event))
 ";
     let l = ledger(src);
     // Read before the step, `x = 2` is never true when `x` becomes 2, so `big` would stay false
