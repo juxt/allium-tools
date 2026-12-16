@@ -161,6 +161,8 @@ fn infix(op: &str, a: String, b: String, inner: bool) -> String {
 fn words(core: &mut Core, e: &Ex, bound: &mut Vec<(u32, String)>, inner: bool) -> String {
     match &**e {
         E::Local(x) => bound.iter().rev().find(|(b, _)| b == x).map(|(_, n)| n.clone()).unwrap_or_else(|| core.local_info(*x).name.clone()),
+        // Never reached: every binder is opened before its body is read.
+        E::BVar(_) => "_".into(),
         E::Nat(n) => n.to_string(),
         E::Sort(_) => "a type".into(),
         E::Meta(_) => "_".into(),
@@ -328,12 +330,13 @@ fn successors(e: &Ex) -> (u64, Ex) {
 fn projection(core: &Core, case: &Ex) -> Option<String> {
     let mut body = case.clone();
     let mut names = Vec::new();
+    let _ = core;
     while let E::Lam(x, _, b) = &*body.clone() {
-        names.push(x.id());
+        names.push(x.name().to_string());
         body = b.clone();
     }
     match &*body {
-        E::Local(f) if names.contains(f) => Some(core.local_info(*f).name.clone()),
+        E::BVar(i) if (*i as usize) < names.len() => Some(names[names.len() - 1 - *i as usize].clone()),
         _ => None,
     }
 }

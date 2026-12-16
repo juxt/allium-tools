@@ -440,7 +440,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.4 PaymentSystem.Settings.mk)
-  open: 22 goals, 30 costly; no rule applied
+  open: 23 goals, 30 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -566,7 +566,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.12 PaymentSystem.Settings.mk)
-  open: 16 goals, 20 costly; no rule applied
+  open: 15 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -615,7 +615,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.13 PaymentSystem.Settings.mk)
-  open: 16 goals, 20 costly; no rule applied
+  open: 15 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -664,7 +664,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.14 PaymentSystem.Settings.mk)
-  open: 16 goals, 20 costly; no rule applied
+  open: 15 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -803,7 +803,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.15 PaymentSystem.Settings.mk)
-  open: 16 goals, 20 costly; no rule applied
+  open: 15 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -942,7 +942,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.16 PaymentSystem.Settings.mk)
-  open: 25 goals, 63 costly; no rule applied
+  open: 21 goals, 43 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1074,7 +1074,7 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-fold.17 PaymentSystem.Settings.mk)
-  open: 25 goals, 63 costly; no rule applied
+  open: 21 goals, 43 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))

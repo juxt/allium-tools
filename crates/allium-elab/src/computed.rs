@@ -87,16 +87,14 @@ fn closed(e: &Ex) -> bool {
     fn walk(e: &Ex, bound: &mut Vec<u32>) -> bool {
         match &**e {
             E::Local(x) => bound.contains(x),
+            E::BVar(_) => true,
             E::Meta(_) => false,
             E::App(f, a) => walk(f, bound) && walk(a, bound),
-            E::Lam(x, t, b) | E::Pi(x, t, b) => {
+            E::Lam(_, t, b) | E::Pi(_, t, b) => {
                 if !walk(t, bound) {
                     return false;
                 }
-                bound.push(x.id());
-                let r = walk(b, bound);
-                bound.pop();
-                r
+                walk(b, bound)
             }
             _ => true,
         }

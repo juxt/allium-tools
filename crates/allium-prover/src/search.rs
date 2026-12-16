@@ -408,13 +408,13 @@ impl Search<'_> {
     fn restore(&mut self, snap: Vec<Option<Ex>>) {
         self.core.restore(snap)
     }
-    fn lam(&self, x: u32, body: Ex) -> Ex {
+    fn lam(&mut self, x: u32, body: Ex) -> Ex {
         self.core.lam(x, body)
     }
-    fn lams(&self, xs: &[u32], body: Ex) -> Ex {
+    fn lams(&mut self, xs: &[u32], body: Ex) -> Ex {
         self.core.lams(xs, body)
     }
-    fn pi(&self, x: u32, body: Ex) -> Ex {
+    fn pi(&mut self, x: u32, body: Ex) -> Ex {
         self.core.pi(x, body)
     }
     fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
@@ -1716,10 +1716,10 @@ impl Search<'_> {
     fn split_in(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         let gn = self.nf(goal);
         let mut cands = Vec::new();
-        self.stuck_in(&gn, &mut Vec::new(), &mut cands);
+        self.stuck_in(&gn, &mut cands);
         let hn: Vec<Ex> = (0..hyps.len()).map(|i| self.norm_of(hyps, i)).collect();
         for t in &hn {
-            self.stuck_in(t, &mut Vec::new(), &mut cands);
+            self.stuck_in(t, &mut cands);
         }
         // A decision first (it carries its evidence), then any other choice; in a proof, a
         // decision whether a value equals itself before any (one case is at once contradictory,
@@ -1849,7 +1849,7 @@ impl Search<'_> {
 
     /// Values a recursor is stuck on in `e` (free of the binders inside `e`), each with whether
     /// it is a decision of equality.
-    fn stuck_in(&mut self, e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<(Ex, bool)>) {
+    fn stuck_in(&mut self, e: &Ex, out: &mut Vec<(Ex, bool)>) {
         match &**e {
             E::App(..) => {
                 let (head, args) = core::spine(e);
@@ -1863,7 +1863,7 @@ impl Search<'_> {
                                 let splittable = self.splittable(&r.inductive);
                                 // In a normal form a recursor applied to an alternative has
                                 // already computed, so its value here is stuck.
-                                if splittable && !mentions_any(&major, bound) && !out.iter().any(|(c, _)| c == &major) {
+                                if splittable && !core::has_loose_bvars(&major) && !out.iter().any(|(c, _)| c == &major) {
                                     let decision = r.inductive.as_str() == "Decision";
                                     out.push((major, decision));
                                 }
@@ -1871,16 +1871,14 @@ impl Search<'_> {
                         }
                     }
                 }
-                self.stuck_in(&head, bound, out);
+                self.stuck_in(&head, out);
                 for a in &args {
-                    self.stuck_in(a, bound, out);
+                    self.stuck_in(a, out);
                 }
             }
-            E::Lam(x, t, b) | E::Pi(x, t, b) => {
-                self.stuck_in(t, bound, out);
-                bound.push(x.id());
-                self.stuck_in(b, bound, out);
-                bound.pop();
+            E::Lam(_, t, b) | E::Pi(_, t, b) => {
+                self.stuck_in(t, out);
+                self.stuck_in(b, out);
             }
             _ => {}
         }
@@ -1909,12 +1907,12 @@ pub fn pretty(core: &Core, e: &Ex) -> String {
             let mut body = args[1].clone();
             let mut names = Vec::new();
             while let E::Lam(x, _, b) = &*body.clone() {
-                names.push(x.id());
+                names.push(x.name().to_string());
                 body = b.clone();
             }
-            if let E::Local(f) = &*body {
-                if names.contains(f) {
-                    let mut out = core::local(*f);
+            if let E::BVar(i) = &*body {
+                if (*i as usize) < names.len() {
+                    let mut out = core::cnst(&names[names.len() - 1 - *i as usize]);
                     for a in &args[2..] {
                         out = core::app(out, fold(a));
                     }
@@ -2007,26 +2005,21 @@ fn nat_plus(base: &Ex, k: u64) -> Ex {
 /// The first fold `List.reduce A B z f l` in `e` whose list `l` is built by `List.snoc` or is
 /// `List.nil`, and its five arguments and its list.
 fn find_fold(e: &Ex) -> Option<(Ex, Vec<Ex>, Ex)> {
-    fn go(e: &Ex, bound: &mut Vec<u32>) -> Option<(Ex, Vec<Ex>, Ex)> {
+    fn go(e: &Ex) -> Option<(Ex, Vec<Ex>, Ex)> {
         let (head, args) = core::spine(e);
-        if core::const_name(&head) == Some("List.reduce") && args.len() == 5 && !mentions_any(e, bound) {
+        if core::const_name(&head) == Some("List.reduce") && args.len() == 5 && !core::has_loose_bvars(e) {
             let (lh, _) = core::spine(&args[4]);
             if matches!(core::const_name(&lh), Some("List.snoc") | Some("List.nil")) {
                 return Some((e.clone(), args.clone(), args[4].clone()));
             }
         }
         match &**e {
-            E::App(f, a) => go(f, bound).or_else(|| go(a, bound)),
-            E::Lam(x, t, b) | E::Pi(x, t, b) => go(t, bound).or_else(|| {
-                bound.push(x.id());
-                let r = go(b, bound);
-                bound.pop();
-                r
-            }),
+            E::App(f, a) => go(f).or_else(|| go(a)),
+            E::Lam(_, t, b) | E::Pi(_, t, b) => go(t).or_else(|| go(b)),
             _ => None,
         }
     }
-    go(e, &mut Vec::new())
+    go(e)
 }
 
 fn contains(e: &Ex, target: &Ex) -> bool {
@@ -2038,22 +2031,17 @@ fn contains_alpha(e: &Ex, target: &Ex) -> bool {
     contains_by(e, target, &core::alpha_eq)
 }
 
-/// Does `target` occur in `e`, where `same` finds it? Never below a binder of a local `target`
-/// mentions, where it would mean something else (step 5b).
+/// Does `target` occur in `e`, where `same` finds it? `target` has no loose bound variables, so
+/// an occurrence under a binder means what `target` means (step 5e).
 fn contains_by(e: &Ex, target: &Ex, same: &dyn Fn(&Ex, &Ex) -> bool) -> bool {
-    let mut free = Vec::new();
-    core::free_locals_of(target, &mut free);
-    fn go(e: &Ex, target: &Ex, free: &[u32], same: &dyn Fn(&Ex, &Ex) -> bool) -> bool {
-        if same(e, target) {
-            return true;
-        }
-        match &**e {
-            E::App(f, a) => go(f, target, free, same) || go(a, target, free, same),
-            E::Lam(y, t, b) | E::Pi(y, t, b) => go(t, target, free, same) || (!free.contains(&y.id()) && go(b, target, free, same)),
-            _ => false,
-        }
+    if same(e, target) {
+        return true;
     }
-    go(e, target, &free, same)
+    match &**e {
+        E::App(f, a) => contains_by(f, target, same) || contains_by(a, target, same),
+        E::Lam(_, t, b) | E::Pi(_, t, b) => contains_by(t, target, same) || contains_by(b, target, same),
+        _ => false,
+    }
 }
 
 /// Both heads are constants and they differ, and neither is a function or a recursor that
@@ -2073,7 +2061,7 @@ fn rigid_clash(a: &Ex, b: &Ex) -> bool {
     }
 }
 
-/// The locals free in `e` (step 5b: one walk, `core`'s, which respects shadowing).
+/// The locals free in `e` (one walk, `core`'s).
 fn free_locals(e: &Ex, bound: &[u32], out: &mut Vec<u32>) {
     let mut all = Vec::new();
     core::free_locals_of(e, &mut all);
@@ -2084,16 +2072,7 @@ fn free_locals(e: &Ex, bound: &[u32], out: &mut Vec<u32>) {
     }
 }
 
-fn mentions_any(e: &Ex, xs: &[u32]) -> bool {
-    xs.iter().any(|x| mentions_local(e, *x))
-}
-
-/// Is the local `x` free in `e`? A binder of `x` hides it (step 5b; it was counted before).
+/// Is the local `x` free in `e`?
 fn mentions_local(e: &Ex, x: u32) -> bool {
-    match &**e {
-        E::Local(y) => *y == x,
-        E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
-        E::App(f, a) => mentions_local(f, x) || mentions_local(a, x),
-        E::Lam(y, t, b) | E::Pi(y, t, b) => mentions_local(t, x) || (y.id() != x && mentions_local(b, x)),
-    }
+    core::mentions_local_pub(e, x)
 }

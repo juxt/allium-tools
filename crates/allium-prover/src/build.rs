@@ -120,7 +120,7 @@ fn forms_types(core: &mut Core, ty: &Ex) -> bool {
     loop {
         match &*core.whnf(&t) {
             E::Sort(_) => return true,
-            E::Pi(_, _, cod) => t = cod.clone(),
+            E::Pi(x, dom, cod) => t = core.open(x, dom, cod).1,
             _ => return false,
         }
     }

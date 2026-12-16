@@ -183,8 +183,8 @@ impl Elaborated {
                         core::E::Pi(..) => {
                             // the type is the result of the constructor
                             let mut t = ty.clone();
-                            while let core::E::Pi(_, _, b) = &*t.clone() {
-                                t = b.clone();
+                            while let core::E::Pi(x, d, b) = &*t.clone() {
+                                t = self.core.open(x, d, b).1;
                             }
                             t
                         }

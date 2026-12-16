@@ -838,7 +838,7 @@ pub(crate) fn mentions(e: &Ex, x: u32) -> bool {
     use crate::core::E;
     match &**e {
         E::Local(y) => *y == x,
-        E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
+        E::Sort(_) | E::Const(..) | E::Meta(_) | E::BVar(_) | E::Nat(_) => false,
         E::App(f, a) => mentions(f, x) || mentions(a, x),
         E::Lam(_, t, b) | E::Pi(_, t, b) => mentions(t, x) || mentions(b, x),
     }

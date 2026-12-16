@@ -1,8 +1,13 @@
 //! The elaborator's own term language and its unifier.
 //!
-//! Elaboration works on [`E`], a locally nameless variant of the kernel's terms: binders name a
-//! *local* by a unique id instead of using de Bruijn indices, and *metavariables* stand for
-//! terms still to be found. Neither reaches the kernel. Before a term is handed over it is
+//! Elaboration works on [`E`], a locally nameless variant of the kernel's terms (step 5e,
+//! 2026-12-16; Chargueraud 2012, as Lean 4 and the kernel here): a bound variable is a position
+//! ([`E::BVar`], a de Bruijn index), only a free variable is a *local* with an id, and
+//! *metavariables* stand for terms still to be found. A binder carries a name for display only,
+//! so `==` on terms is equality up to the names of bound variables, and nothing put under a
+//! binder can be captured by it. A binder is taken apart by [`Core::open`] (its variable becomes a
+//! fresh local) or [`instantiate`], and made by [`Core::lam`] and [`Core::pi`] (which close a
+//! local). Neither reaches the kernel. Before a term is handed over it is
 //! zonked (solved metavariables replaced by their solutions) and converted to a kernel
 //! [`Term`] with indices; an unsolved metavariable at that point is an elaboration error.
 //!
@@ -24,8 +29,10 @@ pub type Ex = Rc<E>;
 pub enum E {
     Sort(Level),
     Const(Name, Vec<Level>),
-    /// A local: free (a hypothesis, a parameter, a stand-in) or bound by an enclosing binder.
+    /// A free local: a hypothesis, a parameter, a stand-in.
     Local(u32),
+    /// A variable bound by an enclosing binder: 0 the innermost.
+    BVar(u32),
     Meta(u32),
     App(Ex, Ex),
     /// `fun (x : ty) => body`: the binder, the domain and the body (see [`Binder`]).
@@ -35,47 +42,96 @@ pub enum E {
     Nat(Natural),
 }
 
-/// What a binder carries. Sites take a binder apart only through [`Core::open`],
-/// [`instantiate`] and [`uses_binder`], and rebuild one with the same binder by cloning it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Binder(u32);
+/// What a binder carries: the name its variable prints with, and nothing else. Two binders are
+/// always equal, so `==` on terms ignores the names of bound variables.
+#[derive(Clone, Debug)]
+pub struct Binder(Name);
+
+impl PartialEq for Binder {
+    fn eq(&self, _: &Binder) -> bool {
+        true
+    }
+}
+impl Eq for Binder {}
 
 impl Binder {
-    /// The local this binder binds (the named representation only).
-    pub fn id(&self) -> u32 {
-        self.0
+    pub fn named(name: &str) -> Binder {
+        Binder(Name::new(name))
     }
-
-    /// A binder of the local `id` (the named representation only; for tests that build terms
-    /// by hand).
-    #[doc(hidden)]
-    pub fn of_local(id: u32) -> Binder {
-        Binder(id)
+    /// The name as given (empty where it has none).
+    pub fn name(&self) -> &str {
+        self.0.as_str()
     }
 }
 
-/// The body of a binder with `v` for its variable.
-pub fn instantiate(b: &Binder, body: &Ex, v: &Ex) -> Ex {
-    subst_local(body, b.0, v)
+/// The body of a binder with `v` for its variable (`v` has no loose bound variables).
+pub fn instantiate(_b: &Binder, body: &Ex, v: &Ex) -> Ex {
+    instantiate_at(body, 0, v)
+}
+
+fn instantiate_at(e: &Ex, depth: u32, v: &Ex) -> Ex {
+    match &**e {
+        E::BVar(i) if *i == depth => v.clone(),
+        E::BVar(i) if *i > depth => Rc::new(E::BVar(i - 1)),
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::App(f, a) => app(instantiate_at(f, depth, v), instantiate_at(a, depth, v)),
+        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), instantiate_at(t, depth, v), instantiate_at(b, depth + 1, v))),
+        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), instantiate_at(t, depth, v), instantiate_at(b, depth + 1, v))),
+    }
+}
+
+/// The local `x` made the variable of a binder about to be put around `e`.
+fn close_at(e: &Ex, x: u32, depth: u32) -> Ex {
+    match &**e {
+        E::Local(y) if *y == x => Rc::new(E::BVar(depth)),
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::App(f, a) => app(close_at(f, x, depth), close_at(a, x, depth)),
+        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), close_at(t, x, depth), close_at(b, x, depth + 1))),
+        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), close_at(t, x, depth), close_at(b, x, depth + 1))),
+    }
 }
 
 /// Does the body of a binder use its variable (is the binder dependent)?
-pub fn uses_binder(b: &Binder, body: &Ex) -> bool {
-    mentions_local_pub(body, b.0)
+pub fn uses_binder(_b: &Binder, body: &Ex) -> bool {
+    has_bvar(body, 0)
 }
 
-/// Is `e` the binder's own variable?
-pub fn is_binder_var(b: &Binder, e: &Ex) -> bool {
-    matches!(&**e, E::Local(y) if *y == b.0)
+/// Is `e` the binder's own variable (`e` a binder's body)?
+pub fn is_binder_var(_b: &Binder, e: &Ex) -> bool {
+    matches!(&**e, E::BVar(0))
+}
+
+/// Does `e` mention the variable `k` places out from it?
+fn has_bvar(e: &Ex, k: u32) -> bool {
+    match &**e {
+        E::BVar(i) => *i == k,
+        E::App(f, a) => has_bvar(f, k) || has_bvar(a, k),
+        E::Lam(_, t, b) | E::Pi(_, t, b) => has_bvar(t, k) || has_bvar(b, k + 1),
+        _ => false,
+    }
+}
+
+/// Does `e` mention a variable bound outside it (it is part of a binder's body, taken out
+/// without opening the binder)?
+pub fn has_loose_bvars(e: &Ex) -> bool {
+    fn go(e: &Ex, depth: u32) -> bool {
+        match &**e {
+            E::BVar(i) => *i >= depth,
+            E::App(f, a) => go(f, depth) || go(a, depth),
+            E::Lam(_, t, b) | E::Pi(_, t, b) => go(t, depth) || go(b, depth + 1),
+            _ => false,
+        }
+    }
+    go(e, 0)
 }
 
 fn subst_local(e: &Ex, x: u32, v: &Ex) -> Ex {
     match &**e {
         E::Local(y) if *y == x => v.clone(),
-        E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Meta(_) | E::Nat(_) => e.clone(),
         E::App(f, a) => app(subst_local(f, x, v), subst_local(a, x, v)),
-        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), subst_local(t, x, v), if y.0 == x { b.clone() } else { subst_local(b, x, v) })),
-        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), subst_local(t, x, v), if y.0 == x { b.clone() } else { subst_local(b, x, v) })),
+        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), subst_local(t, x, v), subst_local(b, x, v))),
+        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), subst_local(t, x, v), subst_local(b, x, v))),
     }
 }
 
@@ -140,6 +196,9 @@ pub struct MetaInfo {
     /// Locals with an id below this existed when the metavariable was made; a solution may
     /// mention only those (or locals it binds itself).
     pub scope: u32,
+    /// Locals below `scope` it may not mention all the same: binders closed over it after it was
+    /// made (see [`Core::lam`]).
+    pub excluded: Vec<u32>,
     /// What the metavariable stands for, in the spec's words, for "could not work out" errors.
     pub what: String,
 }
@@ -167,10 +226,10 @@ pub struct Core {
     /// The environment folds stay whole in ([`Transparency::FoldsOpaque`]), with the number of
     /// constants it was made from.
     fold_env: Option<(usize, Rc<Environment>)>,
-    /// Normal forms already computed (step 5d), keyed on the kernel term (de Bruijn, so the same
-    /// for alpha-equal terms whose binders print alike), which environment, and its size. The
-    /// value is the kernel normal form; it is read back fresh by each caller, so no two callers
-    /// share binder ids. Terms with unsolved metavariables are never cached.
+    /// Normal forms already computed (step 5d), keyed on the kernel term with its binders' names
+    /// erased (so the same for terms equal up to bound names, step 5e), which environment, and its
+    /// size. The value is the kernel normal form; its binders print with the names of the term
+    /// that first put it there. Terms with unsolved metavariables are never cached.
     nf_cache: HashMap<(Term, u8, usize), Term>,
     /// How many normal forms the cache answered, and how many it computed.
     pub nf_hits: u64,
@@ -232,13 +291,13 @@ impl Core {
             self.nf_misses += 1;
             return quote(self, &t);
         }
-        let key = (t, which, self.env.names().len());
+        let key = (erase_binder_names(&t), which, self.env.names().len());
         if let Some(q) = self.nf_cache.get(&key) {
             self.nf_hits += 1;
             return q.clone();
         }
         self.nf_misses += 1;
-        let q = quote(self, &key.0);
+        let q = quote(self, &t);
         if self.nf_cache.len() >= NF_CACHE_LIMIT {
             self.nf_cache.clear();
         }
@@ -269,6 +328,7 @@ impl Core {
             ty,
             solution: None,
             scope: self.locals.len() as u32,
+            excluded: Vec::new(),
             what: what.to_string(),
         });
         Rc::new(E::Meta((self.metas.len() - 1) as u32))
@@ -291,33 +351,88 @@ impl Core {
     /// A binder opened: a fresh local named as the binder, of type `dom`, and the body with
     /// that local for the binder's variable.
     pub fn open(&mut self, b: &Binder, dom: &Ex, body: &Ex) -> (u32, Ex) {
-        let name = self.binder_name_raw(b);
-        let z = self.fresh_local(&name, dom.clone());
+        let z = self.fresh_local(b.name(), dom.clone());
         (z, instantiate(b, body, &local(z)))
     }
 
     /// The name a binder was given (empty where it has none).
     pub fn binder_name_raw(&self, b: &Binder) -> String {
-        self.locals[b.0 as usize].name.clone()
+        b.name().to_string()
+    }
+
+    /// `body` with the local `x` as the variable of a binder put around it. Solved metavariables
+    /// are put in first (a solution may mention `x`); an unsolved one that may yet be solved with
+    /// `x` is solved now as a new unknown applied to `x`, so that its later solution reaches the
+    /// binder's variable (as Lean's `mkLambdaFVars` does).
+    fn close(&mut self, x: u32, body: &Ex) -> Ex {
+        let body = self.zonk(body);
+        let mut pending = Vec::new();
+        self.metas_seeing(&body, x, &mut pending);
+        let body = if pending.is_empty() {
+            body
+        } else {
+            for m in pending {
+                self.abstract_meta(m, x);
+            }
+            self.zonk(&body)
+        };
+        close_at(&body, x, 0)
+    }
+
+    /// Unsolved metavariables in `e` whose scope admits the local `x`.
+    fn metas_seeing(&self, e: &Ex, x: u32, out: &mut Vec<u32>) {
+        match &**e {
+            E::Meta(m) => {
+                let info = &self.metas[*m as usize];
+                if info.solution.is_none() && x < info.scope && !info.excluded.contains(&x) && !out.contains(m) {
+                    out.push(*m);
+                }
+            }
+            E::App(f, a) => {
+                self.metas_seeing(f, x, out);
+                self.metas_seeing(a, x, out);
+            }
+            E::Lam(_, t, b) | E::Pi(_, t, b) => {
+                self.metas_seeing(t, x, out);
+                self.metas_seeing(b, x, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// `?m := ?n x`, with `?n : (x : X) -> M` a new unknown that cannot see `x`.
+    fn abstract_meta(&mut self, m: u32, x: u32) {
+        let info = self.metas[m as usize].clone();
+        let mty = self.close(x, &info.ty);
+        let xty = self.locals[x as usize].ty.clone();
+        let nty = Rc::new(E::Pi(Binder(Name::new(&self.locals[x as usize].name)), xty, mty));
+        let mut excluded = info.excluded.clone();
+        excluded.push(x);
+        self.metas.push(MetaInfo { ty: nty, solution: None, scope: info.scope, excluded, what: info.what.clone() });
+        let n = Rc::new(E::Meta((self.metas.len() - 1) as u32));
+        self.metas[m as usize].solution = Some(app(n, local(x)));
     }
 
     /// `fun (x : ty) => body` over the local `x`.
-    pub fn lam(&self, x: u32, body: Ex) -> Ex {
-        Rc::new(E::Lam(Binder(x), self.locals[x as usize].ty.clone(), body))
+    pub fn lam(&mut self, x: u32, body: Ex) -> Ex {
+        let ty = self.zonk(&self.locals[x as usize].ty.clone());
+        let body = self.close(x, &body);
+        Rc::new(E::Lam(Binder(Name::new(&self.locals[x as usize].name)), ty, body))
     }
-    pub fn pi(&self, x: u32, body: Ex) -> Ex {
-        Rc::new(E::Pi(Binder(x), self.locals[x as usize].ty.clone(), body))
+    pub fn pi(&mut self, x: u32, body: Ex) -> Ex {
+        let ty = self.zonk(&self.locals[x as usize].ty.clone());
+        let body = self.close(x, &body);
+        Rc::new(E::Pi(Binder(Name::new(&self.locals[x as usize].name)), ty, body))
     }
-    pub fn lams(&self, xs: &[u32], body: Ex) -> Ex {
+    pub fn lams(&mut self, xs: &[u32], body: Ex) -> Ex {
         xs.iter().rev().fold(body, |b, x| self.lam(*x, b))
     }
-    pub fn pis(&self, xs: &[u32], body: Ex) -> Ex {
+    pub fn pis(&mut self, xs: &[u32], body: Ex) -> Ex {
         xs.iter().rev().fold(body, |b, x| self.pi(*x, b))
     }
     /// `a → b` (b does not mention the binder).
     pub fn arrow(&mut self, a: Ex, b: Ex) -> Ex {
-        let x = self.fresh_local("_", a.clone());
-        Rc::new(E::Pi(Binder(x), a, b))
+        Rc::new(E::Pi(Binder::named("_"), a, b))
     }
 
     // ---- Zonking and substitution ------------------------------------------------------
@@ -329,7 +444,7 @@ impl Core {
                 Some(s) => self.zonk(s),
                 None => e.clone(),
             },
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Nat(_) => e.clone(),
             E::App(f, a) => app(self.zonk(f), self.zonk(a)),
             E::Lam(x, t, b) => Rc::new(E::Lam(x.clone(), self.zonk(t), self.zonk(b))),
             E::Pi(x, t, b) => Rc::new(E::Pi(x.clone(), self.zonk(t), self.zonk(b))),
@@ -350,7 +465,7 @@ impl Core {
     pub fn has_unsolved(&self, e: &Ex) -> Option<u32> {
         match &*self.zonk_head(e) {
             E::Meta(m) => Some(*m),
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => None,
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Nat(_) => None,
             E::App(f, a) => self.has_unsolved(f).or_else(|| self.has_unsolved(a)),
             E::Lam(_, t, b) | E::Pi(_, t, b) => {
                 self.has_unsolved(t).or_else(|| self.has_unsolved(b))
@@ -361,32 +476,30 @@ impl Core {
     fn occurs(&self, m: u32, e: &Ex) -> bool {
         match &*self.zonk_head(e) {
             E::Meta(n) => *n == m,
-            E::Sort(_) | E::Const(..) | E::Local(_) | E::Nat(_) => false,
+            E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Nat(_) => false,
             E::App(f, a) => self.occurs(m, f) || self.occurs(m, a),
             E::Lam(_, t, b) | E::Pi(_, t, b) => self.occurs(m, t) || self.occurs(m, b),
         }
     }
 
-    /// Locals free in `e` with id at least `from`.
-    fn escapes(&self, e: &Ex, from: u32, bound: &mut Vec<u32>) -> bool {
-        match &*self.zonk_head(e) {
-            E::Local(x) => *x >= from && !bound.contains(x),
-            E::Sort(_) | E::Const(..) | E::Meta(_) | E::Nat(_) => false,
-            E::App(f, a) => self.escapes(f, from, bound) || self.escapes(a, from, bound),
-            E::Lam(x, t, b) | E::Pi(x, t, b) => {
-                if self.escapes(t, from, bound) {
-                    return true;
-                }
-                bound.push(x.0);
-                let r = self.escapes(b, from, bound);
-                bound.pop();
-                r
+    /// Does `e` mention a local the metavariable `m` may not: one made after it, or one closed
+    /// over since?
+    fn escapes(&self, e: &Ex, m: u32) -> bool {
+        let info = &self.metas[m as usize];
+        let (from, excluded) = (info.scope, &info.excluded);
+        fn go(core: &Core, e: &Ex, from: u32, excluded: &[u32]) -> bool {
+            match &*core.zonk_head(e) {
+                E::Local(x) => *x >= from || excluded.contains(x),
+                E::Sort(_) | E::Const(..) | E::Meta(_) | E::BVar(_) | E::Nat(_) => false,
+                E::App(f, a) => go(core, f, from, excluded) || go(core, a, from, excluded),
+                E::Lam(_, t, b) | E::Pi(_, t, b) => go(core, t, from, excluded) || go(core, b, from, excluded),
             }
         }
+        go(self, e, from, excluded)
     }
 
-    /// Replace the free local `x` by `v`. A binder of `x` inside `e` hides it (its occurrences
-    /// are its own); binder ids are otherwise unique, so this cannot capture (step 5b).
+    /// Replace the free local `x` by `v`. Binders bind positions, not locals, so this cannot
+    /// capture (step 5e).
     pub fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
         subst_local(e, x, v)
     }
@@ -395,7 +508,7 @@ impl Core {
     pub fn replace_locals(&self, e: &Ex, map: &HashMap<u32, Ex>) -> Ex {
         match &**e {
             E::Local(y) => map.get(y).cloned().unwrap_or_else(|| e.clone()),
-            E::Sort(_) | E::Const(..) | E::Nat(_) => e.clone(),
+            E::Sort(_) | E::Const(..) | E::BVar(_) | E::Nat(_) => e.clone(),
             E::Meta(_) => {
                 let z = self.zonk_head(e);
                 if &z == e {
@@ -405,38 +518,21 @@ impl Core {
                 }
             }
             E::App(f, a) => app(self.replace_locals(f, map), self.replace_locals(a, map)),
-            E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), self.replace_locals(t, map), self.replace_locals_under(b, y.0, map))),
-            E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), self.replace_locals(t, map), self.replace_locals_under(b, y.0, map))),
+            E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), self.replace_locals(t, map), self.replace_locals(b, map))),
+            E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), self.replace_locals(t, map), self.replace_locals(b, map))),
         }
     }
 
-    /// [`Core::replace_locals`] in the body of a binder of `y`, which hides `y` (step 5b).
-    fn replace_locals_under(&self, b: &Ex, y: u32, map: &HashMap<u32, Ex>) -> Ex {
-        if map.contains_key(&y) {
-            let mut inner = map.clone();
-            inner.remove(&y);
-            self.replace_locals(b, &inner)
-        } else {
-            self.replace_locals(b, map)
-        }
-    }
-
-    /// Replace every occurrence of `target` (syntactically, after zonking) by the local `x`.
-    /// Under a binder of a local `target` mentions, `target` means something else there and is
-    /// left alone (step 5b).
+    /// Replace every occurrence of `target` (up to the names of bound variables) by the local
+    /// `x`. `target` has no loose bound variables, so an occurrence under a binder means what
+    /// `target` means.
     pub fn abstract_term(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        let mut free = Vec::new();
-        free_locals_of(target, &mut free);
-        abstract_in(e, target, x, &free, &|a, b| a == b)
+        abstract_in(e, target, x)
     }
 
-    /// [`Core::abstract_term`] up to the names of bound variables: each normalisation names the
-    /// binders inside a term afresh, so two normal forms of one term differ only there (the
-    /// proof search's extended moves, 2026-12-15).
+    /// The same as [`Core::abstract_term`] (step 5e made `==` equality up to bound names).
     pub fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
-        let mut free = Vec::new();
-        free_locals_of(target, &mut free);
-        abstract_in(e, target, x, &free, &alpha_eq)
+        abstract_in(e, target, x)
     }
 
     // ---- Conversion to and from kernel terms ---------------------------------------------
@@ -444,33 +540,32 @@ impl Core {
     /// The kernel term for `e`. Free locals and unsolved metavariables become constants that
     /// the environment does not declare: the kernel's evaluator treats them as stuck.
     pub fn to_kernel(&self, e: &Ex) -> Term {
-        let mut stack = Vec::new();
-        self.to_kernel_in(&self.zonk(e), &mut stack)
+        self.to_kernel_in(&self.zonk(e), 0, &[])
     }
 
     /// The kernel term for `e`, with the given locals bound outside it (outermost first), as
     /// the parameters of an inductive declaration are.
     pub fn to_kernel_under(&self, e: &Ex, bound: &[u32]) -> Term {
-        let mut stack = bound.to_vec();
-        self.to_kernel_in(&self.zonk(e), &mut stack)
+        self.to_kernel_in(&self.zonk(e), 0, bound)
     }
 
-    fn to_kernel_in(&self, e: &Ex, stack: &mut Vec<u32>) -> Term {
+    /// `depth` binders of `e` enclose the part being converted; `outer` are locals bound outside
+    /// `e` altogether (outermost first).
+    fn to_kernel_in(&self, e: &Ex, depth: u32, outer: &[u32]) -> Term {
         match &**e {
             E::Sort(l) => Term::sort(l.clone()),
             E::Const(n, ls) => Term::constant(n.clone(), ls.clone()),
-            E::Local(x) => match stack.iter().rposition(|y| y == x) {
-                Some(pos) => Term::var((stack.len() - 1 - pos) as u32),
+            E::BVar(i) => Term::var(*i),
+            E::Local(x) => match outer.iter().rposition(|y| y == x) {
+                Some(pos) => Term::var(depth + (outer.len() - 1 - pos) as u32),
                 None => Term::constant(format!("{LOCAL_PREFIX}{x}").as_str(), vec![]),
             },
             E::Meta(m) => Term::constant(format!("{META_PREFIX}{m}").as_str(), vec![]),
             E::Nat(n) => Term::nat_lit(n.clone()),
-            E::App(f, a) => Term::app(self.to_kernel_in(f, stack), self.to_kernel_in(a, stack)),
+            E::App(f, a) => Term::app(self.to_kernel_in(f, depth, outer), self.to_kernel_in(a, depth, outer)),
             E::Lam(x, t, b) | E::Pi(x, t, b) => {
-                let ty = self.to_kernel_in(t, stack);
-                stack.push(x.0);
-                let body = self.to_kernel_in(b, stack);
-                stack.pop();
+                let ty = self.to_kernel_in(t, depth, outer);
+                let body = self.to_kernel_in(b, depth + 1, outer);
                 let name = self.binder_name(x);
                 if matches!(&**e, E::Lam(..)) {
                     Term::lam(name.as_str(), ty, body)
@@ -483,22 +578,25 @@ impl Core {
 
     /// The name a binder prints with (`_` where it has none).
     pub fn binder_name(&self, b: &Binder) -> String {
-        let n = &self.locals[b.0 as usize].name;
+        let n = b.name();
         if n.is_empty() {
             "_".to_string()
         } else {
-            n.clone()
+            n.to_string()
         }
     }
 
+    /// The term for a kernel term: its variables are bound positions, so reading it back makes
+    /// no local.
     pub fn from_kernel(&mut self, t: &Term) -> Ex {
-        let mut stack = Vec::new();
-        self.of_kernel_in(t, &mut stack)
+        of_kernel(t)
     }
+}
 
-    fn of_kernel_in(&mut self, t: &Term, stack: &mut Vec<u32>) -> Ex {
+fn of_kernel(t: &Term) -> Ex {
+    {
         match t.kind() {
-            TermKind::Var(i) => local(stack[stack.len() - 1 - *i as usize]),
+            TermKind::Var(i) => Rc::new(E::BVar(*i)),
             TermKind::Sort(l) => sort(l.clone()),
             TermKind::NatLit(n) => nat(n.clone()),
             TermKind::Const(n, ls) => {
@@ -512,33 +610,24 @@ impl Core {
                     Rc::new(E::Const(n.clone(), ls.clone()))
                 }
             }
-            TermKind::App(f, a) => {
-                let f = self.of_kernel_in(f, stack);
-                app(f, self.of_kernel_in(a, stack))
-            }
+            TermKind::App(f, a) => app(of_kernel(f), of_kernel(a)),
             TermKind::Lam(x, ty, b) | TermKind::Pi(x, ty, b) => {
-                let ty = self.of_kernel_in(ty, stack);
-                let id = self.fresh_local(x.as_str(), ty.clone());
-                stack.push(id);
-                let body = self.of_kernel_in(b, stack);
-                stack.pop();
+                let (ty, body) = (of_kernel(ty), of_kernel(b));
                 if matches!(t.kind(), TermKind::Lam(..)) {
-                    Rc::new(E::Lam(Binder(id), ty, body))
+                    Rc::new(E::Lam(Binder(x.clone()), ty, body))
                 } else {
-                    Rc::new(E::Pi(Binder(id), ty, body))
+                    Rc::new(E::Pi(Binder(x.clone()), ty, body))
                 }
             }
             TermKind::Let(_, _, v, b) => {
                 // Not produced by the elaborator; reduce it away.
-                let v = self.of_kernel_in(v, stack);
-                let id = self.fresh_local("_", prop());
-                stack.push(id);
-                let body = self.of_kernel_in(b, stack);
-                stack.pop();
-                self.subst(&body, id, &v)
+                instantiate_at(&of_kernel(b), 0, &of_kernel(v))
             }
         }
     }
+}
+
+impl Core {
 
     // ---- Reduction (by the kernel's evaluator) -------------------------------------------
 
@@ -607,7 +696,7 @@ impl Core {
                 let closed = args.iter().all(|a| {
                     free.clear();
                     crate::core::free_locals_of(a, &mut free);
-                    free.is_empty() && self.has_unsolved(a).is_none()
+                    free.is_empty() && !has_loose_bvars(a) && self.has_unsolved(a).is_none()
                 });
                 if closed {
                     return self.normalise(e);
@@ -698,6 +787,7 @@ impl Core {
                 Ok(self.from_kernel(&ty))
             }
             E::Local(x) => Ok(self.locals[*x as usize].ty.clone()),
+            E::BVar(_) => Err("internal error: a bound variable outside its binder".to_string()),
             E::Meta(m) => Ok(self.metas[*m as usize].ty.clone()),
             E::Nat(_) => Ok(cnst("Nat")),
             E::App(f, a) => {
@@ -708,12 +798,14 @@ impl Core {
                 }
             }
             E::Lam(x, t, b) => {
-                let tb = self.infer_in(b, tr)?;
-                Ok(Rc::new(E::Pi(x.clone(), t.clone(), tb)))
+                let (z, b) = self.open(x, t, b);
+                let tb = self.infer_in(&b, tr)?;
+                Ok(self.pi(z, tb))
             }
-            E::Pi(_, t, b) => {
+            E::Pi(x, t, b) => {
                 let u = self.sort_of_in(t, tr)?;
-                let v = self.sort_of_in(b, tr)?;
+                let (_, b) = self.open(x, t, b);
+                let v = self.sort_of_in(&b, tr)?;
                 Ok(sort(Level::imax(u, v)))
             }
         }
@@ -800,6 +892,7 @@ impl Core {
             (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
             (E::Const(n, ls), E::Const(m, ks)) => n == m && ls == ks,
             (E::Local(x), E::Local(y)) => x == y,
+            (E::BVar(i), E::BVar(j)) => i == j,
             (E::Nat(m), E::Nat(n)) => m == n,
             _ => false,
         }
@@ -810,8 +903,7 @@ impl Core {
         if self.occurs(m, &v) {
             return false;
         }
-        let scope = self.metas[m as usize].scope;
-        if self.escapes(&v, scope, &mut Vec::new()) {
+        if self.escapes(&v, m) {
             return false;
         }
         self.metas[m as usize].solution = Some(v.clone());
@@ -869,6 +961,7 @@ impl Core {
             (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
             (E::Const(n, ls), E::Const(m, ks)) => n == m && ls == ks,
             (E::Local(x), E::Local(y)) => x == y,
+            (E::BVar(i), E::BVar(j)) => i == j,
             (E::Nat(m), E::Nat(n)) => m == n,
             _ => false,
         };
@@ -927,8 +1020,7 @@ impl Core {
         if self.occurs(m, &v) {
             return false;
         }
-        let scope = self.metas[m as usize].scope;
-        if self.escapes(&v, scope, &mut Vec::new()) {
+        if self.escapes(&v, m) {
             return false;
         }
         self.metas[m as usize].solution = Some(v.clone());
@@ -943,84 +1035,61 @@ impl Core {
     }
 }
 
-/// Syntactic equality up to the names of bound variables.
-pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
-    fn go(a: &Ex, b: &Ex, map: &mut Vec<(u32, u32)>) -> bool {
-        if Rc::ptr_eq(a, b) && map.is_empty() {
-            return true;
-        }
-        match (&**a, &**b) {
-            (E::Local(x), E::Local(y)) => match map.iter().rev().find(|(p, q)| p == x || q == y) {
-                Some((p, q)) => p == x && q == y,
-                None => x == y,
-            },
-            (E::App(f, x), E::App(g, y)) => go(f, g, map) && go(x, y, map),
-            (E::Lam(x, t, b1), E::Lam(y, u, b2)) | (E::Pi(x, t, b1), E::Pi(y, u, b2)) => {
-                if !go(t, u, map) {
-                    return false;
-                }
-                map.push((x.0, y.0));
-                let r = go(b1, b2, map);
-                map.pop();
-                r
-            }
-            (E::Lam(..), _) | (E::Pi(..), _) | (E::App(..), _) | (E::Local(_), _) => false,
-            _ => a == b,
-        }
+/// `t` with every binder named `_`: a cache key the same for terms that differ only in the names
+/// of their bound variables.
+fn erase_binder_names(t: &Term) -> Term {
+    match t.kind() {
+        TermKind::App(f, a) => Term::app(erase_binder_names(f), erase_binder_names(a)),
+        TermKind::Lam(_, ty, b) => Term::lam("_", erase_binder_names(ty), erase_binder_names(b)),
+        TermKind::Pi(_, ty, b) => Term::pi("_", erase_binder_names(ty), erase_binder_names(b)),
+        _ => t.clone(),
     }
-    go(a, b, &mut Vec::new())
 }
 
-/// Does the local `x` occur in `e`?
-/// `target` replaced by the local `x` in `e`, where `same` finds it; never below a binder of a
-/// local `target` mentions (`free`), where `target` would mean something else.
-fn abstract_in(e: &Ex, target: &Ex, x: u32, free: &[u32], same: &dyn Fn(&Ex, &Ex) -> bool) -> Ex {
-    if same(e, target) {
+/// Syntactic equality up to the names of bound variables: `==` (step 5e).
+pub fn alpha_eq(a: &Ex, b: &Ex) -> bool {
+    a == b
+}
+
+/// `target` replaced by the local `x` in `e`.
+fn abstract_in(e: &Ex, target: &Ex, x: u32) -> Ex {
+    if e == target {
         return local(x);
     }
     match &**e {
-        E::Sort(_) | E::Const(..) | E::Local(_) | E::Meta(_) | E::Nat(_) => e.clone(),
-        E::App(f, a) => app(abstract_in(f, target, x, free, same), abstract_in(a, target, x, free, same)),
-        E::Lam(y, t, b) | E::Pi(y, t, b) => {
-            let t = abstract_in(t, target, x, free, same);
-            let b = if free.contains(&y.0) { b.clone() } else { abstract_in(b, target, x, free, same) };
-            if matches!(&**e, E::Lam(..)) {
-                Rc::new(E::Lam(y.clone(), t, b))
-            } else {
-                Rc::new(E::Pi(y.clone(), t, b))
-            }
-        }
+        E::Sort(_) | E::Const(..) | E::Local(_) | E::BVar(_) | E::Meta(_) | E::Nat(_) => e.clone(),
+        E::App(f, a) => app(abstract_in(f, target, x), abstract_in(a, target, x)),
+        E::Lam(y, t, b) => Rc::new(E::Lam(y.clone(), abstract_in(t, target, x), abstract_in(b, target, x))),
+        E::Pi(y, t, b) => Rc::new(E::Pi(y.clone(), abstract_in(t, target, x), abstract_in(b, target, x))),
     }
 }
 
-/// Is the local `x` free in `e` (a binder of `x` hides it)?
+/// Is the local `x` free in `e`?
 pub fn mentions_local_pub(e: &Ex, x: u32) -> bool {
-    let mut out = Vec::new();
-    free_locals_of(e, &mut out);
-    out.contains(&x)
+    match &**e {
+        E::Local(y) => *y == x,
+        E::App(f, a) => mentions_local_pub(f, x) || mentions_local_pub(a, x),
+        E::Lam(_, t, b) | E::Pi(_, t, b) => mentions_local_pub(t, x) || mentions_local_pub(b, x),
+        _ => false,
+    }
 }
 
-/// The locals free in `e` (binders inside `e` excluded).
+/// The locals free in `e`.
 pub fn free_locals_of(e: &Ex, out: &mut Vec<u32>) {
-    fn go(e: &Ex, bound: &mut Vec<u32>, out: &mut Vec<u32>) {
-        match &**e {
-            E::Local(x) => {
-                if !bound.contains(x) && !out.contains(x) {
-                    out.push(*x);
-                }
+    match &**e {
+        E::Local(x) => {
+            if !out.contains(x) {
+                out.push(*x);
             }
-            E::App(f, a) => {
-                go(f, bound, out);
-                go(a, bound, out);
-            }
-            E::Lam(x, t, b) | E::Pi(x, t, b) => {
-                go(t, bound, out);
-                bound.push(x.0);
-                go(b, bound, out);
-                bound.pop();
-            }
-            _ => {}
         }
+        E::App(f, a) => {
+            free_locals_of(f, out);
+            free_locals_of(a, out);
+        }
+        E::Lam(_, t, b) | E::Pi(_, t, b) => {
+            free_locals_of(t, out);
+            free_locals_of(b, out);
+        }
+        _ => {}
     }
-    go(e, &mut Vec::new(), out)
 }
