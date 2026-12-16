@@ -15,10 +15,13 @@
 //! * [`build`]: every proof term the engine makes, built by typed builders that check their own
 //!   applications in debug builds.
 //! * [`gate`]: the only way a proof becomes a result: the kernel's check.
+//! * [`script`]: what a proof used, as data (rule applications in order), with the prose derived
+//!   from it and the facts each application applies.
 
 #![forbid(unsafe_code)]
 
 pub mod build;
 pub mod core;
 pub mod gate;
+pub mod script;
 pub mod search;

@@ -30,8 +30,10 @@
 //!   hypothesis says `every x... implies v = some(a)`, `List.agree-all-equal` is applied with `v`
 //!   at the values in scope.
 //!
-//! What the proof found used is kept in its trail ([`Outcome::trail`]; the proof record,
-//! allium-elab src/record.rs).
+//! What the proof found used is kept as data, the rule applications on its path in order
+//! ([`Outcome::used`], [`crate::script::Used`]); the proof record (allium-elab src/record.rs) keeps
+//! it, and replays a proof with every fact the search may apply restricted to the facts it used
+//! ([`Options::only`]).
 //!
 //! **Where its state lives.** A search is a [`Search`] value: the core it works in (the terms,
 //! their locals and metavariables, reduction), and the search's own state, which no other user of
@@ -41,6 +43,7 @@
 //! there changed what head computation meant for every caller while it was set.
 
 use crate::build::{self, Arg};
+use crate::script::Used;
 use crate::core::{self, Core, Ex, LocalInfo, Transparency, E};
 use allium_kernel::env::ConstantKind;
 use allium_kernel::Name;
@@ -71,14 +74,69 @@ pub const FORWARD_LEMMAS: &[&str] = &["Nat.ble-past", "List.take-while-all"];
 /// The facts the extended moves apply to the goal, besides the proof moves' own.
 pub const EXTENDED_LEMMAS: &[&str] = &["Nat.le-step"];
 
-/// [`FORWARD_LEMMAS`] as hypotheses: each fact and its statement.
-pub fn forward_facts(core: &mut Core) -> Vec<(Ex, Ex)> {
+/// [`FORWARD_LEMMAS`] as hypotheses: each fact and its statement; with `only`, those of them it
+/// names.
+pub fn forward_facts(core: &mut Core, only: Option<&[String]>) -> Vec<(Ex, Ex)> {
     let mut out = Vec::new();
     for l in FORWARD_LEMMAS {
+        if only.is_some_and(|o| !o.iter().any(|f| f == l)) {
+            continue;
+        }
         if let Some(info) = core.env.get(&Name::new(l)) {
             let ty = info.ty.clone();
             let ty = core.from_kernel(&ty);
             out.push((core::cnst(l), ty));
+        }
+    }
+    out
+}
+
+/// The facts moves apply by name, each with the statement the move was written for (in the
+/// kernel's text format). A move applies such a fact only where the prelude's statement is this
+/// one: a fact changed since would make the move build a term the kernel rejects.
+pub const MOVE_FACTS: &[(&str, &str)] = &[
+    ("Nat.le-trans", "(pi ((a Nat) (b Nat) (c Nat)) (-> (Nat.le a b) (Nat.le b c) (Nat.le a c)))"),
+    ("Nat.le-of-succ-le", "(pi ((a Nat) (b Nat)) (-> (Nat.le (Nat.succ a) b) (Nat.le a b)))"),
+    ("Nat.lt-irrefl", "(pi ((n Nat)) (Not (Nat.lt n n)))"),
+    ("List.reduce-nil", "(pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B))) (Eq B (List.reduce A B z f (List.nil A)) z))"),
+    (
+        "List.reduce-snoc",
+        "(pi ((A (Type 0)) (B (Type 0)) (z B) (f (-> B A B)) (h (List A)) (e A)) (Eq B (List.reduce A B z f (List.snoc A h e)) (f (List.reduce A B z f h) e)))",
+    ),
+    (
+        "List.agree-all-equal",
+        "(pi ((B (Type 0)) (k (Maybe B)) (A (Type 0)) (P (-> A Bool)) (g (-> A (Maybe B))) (l (List A))) (-> (pi ((b B)) (-> (List.any A (fun ((m A)) (And (Eq Bool (P m) Bool.true) (Eq (Maybe B) (g m) (Maybe.some B b)))) l) (Eq (Maybe B) k (Maybe.some B b)))) (List.all-equal B (List.filter-map A B g (List.filter A P l)))))",
+    ),
+    (
+        "List.concat-take",
+        "(pi ((A (Type 0)) (c (List A)) (u (List A)) (m A)) (-> (Eq (Maybe A) (List.first A u) (Maybe.some A m)) (Eq (List A) (List.concat A c u) (List.concat A (List.snoc A c m) (List.tail A u)))))",
+    ),
+];
+
+/// Whether a move may apply the fact `name`: the prelude has it with the statement in
+/// [`MOVE_FACTS`] (a fact not listed there passes on being present), and `only`, where set, names
+/// it.
+pub fn move_fact_fits(core: &Core, name: &str, only: Option<&[String]>) -> bool {
+    if only.is_some_and(|o| !o.iter().any(|f| f == name)) {
+        return false;
+    }
+    let Some(info) = core.env.get(&Name::new(name)) else { return false };
+    match MOVE_FACTS.iter().find(|(n, _)| *n == name) {
+        None => true,
+        Some((_, stated)) => match allium_kernel::format::parse_term(stated) {
+            Ok(t) => allium_kernel::format::print_term(&t, &[]) == allium_kernel::format::print_term(&info.ty, &[]),
+            Err(_) => false,
+        },
+    }
+}
+
+/// Every fact the search may apply, by any move: the facts the proof record fingerprints are
+/// among these.
+pub fn every_fact() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for f in LEMMAS.iter().chain(PROOF_LEMMAS).chain(FORWARD_LEMMAS).chain(EXTENDED_LEMMAS).copied().chain(MOVE_FACTS.iter().map(|(n, _)| *n)) {
+        if !out.contains(&f) {
+            out.push(f);
         }
     }
     out
@@ -141,6 +199,9 @@ pub struct Options {
     /// condition searched for. The callers try them only after a search without them fails, so
     /// every proof found before is found the same way.
     pub extended: bool,
+    /// Replay (the proof record): where set, every fact the search may apply, by any move, is one
+    /// of these. `None`: every fact its moves allow.
+    pub only: Option<Vec<String>>,
     pub trace: Trace,
 }
 
@@ -148,7 +209,7 @@ impl Options {
     /// A bookkeeping obligation: at most [`SEARCH_STEPS`] goals and [`PLAIN_ALLOWANCE`] costly
     /// moves.
     pub fn plain(depth: u32) -> Options {
-        Options { depth, steps: SEARCH_STEPS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, trace: Trace::default() }
+        Options { depth, steps: SEARCH_STEPS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, only: None, trace: Trace::default() }
     }
 
     /// A case of a step of a stronger claim (allium-elab src/pending.rs), where the argument is.
@@ -166,6 +227,11 @@ impl Options {
     pub fn extended(self) -> Options {
         Options { depth: PROOF_DEPTH, extended: true, ..self }
     }
+
+    /// The same search, applying only the facts `facts` (replay).
+    pub fn only(self, facts: Option<&[String]>) -> Options {
+        Options { only: facts.map(<[String]>::to_vec), ..self }
+    }
 }
 
 /// What one search found.
@@ -173,13 +239,20 @@ impl Options {
 pub struct Outcome {
     /// The proof, if it found one. It still goes to the kernel.
     pub proof: Option<Ex>,
-    /// What the proof used (empty where it found none).
-    pub trail: Vec<String>,
+    /// The rule applications on the path to the proof, in order (empty where it found none).
+    pub used: Vec<Used>,
     /// How many goals it tried, and how many costly moves it made.
     pub goals: u64,
     pub costly: u64,
     /// Whether it stopped because it had tried as many goals as it may.
     pub ran_out: bool,
+}
+
+impl Outcome {
+    /// What the proof used, a sentence per rule application.
+    pub fn trail(&self) -> Vec<String> {
+        self.used.iter().map(Used::prose).collect()
+    }
 }
 
 /// Try to prove `goal` from the hypotheses `given` (each a proof and its statement), as `opts`
@@ -193,6 +266,8 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
         allowance: opts.allowance,
         lemmas: None,
         proof_moves: opts.proof_moves.clone(),
+        only: opts.only.clone(),
+        fits: Vec::new(),
         trail: Vec::new(),
         extended: opts.extended,
         trace: opts.trace,
@@ -202,8 +277,8 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
         s.push_hyp(&mut hyps, p.clone(), t.clone());
     }
     let proof = s.search(&mut hyps, goal, opts.depth, 0);
-    let trail = if proof.is_some() { std::mem::take(&mut s.trail) } else { Vec::new() };
-    Outcome { proof, trail, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, ran_out: s.steps == 0 }
+    let used = if proof.is_some() { std::mem::take(&mut s.trail) } else { Vec::new() };
+    Outcome { proof, used, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, ran_out: s.steps == 0 }
 }
 
 /// One proof search: the core it works in, and its own state.
@@ -221,8 +296,12 @@ pub(crate) struct Search<'c> {
     lemmas: Option<Vec<(String, Ex)>>,
     /// See [`Options::proof_moves`].
     proof_moves: Option<Vec<String>>,
+    /// See [`Options::only`].
+    only: Option<Vec<String>>,
+    /// Which facts named by moves the search may apply, as worked out ([`move_fact_fits`]).
+    fits: Vec<(&'static str, bool)>,
     /// What its proof used, as it stands (moves on abandoned paths removed).
-    trail: Vec<String>,
+    trail: Vec<Used>,
     /// See [`Options::extended`].
     extended: bool,
     trace: Trace,
@@ -375,6 +454,9 @@ impl Search<'_> {
             if self.extended {
                 names.extend(EXTENDED_LEMMAS.iter().map(|l| l.to_string()));
             }
+            if let Some(only) = &self.only {
+                names.retain(|l| only.contains(l));
+            }
             for l in &names {
                 if let Some(info) = self.core.env.get(&Name::new(l)) {
                     let ty = info.ty.clone();
@@ -386,6 +468,17 @@ impl Search<'_> {
             self.lemmas = Some(out);
         }
         self.lemmas.clone().unwrap_or_default()
+    }
+
+    /// Whether a move may apply the fact `name` it names ([`move_fact_fits`]), worked out once
+    /// per search.
+    fn fits(&mut self, name: &'static str) -> bool {
+        if let Some((_, ok)) = self.fits.iter().find(|(n, _)| *n == name) {
+            return *ok;
+        }
+        let ok = move_fact_fits(self.core, name, self.only.as_deref());
+        self.fits.push((name, ok));
+        ok
     }
 
     fn tick(&mut self) -> u64 {
@@ -466,7 +559,7 @@ impl Search<'_> {
             let read = self.lam(o, core::app(f, core::local(o)));
             let p = build::ok("equal alternatives have equal fields", build::eq_congr(self.core, ty, &fty, &read, a, b, h));
             let t = build::eq(&fty, &x, &y);
-            self.trail.push("equal alternatives have equal fields".into());
+            self.trail.push(Used::Fields);
             out.push((p, t));
         }
         out
@@ -477,7 +570,7 @@ impl Search<'_> {
     /// its last value, `List.agree-all-equal` applied with `v` at each choice of values in scope
     /// for the other `x`s.
     fn pinned(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, g: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        if !self.proof_moves.as_ref().is_some_and(|ls| ls.iter().any(|l| l == "List.agree-all-equal")) {
+        if !self.proof_moves.as_ref().is_some_and(|ls| ls.iter().any(|l| l == crate::script::PINS)) || !self.fits(crate::script::PINS) {
             return None;
         }
         // The goal, in normal form, is `all-equal` unfolded; look for the fact's conclusion there
@@ -537,7 +630,7 @@ impl Search<'_> {
                 let mark = self.trail.len();
                 if let Some(p) = self.apply_fact(hyps, &f, &fw, g, depth, chained) {
                     let shown = self.shown_term(&k);
-                    self.trail.insert(mark, format!("the value a claim pins, `{shown}` (fact `List.agree-all-equal`)"));
+                    self.trail.insert(mark, Used::Pinned { value: shown });
                     return Some(p);
                 }
             }
@@ -618,8 +711,8 @@ impl Search<'_> {
         }
         // Comparisons of numbers that chain to a number above itself (proofs, 2026-12-15).
         if self.extended {
-            if let Some(f) = self.comparisons_contradict(hyps) {
-                self.trail.push("comparisons that chain to a number above itself (facts `Nat.le-trans`, `Nat.lt-irrefl`)".into());
+            if let Some((f, facts)) = self.comparisons_contradict(hyps) {
+                self.trail.push(Used::Comparisons { facts });
                 return Some(build::ok("comparisons that chain", build::impossible(self.core, goal, (&f, &core::cnst("False")))));
             }
         }
@@ -780,7 +873,7 @@ impl Search<'_> {
         for (l, w) in self.lemma_statements() {
             let mark = self.trail.len();
             if let Some(p) = self.apply_fact(hyps, &core::cnst(&l), &w, &target, depth, chained) {
-                self.trail.insert(mark, format!("fact `{l}`"));
+                self.trail.insert(mark, Used::Fact { fact: l });
                 return Some(p);
             }
         }
@@ -820,11 +913,13 @@ impl Search<'_> {
 
     /// A proof of `False` from comparisons among the hypotheses that chain (`a <= b`, `b <= c`,
     /// each step's two ends the same term) from a number to one below it (`x + k <= ... <= x + j`
-    /// with `k > j`), along `Nat.le-trans`, `Nat.le-of-succ-le` and `Nat.lt-irrefl`.
-    fn comparisons_contradict(&mut self, hyps: &mut [Hyp]) -> Option<Ex> {
-        for l in ["Nat.le-trans", "Nat.le-of-succ-le", "Nat.lt-irrefl"] {
-            self.core.env.get(&Name::new(l))?;
+    /// with `k > j`), along `Nat.le-trans`, `Nat.le-of-succ-le` and `Nat.lt-irrefl`; with the
+    /// facts it applied, in that order.
+    fn comparisons_contradict(&mut self, hyps: &mut [Hyp]) -> Option<(Ex, Vec<String>)> {
+        if !self.fits("Nat.lt-irrefl") {
+            return None;
         }
+        let (chains, weakens) = (self.fits("Nat.le-trans"), self.fits("Nat.le-of-succ-le"));
         // Each comparison `a <= b` (or `a < b`, which is `a + 1 <= b`) with its proof.
         // Each edge: `a <= b`, its proof, and the statement its proof is known by.
         let mut edges: Vec<(Ex, Ex, Ex, Ex)> = Vec::new();
@@ -864,9 +959,17 @@ impl Search<'_> {
         for (a, c, via) in paths {
             let (ba, ka) = succs(&a);
             let (bc, kc) = succs(&c);
-            if ka <= kc || !core::alpha_eq(&ba, &bc) {
+            if ka <= kc || !core::alpha_eq(&ba, &bc) || (via.len() > 1 && !chains) || (ka > kc + 1 && !weakens) {
                 continue;
             }
+            let mut facts: Vec<String> = Vec::new();
+            if via.len() > 1 {
+                facts.push("Nat.le-trans".into());
+            }
+            if ka > kc + 1 {
+                facts.push("Nat.le-of-succ-le".into());
+            }
+            facts.push("Nat.lt-irrefl".into());
             // The chain `a <= ... <= c`, along `Nat.le-trans`.
             let (_, mut to, mut proof, mut stated) = edges[via[0]].clone();
             for k in &via[1..] {
@@ -884,7 +987,7 @@ impl Search<'_> {
                 stated = build::le(&lower, &c);
                 m -= 1;
             }
-            return Some(build::ok("no number is below itself", build::fact(self.core, "Nat.lt-irrefl", &[Arg::Value(x), Arg::Proof(proof, stated)])));
+            return Some((build::ok("no number is below itself", build::fact(self.core, "Nat.lt-irrefl", &[Arg::Value(x), Arg::Proof(proof, stated)])), facts));
         }
         None
     }
@@ -1190,7 +1293,9 @@ impl Search<'_> {
             (Some("List.nil"), 1) => ("List.reduce-nil", vec![a, b_ty.clone(), z.clone(), f], z),
             _ => return None,
         };
-        self.core.env.get(&Name::new(lemma))?;
+        if !self.fits(lemma) {
+            return None;
+        }
         let eq_args: Vec<Arg> = eq_proof.into_iter().map(Arg::Value).collect();
         let eq_proof = build::ok("a step of a fold", build::fact(self.core, lemma, &eq_args));
         let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains_alpha(&norms[*j], &fold)).collect();
@@ -1201,7 +1306,7 @@ impl Search<'_> {
         let stated = build::statement(self.core, &eq_proof, || build::eq(&b_ty, &fold, &rhs));
         let r = self.rewrite_with(hyps, &gn, &norms, &in_hyps, &b_ty, &fold, &rhs, (&eq_proof, &stated), depth, chained);
         if r.is_some() {
-            self.trail.insert(mark, format!("a step of a fold (fact `{lemma}`)"));
+            self.trail.insert(mark, Used::FoldStep { fact: lemma.to_string() });
         }
         Some(r)
     }
@@ -1408,7 +1513,7 @@ impl Search<'_> {
             eprintln!("INSTANTIATED {added}");
         }
         if added > 0 {
-            self.trail.push("an every-value fact at the values in scope".into());
+            self.trail.push(Used::Instances);
         }
         added > 0
     }
@@ -1667,7 +1772,7 @@ impl Search<'_> {
             let minor = self.lams(&fields, case);
             (term, tty) = build::add_case(self.core, &term, &case_ty, &minor);
         }
-        let shown = self.split_words(&scrut, &sty);
+        let on = self.split_words(&scrut, &sty);
         let mut rest = vec![Arg::Value(scrut.clone())];
         if keep_eq {
             let refl = build::ok("a case's equation", build::eq_refl(self.core, &sty, &scrut));
@@ -1677,20 +1782,20 @@ impl Search<'_> {
             rest.push(Arg::Proof(h.proof.clone(), h.ty.clone()));
         }
         let term = build::ok("cases on a value", build::apply_typed(self.core, &term, &tty, &rest));
-        self.trail.push(shown);
+        self.trail.push(Used::Cases { on });
         Some(term)
     }
 
-    /// A case split as the proof record shows it: "cases on whether two `Transfer` are equal",
-    /// "cases on a `Reply`".
+    /// What a case split is on, as the proof record shows it: "whether two `Transfer` are
+    /// equal", "a `Reply`".
     fn split_words(&mut self, scrut: &Ex, sty: &Ex) -> String {
         let (head, _) = core::spine(scrut);
         if let Some(n) = core::const_name(&head) {
             if let Some(t) = n.strip_suffix(".decide") {
-                return format!("cases on whether two `{}` are equal", strip_component(t));
+                return format!("whether two `{}` are equal", strip_component(t));
             }
         }
-        format!("cases on a `{}`", self.shown_term(sty))
+        format!("a `{}`", self.shown_term(sty))
     }
 
     /// Values a recursor is stuck on in `e` (free of the binders inside `e`), each with whether

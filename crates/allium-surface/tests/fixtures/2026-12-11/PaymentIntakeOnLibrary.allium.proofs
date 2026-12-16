@@ -1,6 +1,8 @@
 -- PaymentIntakeOnLibrary.allium.proofs: what automation used for each obligation of a proof that satisfies `Invariant`, written by the
--- tool (provisional format, 2026-12-12). A later run replays each recorded proof first and reports any difference;
--- it adds what is missing, and replaces an entry only when asked (--accept-proofs). Do not edit it by hand.
+-- tool (provisional format, 2026-12-16). Each obligation's script: the rule applications its proof took, in order;
+-- each fact they applied, fingerprinted; and the kernel's proof term, kept as a cache at the end. A later run hands
+-- the term to the kernel, replays the script by search where it cannot, and reports any difference; it adds what is
+-- missing, and replaces an entry only when asked (--accept-proofs). Do not edit it by hand.
 
 proof replies-match-store
   cell ledger-db = DurableStore, out = Outbox
@@ -8,189 +10,157 @@ proof replies-match-store
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
     obligation environment step `ledger-db.write-lands-answer(k)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `ledger-db.write-lands-balance(a)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `ledger-db.write-lands-out.waiting` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `out.mark-relayed [no longer waiting](m)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
   cell ledger-db = DurableStore, out = payments-out
     obligation `replies-match-store` gives `same-key-same-answer` (`complete`)
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
     obligation environment step `ledger-db.write-lands-answer(k)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `ledger-db.write-lands-balance(a)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `payments-out.append(m)` preserves `replies-match-store`
       used the log takes a pending message: `payments-out.contents ++ payments-out.unsent` is unchanged (fact `List.concat-take`)
       fact List.concat-take 2c8792decc3e9804
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
   cell ledger-db = TransactionalStore, out = Outbox
     obligation `replies-match-store` gives `same-key-same-answer` (`complete`)
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
     obligation environment step `intake.restarts` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `out.mark-relayed [no longer waiting](m)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
   cell ledger-db = TransactionalStore, out = payments-out
     obligation `replies-match-store` gives `same-key-same-answer` (`complete`)
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
@@ -201,100 +171,82 @@ proof replies-match-store
       used the log takes a pending message: `payments-out.contents ++ payments-out.unsent` is unchanged (fact `List.concat-take`)
       fact List.concat-take 2c8792decc3e9804
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
   cell ledger-db = VolatileStore, out = Outbox
     obligation `replies-match-store` gives `same-key-same-answer` (`complete`)
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
     obligation environment step `intake.restarts` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `out.mark-relayed [no longer waiting](m)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
   cell ledger-db = VolatileStore, out = payments-out
     obligation `replies-match-store` gives `same-key-same-answer` (`complete`)
       used cases on a `Reply`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
-      used equal alternatives have equal fields (x2)
+      used equal alternatives have equal fields
+      used equal alternatives have equal fields
       used fact `List.any-weaken-concat`
       used the value a claim pins, `(answer s (key u))` (fact `List.agree-all-equal`)
       fact List.any-weaken-concat d6f568ed680055ce
       fact List.agree-all-equal f5743c0e1b5e2221
     obligation `replies-match-store` holds initially
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `commit(p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [none](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-applied](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `receive [some(t), on-take](r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation action `settle [none, false](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [none, true](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
-      used cases on whether two `IdempotencyKey` are equal (x2)
-      used cases on whether two `Transfer` are equal (x2)
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `IdempotencyKey` are equal
+      used cases on whether two `Transfer` are equal
+      used cases on whether two `Transfer` are equal
     obligation action `settle [some(a)](t)` preserves `replies-match-store`
       used cases on whether two `Answer` are equal
       used cases on whether two `Transfer` are equal
@@ -305,18 +257,10 @@ proof replies-match-store
       used the log takes a pending message: `payments-out.contents ++ payments-out.unsent` is unchanged (fact `List.concat-take`)
       fact List.concat-take 2c8792decc3e9804
     obligation environment step `source.acknowledge(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.append(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.broker-fails(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.commit(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.consumer-restarts(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.hand(c, r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replay(c, p)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)
     obligation environment step `source.replicate(r)` preserves `replies-match-store`
-      used the search's bookkeeping alone (no fact, no case split)

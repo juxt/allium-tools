@@ -203,7 +203,13 @@ impl Elaborated {
 
     /// Hand `name : ty := value` to the kernel through the gate, recording it in the dump.
     fn gated(&mut self, name: &str, ty: &Ex, value: &Ex) -> Result<Proved, Rejected> {
-        let (kty, kvalue) = (self.core.to_kernel(ty), self.core.to_kernel(value));
+        let kvalue = self.core.to_kernel(value);
+        self.gated_term(name, ty, kvalue)
+    }
+
+    /// [`Self::gated`], with the value already a kernel term (a proof record's cached term).
+    pub(crate) fn gated_term(&mut self, name: &str, ty: &Ex, kvalue: allium_kernel::Term) -> Result<Proved, Rejected> {
+        let kty = self.core.to_kernel(ty);
         let r = gate(&mut self.core.env, name, kty.clone(), kvalue.clone());
         self.record_declaration(name, &kty, &kvalue, r.is_ok());
         r
@@ -382,15 +388,12 @@ impl Elaborated {
                     },
                     // A proof's `holds` (2026-12-12): replayed from the proof record, else automation.
                     None if self.is_proof_claim(&ob.claim) => {
-                        let lemmas_ob = ob.clone();
-                        let r = self.recorded(&ob.claim, &ob.headline, &mut |this: &mut Elaborated, lemmas: &[String]| this.prove_holds(&lemmas_ob, cfg, opens, lemmas));
+                        let this_ob = ob.clone();
+                        let r = self.recorded(&ob.claim, &ob.headline, &name, &target, &mut |this: &mut Elaborated, only: Option<&[String]>| this.prove_holds(&this_ob, cfg, opens, only));
                         match r {
-                            Ok((p, how)) => {
+                            Ok(how) => {
                                 self.proof_hows.insert(*o, how);
-                                match self.add_def(&name, &target, &p) {
-                                    Ok(_) => Discharge::Search,
-                                    Err(e) => Discharge::Open(e),
-                                }
+                                Discharge::Search
                             }
                             Err(why) => Discharge::Open(why),
                         }

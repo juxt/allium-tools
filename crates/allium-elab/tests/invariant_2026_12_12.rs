@@ -141,18 +141,39 @@ fn changed_prelude() -> String {
 }
 
 fn recorded(entries: Vec<allium_elab::record::Entry>) -> Book {
-    Book { enabled: true, accept: false, entries, cell: DUAL.into(), notes: Vec::new(), changed: false }
+    Book { enabled: true, accept: false, recheck: false, entries, cell: DUAL.into(), notes: Vec::new(), changed: false }
+}
+
+/// The record of every obligation of the proof, from a first run.
+fn first_record() -> Vec<allium_elab::record::Entry> {
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(Vec::new());
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    e.record.entries.clone()
+}
+
+/// Each obligation's declaration and its value in the kernel's text format, by headline.
+fn declared(e: &Elaborated, v: &Verdict) -> Vec<(String, String)> {
+    v.declarations
+        .iter()
+        .map(|(h, d)| {
+            let info = e.core.env.get(&allium_kernel::Name::new(d)).unwrap_or_else(|| panic!("{d} is not in the kernel"));
+            let allium_kernel::env::ConstantKind::Definition { value, .. } = &info.kind else { panic!("{d} is not a definition") };
+            (h.clone(), allium_kernel::format::print_term(value, &[]))
+        })
+        .collect()
 }
 
 #[test]
 fn the_proof_record_is_written_replayed_regenerated_and_reports_a_changed_fact() {
-    // First run: every obligation recorded, as new.
+    // First run: every obligation recorded, as new, each with its script and kernel term.
     let mut e = design(&spec(), DUAL).unwrap();
     e.record = recorded(Vec::new());
     assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
     assert!(e.record.changed);
     assert!(!e.record.notes.is_empty() && e.record.notes.iter().all(|n| n.kind == Kind::New));
     let entries = e.record.entries.clone();
+    assert!(entries.iter().all(|x| x.term.is_some()), "an entry without its term");
     let complete = entries.iter().find(|x| x.obligation.contains("(`complete`)")).unwrap().clone();
     assert!(complete.facts.iter().any(|(f, _)| f == "List.agree-all-equal"), "{complete:?}");
     // The file: text and back.
@@ -163,7 +184,7 @@ fn the_proof_record_is_written_replayed_regenerated_and_reports_a_changed_fact()
     want.sort_by(|a, b| a.obligation.cmp(&b.obligation));
     assert_eq!(back, want);
 
-    // Second run: every recorded proof replays, automation finds the same, nothing to write.
+    // Second run: every recorded proof replays, nothing to write.
     let mut e = design(&spec(), DUAL).unwrap();
     e.record = recorded(entries.clone());
     assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
@@ -177,17 +198,6 @@ fn the_proof_record_is_written_replayed_regenerated_and_reports_a_changed_fact()
     assert!(e.record.changed);
     let new: Vec<&str> = e.record.notes.iter().filter(|n| n.kind == Kind::New).map(|n| n.obligation.as_str()).collect();
     assert_eq!(new, [complete.obligation.as_str()]);
-
-    // A record that says a proof used something it does not: the replay differs, and says so.
-    let mut edited = entries.clone();
-    let settle = edited.iter_mut().find(|x| x.obligation.starts_with("action `settle [some(a)](t)`")).unwrap();
-    settle.used.push("cases on a `Reply`".into());
-    let mut e = design(&spec(), DUAL).unwrap();
-    e.record = recorded(edited);
-    prove(&mut e, &["same-key-same-answer"]);
-    let differs: Vec<String> = e.record.notes.iter().filter(|n| matches!(n.kind, Kind::Differs { .. })).map(|n| n.line()).collect();
-    assert_eq!(differs.len(), 1, "{:?}", e.record.notes);
-    assert!(differs[0].starts_with("DIFFERENCE: `replies-match-store`, action `settle [some(a)](t)` preserves `replies-match-store`"), "{}", differs[0]);
 
     // A library fact changed since the proof was recorded: the replay fails, the difference is
     // reported, and nothing is silently accepted in its place.
@@ -204,6 +214,102 @@ fn the_proof_record_is_written_replayed_regenerated_and_reports_a_changed_fact()
         assert!(matches!(&open.1, Discharge::Open(w) if w.contains("no longer checks")), "{open:?}");
         assert!(!e.record.changed, "the record was rewritten without --accept-proofs");
     });
+}
+
+/// The record keeps the kernel's term as a cache (working answer 1): a proof that replays from it
+/// costs the kernel's check and no search, and is the term proved before, not another one.
+#[test]
+fn a_recorded_proof_replays_without_search_and_gives_the_same_term() {
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(Vec::new());
+    let v = prove(&mut e, &["same-key-same-answer"]).remove(0);
+    let before = declared(&e, &v);
+    let entries = e.record.entries.clone();
+
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries.clone());
+    e.engine.dump = Some(allium_elab::engine::Dump::default());
+    let v = prove(&mut e, &["same-key-same-answer"]).remove(0);
+    assert!(v.checked.is_some(), "{:?}", v.obligations);
+    let searches = e.engine.dump.as_ref().unwrap().records.iter().filter(|r| r.starts_with("search:")).count();
+    assert_eq!(searches, 0, "a recorded proof was searched for");
+    assert!(e.record.notes.iter().all(|n| n.kind == Kind::Same), "{:?}", e.record.notes);
+    let after = declared(&e, &v);
+    assert_eq!(after.len(), before.len());
+    for ((h, b), (_, a)) in before.iter().zip(&after) {
+        assert_eq!(a, b, "{h}: replay gave another term");
+        let entry = entries.iter().find(|x| &x.obligation == h).unwrap_or_else(|| panic!("{h} is not recorded"));
+        let cached = allium_elab::record::codec::decode(entry.term.as_deref().unwrap()).unwrap();
+        assert_eq!(&allium_kernel::format::print_term(&cached, &[]), a, "{h}: the record holds another term");
+    }
+}
+
+/// A recorded fact whose statement no longer matches its fingerprint (as if the library changed)
+/// must not be trusted through the cached term: the script is replayed by search with only the
+/// recorded facts, and the record says both that the fact changed and that it searched.
+#[test]
+fn replay_of_a_record_whose_fact_changed_falls_back_to_search_and_says_so() {
+    let mut entries = first_record();
+    let complete = entries.iter_mut().find(|x| x.obligation.contains("(`complete`)")).unwrap();
+    let fact = complete.facts.iter_mut().find(|(f, _)| f == "List.agree-all-equal").unwrap();
+    fact.1 = "0000000000000000".into();
+    let headline = complete.obligation.clone();
+
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries);
+    e.engine.dump = Some(allium_elab::engine::Dump::default());
+    let v = prove(&mut e, &["same-key-same-answer"]).remove(0);
+    // The fact did not really change, so the restricted search finds the recorded proof again.
+    assert!(v.checked.is_some(), "{:?}", v.obligations);
+    let lines: Vec<String> = e.record.notes.iter().filter(|n| n.obligation == headline).map(|n| n.line()).collect();
+    assert!(lines.iter().any(|l| l.contains("the fact `List.agree-all-equal` the recorded proof applied has changed")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("replayed by search") && l.contains("a fact it applied changed (List.agree-all-equal)")), "{lines:?}");
+    // Every other obligation replayed from its term; only `complete` was searched, and with only
+    // the facts its record names.
+    assert!(e.record.notes.iter().filter(|n| n.obligation != headline).all(|n| n.kind == Kind::Same), "{:?}", e.record.notes);
+    let searches: Vec<&String> = e.engine.dump.as_ref().unwrap().records.iter().filter(|r| r.starts_with("search:")).collect();
+    assert!(!searches.is_empty() && searches.iter().all(|r| r.lines().next().unwrap().contains(", only [")), "{searches:?}");
+    // The changed fingerprint stands until the proof is accepted.
+    assert!(!e.record.changed);
+}
+
+/// The replay of a record by its term does not look at the script; where asked, automation with
+/// every fact runs too, and a script that is not what it finds is reported.
+#[test]
+fn where_asked_automation_reruns_and_a_script_that_differs_is_reported() {
+    let mut edited = first_record();
+    let settle = edited.iter_mut().find(|x| x.obligation.starts_with("action `settle [some(a)](t)`")).unwrap();
+    settle.script.push(allium_elab::script::Used::Cases { on: "a `Reply`".into() });
+    // Not asked: the term replays.
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(edited.clone());
+    prove(&mut e, &["same-key-same-answer"]);
+    assert!(e.record.notes.iter().all(|n| n.kind == Kind::Same), "{:?}", e.record.notes);
+    // Asked: the difference is reported, and only there.
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = Book { recheck: true, ..recorded(edited) };
+    prove(&mut e, &["same-key-same-answer"]);
+    let differs: Vec<String> = e.record.notes.iter().filter(|n| matches!(n.kind, Kind::Differs { .. })).map(|n| n.line()).collect();
+    assert_eq!(differs.len(), 1, "{:?}", e.record.notes);
+    assert!(differs[0].starts_with("DIFFERENCE: `replies-match-store`, action `settle [some(a)](t)` preserves `replies-match-store`"), "{}", differs[0]);
+}
+
+/// A record written before 2026-12-16 (counted `used` lines, no term) still reads: each count
+/// becomes that many applications, and the run replays it by search and fills in the term.
+#[test]
+fn a_record_in_the_earlier_format_is_converted_and_replayed() {
+    let old = "proof replies-match-store\n  cell ledger-db = TransactionalStore, out = payments-out\n    obligation `replies-match-store` holds initially\n      used the search's bookkeeping alone (no fact, no case split)\n    obligation x\n      used cases on whether two `Transfer` are equal (x2)\n      used fact `List.any-concat-left`\n      fact List.any-concat-left 9f0c2b1d4e5a6f70\n";
+    let es = Book::parse(old).unwrap();
+    assert!(es[0].script.is_empty() && es[0].term.is_none());
+    assert_eq!(es[1].script.len(), 3);
+    assert_eq!(es[1].used(), ["cases on whether two `Transfer` are equal (x2)", "fact `List.any-concat-left`"]);
+
+    let entries: Vec<_> = first_record().into_iter().map(|x| allium_elab::record::Entry { term: None, ..x }).collect();
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries);
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    assert!(e.record.notes.iter().all(|n| matches!(&n.kind, Kind::Searched { why } if why == "no kernel term was recorded")), "{:?}", e.record.notes);
+    assert!(e.record.changed && e.record.entries.iter().all(|x| x.term.is_some()));
 }
 
 #[test]
@@ -232,4 +338,25 @@ fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
     // A block whose body is not a proof.
     let src = with("  init do\n    true\n  end\n");
     assert_eq!(messages(design(&src, DUAL)), ["`true` is not a proof: a proof is `auto`, or `match` by cases with a proof in each arm (the block `init` in proof `replies-match-store`)"]);
+}
+
+/// Proving the intake's proof with automation, and again from its record (a measurement, not a
+/// gate; run with `--ignored --nocapture`). Before 2026-12-16 a recorded obligation cost a search
+/// restricted to its facts and another with every fact, so at least the search time below.
+#[test]
+#[ignore]
+fn proving_time_from_the_record_is_measured() {
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(Vec::new());
+    let started = std::time::Instant::now();
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    let searched = started.elapsed();
+    let entries = e.record.entries.clone();
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries);
+    let started = std::time::Instant::now();
+    assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
+    let replayed = started.elapsed();
+    assert!(e.record.notes.iter().all(|n| n.kind == Kind::Same));
+    eprintln!("proving by search {searched:?}; from the record {replayed:?}");
 }

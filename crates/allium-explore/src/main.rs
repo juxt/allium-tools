@@ -79,6 +79,8 @@ Inputs:
                      run replays it first and reports any difference; it is written only to add
                      what is missing, or with --accept-proofs (provisional, 2026-12-12)
   --accept-proofs    where a recorded proof no longer replays, take the one automation finds
+  --recheck-proofs   run automation with every fact even where a recorded proof replays, and
+                     report any difference (provisional, 2026-12-16)
   --no-proof-record  keep no proof record
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
                      nearest directory, from the spec's own upwards, holding allium.project)
@@ -146,7 +148,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--recheck-proofs] [--json]");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
 }
@@ -164,6 +166,7 @@ fn main() -> ExitCode {
     let mut record_path: Option<String> = None;
     let mut keep_record = true;
     let mut accept = false;
+    let mut recheck = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -182,6 +185,7 @@ fn main() -> ExitCode {
                 record_path = Some(p);
             }
             "--accept-proofs" => accept = true,
+            "--recheck-proofs" => recheck = true,
             "--no-proof-record" => keep_record = false,
             "--scope" => {
                 let Some(n) = value() else { return usage() };
@@ -361,7 +365,7 @@ fn main() -> ExitCode {
             .map(|f| f.to_string_lossy().trim_end_matches(".proofs").to_string())
             .unwrap_or_else(|| spec.clone());
         let text = std::fs::read_to_string(&record_path).unwrap_or_default();
-        opts.record = Some(RecordOptions { spec_name, text, accept });
+        opts.record = Some(RecordOptions { spec_name, text, accept, recheck });
     }
     // Tracing the proof search is for developers, from the environment (the library reads none).
     let engine = allium_elab::engine::EngineSettings {

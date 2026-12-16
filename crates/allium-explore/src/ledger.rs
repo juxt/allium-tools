@@ -202,6 +202,46 @@ pub struct RecordOptions {
     pub text: String,
     /// `--accept-proofs`: where a recorded proof no longer replays, take the one automation finds.
     pub accept: bool,
+    /// Run automation with every fact even where a recorded proof replays, and report any
+    /// difference.
+    pub recheck: bool,
+}
+
+/// The proof record as one run carries it from cell to cell.
+struct RecordRun {
+    entries: Vec<allium_elab::record::Entry>,
+    notes: Vec<String>,
+    changed: bool,
+}
+
+impl RecordRun {
+    /// The record as read; one that cannot be read is regenerated, and the tool says so.
+    fn read(opts: &Options, tool: &mut Vec<String>) -> RecordRun {
+        let entries = match &opts.record {
+            Some(r) => allium_elab::record::Book::parse(&r.text).unwrap_or_else(|m| {
+                tool.push(format!("the proof record {}.proofs could not be read ({m}); it is regenerated", r.spec_name));
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        RecordRun { entries, notes: Vec::new(), changed: false }
+    }
+
+    /// Hand the record to a cell's elaboration before it proves.
+    fn enter(&self, opts: &Options, e: &mut Elaborated, tag: &str) {
+        if let Some(r) = &opts.record {
+            e.record = allium_elab::record::Book { enabled: true, accept: r.accept, recheck: r.recheck, entries: self.entries.clone(), cell: tag.to_string(), notes: Vec::new(), changed: false };
+        }
+    }
+
+    /// Take the record back from a cell's elaboration after it proved.
+    fn leave(&mut self, opts: &Options, e: &Elaborated) {
+        if opts.record.is_some() {
+            self.entries = e.record.entries.clone();
+            self.changed |= e.record.changed;
+            self.notes.extend(record_lines(&e.record.notes));
+        }
+    }
 }
 
 /// One cell of the design space: the provider chosen at each binding with alternatives, and an
@@ -675,20 +715,11 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     let (mut proving, mut searching) = (Duration::ZERO, Duration::ZERO);
     let mut designs = Vec::new();
     // The proof record, carried from cell to cell.
-    let mut record_entries = match &opts.record {
-        Some(r) => allium_elab::record::Book::parse(&r.text).unwrap_or_else(|m| {
-            tool.push(format!("the proof record {}.proofs could not be read ({m}); it is regenerated", r.spec_name));
-            Vec::new()
-        }),
-        None => Vec::new(),
-    };
-    let (mut record_notes, mut record_changed) = (Vec::new(), false);
+    let mut record = RecordRun::read(&opts, &mut tool);
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         e.engine = engine.clone();
-        if let Some(r) = &opts.record {
-            e.record = allium_elab::record::Book { enabled: true, accept: r.accept, entries: record_entries.clone(), cell: tag.clone(), notes: Vec::new(), changed: false };
-        }
+        record.enter(&opts, &mut e, &tag);
         let t = Instant::now();
         // Claims decided by computation first (2026-12-13): the proof search is not run on them.
         let tc = Instant::now();
@@ -700,11 +731,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
             eprintln!("{tag}: computed {:?}, proof search {:?}", tc, tr.elapsed());
         }
         proving += t.elapsed();
-        if opts.record.is_some() {
-            record_entries = e.record.entries.clone();
-            record_changed |= e.record.changed;
-            record_notes.extend(record_lines(&e.record.notes));
-        }
+        record.leave(&opts, &e);
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
@@ -761,9 +788,9 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         ledger.asked = Some(req.asked.join(" "));
     }
     if let Some(r) = &opts.record {
-        ledger.record_notes = record_notes;
-        if record_changed {
-            let book = allium_elab::record::Book { entries: record_entries, ..Default::default() };
+        ledger.record_notes = record.notes;
+        if record.changed {
+            let book = allium_elab::record::Book { entries: record.entries, ..Default::default() };
             ledger.record_text = Some(book.text(&r.spec_name));
         }
     }
@@ -797,14 +824,17 @@ pub struct ProvedRun {
 /// proofs, with the proof engine run as `engine` says. No proof record is read or written.
 pub fn prove_only(src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings) -> Result<Vec<ProvedDesign>, Vec<String>> {
     let Front { mut tool, built, .. } = front(src, opts, req)?;
+    let mut record = RecordRun::read(opts, &mut tool);
     let mut out = Vec::new();
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         e.engine = engine.clone();
+        record.enter(opts, &mut e, &tag);
         let computed = e.compute_claims();
         let decided: Vec<String> = computed.iter().map(|c| c.claim.clone()).collect();
         let mut notes = Vec::new();
         let runs = run_proofs(&mut e, &model, opts, &mut notes, &tag, &decided);
+        record.leave(opts, &e);
         tool.extend(notes);
         let runs = runs.into_iter().map(|r| ProvedRun { source: r.source, fixed: r.fixed, verdicts: r.verdicts }).collect();
         out.push(ProvedDesign { tag, e, computed, runs, tool: std::mem::take(&mut tool) });
@@ -1200,7 +1230,7 @@ fn record_lines(notes: &[allium_elab::record::Note]) -> Vec<String> {
             out.push(format!("`{p}` ({c}): {new} obligation(s) recorded for the first time"));
         }
         if same > 0 {
-            out.push(format!("`{p}` ({c}): {same} recorded proof(s) replayed, and automation finds the same"));
+            out.push(format!("`{p}` ({c}): {same} recorded proof(s) replayed: the kernel accepts the recorded term, no search"));
         }
     }
     out.extend(notes.iter().filter(|n| !matches!(n.kind, Kind::New | Kind::Same)).map(|n| n.line()));

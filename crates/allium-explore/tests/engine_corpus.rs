@@ -461,3 +461,94 @@ fn the_naive_04_invariant_is_never_proved_and_its_counterexample_names_forget() 
         assert!(c.proof.contains("the step `server.forget"), "{}", c.proof);
     }
 }
+
+// ---- The proof record on specimen 04 with its folds ---------------------------------------------
+
+/// Specimen 04 with its folds proved with the proof record on (`text`, empty for a first run):
+/// every design, and the record as the last design left it.
+fn prove_recorded(text: &str) -> (Vec<ProvedDesign>, Vec<allium_elab::record::Entry>) {
+    let mut s = specimen("race-04-folds");
+    s.opts.record = Some(allium_explore::ledger::RecordOptions { spec_name: "04-timeout-late-reply-folds.allium".into(), text: text.into(), accept: false, recheck: false });
+    let designs = prove_only(&s.src, &s.opts, &s.req, &EngineSettings::default()).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let entries = designs.last().map(|d| d.e.record.entries.clone()).unwrap_or_default();
+    (designs, entries)
+}
+
+/// The record of a first run, made once for the tests below.
+fn first_record() -> &'static Vec<allium_elab::record::Entry> {
+    static FIRST: std::sync::OnceLock<Vec<allium_elab::record::Entry>> = std::sync::OnceLock::new();
+    FIRST.get_or_init(|| {
+        let (designs, entries) = prove_recorded("");
+        assert!(designs.iter().all(|d| d.e.internal.is_empty()));
+        entries
+    })
+}
+
+/// The prelude with `Nat.le-trans`'s premises the other way round (the old fact kept, under
+/// another name, for the facts proved from it): a library fact changed after a proof was recorded.
+fn prelude_with_le_trans_changed() -> String {
+    let p = allium_elab::PRELUDE;
+    let def = "(def Nat.le-trans (pi ((a Nat) (b Nat) (c Nat)) (-> (Nat.le a b) (Nat.le b c) (Nat.le a c)))";
+    let user = "(Nat.le-trans a (Nat.succ a) b (Nat.le-succ-self a) h)";
+    assert!(p.contains(def) && p.contains(user), "the prelude's `Nat.le-trans` changed: update this test");
+    let swapped = "(def Nat.le-trans (pi ((a Nat) (b Nat) (c Nat)) (-> (Nat.le b c) (Nat.le a b) (Nat.le a c)))\n  (fun ((a Nat) (b Nat) (c Nat) (h2 (Nat.le b c)) (h1 (Nat.le a b))) (Nat.le-trans-was a b c h1 h2)))\n";
+    let at = p.find("(def Nat.le-of-succ-le").expect("`Nat.le-of-succ-le` is in the prelude");
+    let (head, tail) = p.split_at(at);
+    let head = head.replace(def, "(def Nat.le-trans-was (pi ((a Nat) (b Nat) (c Nat)) (-> (Nat.le a b) (Nat.le b c) (Nat.le a c)))");
+    format!("{head}{swapped}{}", tail.replace(user, "(Nat.le-trans-was a (Nat.succ a) b (Nat.le-succ-self a) h)"))
+}
+
+/// The facts a rule applies are named by the rule itself (the script), not recovered from its
+/// prose: on specimen 04 with folds, every fact the search may apply that a recorded proof term
+/// mentions is one its script names, and the comparison chain's facts are among them. Before
+/// 2026-12-16 the chain's sentence named no fact the record could read.
+#[test]
+fn every_fact_a_recorded_proof_term_mentions_is_named_by_its_script() {
+    let entries = first_record();
+    let chains: Vec<&allium_elab::record::Entry> = entries.iter().filter(|e| e.script.iter().any(|u| matches!(u, allium_elab::script::Used::Comparisons { .. }))).collect();
+    assert!(!chains.is_empty(), "no recorded proof chains comparisons: the specimen changed");
+    for e in &chains {
+        assert!(e.facts.iter().any(|(f, _)| f == "Nat.le-trans") && e.facts.iter().any(|(f, _)| f == "Nat.lt-irrefl"), "{}: {:?}", e.obligation, e.facts);
+    }
+    for e in entries {
+        let term = allium_elab::record::codec::decode(e.term.as_deref().expect("a recorded term")).unwrap();
+        let mut consts = std::collections::BTreeSet::new();
+        term.constants(&mut consts);
+        let named = allium_elab::script::facts_of(&e.script);
+        for f in allium_elab::search::every_fact() {
+            if consts.contains(&allium_kernel::Name::new(f)) {
+                assert!(named.iter().any(|n| n == f), "{}: its term applies `{f}`, its script does not name it ({:?})", e.obligation, e.script);
+            }
+        }
+    }
+}
+
+/// A change to `Nat.le-trans`, which a proof applies only through the comparison chain (a `facts`
+/// line), is reported against every recorded proof that applied it, and none is accepted in its
+/// place without review; the engine builds no term the kernel rejects on the way.
+#[test]
+fn a_changed_nat_le_trans_is_reported_against_the_proofs_that_applied_it() {
+    let entries = first_record();
+    let text = allium_elab::record::Book { entries: entries.clone(), ..Default::default() }.text("04-timeout-late-reply-folds.allium");
+    let applied: Vec<&str> = entries.iter().filter(|e| e.facts.iter().any(|(f, _)| f == "Nat.le-trans")).map(|e| e.obligation.as_str()).collect();
+    assert!(!applied.is_empty());
+    let prelude = prelude_with_le_trans_changed();
+    allium_elab::with_prelude(&prelude, || {
+        let (designs, after) = prove_recorded(&text);
+        let notes: Vec<&allium_elab::record::Note> = designs.iter().flat_map(|d| d.e.record.notes.iter()).collect();
+        for o in &applied {
+            assert!(
+                notes.iter().any(|n| n.obligation == *o && n.kind == allium_elab::record::Kind::FactChanged { fact: "Nat.le-trans".into() }),
+                "{o}: the change is not reported"
+            );
+        }
+        // Only proofs that applied it are reported.
+        assert!(notes.iter().filter(|n| matches!(&n.kind, allium_elab::record::Kind::FactChanged { fact } if fact == "Nat.le-trans")).all(|n| applied.contains(&n.obligation.as_str())));
+        assert!(designs.iter().all(|d| d.e.internal.is_empty()), "the engine built a term the kernel rejected");
+        // Nothing replaced without --accept-proofs.
+        for e in entries {
+            let now = after.iter().find(|x| x.proof == e.proof && x.cell == e.cell && x.obligation == e.obligation).expect("an entry dropped");
+            assert_eq!(now.script, e.script, "{}: replaced without review", e.obligation);
+        }
+    });
+}

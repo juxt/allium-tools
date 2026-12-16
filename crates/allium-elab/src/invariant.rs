@@ -47,6 +47,7 @@ use allium_prover::build::{self, Arg};
 use crate::error::ElabError;
 use crate::proofs::{Discharge, ProofFile, Verdict};
 use crate::record::{fingerprint, Entry, Kind};
+use allium_prover::script::{self, Used};
 use crate::system::{GuaranteeInfo, Obligation};
 use crate::Elaborated;
 use std::collections::HashMap;
@@ -242,24 +243,18 @@ pub(crate) fn log_pairs(logs: &[LogInstance]) -> Vec<(String, String)> {
 
 // ---- Checking a proof in one cell ----------------------------------------------------------
 
-/// How one obligation of a proof was discharged.
+/// How one obligation of a proof was discharged: the rule applications its proof took, in order
+/// (the rule for a log taking the first message pending for it, which needs no search, is one
+/// application: `holds` reads the log and its queue only as the one sequence `contents ++ queue`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum How {
-    /// The rule for a log taking the first message pending for it (no search: `holds` reads the
-    /// log and its queue only as the one sequence `contents ++ queue`).
-    Take { contents: String, queue: String },
-    /// The search, with what it used.
-    Search { used: Vec<String> },
+pub struct How {
+    pub script: Vec<Used>,
 }
 
 impl How {
-    /// What it used, as the proof record keeps it.
+    /// What it used, as the ledger shows it.
     pub fn used(&self) -> Vec<String> {
-        match self {
-            How::Take { contents, queue } => vec![format!("the log takes a pending message: `{contents} ++ {queue}` is unchanged (fact `List.concat-take`)")],
-            How::Search { used } if used.is_empty() => vec!["the search's bookkeeping alone (no fact, no case split)".into()],
-            How::Search { used } => used.clone(),
-        }
+        script::summary(&self.script)
     }
 }
 
@@ -291,7 +286,10 @@ impl Elaborated {
     /// the claim before the step is the claim after it, along `List.concat-take`. `None` where the
     /// step is not of that shape (the kernel has the last word: the term is checked).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn take_rule(&mut self, claim: &str, cfg: &Ex, s: u32, after: &Ex, h: u32, guards: &[u32], pairs: &[(String, String)]) -> Option<(Ex, String, String)> {
+    pub(crate) fn take_rule(&mut self, claim: &str, cfg: &Ex, s: u32, after: &Ex, h: u32, guards: &[u32], pairs: &[(String, String)], only: Option<&[String]>) -> Option<(Ex, String, String)> {
+        if !crate::search::move_fact_fits(&self.core, script::TAKES, only) {
+            return None;
+        }
         let se = core::local(s);
         let wa = self.core.whnf(after);
         let (_, fields) = core::spine(&wa);
@@ -357,9 +355,10 @@ impl Elaborated {
     }
 
     /// Discharge one obligation of a proof's `holds` (`init`, or `step` for one event): the
-    /// rule for a log taking a pending message, else the search with the moves for proofs and
-    /// the facts `lemmas`. The proof (a function of the open settings), and how.
-    pub(crate) fn prove_holds(&mut self, ob: &Obligation, cfg: &Ex, opens: &[u32], lemmas: &[String]) -> Result<(Ex, How), String> {
+    /// rule for a log taking a pending message, else the search with the moves for proofs, every
+    /// fact restricted to `only` where set (replay). The proof (a function of the open settings),
+    /// and how.
+    pub(crate) fn prove_holds(&mut self, ob: &Obligation, cfg: &Ex, opens: &[u32], only: Option<&[String]>) -> Result<(Ex, How), String> {
         let stmt = core::app(core::cnst(&ob.kname), cfg.clone());
         let target = self.core.pis(opens, stmt.clone());
         // The rule first, for a step.
@@ -389,63 +388,48 @@ impl Elaborated {
                 let (_, args) = core::spine(&goal);
                 let pairs = self.composition.as_ref().map(|c| log_pairs(&c.logs)).unwrap_or_default();
                 if let Some(after) = args.get(1).cloned() {
-                    if let Some((pf, contents, queue)) = self.take_rule(&ob.claim, cfg, s, &after, h, &guards, &pairs) {
-                        return Ok((self.core.lams(&binders, pf), How::Take { contents, queue }));
+                    if let Some((pf, contents, queue)) = self.take_rule(&ob.claim, cfg, s, &after, h, &guards, &pairs, only) {
+                        return Ok((self.core.lams(&binders, pf), How { script: vec![Used::Take { contents, queue }] }));
                     }
                 }
             }
         }
         let trace = self.engine.trace.for_search(|v| ob.headline.contains(v));
-        let out = self.prove_by_search(&target, lemmas, trace);
+        let out = self.prove_by_search(&target, only, trace);
         if out.proof.is_none() && self.engine.trace.open {
             let w = self.core.whnf(&target);
             eprintln!("OPEN {}\n  {}", ob.headline, crate::search::shown_term(&self.core, &w));
         }
         match out.proof {
-            Some(p) => Ok((p, How::Search { used: tidy(out.trail) })),
+            Some(p) => Ok((p, How { script: out.used })),
             None => Err("the search found no proof".into()),
         }
     }
 
-    /// The two passes of the search for an obligation of a proof: with the moves for proofs and
-    /// the facts `lemmas`, then, only where that fails, with the extended moves too (2026-12-15),
-    /// so that every proof found before is found the same way. The extended pass is traced as
-    /// `trace` says.
-    fn prove_by_search(&mut self, target: &Ex, lemmas: &[String], trace: crate::search::Trace) -> crate::search::Outcome {
+    /// The two passes of the search for an obligation of a proof: with the moves for proofs, then,
+    /// only where that fails, with the extended moves too (2026-12-15), so that every proof found
+    /// before is found the same way. Every fact either applies, by any move, is restricted to
+    /// `only` where set (replay). The extended pass is traced as `trace` says.
+    fn prove_by_search(&mut self, target: &Ex, only: Option<&[String]>, trace: crate::search::Trace) -> crate::search::Outcome {
+        let lemmas: Vec<String> = crate::search::PROOF_LEMMAS.iter().map(|s| s.to_string()).collect();
         let facts = self.world_facts_pub();
-        let first = self.attempt(&facts, target, &crate::search::Options::proof(lemmas));
+        let first = self.attempt(&facts, target, &crate::search::Options::proof(&lemmas).only(only));
         if first.proof.is_some() {
             return first;
         }
-        let facts = [facts, crate::search::forward_facts(&mut self.core)].concat();
-        self.attempt(&facts, target, &crate::search::Options { trace, ..crate::search::Options::proof(lemmas).extended() })
+        let facts = [facts, crate::search::forward_facts(&mut self.core, only)].concat();
+        self.attempt(&facts, target, &crate::search::Options { trace, ..crate::search::Options::proof(&lemmas).extended().only(only) })
     }
 
     /// Discharge `complete`: every state where `holds` is true is one where the promise is.
-    pub(crate) fn prove_complete(&mut self, target: &Ex, lemmas: &[String]) -> Result<(Ex, How), String> {
+    pub(crate) fn prove_complete(&mut self, target: &Ex, only: Option<&[String]>) -> Result<(Ex, How), String> {
         let trace = self.engine.trace.for_search(|v| v == "complete");
-        let out = self.prove_by_search(target, lemmas, trace);
+        let out = self.prove_by_search(target, only, trace);
         match out.proof {
-            Some(p) => Ok((p, How::Search { used: tidy(out.trail) })),
+            Some(p) => Ok((p, How { script: out.used })),
             None => Err("the search found no proof that `holds` gives the promise".into()),
         }
     }
-}
-
-/// What a search used, sorted, each once with how many times.
-fn tidy(mut used: Vec<String>) -> Vec<String> {
-    used.sort();
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < used.len() {
-        let mut j = i;
-        while j < used.len() && used[j] == used[i] {
-            j += 1;
-        }
-        out.push(if j - i > 1 { format!("{} (x{})", used[i], j - i) } else { used[i].clone() });
-        i = j;
-    }
-    out
 }
 
 /// Is `e` the name of the event parameter (`match e`)?
@@ -469,8 +453,9 @@ pub fn arm_covers(arm: &str, name: &str) -> bool {
     arm == "_" || name == arm || name.starts_with(&format!("{arm} ["))
 }
 
-/// One run of automation for an obligation, with the facts it may apply.
-pub(crate) type Attempter<'a> = dyn FnMut(&mut Elaborated, &[String]) -> Result<(Ex, How), String> + 'a;
+/// One run of automation for an obligation: every fact it may apply restricted to those given, or
+/// none restricted.
+pub(crate) type Attempter<'a> = dyn FnMut(&mut Elaborated, Option<&[String]>) -> Result<(Ex, How), String> + 'a;
 
 /// What a verdict through a proof rested on.
 #[derive(Clone, Debug)]
@@ -503,81 +488,122 @@ impl Elaborated {
         }
     }
 
-    /// Run `run` as the proof record says (src/record.rs): replay the recorded proof first,
-    /// compare with automation now, report the difference.
-    pub(crate) fn recorded(
-        &mut self,
-        proof: &str,
-        obligation: &str,
-        run: &mut Attempter<'_>,
-    ) -> Result<(Ex, How), String> {
-        let all: Vec<String> = crate::search::PROOF_LEMMAS.iter().map(|s| s.to_string()).collect();
+    /// Discharge the obligation `obligation` of `proof` as `name : target`, as the proof record
+    /// says (src/record.rs): the recorded term rechecked by the kernel, else the recorded script
+    /// replayed by search restricted to its facts, else automation with every fact; every
+    /// difference reported. What discharged it, or why it stays open.
+    pub(crate) fn recorded(&mut self, proof: &str, obligation: &str, name: &str, target: &Ex, run: &mut Attempter<'_>) -> Result<How, String> {
         if !self.record.enabled {
-            return run(self, &all);
+            let (p, how) = run(self, None)?;
+            self.add_def(name, target, &p)?;
+            return Ok(how);
         }
-        let entry_of = |this: &Elaborated, how: &How| -> Entry {
-            let used = how.used();
-            let mut facts: Vec<(String, String)> = Vec::new();
-            for u in &used {
-                for f in facts_in(u) {
-                    if !facts.iter().any(|(x, _)| x == &f) {
-                        let h = this.fact_print(&f);
-                        facts.push((f, h));
-                    }
-                }
-            }
-            Entry { proof: proof.into(), cell: this.record.cell.clone(), obligation: obligation.into(), used, facts }
-        };
         let Some(e) = self.record.entry(proof, obligation).cloned() else {
-            let r = run(self, &all);
-            if let Ok((_, how)) = &r {
-                let en = entry_of(self, how);
-                self.record.put(en);
-                self.record.note(proof, obligation, Kind::New);
-            }
-            return r;
+            let (p, how) = run(self, None)?;
+            self.add_def(name, target, &p)?;
+            let en = self.entry_of(proof, obligation, name, &how);
+            self.record.put(en);
+            self.record.note(proof, obligation, Kind::New);
+            return Ok(how);
         };
+        let mut changed = Vec::new();
         for (f, h) in &e.facts {
             if &self.fact_print(f) != h {
                 self.record.note(proof, obligation, Kind::FactChanged { fact: f.clone() });
+                changed.push(f.clone());
             }
         }
-        let recorded: Vec<String> = e.facts.iter().map(|(f, _)| f.clone()).filter(|f| all.contains(f)).collect();
-        let replay = run(self, &recorded);
-        let full = run(self, &all);
-        match replay {
-            Ok((p, how)) => {
-                let now = full.as_ref().ok().map(|(_, h)| h.used());
-                if how.used() != e.used {
-                    self.record.note(proof, obligation, Kind::Differs { now: how.used() });
-                } else if now.as_ref() != Some(&e.used) {
-                    self.record.note(proof, obligation, Kind::Differs { now: now.unwrap_or_else(|| vec!["no proof".into()]) });
-                } else {
-                    self.record.note(proof, obligation, Kind::Same);
-                }
-                Ok((p, how))
-            }
-            Err(_) => match full {
-                Ok((p, how)) if self.record.accept => {
-                    let en = entry_of(self, &how);
-                    self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: e.used.clone(), now: Some(how.used()), accepted: true });
-                    self.record.put(en);
-                    Ok((p, how))
-                }
-                Ok((_, how)) => {
-                    self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: e.used.clone(), now: Some(how.used()), accepted: false });
-                    Err(format!(
-                        "the recorded proof (using {}) no longer checks; automation now finds a different one (using {}): left open until it is reviewed and accepted (--accept-proofs)",
-                        e.used.join("; "),
-                        how.used().join("; ")
-                    ))
-                }
-                Err(_) => {
-                    self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: e.used.clone(), now: None, accepted: false });
-                    Err(format!("the recorded proof (using {}) no longer checks, and automation finds none", e.used.join("; ")))
-                }
+        let recorded = How { script: e.script.clone() };
+        // The cached term, where no fact it rests on changed: the kernel alone.
+        let why = match (&e.term, changed.is_empty()) {
+            (_, false) => format!("a fact it applied changed ({})", changed.join(", ")),
+            (None, true) => "no kernel term was recorded".to_string(),
+            (Some(t), true) => match self.recheck_term(name, target, t) {
+                Ok(()) => return self.replayed(proof, obligation, recorded, &e, run),
+                Err(()) => "the kernel no longer accepts the recorded term".to_string(),
             },
+        };
+        // The script, replayed by search with every fact restricted to the recorded ones.
+        let facts: Vec<String> = e.facts.iter().map(|(f, _)| f.clone()).collect();
+        if let Ok((p, how)) = run(self, Some(&facts)) {
+            if self.add_def(name, target, &p).is_ok() {
+                if script::same_applications(&how.script, &e.script) {
+                    self.record.note(proof, obligation, Kind::Searched { why });
+                    if changed.is_empty() {
+                        // The script stands; only the cache is renewed.
+                        let en = self.entry_of(proof, obligation, name, &how);
+                        self.record.put(en);
+                    }
+                } else {
+                    self.record.note(proof, obligation, Kind::Differs { now: how.used() });
+                }
+                return Ok(how);
+            }
         }
+        // Automation with every fact.
+        match run(self, None) {
+            Ok((p, how)) if self.record.accept => {
+                self.add_def(name, target, &p)?;
+                self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: recorded.used(), now: Some(how.used()), accepted: true });
+                let en = self.entry_of(proof, obligation, name, &how);
+                self.record.put(en);
+                Ok(how)
+            }
+            Ok((_, how)) => {
+                self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: recorded.used(), now: Some(how.used()), accepted: false });
+                Err(format!(
+                    "the recorded proof (using {}) no longer checks; automation now finds a different one (using {}): left open until it is reviewed and accepted (--accept-proofs)",
+                    recorded.used().join("; "),
+                    how.used().join("; ")
+                ))
+            }
+            Err(_) => {
+                self.record.note(proof, obligation, Kind::NoLongerChecks { recorded: recorded.used(), now: None, accepted: false });
+                Err(format!("the recorded proof (using {}) no longer checks, and automation finds none", recorded.used().join("; ")))
+            }
+        }
+    }
+
+    /// The recorded term accepted by the kernel: replayed, with no search unless asked to compare
+    /// with automation now.
+    fn replayed(&mut self, proof: &str, obligation: &str, recorded: How, e: &Entry, run: &mut Attempter<'_>) -> Result<How, String> {
+        if self.record.recheck {
+            let now = run(self, None).ok().map(|(_, h)| h);
+            if !now.as_ref().is_some_and(|h| script::same_applications(&h.script, &e.script)) {
+                self.record.note(proof, obligation, Kind::Differs { now: now.map(|h| h.used()).unwrap_or_else(|| vec!["no proof".into()]) });
+                return Ok(recorded);
+            }
+        }
+        self.record.note(proof, obligation, Kind::Same);
+        Ok(recorded)
+    }
+
+    /// Hand the recorded term to the kernel as `name : target`; the environment is unchanged where
+    /// it refuses (a stale cache, not an engine bug).
+    fn recheck_term(&mut self, name: &str, target: &Ex, text: &str) -> Result<(), ()> {
+        let value = crate::record::codec::decode(text).map_err(|_| ())?;
+        self.gated_term(name, target, value).map(|_| ()).map_err(|_| ())
+    }
+
+    /// The record's entry for a proof just added as `name`: its script, the facts it applied
+    /// (by its script, and any other fact the search may apply that its term mentions), each
+    /// fingerprinted, and its kernel term.
+    fn entry_of(&self, proof: &str, obligation: &str, name: &str, how: &How) -> Entry {
+        let term = self.core.env.get(&allium_kernel::Name::new(name)).and_then(|i| match &i.kind {
+            allium_kernel::env::ConstantKind::Definition { value, .. } => Some(value.clone()),
+            _ => None,
+        });
+        let mut names = script::facts_of(&how.script);
+        if let Some(t) = &term {
+            for f in crate::search::every_fact() {
+                if !names.iter().any(|n| n == f) && mentions_const(t, f) {
+                    names.push(f.to_string());
+                }
+            }
+        }
+        let facts = names.into_iter().map(|f| (f.clone(), self.fact_print(&f))).collect();
+        let term = term.map(|t| crate::record::codec::encode(&t));
+        Entry { proof: proof.into(), cell: self.record.cell.clone(), obligation: obligation.into(), script: how.script.clone(), facts, term }
     }
 
     /// `promise by proof`, type-checked: the proof satisfies `Invariant(C, P)`; the link needs
@@ -681,20 +707,13 @@ impl Elaborated {
         let ctarget = self.core.pis(opens, core::apps(core::cnst("implies"), [sys.clone(), inv.clone(), gpred.clone()]));
         let headline = complete_headline(&p.name, g);
         let cname = format!("{}.proof.{tag}.{}.complete", self.component, p.name);
-        let complete = match self.recorded(&p.name, &headline, &mut |this: &mut Elaborated, lemmas: &[String]| this.prove_complete(&ctarget, lemmas)) {
-            Ok((pf, how)) => match self.add_def(&cname, &ctarget, &pf) {
-                Ok(_) => {
-                    used.used.push((headline.clone(), Some(how.used())));
-                    a.report.push((headline.clone(), Discharge::Search));
-                    a.decls.push((headline.clone(), cname.clone()));
-                    true
-                }
-                Err(e) => {
-                    used.used.push((headline.clone(), None));
-                    a.report.push((headline.clone(), Discharge::Open(e)));
-                    false
-                }
-            },
+        let complete = match self.recorded(&p.name, &headline, &cname, &ctarget, &mut |this: &mut Elaborated, only: Option<&[String]>| this.prove_complete(&ctarget, only)) {
+            Ok(how) => {
+                used.used.push((headline.clone(), Some(how.used())));
+                a.report.push((headline.clone(), Discharge::Search));
+                a.decls.push((headline.clone(), cname.clone()));
+                true
+            }
             Err(why) => {
                 used.used.push((headline.clone(), None));
                 a.report.push((headline.clone(), Discharge::Open(why)));
@@ -785,19 +804,14 @@ impl Elaborated {
     }
 }
 
-/// The facts a used line names: "fact `List.any-concat-left`".
-fn facts_in(u: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = u;
-    while let Some(i) = rest.find("fact `") {
-        let after = &rest[i + 6..];
-        match after.find('`') {
-            Some(j) => {
-                out.push(after[..j].to_string());
-                rest = &after[j + 1..];
-            }
-            None => break,
-        }
+/// Does the kernel term `t` mention the constant `name`?
+fn mentions_const(t: &allium_kernel::Term, name: &str) -> bool {
+    use allium_kernel::term::TermKind;
+    match t.kind() {
+        TermKind::Const(m, _) => m.as_str() == name,
+        TermKind::App(f, a) => mentions_const(f, name) || mentions_const(a, name),
+        TermKind::Lam(_, ty, b) | TermKind::Pi(_, ty, b) => mentions_const(ty, name) || mentions_const(b, name),
+        TermKind::Let(_, ty, v, b) => mentions_const(ty, name) || mentions_const(v, name) || mentions_const(b, name),
+        _ => false,
     }
-    out
 }

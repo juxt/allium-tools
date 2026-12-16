@@ -153,11 +153,15 @@ fn search_record(core: &Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options, out
         Some(ls) => format!("proof [{}]", ls.join(", ")),
     };
     let mut text = format!(
-        "search: depth {}, {} goals, {} costly, moves {moves}{}\n",
+        "search: depth {}, {} goals, {} costly, moves {moves}{}{}\n",
         opts.depth,
         opts.steps,
         opts.allowance,
-        if opts.extended { ", extended" } else { "" }
+        if opts.extended { ", extended" } else { "" },
+        match &opts.only {
+            Some(fs) => format!(", only [{}]", fs.join(", ")),
+            None => String::new(),
+        }
     );
     for h in hyps {
         text.push_str(&format!("  given {h}\n"));
@@ -167,7 +171,7 @@ fn search_record(core: &Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options, out
         Some(p) => {
             let p = printed(core, &[p]).remove(0);
             text.push_str(&format!("  proved: {} goals, {} costly; proof {}\n", out.goals, out.costly, term_digest(&p)));
-            for t in &out.trail {
+            for t in out.trail() {
                 text.push_str(&format!("  used {t}\n"));
             }
         }

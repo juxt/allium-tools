@@ -58,6 +58,7 @@ mod probability;
 pub mod proofs;
 pub mod record;
 pub mod report;
+pub use allium_prover::script;
 pub use allium_prover::search;
 pub mod system;
 
