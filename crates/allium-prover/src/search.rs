@@ -21,7 +21,7 @@
 //! * applying a hypothesis, or one of the prelude's facts about the combinators ([`LEMMAS`]),
 //!   whose conclusion matches the goal once its every-value parameters are worked out.
 //!
-//! For proofs that satisfy `Invariant` (2026-12-12; [`Core::proof_moves`] set), three more, each
+//! For proofs that satisfy `Invariant` (2026-12-12; [`Options::proof_moves`] set), three more, each
 //! still checked by the kernel:
 //! * equal alternatives have equal fields: from `some(x) = some(y)`, `x = y`;
 //! * a fact's premise whose parameters its conclusion leaves unknown is matched against the
@@ -30,9 +30,17 @@
 //!   hypothesis says `every x... implies v = some(a)`, `List.agree-all-equal` is applied with `v`
 //!   at the values in scope.
 //!
-//! What the proof found used is kept in [`Core::trail`] (the proof record, src/record.rs).
+//! What the proof found used is kept in its trail ([`Outcome::trail`]; the proof record,
+//! allium-elab src/record.rs).
+//!
+//! **Where its state lives.** A search is a [`Search`] value: the core it works in (the terms,
+//! their locals and metavariables, reduction), and the search's own state, which no other user of
+//! the core sees: its budgets, its trail, the facts it applies, whether its extended moves are on,
+//! and what it traces. [`run`] makes one for a goal and returns what it found; nothing of it
+//! survives the call. Before 2026-12-16 this state lived in fields of [`Core`], and a mode flag
+//! there changed what head computation meant for every caller while it was set.
 
-use crate::core::{self, Core, Ex, E};
+use crate::core::{self, Core, Ex, LocalInfo, Transparency, E};
 use allium_kernel::env::ConstantKind;
 use allium_kernel::Name;
 use std::rc::Rc;
@@ -63,7 +71,7 @@ pub const FORWARD_LEMMAS: &[&str] = &["Nat.ble-past", "List.take-while-all"];
 pub const EXTENDED_LEMMAS: &[&str] = &["Nat.le-step"];
 
 /// [`FORWARD_LEMMAS`] as hypotheses: each fact and its statement.
-pub(crate) fn forward_facts(core: &mut Core) -> Vec<(Ex, Ex)> {
+pub fn forward_facts(core: &mut Core) -> Vec<(Ex, Ex)> {
     let mut out = Vec::new();
     for l in FORWARD_LEMMAS {
         if let Some(info) = core.env.get(&Name::new(l)) {
@@ -100,8 +108,124 @@ pub const PROOF_STEPS: u64 = 5_000;
 pub const PROOF_DEPTH: u32 = 24;
 pub const PROOF_ALLOWANCE: u64 = 10_000;
 
-/// Debugging only: print every goal the search tries (set around one obligation).
-pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What a search prints to standard error, for debugging only. Off by default; tests and the
+/// explorer's command line may turn it on for one search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    /// Every goal tried, every cut, case split and rewrite, and every dead end.
+    pub goals: bool,
+    /// With `goals`: every fact tried against a goal.
+    pub facts: bool,
+    /// With `goals`: the hypotheses at each dead end.
+    pub dead_hyps: bool,
+}
+
+/// How one search runs: its budgets, its moves and what it traces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// How deep a goal's argument may nest.
+    pub depth: u32,
+    /// How many goals it may try.
+    pub steps: u64,
+    /// How many costly moves it may make.
+    pub allowance: u64,
+    /// The moves for proofs that satisfy `Invariant` (allium-elab src/invariant.rs): when set,
+    /// the search applies these facts instead of [`LEMMAS`], and also takes the moves documented
+    /// above as "for proofs" (equal alternatives have equal fields, a fact's premise matched
+    /// against a hypothesis, the value a claim pins).
+    pub proof_moves: Option<Vec<String>>,
+    /// The extended moves for proofs that satisfy `Invariant` (2026-12-15): instantiating
+    /// every-value hypotheses at the values in scope, rewriting by equations, cases that keep
+    /// their equation, comparisons of numbers kept whole, folds kept whole, a statement's
+    /// condition searched for. The callers try them only after a search without them fails, so
+    /// every proof found before is found the same way.
+    pub extended: bool,
+    pub trace: Trace,
+}
+
+impl Options {
+    /// A bookkeeping obligation: at most [`SEARCH_STEPS`] goals and [`PLAIN_ALLOWANCE`] costly
+    /// moves.
+    pub fn plain(depth: u32) -> Options {
+        Options { depth, steps: SEARCH_STEPS, allowance: PLAIN_ALLOWANCE, proof_moves: None, extended: false, trace: Trace::default() }
+    }
+
+    /// A case of a step of a stronger claim (allium-elab src/pending.rs), where the argument is.
+    pub fn argument() -> Options {
+        Options { steps: ARGUMENT_STEPS, allowance: ARGUMENT_ALLOWANCE, ..Options::plain(12) }
+    }
+
+    /// An obligation of a proof that satisfies `Invariant`, with the moves for proofs applying
+    /// the facts `lemmas`.
+    pub fn proof(lemmas: &[String]) -> Options {
+        Options { steps: PROOF_STEPS, allowance: PROOF_ALLOWANCE, proof_moves: Some(lemmas.to_vec()), ..Options::plain(12) }
+    }
+
+    /// The same search with the extended moves, deeper ([`PROOF_DEPTH`]).
+    pub fn extended(self) -> Options {
+        Options { depth: PROOF_DEPTH, extended: true, ..self }
+    }
+}
+
+/// What one search found.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    /// The proof, if it found one. It still goes to the kernel.
+    pub proof: Option<Ex>,
+    /// What the proof used (empty where it found none).
+    pub trail: Vec<String>,
+    /// How many goals it tried, and how many costly moves it made.
+    pub goals: u64,
+    pub costly: u64,
+    /// Whether it stopped because it had tried as many goals as it may.
+    pub ran_out: bool,
+}
+
+/// Try to prove `goal` from the hypotheses `given` (each a proof and its statement), as `opts`
+/// says. Past its budgets an obligation is left open, never guessed.
+pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Outcome {
+    let mut s = Search {
+        core,
+        steps: opts.steps,
+        clock: 0,
+        splits: 0,
+        allowance: opts.allowance,
+        lemmas: None,
+        proof_moves: opts.proof_moves.clone(),
+        trail: Vec::new(),
+        extended: opts.extended,
+        trace: opts.trace,
+    };
+    let mut hyps = Vec::new();
+    for (p, t) in given {
+        s.push_hyp(&mut hyps, p.clone(), t.clone());
+    }
+    let proof = s.search(&mut hyps, goal, opts.depth, 0);
+    let trail = if proof.is_some() { std::mem::take(&mut s.trail) } else { Vec::new() };
+    Outcome { proof, trail, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, ran_out: s.steps == 0 }
+}
+
+/// One proof search: the core it works in, and its own state.
+pub(crate) struct Search<'c> {
+    core: &'c mut Core,
+    /// Goals it may still try.
+    steps: u64,
+    /// Counts hypotheses as the search adds them (which pairs forward chaining has tried).
+    clock: u64,
+    /// Cases on a stuck choice taken along the current path.
+    splits: u32,
+    /// The costly moves it may still make.
+    allowance: u64,
+    /// The statements of the prelude facts it applies, once read.
+    lemmas: Option<Vec<(String, Ex)>>,
+    /// See [`Options::proof_moves`].
+    proof_moves: Option<Vec<String>>,
+    /// What its proof used, as it stands (moves on abandoned paths removed).
+    trail: Vec<String>,
+    /// See [`Options::extended`].
+    extended: bool,
+    trace: Trace,
+}
 
 #[derive(Clone)]
 struct Hyp {
@@ -122,16 +246,96 @@ struct Hyp {
     mp_tried: bool,
 }
 
-impl Core {
-    /// Try to prove `goal`. The result, if any, still goes to the kernel. The search gives up
-    /// after [`SEARCH_STEPS`] goals: past that, an obligation is left open, never guessed.
-    pub fn auto(&mut self, goal: &Ex, depth: u32) -> Option<Ex> {
-        self.auto_with(&[], goal, depth, SEARCH_STEPS, PLAIN_ALLOWANCE)
+/// The core's operations, as the search uses them: computing at the head, inferring a type and
+/// unifying unfold as the search's moves say ([`Transparency::FoldsOpaque`] under the extended
+/// moves); the rest are the core's own.
+impl Search<'_> {
+    fn transparency(&self) -> Transparency {
+        if self.extended {
+            Transparency::FoldsOpaque
+        } else {
+            Transparency::All
+        }
     }
+    fn whnf(&mut self, e: &Ex) -> Ex {
+        let t = self.transparency();
+        self.core.whnf_in(e, t)
+    }
+    fn infer(&mut self, e: &Ex) -> Result<Ex, String> {
+        let t = self.transparency();
+        self.core.infer_in(e, t)
+    }
+    fn is_prop(&mut self, ty: &Ex) -> bool {
+        let t = self.transparency();
+        self.core.is_prop_in(ty, t)
+    }
+    fn unify_normal(&mut self, a: &Ex, b: &Ex) -> bool {
+        let t = self.transparency();
+        self.core.unify_normal_in(a, b, t)
+    }
+    fn defeq(&self, a: &Ex, b: &Ex) -> bool {
+        self.core.defeq(a, b)
+    }
+    fn normalise(&mut self, e: &Ex) -> Ex {
+        self.core.normalise(e)
+    }
+    fn normalise_arith(&mut self, e: &Ex) -> Ex {
+        self.core.normalise_arith(e)
+    }
+    fn fresh_local(&mut self, name: &str, ty: Ex) -> u32 {
+        self.core.fresh_local(name, ty)
+    }
+    fn local_info(&self, id: u32) -> &LocalInfo {
+        self.core.local_info(id)
+    }
+    fn new_meta(&mut self, ty: Ex, what: &str) -> Ex {
+        self.core.new_meta(ty, what)
+    }
+    fn snapshot(&self) -> Vec<Option<Ex>> {
+        self.core.snapshot()
+    }
+    fn restore(&mut self, snap: Vec<Option<Ex>>) {
+        self.core.restore(snap)
+    }
+    fn lam(&self, x: u32, body: Ex) -> Ex {
+        self.core.lam(x, body)
+    }
+    fn lams(&self, xs: &[u32], body: Ex) -> Ex {
+        self.core.lams(xs, body)
+    }
+    fn pi(&self, x: u32, body: Ex) -> Ex {
+        self.core.pi(x, body)
+    }
+    fn subst(&self, e: &Ex, x: u32, v: &Ex) -> Ex {
+        self.core.subst(e, x, v)
+    }
+    fn zonk(&self, e: &Ex) -> Ex {
+        self.core.zonk(e)
+    }
+    fn has_unsolved(&self, e: &Ex) -> Option<u32> {
+        self.core.has_unsolved(e)
+    }
+    fn abstract_term(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
+        self.core.abstract_term(e, target, x)
+    }
+    fn abstract_term_alpha(&self, e: &Ex, target: &Ex, x: u32) -> Ex {
+        self.core.abstract_term_alpha(e, target, x)
+    }
+    fn read_kernel(&mut self, t: &allium_kernel::Term) -> Ex {
+        self.core.from_kernel(t)
+    }
+    fn shown_term(&self, e: &Ex) -> String {
+        shown_term(self.core, e)
+    }
+    fn pretty(&self, e: &Ex) -> String {
+        pretty(self.core, e)
+    }
+}
 
+impl Search<'_> {
     /// The normal form the search reads: in a proof that satisfies `Invariant`, with comparisons
     /// of numbers kept whole ([`Core::normalise_arith`]).
-    pub(crate) fn nf(&mut self, e: &Ex) -> Ex {
+    fn nf(&mut self, e: &Ex) -> Ex {
         if self.extended {
             self.normalise_arith(e)
         } else {
@@ -139,45 +343,13 @@ impl Core {
         }
     }
 
-    /// Turn the extended moves (2026-12-15) on or off; the facts applied change with them.
-    pub(crate) fn set_extended(&mut self, on: bool) {
-        if self.extended != on {
-            self.extended = on;
-            self.lemmas = None;
-        }
-    }
-
     /// Take one costly move from the allowance, if any is left.
     fn costly(&mut self) -> bool {
-        if self.search_costly == 0 {
+        if self.allowance == 0 {
             return false;
         }
-        self.search_costly -= 1;
+        self.allowance -= 1;
         true
-    }
-
-    /// Try to prove `goal` from the hypotheses given (each a proof and its statement), trying
-    /// at most `steps` goals and making at most `allowance` costly moves.
-    pub fn auto_with(&mut self, given: &[(Ex, Ex)], goal: &Ex, depth: u32, steps: u64, allowance: u64) -> Option<Ex> {
-        let mut hyps = Vec::new();
-        for (p, t) in given {
-            self.push_hyp(&mut hyps, p.clone(), t.clone());
-        }
-        self.search_steps = steps;
-        self.search_splits = 0;
-        self.search_costly = allowance;
-        self.trail.clear();
-        self.search(&mut hyps, goal, depth, 0)
-    }
-
-    /// Search with the moves for proofs that satisfy `Invariant`, applying exactly the facts
-    /// `lemmas` (all of [`PROOF_LEMMAS`], or a recorded proof's own when it is replayed), or
-    /// without them (`None`).
-    pub fn set_proof_moves(&mut self, lemmas: Option<Vec<String>>) {
-        if self.proof_moves != lemmas {
-            self.proof_moves = lemmas;
-            self.lemmas = None;
-        }
     }
 
     /// A hypothesis's statement in normal form (worked out once).
@@ -203,9 +375,9 @@ impl Core {
                 names.extend(EXTENDED_LEMMAS.iter().map(|l| l.to_string()));
             }
             for l in &names {
-                if let Some(info) = self.env.get(&Name::new(l)) {
+                if let Some(info) = self.core.env.get(&Name::new(l)) {
                     let ty = info.ty.clone();
-                    let ty = self.from_kernel(&ty);
+                    let ty = self.read_kernel(&ty);
                     let w = self.whnf(&ty);
                     out.push((l.clone(), w));
                 }
@@ -216,8 +388,8 @@ impl Core {
     }
 
     fn tick(&mut self) -> u64 {
-        self.search_clock += 1;
-        self.search_clock
+        self.clock += 1;
+        self.clock
     }
 
     fn push_hyp(&mut self, hyps: &mut Vec<Hyp>, proof: Ex, ty: Ex) {
@@ -250,12 +422,12 @@ impl Core {
         if ca != cb {
             return out;
         }
-        let Some(info) = self.env.get(&Name::new(ca)) else { return out };
+        let Some(info) = self.core.env.get(&Name::new(ca)) else { return out };
         let ConstantKind::Constructor { inductive, index, nparams, nfields } = info.kind.clone() else { return out };
         if xs.len() != nparams + nfields || ys.len() != xs.len() || nfields == 0 {
             return out;
         }
-        let Some(ConstantKind::Inductive(ind)) = self.env.get(&inductive).map(|i| i.kind.clone()) else { return out };
+        let Some(ConstantKind::Inductive(ind)) = self.core.env.get(&inductive).map(|i| i.kind.clone()) else { return out };
         if ind.nindices != 0 {
             return out;
         }
@@ -319,7 +491,7 @@ impl Core {
         // The goal, in normal form, is `all-equal` unfolded; look for the fact's conclusion there
         // rather than by name.
         let lemma = Name::new("List.agree-all-equal");
-        self.env.get(&lemma)?;
+        self.core.env.get(&lemma)?;
         let mut in_scope = Vec::new();
         free_locals(&self.nf(goal), &mut Vec::new(), &mut in_scope);
         for h in hyps.iter() {
@@ -381,53 +553,6 @@ impl Core {
         None
     }
 
-    /// Debugging only: a term with each projection of the state (`State.rec ... field s`) shown
-    /// as `field s`.
-    pub(crate) fn pretty(&self, e: &Ex) -> String {
-        fn fold(e: &Ex) -> Ex {
-            let (head, args) = core::spine(e);
-            if core::const_name(&head).is_some_and(|n| n.ends_with("State.rec")) && args.len() >= 3 {
-                let mut body = args[1].clone();
-                let mut names = Vec::new();
-                while let E::Lam(x, _, b) = &*body.clone() {
-                    names.push(*x);
-                    body = b.clone();
-                }
-                if let E::Local(f) = &*body {
-                    if names.contains(f) {
-                        let mut out = core::local(*f);
-                        for a in &args[2..] {
-                            out = core::app(out, fold(a));
-                        }
-                        return out;
-                    }
-                }
-            }
-            match &**e {
-                E::App(f, a) => core::app(fold(f), fold(a)),
-                E::Lam(x, t, b) => Rc::new(E::Lam(*x, fold(t), fold(b))),
-                E::Pi(x, t, b) => Rc::new(E::Pi(*x, fold(t), fold(b))),
-                _ => e.clone(),
-            }
-        }
-        self.shown_term(&fold(e))
-    }
-
-    /// A term as the proof record shows it: the kernel's form, with the component's prefix off.
-    pub(crate) fn shown_term(&self, e: &Ex) -> String {
-        // Locals by their names.
-        let mut free = Vec::new();
-        free_locals(e, &mut Vec::new(), &mut free);
-        let mut e = e.clone();
-        for x in free {
-            let name = self.local_info(x).name.clone();
-            e = self.subst(&e, x, &core::cnst(&name));
-        }
-        let t = self.to_kernel(&e);
-        let s = allium_kernel::format::print_term(&t, &[]);
-        strip_component(&s)
-    }
-
     /// `chained`: the clock when forward chaining last ran above this goal. What a failed
     /// search noted in the trail is taken back out.
     fn search(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
@@ -440,15 +565,15 @@ impl Core {
     }
 
     fn search_goal(&mut self, hyps: &mut Vec<Hyp>, goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
-        if depth == 0 || self.search_steps == 0 {
-            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("CUT depth={depth} steps={} splits={} costly={}", self.search_steps, self.search_splits, self.search_costly);
+        if depth == 0 || self.steps == 0 {
+            if self.trace.goals {
+                eprintln!("CUT depth={depth} steps={} splits={} costly={}", self.steps, self.splits, self.allowance);
             }
             return None;
         }
-        self.search_steps -= 1;
+        self.steps -= 1;
         let g = self.whnf(goal);
-        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.trace.goals {
             let hs: Vec<String> = hyps.iter().map(|h| self.shown_term(&h.ty)).collect();
             eprintln!("GOAL d{depth} {}\n   HYPS {}", self.shown_term(&g), hs.join("\n        "));
         }
@@ -564,7 +689,7 @@ impl Core {
         }
         // A hypothesis `(every x. P(x)) implies Q` (an invariant with a condition): its condition
         // searched for once, from what is at hand (proofs only); with it, `Q` joins.
-        if self.extended && self.search_costly > 0 {
+        if self.extended && self.allowance > 0 {
             for i in 0..hyps.len() {
                 if hyps[i].mp_tried {
                     continue;
@@ -594,10 +719,10 @@ impl Core {
         }
         // An every-value hypothesis with no premise at the values in scope (proofs only), then
         // the search goes on with what it gives.
-        let now = self.search_clock;
+        let now = self.clock;
         let mark = hyps.len();
         let inst_marks: Vec<usize> = hyps.iter().map(|h| h.inst.len()).collect();
-        if self.extended && self.search_costly > 0 && self.instantiate(hyps, &g) {
+        if self.extended && self.allowance > 0 && self.instantiate(hyps, &g) {
             self.costly();
             // Forward chaining has not run since `chained`: what instantiation adds is chained with
             // every hypothesis, old or new, not only with the new ones.
@@ -611,7 +736,7 @@ impl Core {
             return r;
         }
         // What the hypotheses give together (forward chaining), then the search goes on with it.
-        if self.search_costly > 0 && self.forward(hyps, chained) {
+        if self.allowance > 0 && self.forward(hyps, chained) {
             self.costly();
             let r = self.search(hyps, goal, depth, now);
             hyps.truncate(mark);
@@ -674,9 +799,9 @@ impl Core {
         }
         // Cases on a choice the goal or a hypothesis is stuck on.
         let r = self.split(hyps, &target, depth, chained);
-        if r.is_none() && TRACE.load(std::sync::atomic::Ordering::Relaxed) {
-            let gnf = self.nf(goal); eprintln!("DEAD d{depth} splits={} costly={} {}", self.search_splits, self.search_costly, self.pretty(&gnf));
-            if std::env::var("ALLIUM_TRACE_DEAD_HYPS").is_ok() {
+        if r.is_none() && self.trace.goals {
+            let gnf = self.nf(goal); eprintln!("DEAD d{depth} splits={} costly={} {}", self.splits, self.allowance, self.pretty(&gnf));
+            if self.trace.dead_hyps {
                 for h in hyps.iter() {
                     let n = self.nf(&h.ty);
                     eprintln!("    DH{} {}", if h.used { "*" } else { "" }, self.pretty(&n));
@@ -708,7 +833,7 @@ impl Core {
     /// with `k > j`), along `Nat.le-trans`, `Nat.le-of-succ-le` and `Nat.lt-irrefl`.
     fn comparisons_contradict(&mut self, hyps: &mut [Hyp]) -> Option<Ex> {
         for l in ["Nat.le-trans", "Nat.le-of-succ-le", "Nat.lt-irrefl"] {
-            self.env.get(&Name::new(l))?;
+            self.core.env.get(&Name::new(l))?;
         }
         // Each comparison `a <= b` (or `a < b`, which is `a + 1 <= b`) with its proof.
         let mut edges: Vec<(Ex, Ex, Ex)> = Vec::new();
@@ -818,7 +943,7 @@ impl Core {
         let w = self.whnf(ty);
         let (dhead, dparams) = core::spine(&w);
         let E::Const(dname, _) = &*dhead else { return None };
-        let ConstantKind::Inductive(ind) = &self.env.get(dname)?.kind else {
+        let ConstantKind::Inductive(ind) = &self.core.env.get(dname)?.kind else {
             return None;
         };
         if ind.nindices != 0 || dparams.len() != ind.nparams {
@@ -853,7 +978,7 @@ impl Core {
         let w = self.whnf(e);
         let (head, _) = core::spine(&w);
         let E::Const(n, _) = &*head else { return None };
-        match &self.env.get(n)?.kind {
+        match &self.core.env.get(n)?.kind {
             ConstantKind::Constructor { index, .. } => Some((n.clone(), *index)),
             _ => None,
         }
@@ -997,7 +1122,7 @@ impl Core {
             let norms: Vec<Ex> = (0..hyps.len()).map(|j| self.norm_of(hyps, j)).collect();
             let in_goal = contains_alpha(&gn, &a);
             let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| *j != i && contains_alpha(&norms[*j], &a)).collect();
-            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.trace.goals {
                 eprintln!("REWRITE? {} in_goal={in_goal} in_hyps={in_hyps:?}", self.shown_term(&a).chars().take(100).collect::<String>());
             }
             if !in_goal && in_hyps.is_empty() {
@@ -1068,9 +1193,9 @@ impl Core {
             (Some("List.nil"), 1) => ("List.reduce-nil", core::apps(core::cnst("List.reduce-nil"), [a, b_ty.clone(), z.clone(), f]), z),
             _ => return None,
         };
-        self.env.get(&Name::new(lemma))?;
+        self.core.env.get(&Name::new(lemma))?;
         let in_hyps: Vec<usize> = (0..hyps.len()).filter(|j| contains_alpha(&norms[*j], &fold)).collect();
-        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.trace.goals {
             eprintln!("FOLD {lemma} in_goal={} in_hyps={in_hyps:?}", contains_alpha(&gn, &fold));
         }
         let mark = self.trail.len();
@@ -1086,7 +1211,7 @@ impl Core {
     /// 2026-12-15). `None` where there is none, or no case may be taken.
     fn split_stuck_statement(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Option<Ex>> {
         let limit = PROOF_SPLITS;
-        if self.search_splits >= limit {
+        if self.splits >= limit {
             return None;
         }
         let mut scrut = None;
@@ -1107,9 +1232,9 @@ impl Core {
         let gn = self.nf(goal);
         let hn: Vec<Ex> = (0..hyps.len()).map(|i| self.norm_of(hyps, i)).collect();
         let scrut = self.nf(&scrut);
-        self.search_splits += 1;
+        self.splits += 1;
         let r = self.split_on(hyps, &gn, &hn, scrut, depth, chained);
-        self.search_splits -= 1;
+        self.splits -= 1;
         Some(r)
     }
 
@@ -1118,7 +1243,7 @@ impl Core {
     fn stuck_head(&mut self, w: &Ex) -> Option<Ex> {
         let (head, args) = core::spine(w);
         let E::Const(n, _) = &*head else { return None };
-        let ConstantKind::Recursor(r) = &self.env.get(n)?.kind else { return None };
+        let ConstantKind::Recursor(r) = &self.core.env.get(n)?.kind else { return None };
         let r = r.clone();
         let k = r.major_index();
         if args.len() <= k || r.nindices != 0 || r.prop_only.is_some() || !self.splittable(&r.inductive) {
@@ -1276,7 +1401,7 @@ impl Core {
                 added += 1;
             }
         }
-        if added > 0 && TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if added > 0 && self.trace.goals {
             eprintln!("INSTANTIATED {added}");
         }
         if added > 0 {
@@ -1344,7 +1469,7 @@ impl Core {
         }
         let concl = if self.extended { self.nf(&stated) } else { self.nf(&t) };
         let target = self.nf(goal);
-        if TRACE.load(std::sync::atomic::Ordering::Relaxed) && std::env::var("ALLIUM_TRACE_FACTS").is_ok() {
+        if self.trace.goals && self.trace.facts {
             eprintln!("FACT? {} vs {}", self.pretty(&concl).chars().take(200).collect::<String>(), self.pretty(&target).chars().take(200).collect::<String>());
         }
         if !self.unify_normal(&concl, &target) {
@@ -1413,12 +1538,12 @@ impl Core {
     /// the goal into each case.
     fn split(&mut self, hyps: &mut [Hyp], goal: &Ex, depth: u32, chained: u64) -> Option<Ex> {
         let limit = if self.extended { PROOF_SPLITS } else { SPLITS };
-        if self.search_splits >= limit || !self.costly() {
+        if self.splits >= limit || !self.costly() {
             return None;
         }
-        self.search_splits += 1;
+        self.splits += 1;
         let r = self.split_in(hyps, goal, depth, chained);
-        self.search_splits -= 1;
+        self.splits -= 1;
         r
     }
 
@@ -1446,27 +1571,27 @@ impl Core {
         let (rank, scrut) = keyed.into_iter().next()?;
         let free = rank == 0;
         if free {
-            self.search_splits -= 1;
+            self.splits -= 1;
         }
         let r = self.split_on(hyps, &gn, &hn, scrut, depth, chained);
         if free {
-            self.search_splits += 1;
+            self.splits += 1;
         }
         r
     }
 
     fn split_on(&mut self, hyps: &mut [Hyp], gn: &Ex, hn: &[Ex], scrut: Ex, depth: u32, chained: u64) -> Option<Ex> {
         let gn = gn.clone();
-        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.trace.goals {
             eprintln!("SPLIT d{depth} on {}", self.shown_term(&scrut));
         }
         let sty = self.infer(&scrut).ok()?;
         let sty = self.whnf(&sty);
         let (ihead, iparams) = core::spine(&sty);
         let E::Const(iname, _) = &*ihead else { return None };
-        let ConstantKind::Inductive(ind) = &self.env.get(iname)?.kind else { return None };
+        let ConstantKind::Inductive(ind) = &self.core.env.get(iname)?.kind else { return None };
         let ind = ind.clone();
-        let rec_info = self.env.get(&ind.recursor)?.clone();
+        let rec_info = self.core.env.get(&ind.recursor)?.clone();
         let rec = if rec_info.level_params.is_empty() { Rc::new(E::Const(ind.recursor.clone(), vec![])) } else { core::cnst_l(ind.recursor.as_str(), 0) };
         // Revert the hypotheses that mention it.
         let mut reverted = Vec::new();
@@ -1478,7 +1603,7 @@ impl Core {
                 kept.push(h.clone());
             }
         }
-        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.trace.goals {
             eprintln!("  reverted {} of {}", reverted.len(), hyps.len());
         }
         let o = self.fresh_local("o", sty.clone());
@@ -1522,7 +1647,7 @@ impl Core {
                 }
             }
             let case = self.search(&mut sub, &mt, depth - 1, chained);
-            if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.trace.goals {
                 eprintln!("CASE d{depth} {} -> {}", self.shown_term(&mt).chars().take(200).collect::<String>(), case.is_some());
                 if case.is_none() {
                     for h in sub.iter() {
@@ -1569,7 +1694,7 @@ impl Core {
             E::App(..) => {
                 let (head, args) = core::spine(e);
                 if let E::Const(n, _) = &*head {
-                    if let Some(info) = self.env.get(n) {
+                    if let Some(info) = self.core.env.get(n) {
                         if let ConstantKind::Recursor(r) = &info.kind {
                             let r = r.clone();
                             let k = r.major_index();
@@ -1604,20 +1729,67 @@ impl Core {
     /// A choice worth splitting on: several alternatives, none of which holds another value
     /// of the same type (a sequence is not split: it would need induction).
     fn splittable(&self, ind: &Name) -> bool {
-        let Some(info) = self.env.get(ind) else { return false };
+        let Some(info) = self.core.env.get(ind) else { return false };
         let ConstantKind::Inductive(v) = &info.kind else { return false };
         if v.nindices != 0 || v.ctors.len() < 2 {
             return false;
         }
         // The type itself appears in each constructor's result; a recursive field would make it
         // appear in a field too.
-        v.ctors.iter().all(|c| self.env.get(c).is_some_and(|ci| count_const(&ci.ty, ind) <= 1))
+        v.ctors.iter().all(|c| self.core.env.get(c).is_some_and(|ci| count_const(&ci.ty, ind) <= 1))
     }
+}
+
+/// Debugging only: a term with each projection of the state (`State.rec ... field s`) shown
+/// as `field s`.
+pub fn pretty(core: &Core, e: &Ex) -> String {
+    fn fold(e: &Ex) -> Ex {
+        let (head, args) = core::spine(e);
+        if core::const_name(&head).is_some_and(|n| n.ends_with("State.rec")) && args.len() >= 3 {
+            let mut body = args[1].clone();
+            let mut names = Vec::new();
+            while let E::Lam(x, _, b) = &*body.clone() {
+                names.push(*x);
+                body = b.clone();
+            }
+            if let E::Local(f) = &*body {
+                if names.contains(f) {
+                    let mut out = core::local(*f);
+                    for a in &args[2..] {
+                        out = core::app(out, fold(a));
+                    }
+                    return out;
+                }
+            }
+        }
+        match &**e {
+            E::App(f, a) => core::app(fold(f), fold(a)),
+            E::Lam(x, t, b) => Rc::new(E::Lam(*x, fold(t), fold(b))),
+            E::Pi(x, t, b) => Rc::new(E::Pi(*x, fold(t), fold(b))),
+            _ => e.clone(),
+        }
+    }
+    shown_term(core, &fold(e))
+}
+
+/// A term as the proof record shows it: the kernel's form, with the component's prefix off.
+pub fn shown_term(core: &Core, e: &Ex) -> String {
+    // Locals by their names.
+    let mut free = Vec::new();
+    free_locals(e, &mut Vec::new(), &mut free);
+    let mut e = e.clone();
+    for x in free {
+        let name = core.local_info(x).name.clone();
+        e = core.subst(&e, x, &core::cnst(&name));
+    }
+    let t = core.to_kernel(&e);
+    let s = allium_kernel::format::print_term(&t, &[]);
+    strip_component(&s)
 }
 
 /// `PaymentIntake.Transfer` reads `Transfer`: the component's prefix off every generated name
 /// (the first segment of a dotted name followed by an upper-case or lower-case word).
-pub(crate) fn strip_component(s: &str) -> String {
+pub fn strip_component(s: &str) -> String {
     let mut out = String::new();
     for tok in s.split_inclusive([' ', '(', ')']) {
         let (word, rest) = match tok.char_indices().last() {

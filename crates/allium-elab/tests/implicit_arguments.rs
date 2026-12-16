@@ -1,7 +1,7 @@
 //! Implicit arguments and unification, outside the kernel: proofs written without restating
 //! arguments elaborate to complete terms, which the kernel then checks.
 
-use allium_elab::preterm::{read_sexps, to_pre, Scope};
+use allium_elab::preterm::{read_sexps, to_pre, Elaborate, Scope};
 
 fn elab(goal: &str, proof: &str) -> Result<allium_kernel::Term, String> {
     let mut core = allium_elab::base_core();

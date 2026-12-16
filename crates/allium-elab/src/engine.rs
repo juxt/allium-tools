@@ -10,11 +10,12 @@
 
 use crate::core::{self, Core, Ex};
 use crate::record::fingerprint;
+use crate::search::{self, Options, Outcome, Trace};
 use crate::Elaborated;
 use std::collections::HashMap;
 
-/// How the elaborator runs the proof engine, for tests and measurements. The default changes
-/// nothing: no dump, the facts in their usual order.
+/// How the elaborator runs the proof engine, for tests, measurements and debugging. The default
+/// changes nothing: no dump, the facts in their usual order, nothing traced.
 #[derive(Clone, Debug, Default)]
 pub struct EngineSettings {
     /// Where every search and every declaration of a proof is recorded, if anywhere.
@@ -22,6 +23,32 @@ pub struct EngineSettings {
     /// Hand each search its hypotheses and facts in reverse order (the order-sensitivity
     /// measurement; never set outside it).
     pub reverse_facts: bool,
+    /// What to print while proving, for developers.
+    pub trace: TraceRequest,
+}
+
+/// What a developer asks to see of the search, for the obligations of proofs that satisfy
+/// `Invariant` (the explorer's command line reads it from `ALLIUM_TRACE_SEARCH`,
+/// `ALLIUM_TRACE_FACTS`, `ALLIUM_TRACE_DEAD_HYPS` and `ALLIUM_DEBUG_PROOF`; the library reads
+/// no environment).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TraceRequest {
+    /// Trace the extended search of every obligation whose headline contains this
+    /// (`complete` for the obligations `complete`).
+    pub search: Option<String>,
+    /// With a traced search, every fact tried against a goal.
+    pub facts: bool,
+    /// With a traced search, the hypotheses at each dead end.
+    pub dead_hyps: bool,
+    /// Print the goal of every obligation of a proof's `holds` the search leaves open.
+    pub open: bool,
+}
+
+impl TraceRequest {
+    /// The trace for one search: on where `picks` accepts what [`TraceRequest::search`] names.
+    pub fn for_search(&self, picks: impl Fn(&str) -> bool) -> Trace {
+        Trace { goals: self.search.as_deref().is_some_and(picks), facts: self.facts, dead_hyps: self.dead_hyps }
+    }
 }
 
 /// The records of every proof search and every proof declaration, in the order they ran.
@@ -72,79 +99,23 @@ pub(crate) fn term_digest(text: &str) -> String {
     format!("{} ({} chars)", fingerprint(text), text.len())
 }
 
-/// What one search was given and found.
-pub(crate) struct SearchRecord<'a> {
-    pub given: &'a [(Ex, Ex)],
-    pub goal: &'a Ex,
-    pub depth: u32,
-    pub steps: u64,
-    pub allowance: u64,
-    pub proof: Option<&'a Ex>,
-}
-
 impl Elaborated {
     /// Run the proof search on `goal` from the hypotheses `given` (each a proof and its
-    /// statement), at most `depth` deep, trying at most `steps` goals and `allowance` costly moves,
-    /// with the moves the core is set to. The result still goes to the kernel.
-    pub(crate) fn attempt(&mut self, given: &[(Ex, Ex)], goal: &Ex, depth: u32, steps: u64, allowance: u64) -> Option<Ex> {
+    /// statement), as `opts` says. A proof it finds still goes to the kernel.
+    pub(crate) fn attempt(&mut self, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Outcome {
         let mut given = given.to_vec();
-        let saved_moves = self.core.proof_moves.clone();
+        let mut opts = opts.clone();
         if self.engine.reverse_facts {
             given.reverse();
-            if let Some(ls) = &saved_moves {
-                let mut ls = ls.clone();
+            if let Some(ls) = opts.proof_moves.as_mut() {
                 ls.reverse();
-                self.core.set_proof_moves(Some(ls));
             }
         }
-        let proof = self.core.auto_with(&given, goal, depth, steps, allowance);
+        let out = search::run(&mut self.core, &given, goal, &opts);
         if self.engine.dump.is_some() {
-            let rec = SearchRecord { given: &given, goal, depth, steps, allowance, proof: proof.as_ref() };
-            let text = self.search_record(&rec);
+            let text = search_record(&self.core, &given, goal, &opts, &out);
             if let Some(d) = self.engine.dump.as_mut() {
                 d.records.push(text);
-            }
-        }
-        if self.engine.reverse_facts && saved_moves.is_some() {
-            self.core.set_proof_moves(saved_moves);
-        }
-        proof
-    }
-
-    fn search_record(&self, r: &SearchRecord) -> String {
-        let core = &self.core;
-        let mut terms: Vec<&Ex> = r.given.iter().map(|(_, t)| t).collect();
-        terms.push(r.goal);
-        let shown = printed(core, &terms);
-        let (goal, hyps) = shown.split_last().expect("the goal is printed");
-        let moves = match &core.proof_moves {
-            None => "plain".to_string(),
-            Some(ls) => format!("proof [{}]", ls.join(", ")),
-        };
-        let mut out = format!(
-            "search: depth {}, {} goals, {} costly, moves {moves}{}\n",
-            r.depth,
-            r.steps,
-            r.allowance,
-            if core.extended { ", extended" } else { "" }
-        );
-        for h in hyps {
-            out.push_str(&format!("  given {h}\n"));
-        }
-        out.push_str(&format!("  goal {goal}\n"));
-        let used = r.steps - core.search_steps;
-        let costly = r.allowance - core.search_costly;
-        match r.proof {
-            Some(p) => {
-                let p = printed(core, &[p]).remove(0);
-                out.push_str(&format!("  proved: {used} goals, {costly} costly; proof {}\n", term_digest(&p)));
-                for t in &core.trail {
-                    out.push_str(&format!("  used {t}\n"));
-                }
-            }
-            None => {
-                let why = if core.search_steps == 0 { "the goals ran out" } else { "no move closed it" };
-                out.push_str(&format!("  open: {used} goals, {costly} costly; {why}\n"));
             }
         }
         out
@@ -162,4 +133,41 @@ impl Elaborated {
             term_digest(&value)
         ));
     }
+}
+
+/// One search as the dump records it.
+fn search_record(core: &Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options, out: &Outcome) -> String {
+    let mut terms: Vec<&Ex> = given.iter().map(|(_, t)| t).collect();
+    terms.push(goal);
+    let shown = printed(core, &terms);
+    let (goal, hyps) = shown.split_last().expect("the goal is printed");
+    let moves = match &opts.proof_moves {
+        None => "plain".to_string(),
+        Some(ls) => format!("proof [{}]", ls.join(", ")),
+    };
+    let mut text = format!(
+        "search: depth {}, {} goals, {} costly, moves {moves}{}\n",
+        opts.depth,
+        opts.steps,
+        opts.allowance,
+        if opts.extended { ", extended" } else { "" }
+    );
+    for h in hyps {
+        text.push_str(&format!("  given {h}\n"));
+    }
+    text.push_str(&format!("  goal {goal}\n"));
+    match &out.proof {
+        Some(p) => {
+            let p = printed(core, &[p]).remove(0);
+            text.push_str(&format!("  proved: {} goals, {} costly; proof {}\n", out.goals, out.costly, term_digest(&p)));
+            for t in &out.trail {
+                text.push_str(&format!("  used {t}\n"));
+            }
+        }
+        None => {
+            let why = if out.ran_out { "the goals ran out" } else { "no move closed it" };
+            text.push_str(&format!("  open: {} goals, {} costly; {why}\n", out.goals, out.costly));
+        }
+    }
+    text
 }

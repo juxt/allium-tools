@@ -20,9 +20,12 @@
 //!
 //! Module map:
 //! * [`core`]: the elaborator's terms (locals, metavariables), reduction via the kernel's
-//!   evaluator, and first-order unification.
+//!   evaluator, and first-order unification; re-exported from the proof engine's crate
+//!   (`allium-prover`, split out on 2026-12-16), which the elaborator shares it with.
 //! * [`preterm`]: proofs as written, with holes and implicit arguments; [`implicits`] says which.
-//! * `auto`: the small proof search for bookkeeping obligations.
+//! * [`search`]: the proof search for obligations (the proof engine, `allium-prover`; its state
+//!   is a value of its own, never the core's); [`engine`] is how the elaborator runs it and
+//!   records it.
 //! * [`compose`]: a component, the providers its deployment binds, its state placement and its
 //!   processes flattened into one component, one per point of the design space;
 //!   [`compose::call`] for the form of 2026-12-11 (a header of typed parameters, state declared
@@ -37,11 +40,10 @@
 
 #![forbid(unsafe_code)]
 
-mod auto;
 pub mod behaviour;
 pub mod computed;
 pub mod compose;
-pub mod core;
+pub use allium_prover::core;
 pub mod elab;
 pub mod engine;
 pub mod error;
@@ -56,6 +58,7 @@ mod probability;
 pub mod proofs;
 pub mod record;
 pub mod report;
+pub use allium_prover::search;
 pub mod system;
 
 pub use behaviour::{ClaimInfo, ClaimRole, Origin, Transition};

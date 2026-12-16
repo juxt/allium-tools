@@ -325,6 +325,40 @@ fn outcomes(designs: &[ProvedDesign]) -> std::collections::BTreeMap<String, bool
     out
 }
 
+/// Each search's result line in the dumps, in the order the searches ran (`proved: 12 goals, 3
+/// costly; proof ...` or `open: ...`): what the search spent, and where it got to.
+fn search_lines(designs: &[ProvedDesign]) -> Vec<String> {
+    designs
+        .iter()
+        .flat_map(|d| d.e.engine.dump.as_ref().map(|x| x.text()).unwrap_or_default().lines().filter(|l| l.starts_with("  proved:") || l.starts_with("  open:")).map(String::from).collect::<Vec<_>>())
+        .collect()
+}
+
+/// How many searches differ between two runs: position by position where the searches run in the
+/// same order, else as multisets (a reordered spec runs them in another order).
+fn searches_changed(base: &[String], now: &[String], aligned: bool) -> usize {
+    if aligned && base.len() == now.len() {
+        return base.iter().zip(now).filter(|(a, b)| a != b).count();
+    }
+    let mut a = base.to_vec();
+    let mut b = now.to_vec();
+    a.sort();
+    b.sort();
+    let (mut i, mut j, mut same) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => {
+                same += 1;
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    a.len().max(b.len()) - same
+}
+
 /// The members of `kinds` in each component, in reverse order among themselves (each keeps the
 /// positions its kind occupies).
 fn reverse_members(src: &str, kinds: &dyn Fn(&allium_surface::ast::Member) -> bool) -> String {
@@ -357,7 +391,9 @@ fn order_sensitivity_is_measured() {
     let mut report = Vec::new();
     for name in names {
         let s = specimen(name);
-        let base = outcomes(&prove(&s, &EngineSettings::default()));
+        let base_designs = prove(&s, &EngineSettings::default());
+        let base = outcomes(&base_designs);
+        let base_searches = search_lines(&base_designs);
         // The printer must reproduce the spec exactly, or the reordered runs measure the printer.
         let printed = Specimen { src: allium_surface::printer::print(&allium_surface::parse(&s.src).unwrap()), ..specimen(name) };
         assert_eq!(outcomes(&prove(&printed, &EngineSettings::default())), base, "{name}: the printed spec proves differently");
@@ -367,6 +403,8 @@ fn order_sensitivity_is_measured() {
             ("givens, actions and claims reversed", Specimen { src: reverse_members(&s.src, &decls), ..specimen(name) }, EngineSettings::default()),
         ];
         for (what, v, engine) in variants {
+            let aligned = engine.reverse_facts;
+            let engine = EngineSettings { dump: Some(Dump::default()), ..engine };
             let line = match prove_only(&v.src, &v.opts, &v.req, &engine) {
                 Err(e) => format!("{name}: {what}: does not elaborate ({})", e.first().cloned().unwrap_or_default()),
                 Ok(ds) => {
@@ -375,14 +413,18 @@ fn order_sensitivity_is_measured() {
                     let changed: Vec<&&String> = compared.iter().filter(|k| base[**k] != now[**k]).collect();
                     let gained = changed.iter().filter(|k| now[***k]).count();
                     let verdicts = changed.iter().filter(|k| k.ends_with("| verdict")).count();
+                    let searches = search_lines(&ds);
                     format!(
-                        "{name}: {what}: {} of {} outcomes changed ({} now closed, {} now open; {} of them verdicts); {} not comparable",
+                        "{name}: {what}: {} of {} outcomes changed ({} now closed, {} now open; {} of them verdicts), {} not comparable; {} of {} searches spent differently ({} searches now)",
                         changed.len(),
                         compared.len(),
                         gained,
                         changed.len() - gained,
                         verdicts,
-                        base.len() - compared.len()
+                        base.len() - compared.len(),
+                        searches_changed(&base_searches, &searches, aligned),
+                        base_searches.len(),
+                        searches.len()
                     )
                 }
             };

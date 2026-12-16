@@ -9,3 +9,4 @@ description = "Elaborates Allium's surface specs into proof-kernel terms (provis
 [dependencies]
 allium-surface = { path = "../allium-surface" }
 allium-kernel = { path = "../allium-kernel" }
+allium-prover = { path = "../allium-prover" }

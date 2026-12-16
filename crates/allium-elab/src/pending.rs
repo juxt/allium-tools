@@ -13,7 +13,7 @@
 //! steps whatever the claim says (`List.queue-append`, `List.queue-drop` in the prelude, checked
 //! by the kernel). What remains are the component's own steps, which add messages to the queue or
 //! change what the claim reads; each is split into cases by which prefix the log may take, and
-//! each case goes to the proof search ([`crate::auto`]) with the claim before the step at hand.
+//! each case goes to the proof search ([`crate::search`]) with the claim before the step at hand.
 //!
 //! Where the component has other claims of its own (private, in no contract it satisfies), a
 //! second stronger claim uses them as proof steps (2026-12-11: "a private guarantee used as a
@@ -331,7 +331,7 @@ impl Elaborated {
         let at = self.claim_over(&route.claim, cfg, &fields, ic, &m);
         let target = core::app(at.clone(), core::apps(core::cnst("List.concat"), [m.clone(), c0.clone(), nil.clone()]));
         let pf = self
-            .attempt(common, &target, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+            .attempt(common, &target, &crate::search::Options::argument()).proof
             .ok_or_else(|| format!("the search found no proof that `{}` holds at the start", route.claim))?;
         // every v. v = [] implies the claim with v appended.
         let list = core::app(core::cnst("List"), m.clone());
@@ -452,7 +452,7 @@ impl Elaborated {
             let imp = this.core.arrow(core::app(p.clone(), core::local(l)), core::app(qf.clone(), core::local(l)));
             let goal = this.core.pi(l, imp);
             this
-                .attempt(common, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+                .attempt(common, &goal, &crate::search::Options::argument()).proof
                 .ok_or_else(|| format!("{what} changes something `{}` reads besides the log: the search found no proof it keeps the claim", route.claim))
         };
         // The claim before the step, and each proof step, over the log with prefix `v` appended.
@@ -482,7 +482,7 @@ impl Elaborated {
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv)));
                 let goal = core::app(qf.clone(), concat(&core::local(v)));
                 let pf = self
-                    .attempt(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE)
+                    .attempt(&hyps, &goal, &crate::search::Options::argument()).proof
                     .ok_or_else(|| format!("{what} changes what `{}` reads: the search found no proof it keeps the claim, whichever part of `{}` the log takes", route.claim, route.queue))?;
                 Ok(self.core.lams(&[v, hv], pf))
             }
@@ -502,7 +502,7 @@ impl Elaborated {
                     let mut hyps = common.to_vec();
                     hyps.extend(at_all.iter().cloned());
                     let goal = core::app(qf.clone(), concat(w));
-                    let pf = self.attempt(&hyps, &goal, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
+                    let pf = self.attempt(&hyps, &goal, &crate::search::Options::argument()).proof.ok_or_else(|| {
                         format!(
                             "{what} adds {} to `{}`; in the case where the log takes {}: the search found no proof",
                             shown_list(added.len()),
@@ -518,7 +518,7 @@ impl Elaborated {
                 let mut hyps = common.to_vec();
                 hyps.extend(before_at(self, &core::local(v), &core::local(hv0)));
                 let goal_v = core::app(qf.clone(), concat(&core::local(v)));
-                let pf0 = self.attempt(&hyps, &goal_v, 12, crate::auto::ARGUMENT_STEPS, crate::auto::ARGUMENT_ALLOWANCE).ok_or_else(|| {
+                let pf0 = self.attempt(&hyps, &goal_v, &crate::search::Options::argument()).proof.ok_or_else(|| {
                     format!(
                         "{what} changes what `{}` reads; in the case where the log takes only messages pending before it: the search found no proof",
                         route.claim
@@ -553,7 +553,7 @@ impl Elaborated {
                     hyps.push((core::local(*b), self.core.local_info(*b).ty.clone()));
                 }
                 let goal = core::apps(core::cnst(&self.kn(&route.invariant)), [cfg.clone(), after.clone()]);
-                self.attempt(&hyps, &goal, 12, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE).ok_or(why)
+                self.attempt(&hyps, &goal, &crate::search::Options::plain(12)).proof.ok_or(why)
             }
         }
     }

@@ -1,0 +1,10 @@
+[package]
+name = "allium-prover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Allium's proof engine: the elaborator's term language and unifier, and the proof search (provisional; internal)"
+
+[dependencies]
+allium-kernel = { path = "../allium-kernel" }

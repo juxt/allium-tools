@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-elab", "crates/allium-explore", "crates/allium-pkg"]
+members = ["crates/allium-parser", "crates/allium-v4", "crates/allium", "crates/allium-wasm", "crates/allium-kernel", "crates/allium-surface", "crates/allium-prover", "crates/allium-elab", "crates/allium-explore", "crates/allium-pkg"]
 
 [workspace.package]
 version = "3.6.0"
@@ -16,4 +16,7 @@ opt-level = 3
 [profile.dev.package.allium-elab]
 opt-level = 3
 [profile.dev.package.allium-kernel]
+opt-level = 3
+# The proof engine, split from the elaborator on 2026-12-16: the same reason as the elaborator's.
+[profile.dev.package.allium-prover]
 opt-level = 3

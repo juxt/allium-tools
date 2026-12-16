@@ -115,35 +115,22 @@ pub struct Core {
     locals: Vec<LocalInfo>,
     metas: Vec<MetaInfo>,
     pub implicits: HashMap<Name, Vec<ArgKind>>,
-    /// Steps left to the current proof search ([`Core::auto`]).
-    pub(crate) search_steps: u64,
-    /// Counts hypotheses as the proof search adds them (which pairs forward chaining has tried).
-    pub(crate) search_clock: u64,
-    /// Cases on a stuck choice taken along the current path of the proof search.
-    pub(crate) search_splits: u32,
-    /// The costly moves the current proof search may still make.
-    pub(crate) search_costly: u64,
-    /// The statements of the prelude facts the proof search applies, once read.
-    pub(crate) lemmas: Option<Vec<(String, Ex)>>,
-    /// The moves for proofs that satisfy `Invariant` (allium-elab src/invariant.rs): when set,
-    /// the search applies these facts instead of [`crate::auto::LEMMAS`], and also takes the
-    /// moves `crate::auto` documents as "for proofs" (equal alternatives have equal fields, a
-    /// fact's premise matched against a hypothesis, the value a claim pins).
-    pub(crate) proof_moves: Option<Vec<String>>,
-    /// What the current search's proof used, as it stands (moves on abandoned paths removed).
-    pub(crate) trail: Vec<String>,
-    /// The environment the proof search normalises in where comparisons of numbers stay whole
-    /// ([`Core::normalise_arith`]), with the number of constants it was made from.
+    /// The environment comparisons of numbers stay whole in ([`Core::normalise_arith`]), with the
+    /// number of constants it was made from.
     opaque_env: Option<(usize, Rc<Environment>)>,
-    /// The environment the extended proof search computes heads in, where a fold stays a fold
-    /// ([`FOLD_OPAQUE`]), with the number of constants it was made from.
+    /// The environment folds stay whole in ([`Transparency::FoldsOpaque`]), with the number of
+    /// constants it was made from.
     fold_env: Option<(usize, Rc<Environment>)>,
-    /// The proof search's extended moves for proofs that satisfy `Invariant` (2026-12-15):
-    /// instantiating every-value hypotheses at the values in scope, rewriting by equations,
-    /// cases that keep their equation, comparisons of numbers kept whole, a statement's
-    /// condition searched for. Tried only after the search without them fails, so every proof
-    /// found before is found the same way.
-    pub(crate) extended: bool,
+}
+
+/// Which definitions computing at the head unfolds: every one, or every one but the folds of
+/// [`FOLD_OPAQUE`] (what the proof search's extended moves read, 2026-12-15). Head computation,
+/// type inference and unification take it per call; the plain forms ([`Core::whnf`],
+/// [`Core::infer`], [`Core::unify`]) unfold everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transparency {
+    All,
+    FoldsOpaque,
 }
 
 /// Comparisons of numbers the proof search reads as one comparison, not as their unfolding
@@ -166,16 +153,8 @@ impl Core {
             locals: Vec::new(),
             metas: Vec::new(),
             implicits: HashMap::new(),
-            search_steps: 0,
-            search_clock: 0,
-            search_splits: 0,
-            search_costly: 0,
-            lemmas: None,
-            proof_moves: None,
-            trail: Vec::new(),
             opaque_env: None,
             fold_env: None,
-            extended: false,
         }
     }
 
@@ -211,11 +190,11 @@ impl Core {
         &self.metas[id as usize]
     }
 
-    pub(crate) fn snapshot(&self) -> Vec<Option<Ex>> {
+    pub fn snapshot(&self) -> Vec<Option<Ex>> {
         self.metas.iter().map(|m| m.solution.clone()).collect()
     }
 
-    pub(crate) fn restore(&mut self, snap: Vec<Option<Ex>>) {
+    pub fn restore(&mut self, snap: Vec<Option<Ex>>) {
         for (m, s) in self.metas.iter_mut().zip(snap) {
             m.solution = s;
         }
@@ -486,8 +465,12 @@ impl Core {
 
     /// Weak head normal form, and whether anything reduced.
     pub fn whnf_changed(&mut self, e: &Ex) -> (Ex, bool) {
+        self.whnf_changed_in(e, Transparency::All)
+    }
+
+    fn whnf_changed_in(&mut self, e: &Ex, tr: Transparency) -> (Ex, bool) {
         let t = self.to_kernel(e);
-        let q = if self.extended {
+        let q = if tr == Transparency::FoldsOpaque {
             let env = self.fold_env();
             let v = conv::whnf(&env, &eval(&Env::empty(), &t));
             conv::quote(&env, 0, &v, false)
@@ -504,6 +487,11 @@ impl Core {
 
     pub fn whnf(&mut self, e: &Ex) -> Ex {
         self.whnf_changed(e).0
+    }
+
+    /// Weak head normal form, unfolding as `tr` says.
+    pub fn whnf_in(&mut self, e: &Ex, tr: Transparency) -> Ex {
+        self.whnf_changed_in(e, tr).0
     }
 
     /// Full normal form, unfolding every definition but the comparisons of numbers
@@ -576,6 +564,11 @@ impl Core {
     // ---- Type inference -------------------------------------------------------------------
 
     pub fn infer(&mut self, e: &Ex) -> Result<Ex, String> {
+        self.infer_in(e, Transparency::All)
+    }
+
+    /// The type of `e`, computing heads as `tr` says.
+    pub fn infer_in(&mut self, e: &Ex, tr: Transparency) -> Result<Ex, String> {
         match &**e {
             E::Sort(l) => Ok(sort(Level::succ(l.clone()))),
             E::Const(n, ls) => {
@@ -591,34 +584,43 @@ impl Core {
             E::Meta(m) => Ok(self.metas[*m as usize].ty.clone()),
             E::Nat(_) => Ok(cnst("Nat")),
             E::App(f, a) => {
-                let tf = self.infer(f)?;
-                match &*self.whnf(&tf) {
+                let tf = self.infer_in(f, tr)?;
+                match &*self.whnf_in(&tf, tr) {
                     E::Pi(x, _, b) => Ok(self.subst(b, *x, a)),
                     _ => Err("applied something that is not a function".to_string()),
                 }
             }
             E::Lam(x, t, b) => {
-                let tb = self.infer(b)?;
+                let tb = self.infer_in(b, tr)?;
                 Ok(Rc::new(E::Pi(*x, t.clone(), tb)))
             }
             E::Pi(_, t, b) => {
-                let u = self.sort_of(t)?;
-                let v = self.sort_of(b)?;
+                let u = self.sort_of_in(t, tr)?;
+                let v = self.sort_of_in(b, tr)?;
                 Ok(sort(Level::imax(u, v)))
             }
         }
     }
 
     pub fn sort_of(&mut self, ty: &Ex) -> Result<Level, String> {
-        let s = self.infer(ty)?;
-        match &*self.whnf(&s) {
+        self.sort_of_in(ty, Transparency::All)
+    }
+
+    fn sort_of_in(&mut self, ty: &Ex, tr: Transparency) -> Result<Level, String> {
+        let s = self.infer_in(ty, tr)?;
+        match &*self.whnf_in(&s, tr) {
             E::Sort(l) => Ok(l.clone()),
             _ => Err("expected a type".to_string()),
         }
     }
 
     pub fn is_prop(&mut self, ty: &Ex) -> bool {
-        matches!(self.sort_of(ty), Ok(l) if l.is_zero().unwrap_or(false))
+        self.is_prop_in(ty, Transparency::All)
+    }
+
+    /// Is `ty` a proposition, computing heads as `tr` says?
+    pub fn is_prop_in(&mut self, ty: &Ex, tr: Transparency) -> bool {
+        matches!(self.sort_of_in(ty, tr), Ok(l) if l.is_zero().unwrap_or(false))
     }
 
     // ---- Unification ----------------------------------------------------------------------
@@ -627,7 +629,7 @@ impl Core {
     /// assigned.
     pub fn unify(&mut self, a: &Ex, b: &Ex) -> bool {
         let snap = self.snapshot();
-        if self.unify_in(a, b, 0) {
+        if self.unify_at(a, b, 0, Transparency::All) {
             true
         } else {
             self.restore(snap);
@@ -638,8 +640,14 @@ impl Core {
     /// [`Core::unify`] for two terms in normal form: no unfolding, since neither side can
     /// compute further (the proof search unifies normal forms).
     pub fn unify_normal(&mut self, a: &Ex, b: &Ex) -> bool {
+        self.unify_normal_in(a, b, Transparency::All)
+    }
+
+    /// [`Core::unify_normal`], computing heads as `tr` says where solving a metavariable checks
+    /// its type.
+    pub fn unify_normal_in(&mut self, a: &Ex, b: &Ex, tr: Transparency) -> bool {
         let snap = self.snapshot();
-        if self.unify_rigid(a, b) {
+        if self.unify_rigid(a, b, tr) {
             true
         } else {
             self.restore(snap);
@@ -647,31 +655,31 @@ impl Core {
         }
     }
 
-    fn unify_rigid(&mut self, a: &Ex, b: &Ex) -> bool {
+    fn unify_rigid(&mut self, a: &Ex, b: &Ex, tr: Transparency) -> bool {
         let a = self.zonk_head(a);
         let b = self.zonk_head(b);
         if a == b {
             return true;
         }
         if let E::Meta(m) = &*a {
-            return self.assign(*m, &b);
+            return self.assign(*m, &b, tr);
         }
         if let E::Meta(m) = &*b {
-            return self.assign(*m, &a);
+            return self.assign(*m, &a, tr);
         }
-        if let Some(ok) = self.unify_pattern(&a, &b).or_else(|| self.unify_pattern(&b, &a)) {
+        if let Some(ok) = self.unify_pattern(&a, &b, tr).or_else(|| self.unify_pattern(&b, &a, tr)) {
             return ok;
         }
         match (&*a, &*b) {
-            (E::App(f1, x1), E::App(f2, x2)) => self.unify_rigid(f1, f2) && self.unify_rigid(x1, x2),
+            (E::App(f1, x1), E::App(f2, x2)) => self.unify_rigid(f1, f2, tr) && self.unify_rigid(x1, x2, tr),
             (E::Lam(x, t1, b1), E::Lam(y, t2, b2)) | (E::Pi(x, t1, b1), E::Pi(y, t2, b2)) => {
-                if !self.unify_rigid(t1, t2) {
+                if !self.unify_rigid(t1, t2, tr) {
                     return false;
                 }
                 let name = self.locals[*x as usize].name.clone();
                 let z = self.fresh_local(&name, t1.clone());
                 let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
-                self.unify_rigid(&b1, &b2)
+                self.unify_rigid(&b1, &b2, tr)
             }
             (E::Sort(u), E::Sort(v)) => u.is_equiv(v).unwrap_or(false),
             (E::Const(n, ls), E::Const(m, ks)) => n == m && ls == ks,
@@ -681,7 +689,7 @@ impl Core {
         }
     }
 
-    fn assign(&mut self, m: u32, v: &Ex) -> bool {
+    fn assign(&mut self, m: u32, v: &Ex, tr: Transparency) -> bool {
         let v = self.zonk(v);
         if self.occurs(m, &v) {
             return false;
@@ -693,8 +701,8 @@ impl Core {
         self.metas[m as usize].solution = Some(v.clone());
         // Keep the types in step, which is what solves metavariables in binder types.
         let mty = self.metas[m as usize].ty.clone();
-        if let Ok(vty) = self.infer(&v) {
-            if !self.unify_in(&mty, &vty, 1) {
+        if let Ok(vty) = self.infer_in(&v, tr) {
+            if !self.unify_at(&mty, &vty, 1, tr) {
                 self.metas[m as usize].solution = None;
                 return false;
             }
@@ -702,7 +710,7 @@ impl Core {
         true
     }
 
-    fn unify_in(&mut self, a: &Ex, b: &Ex, depth: u32) -> bool {
+    fn unify_at(&mut self, a: &Ex, b: &Ex, depth: u32, tr: Transparency) -> bool {
         if depth > 64 {
             return false;
         }
@@ -712,10 +720,10 @@ impl Core {
             return true;
         }
         if let E::Meta(m) = &*a {
-            return self.assign(*m, &b);
+            return self.assign(*m, &b, tr);
         }
         if let E::Meta(m) = &*b {
-            return self.assign(*m, &a);
+            return self.assign(*m, &a, tr);
         }
         let (za, zb) = (self.zonk(&a), self.zonk(&b));
         if self.has_unsolved(&za).is_none() && self.has_unsolved(&zb).is_none() {
@@ -723,7 +731,7 @@ impl Core {
         }
         // A pattern: an unknown function applied to distinct names bound here (`?R x = t`)
         // is solved by abstracting them (`?R := fun x => t`), as Miller's patterns are.
-        if let Some(ok) = self.unify_pattern(&za, &zb).or_else(|| self.unify_pattern(&zb, &za)) {
+        if let Some(ok) = self.unify_pattern(&za, &zb, tr).or_else(|| self.unify_pattern(&zb, &za, tr)) {
             return ok;
         }
         let snap = self.snapshot();
@@ -731,14 +739,14 @@ impl Core {
             // Structural descent always ends (the terms get smaller); only unfolding, below,
             // counts against the depth.
             (E::App(f1, x1), E::App(f2, x2)) => {
-                self.unify_in(f1, f2, depth) && self.unify_in(x1, x2, depth)
+                self.unify_at(f1, f2, depth, tr) && self.unify_at(x1, x2, depth, tr)
             }
             (E::Lam(x, t1, b1), E::Lam(y, t2, b2)) | (E::Pi(x, t1, b1), E::Pi(y, t2, b2)) => {
-                if self.unify_in(t1, t2, depth) {
+                if self.unify_at(t1, t2, depth, tr) {
                     let name = self.locals[*x as usize].name.clone();
                     let z = self.fresh_local(&name, t1.clone());
                     let (b1, b2) = (self.subst(b1, *x, &local(z)), self.subst(b2, *y, &local(z)));
-                    self.unify_in(&b1, &b2, depth)
+                    self.unify_at(&b1, &b2, depth, tr)
                 } else {
                     false
                 }
@@ -753,10 +761,10 @@ impl Core {
             return true;
         }
         self.restore(snap);
-        let (wa, ca) = self.whnf_changed(&za);
-        let (wb, cb) = self.whnf_changed(&zb);
+        let (wa, ca) = self.whnf_changed_in(&za, tr);
+        let (wb, cb) = self.whnf_changed_in(&zb, tr);
         if ca || cb {
-            self.unify_in(&wa, &wb, depth + 1)
+            self.unify_at(&wa, &wb, depth + 1, tr)
         } else {
             false
         }
@@ -764,7 +772,7 @@ impl Core {
 
     /// `?m x1 ... xn = t`, with `?m` unknown and the `xi` distinct locals: `?m := fun xs => t`.
     /// `None` if `a` is not of that shape.
-    fn unify_pattern(&mut self, a: &Ex, b: &Ex) -> Option<bool> {
+    fn unify_pattern(&mut self, a: &Ex, b: &Ex, tr: Transparency) -> Option<bool> {
         let (head, args) = spine(a);
         let E::Meta(m) = &*self.zonk_head(&head) else { return None };
         if args.is_empty() {
@@ -789,7 +797,7 @@ impl Core {
         }
         let v = self.lams(&binders, body);
         let m = *m;
-        if self.assign_pattern(m, &v) {
+        if self.assign_pattern(m, &v, tr) {
             Some(true)
         } else {
             self.restore(snap);
@@ -799,7 +807,7 @@ impl Core {
 
     /// Assign a pattern's solution: the binders it abstracts are its own, so only the locals
     /// free in it count against the unknown's scope.
-    fn assign_pattern(&mut self, m: u32, v: &Ex) -> bool {
+    fn assign_pattern(&mut self, m: u32, v: &Ex, tr: Transparency) -> bool {
         let v = self.zonk(v);
         if self.occurs(m, &v) {
             return false;
@@ -810,8 +818,8 @@ impl Core {
         }
         self.metas[m as usize].solution = Some(v.clone());
         let mty = self.metas[m as usize].ty.clone();
-        if let Ok(vty) = self.infer(&v) {
-            if !self.unify_in(&mty, &vty, 1) {
+        if let Ok(vty) = self.infer_in(&v, tr) {
+            if !self.unify_at(&mty, &vty, 1, tr) {
                 self.metas[m as usize].solution = None;
                 return false;
             }

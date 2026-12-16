@@ -662,6 +662,11 @@ fn rebuild(src: &str, opts: &Options, req: &Request, choice: &[(String, String)]
 
 /// [`run`], with the scope and cells chosen as `req` says.
 pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<String>> {
+    run_with_engine(src, opts, req, &allium_elab::engine::EngineSettings::default())
+}
+
+/// [`run_with`], with the proof engine run as `engine` says (tracing it, for developers).
+pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings) -> Result<Ledger, Vec<String>> {
     let given = opts;
     let Front { spec, libs, mut tool, elaborating, built } = front(src, opts, req)?;
     let mut opts = opts.clone();
@@ -680,6 +685,7 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
     let (mut record_notes, mut record_changed) = (Vec::new(), false);
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
+        e.engine = engine.clone();
         if let Some(r) = &opts.record {
             e.record = allium_elab::record::Book { enabled: true, accept: r.accept, entries: record_entries.clone(), cell: tag.clone(), notes: Vec::new(), changed: false };
         }

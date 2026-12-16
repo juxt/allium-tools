@@ -391,57 +391,38 @@ impl Elaborated {
                 }
             }
         }
-        self.core.set_proof_moves(Some(lemmas.to_vec()));
-        let facts = self.world_facts_pub();
-        let tr = std::env::var("ALLIUM_TRACE_SEARCH").is_ok_and(|v| ob.headline.contains(&v));
-        let found = self.attempt(&facts, &target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
-        // Then with the extended moves (2026-12-15), only where the search without them fails.
-        let found = match found {
-            Some(p) => Some(p),
-            None => {
-                crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
-                self.core.set_extended(true);
-                let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
-                let r = self.attempt(&facts, &target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
-                self.core.set_extended(false);
-                crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
-                r
-            }
-        };
-        let used = self.core.trail.clone();
-        self.core.set_proof_moves(None);
-        if found.is_none() && std::env::var("ALLIUM_DEBUG_PROOF").is_ok() {
+        let trace = self.engine.trace.for_search(|v| ob.headline.contains(v));
+        let out = self.prove_by_search(&target, lemmas, trace);
+        if out.proof.is_none() && self.engine.trace.open {
             let w = self.core.whnf(&target);
-            eprintln!("OPEN {}\n  {}", ob.headline, self.core.shown_term(&w));
+            eprintln!("OPEN {}\n  {}", ob.headline, crate::search::shown_term(&self.core, &w));
         }
-        match found {
-            Some(p) => Ok((p, How::Search { used: tidy(used) })),
+        match out.proof {
+            Some(p) => Ok((p, How::Search { used: tidy(out.trail) })),
             None => Err("the search found no proof".into()),
         }
     }
 
+    /// The two passes of the search for an obligation of a proof: with the moves for proofs and
+    /// the facts `lemmas`, then, only where that fails, with the extended moves too (2026-12-15),
+    /// so that every proof found before is found the same way. The extended pass is traced as
+    /// `trace` says.
+    fn prove_by_search(&mut self, target: &Ex, lemmas: &[String], trace: crate::search::Trace) -> crate::search::Outcome {
+        let facts = self.world_facts_pub();
+        let first = self.attempt(&facts, target, &crate::search::Options::proof(lemmas));
+        if first.proof.is_some() {
+            return first;
+        }
+        let facts = [facts, crate::search::forward_facts(&mut self.core)].concat();
+        self.attempt(&facts, target, &crate::search::Options { trace, ..crate::search::Options::proof(lemmas).extended() })
+    }
+
     /// Discharge `complete`: every state where `holds` is true is one where the promise is.
     pub(crate) fn prove_complete(&mut self, target: &Ex, lemmas: &[String]) -> Result<(Ex, How), String> {
-        self.core.set_proof_moves(Some(lemmas.to_vec()));
-        let facts = self.world_facts_pub();
-        let found = self.attempt(&facts, target, 12, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
-        let found = match found {
-            Some(p) => Some(p),
-            None => {
-                let tr = std::env::var("ALLIUM_TRACE_SEARCH").is_ok_and(|v| v == "complete");
-                crate::auto::TRACE.store(tr, std::sync::atomic::Ordering::Relaxed);
-                self.core.set_extended(true);
-                let facts = [facts, crate::auto::forward_facts(&mut self.core)].concat();
-                let r = self.attempt(&facts, target, crate::auto::PROOF_DEPTH, crate::auto::PROOF_STEPS, crate::auto::PROOF_ALLOWANCE);
-                self.core.set_extended(false);
-                crate::auto::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
-                r
-            }
-        };
-        let used = self.core.trail.clone();
-        self.core.set_proof_moves(None);
-        match found {
-            Some(p) => Ok((p, How::Search { used: tidy(used) })),
+        let trace = self.engine.trace.for_search(|v| v == "complete");
+        let out = self.prove_by_search(target, lemmas, trace);
+        match out.proof {
+            Some(p) => Ok((p, How::Search { used: tidy(out.trail) })),
             None => Err("the search found no proof that `holds` gives the promise".into()),
         }
     }
@@ -526,7 +507,7 @@ impl Elaborated {
         obligation: &str,
         run: &mut Attempter<'_>,
     ) -> Result<(Ex, How), String> {
-        let all: Vec<String> = crate::auto::PROOF_LEMMAS.iter().map(|s| s.to_string()).collect();
+        let all: Vec<String> = crate::search::PROOF_LEMMAS.iter().map(|s| s.to_string()).collect();
         if !self.record.enabled {
             return run(self, &all);
         }

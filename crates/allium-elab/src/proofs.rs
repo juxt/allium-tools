@@ -16,7 +16,7 @@
 //! The file format is provisional (surface question 4: the form a hand-written proof takes).
 
 use crate::core::{self, Ex};
-use crate::preterm::{read_sexps, to_pre, Pre, Scope, Sexp};
+use crate::preterm::{read_sexps, to_pre, Elaborate, Pre, Scope, Sexp};
 use crate::pending::PendingRoute;
 use crate::system::GuaranteeInfo;
 use crate::Elaborated;
@@ -387,7 +387,7 @@ impl Elaborated {
                         },
                         Err(why) => Discharge::Open(why),
                     },
-                    None => match self.attempt(&[], &target, 12, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE) {
+                    None => match self.attempt(&[], &target, &crate::search::Options::plain(12)).proof {
                         Some(p) => match self.add_def(&name, &target, &p) {
                             Ok(()) => Discharge::Search,
                             Err(e) => Discharge::Open(e),
@@ -415,7 +415,7 @@ impl Elaborated {
             let a = self.core.subst(&claim.assuming[*i], self.cfg_local, cfg);
             let target = self.core.pis(opens, a);
             let name = format!("{}.proof.{tag}.assuming.{c}.{i}", self.component);
-            let how = match self.attempt(&[], &target, 6, crate::auto::SEARCH_STEPS, crate::auto::PLAIN_ALLOWANCE) {
+            let how = match self.attempt(&[], &target, &crate::search::Options::plain(6)).proof {
                 Some(p) => match self.add_def(&name, &target, &p) {
                     Ok(()) => Discharge::Search,
                     Err(e) => Discharge::Open(e),

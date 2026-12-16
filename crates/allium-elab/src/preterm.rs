@@ -205,21 +205,27 @@ pub struct Scope<'a> {
     pub alias: &'a dyn Fn(&str) -> Option<String>,
 }
 
-impl Core {
-    fn resolve(&mut self, scope: &Scope, x: &str) -> Result<(Ex, Option<Vec<ArgKind>>), String> {
-        if let Some((_, id)) = scope.locals.iter().rev().find(|(n, _)| n == x) {
-            return Ok((core::local(*id), None));
-        }
-        let global = (scope.alias)(x).unwrap_or_else(|| x.to_string());
-        let name = allium_kernel::Name::new(&global);
-        if self.env.get(&name).is_none() {
-            return Err(format!("unknown name `{x}`"));
-        }
-        let mask = self.implicits.get(&name).cloned();
-        Ok((Rc::new(E::Const(name, vec![])), mask))
-    }
+/// Elaborating proofs as written against the core: an extension of [`Core`], which lives in the
+/// proof engine's crate (`allium-prover`).
+pub trait Elaborate {
+    fn elab_type(&mut self, scope: &mut Scope, p: &Pre) -> Result<Ex, String>;
+    fn elab_infer(&mut self, scope: &mut Scope, p: &Pre) -> Result<(Ex, Ex), String>;
+    fn elab_check(&mut self, scope: &mut Scope, p: &Pre, expected: &Ex) -> Result<Ex, String>;
+}
 
-    pub fn elab_type(&mut self, scope: &mut Scope, p: &Pre) -> Result<Ex, String> {
+/// The steps [`Elaborate`] is made of.
+trait Steps {
+    fn resolve(&mut self, scope: &Scope, x: &str) -> Result<(Ex, Option<Vec<ArgKind>>), String>;
+    fn elab_app(
+        &mut self,
+        scope: &mut Scope,
+        p: &Pre,
+        expected: Option<&Ex>,
+    ) -> Result<(Ex, Ex), String>;
+}
+
+impl Elaborate for Core {
+    fn elab_type(&mut self, scope: &mut Scope, p: &Pre) -> Result<Ex, String> {
         let (t, ty) = self.elab_infer(scope, p)?;
         match &*self.whnf(&ty) {
             E::Sort(_) => Ok(t),
@@ -227,7 +233,7 @@ impl Core {
         }
     }
 
-    pub fn elab_infer(&mut self, scope: &mut Scope, p: &Pre) -> Result<(Ex, Ex), String> {
+    fn elab_infer(&mut self, scope: &mut Scope, p: &Pre) -> Result<(Ex, Ex), String> {
         match p {
             Pre::Hole => {
                 let ty = self.new_meta(core::type0(), "the type of a hole");
@@ -287,7 +293,7 @@ impl Core {
         }
     }
 
-    pub fn elab_check(&mut self, scope: &mut Scope, p: &Pre, expected: &Ex) -> Result<Ex, String> {
+    fn elab_check(&mut self, scope: &mut Scope, p: &Pre, expected: &Ex) -> Result<Ex, String> {
         match p {
             Pre::Hole => Ok(self.new_meta(expected.clone(), "a hole")),
             Pre::Fun(binders, body) => {
@@ -332,6 +338,21 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+impl Steps for Core {
+    fn resolve(&mut self, scope: &Scope, x: &str) -> Result<(Ex, Option<Vec<ArgKind>>), String> {
+        if let Some((_, id)) = scope.locals.iter().rev().find(|(n, _)| n == x) {
+            return Ok((core::local(*id), None));
+        }
+        let global = (scope.alias)(x).unwrap_or_else(|| x.to_string());
+        let name = allium_kernel::Name::new(&global);
+        if self.env.get(&name).is_none() {
+            return Err(format!("unknown name `{x}`"));
+        }
+        let mask = self.implicits.get(&name).cloned();
+        Ok((Rc::new(E::Const(name, vec![])), mask))
     }
 
     /// Application, with implicit arguments inserted and the expected type propagated into the

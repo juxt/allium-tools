@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use allium_explore::instance::Scope;
-use allium_explore::ledger::{run_with, LibrarySource, Options, ProofSource, RecordOptions, Request};
+use allium_explore::ledger::{run_with_engine, LibrarySource, Options, ProofSource, RecordOptions, Request};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -363,7 +363,17 @@ fn main() -> ExitCode {
         let text = std::fs::read_to_string(&record_path).unwrap_or_default();
         opts.record = Some(RecordOptions { spec_name, text, accept });
     }
-    match run_with(&src, &opts, &req) {
+    // Tracing the proof search is for developers, from the environment (the library reads none).
+    let engine = allium_elab::engine::EngineSettings {
+        trace: allium_elab::engine::TraceRequest {
+            search: std::env::var("ALLIUM_TRACE_SEARCH").ok(),
+            facts: std::env::var_os("ALLIUM_TRACE_FACTS").is_some(),
+            dead_hyps: std::env::var_os("ALLIUM_TRACE_DEAD_HYPS").is_some(),
+            open: std::env::var_os("ALLIUM_DEBUG_PROOF").is_some(),
+        },
+        ..Default::default()
+    };
+    match run_with_engine(&src, &opts, &req, &engine) {
         Ok(ledger) => {
             print!("{}", if json { ledger.json() } else { ledger.human() });
             if let Some(text) = &ledger.record_text {
