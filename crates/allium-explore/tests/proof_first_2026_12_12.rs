@@ -49,11 +49,14 @@ fn every_proof_agrees_with_the_search_in_every_cell() {
     let mut proved = 0;
     for e in &l.entries {
         for v in &e.cells {
-            if v.word == Word::Holds {
+            // Proved, plainly or assuming what the verdict lists (PRIN-11 as amended).
+            if matches!(v.word, Word::Holds | Word::HoldsAssuming) {
                 proved += 1;
                 assert!(v.trace.is_none(), "{} {:?}: proved, yet the search found a violation", e.name, v.cell);
                 assert!(v.search.starts_with("no violation in"), "{} {:?}: the search did not run in full: {}", e.name, v.cell, v.search);
-                assert!(v.proof.starts_with("proved for every size") && v.proof.contains("checked by the proof kernel"), "{}", v.proof);
+                let plain = v.word == Word::Holds;
+                assert!(v.proof.starts_with(if plain { "proved for every size" } else { "proved, assuming what the verdict lists, for every size" }) && v.proof.contains("checked by the proof kernel"), "{}", v.proof);
+                assert_eq!(plain, v.assuming.is_empty(), "{:?}", v.assuming);
                 assert!(v.warnings.iter().all(|w| !w.contains("SOUNDNESS")), "{:?}", v.warnings);
             }
         }
@@ -65,11 +68,12 @@ fn every_proof_agrees_with_the_search_in_every_cell() {
 fn lockstep_and_same_entry_are_proved_with_a_transactional_store_and_the_dual_write() {
     let l = quick();
     for ack in ACKS {
+        // Proved assuming the `where` of `key` and the placeholders (PRIN-11 as amended).
         let v = cell(l, "lockstep", "TransactionalStore", "payments-out", ack);
-        assert_eq!(v.word, Word::Holds, "{}", v.proof);
+        assert_eq!(v.word, Word::HoldsAssuming, "{}", v.proof);
         assert!(v.proof.contains("any part of `payments-out.unsent`"), "{}", v.proof);
         let v = cell(l, "same-entry-for-each-transfer", "TransactionalStore", "payments-out", ack);
-        assert_eq!(v.word, Word::Holds, "{}", v.proof);
+        assert_eq!(v.word, Word::HoldsAssuming, "{}", v.proof);
         assert!(v.proof.contains("using `lockstep` as proof steps"), "{}", v.proof);
         assert!(v.depends_on.iter().any(|d| d.contains("`key.where`") || d.contains("the `where` of key")), "{:?}", v.depends_on);
     }
@@ -101,12 +105,12 @@ fn same_key_same_answer_is_proved_through_its_proof_on_transactional_cells_with_
     let l = quick();
     for ack in ACKS {
         let v = cell(l, "same-key-same-answer", "TransactionalStore", "payments-out", ack);
-        assert_eq!(v.word, Word::Holds, "{}", v.proof);
-        assert!(v.proof.starts_with("proved for every size by the proof `replies-match-store`, which satisfies `Invariant(PaymentIntake, same-key-same-answer)`"), "{}", v.proof);
+        assert_eq!(v.word, Word::HoldsAssuming, "{}", v.proof);
+        assert!(v.proof.starts_with("proved, assuming what the verdict lists, for every size by the proof `replies-match-store`, which satisfies `Invariant(PaymentIntake, same-key-same-answer)`"), "{}", v.proof);
         assert!(v.trace.is_none());
         // Its `holds` too, as a claim: proved, and the search agrees.
         let h = cell(l, "replies-match-store", "TransactionalStore", "payments-out", ack);
-        assert_eq!(h.word, Word::Holds, "{}", h.proof);
+        assert_eq!(h.word, Word::HoldsAssuming, "{}", h.proof);
     }
 }
 

@@ -96,7 +96,7 @@ fn what_each_verdict_depends_on_is_computed() {
     assert!(h.depends_on[1].contains("Kafka-3-7-1 (library log, version 1) as `source`"), "{:?}", h.depends_on);
     assert!(h.depends_on[1].contains("TransactionalStore (library store, version 1) as `db`"));
     assert!(h.depends_on.iter().any(|d| d.starts_with("axioms: the spec's conditions on the world (the `where` of key")), "{:?}", h.depends_on);
-    assert!(h.proof.starts_with("proved for every size (PaymentIntakeOnLibrary.proofs"), "{}", h.proof);
+    assert!(h.proof.starts_with("proved, assuming what the verdict lists, for every size (PaymentIntakeOnLibrary.proofs"), "{}", h.proof);
 }
 
 #[test]

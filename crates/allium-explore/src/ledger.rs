@@ -495,6 +495,15 @@ fn weaker_pieces(axioms: &[String], rests_on: &[String]) -> Vec<String> {
     out
 }
 
+/// A proof's text where the proof rests on something weaker (PRIN-11 as amended): never "proved
+/// for every size" unqualified.
+fn assuming_proof(text: &str) -> String {
+    match text.strip_prefix("proved for every size") {
+        Some(rest) => format!("proved, assuming what the verdict lists, for every size{rest}"),
+        None => text.to_string(),
+    }
+}
+
 /// A proof's bound with what it assumes.
 fn assuming_bound(bound: &str, assuming: &[String]) -> String {
     format!("{bound}, assuming {}", assuming.join("; "))
@@ -535,6 +544,7 @@ fn spread_weakness(entries: &mut [ClaimEntry]) {
             if v.word == Word::Holds {
                 v.word = Word::HoldsAssuming;
                 v.bound = assuming_bound(&v.bound, std::slice::from_ref(&piece));
+                v.proof = assuming_proof(&v.proof);
             } else {
                 v.bound = format!("{}; {piece}", v.bound);
             }
@@ -1786,7 +1796,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             // Weakness is contagious (PRIN-11 as amended 2026-12-16): a proof resting on anything
             // weaker than a proof is a proof assuming it.
             let assuming = if matches!(word, Word::Holds | Word::ProvedComputed) { weaker_pieces(&kernel_axioms, &rests_on) } else { Vec::new() };
-            let (word, bound) = if assuming.is_empty() { (word, bound) } else { (Word::HoldsAssuming, assuming_bound(&bound, &assuming)) };            let proof_text = match d.computed.iter().find(|c| &c.claim == name) {
+            let (word, bound) = if assuming.is_empty() { (word, bound) } else { (Word::HoldsAssuming, assuming_bound(&bound, &assuming)) };
+            let proof_text = if assuming.is_empty() { proof_text } else { assuming_proof(&proof_text) };            let proof_text = match d.computed.iter().find(|c| &c.claim == name) {
                 Some(cv) => match &cv.outcome {
                     allium_elab::computed::Computed::Proved => format!("proved by computation: the kernel checked `{}`, a proof of the claim built from its parts by cases", cv.declaration),
                     allium_elab::computed::Computed::Refuted { at } => format!(
