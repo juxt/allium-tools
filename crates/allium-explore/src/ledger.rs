@@ -60,6 +60,11 @@ pub enum Word {
     Refuted,
     /// The kernel checked a proof of the claim built by computation (2026-12-13): no size enters.
     ProvedComputed,
+    /// The kernel checked a proof, but the proof rests on something weaker than a proof: a named
+    /// assumption, a placeholder, a declared simplification, or a guarantee that is only checked
+    /// (PRIN-11 as amended 2026-12-16: weakness is contagious). Each is listed with its own
+    /// strength ([`CellVerdict::assuming`]); the claim is no stronger than the weakest.
+    HoldsAssuming,
     /// An exact probability, the same under every scheduler, within the scope (2026-12-13).
     ProbabilityExactly,
     /// The least and greatest probability over schedulers, within the scope (2026-12-13).
@@ -80,6 +85,7 @@ impl Word {
             Word::NotElaborated => "not elaborated",
             Word::Refuted => "refuted by proof",
             Word::ProvedComputed => "proved by computation",
+            Word::HoldsAssuming => "proved, assuming",
             Word::ProbabilityExactly => "probability exactly",
             Word::ProbabilityBetween => "probability between (over schedulers)",
         }
@@ -104,6 +110,7 @@ impl Word {
             Word::NotClaimed => "not-claimed",
             Word::NotElaborated => "not-elaborated",
             Word::Refuted | Word::ProvedComputed => "proof",
+            Word::HoldsAssuming => "proof-assuming",
             Word::ProbabilityExactly | Word::ProbabilityBetween => "exact-computation-within-scope",
         }
     }
@@ -270,6 +277,12 @@ pub struct CellVerdict {
     /// (read as no effect, never as code), the provider models it takes or covers, declared
     /// simplifications, conditions on givens, models left out, and the scope.
     pub rests_on: Vec<String>,
+    /// For a proof that rests on something weaker (PRIN-11 as amended 2026-12-16): each such
+    /// piece with its own strength, in words. Empty for a proof that rests on proofs alone.
+    pub assuming: Vec<String>,
+    /// The guarantees of other components a proof used (through `by`): the verdict is no stronger
+    /// than theirs in the same cell.
+    pub uses: Vec<String>,
     /// For a failure: the environment's steps the run takes.
     pub fails_under: Vec<String>,
     /// What the proof side established for this cell.
@@ -449,6 +462,84 @@ fn world_word(n: &str) -> String {
         format!("the filter on the type of {x}")
     } else {
         n.to_string()
+    }
+}
+
+/// What a proof rests on that is weaker than a proof (PRIN-11 as amended 2026-12-16), each with
+/// its own strength: the named assumptions and `where` conditions the kernel's proof used (its
+/// axioms), and the model's placeholders, declared simplifications and narrowing assumptions
+/// (listed in what the verdict rests on). The wording is provisional.
+fn weaker_pieces(axioms: &[String], rests_on: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in axioms {
+        if let Some(x) = n.strip_suffix(".assumption") {
+            out.push(format!("the assumption `{x}` (asserted, not proved)"));
+        } else if let Some(x) = n.strip_suffix(".where") {
+            out.push(format!("the `where` of {x} (asserted, not proved)"));
+        }
+    }
+    for r in rests_on {
+        let piece = if r.starts_with("placeholder") {
+            format!("{r} (read as no effect, not proved)")
+        } else if let Some(x) = r.strip_prefix("declared simplification: ") {
+            format!("the declared simplification {x} (declared, not proved)")
+        } else if let Some(x) = r.strip_prefix("assumption: ") {
+            format!("the narrowing {x}")
+        } else {
+            continue;
+        };
+        if !out.contains(&piece) {
+            out.push(piece);
+        }
+    }
+    out
+}
+
+/// A proof's bound with what it assumes.
+fn assuming_bound(bound: &str, assuming: &[String]) -> String {
+    format!("{bound}, assuming {}", assuming.join("; "))
+}
+
+/// Contagion through guarantees (PRIN-11 as amended 2026-12-16): a proof that used another
+/// component's guarantee is no stronger than that guarantee's verdict in the same cell. Repeated
+/// until nothing changes, so a weakness reaches every proof that rests on it, however deep.
+fn spread_weakness(entries: &mut [ClaimEntry]) {
+    loop {
+        let mut changes: Vec<(usize, usize, String)> = Vec::new();
+        for (ei, e) in entries.iter().enumerate() {
+            for (ci, v) in e.cells.iter().enumerate() {
+                if !matches!(v.word, Word::Holds | Word::HoldsAssuming) {
+                    continue;
+                }
+                for g in &v.uses {
+                    let Some(w) = entries.iter().find(|x| &x.name == g).and_then(|x| x.cells.iter().find(|c| c.cell == v.cell)) else { continue };
+                    let piece = match w.word {
+                        Word::Holds | Word::ProvedComputed => continue,
+                        Word::HoldsAssuming => format!("the guarantee `{g}`, itself proved assuming {}", w.assuming.join("; ")),
+                        other => format!("the guarantee `{g}`, which is only {} ({})", other.text(), w.bound),
+                    };
+                    if !v.assuming.contains(&piece) {
+                        changes.push((ei, ci, piece));
+                    }
+                }
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        for (ei, ci, piece) in changes {
+            let v = &mut entries[ei].cells[ci];
+            if v.assuming.contains(&piece) {
+                continue;
+            }
+            if v.word == Word::Holds {
+                v.word = Word::HoldsAssuming;
+                v.bound = assuming_bound(&v.bound, std::slice::from_ref(&piece));
+            } else {
+                v.bound = format!("{}; {piece}", v.bound);
+            }
+            v.assuming.push(piece);
+        }
     }
 }
 
@@ -1573,6 +1664,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             let mut depends_on = Vec::new();
             let mut fails = Vec::new();
             let mut raise = None;
+            let mut uses: Vec<String> = Vec::new();
+            let mut kernel_axioms: Vec<String> = Vec::new();
             let proof_route = || match (&fewest_open, role) {
                 (_, ClaimRole::Asserted) => ProofRoute::NotAvailable("an asserted addition is checked, never proved".into()),
                 _ if cm.after.is_some() => ProofRoute::NotAvailable("a claim about the state just after one step is checked by the search only".into()),
@@ -1602,6 +1695,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 if let Some(cv) = d.computed.iter().find(|c| &c.claim == name) {
                     // Decided by computation in the kernel (2026-12-13): a statement about the
                     // program's own choices, true or false once and for all.
+                    kernel_axioms = cv.axioms.clone();
                     depends_on.push(if cv.axioms.is_empty() {
                         "no axiom: the kernel's own rules and the prelude's definitions and lemmas only".to_string()
                     } else {
@@ -1623,11 +1717,10 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 } else if let Some((r, v)) = proved {
                     // Provider guarantees the argument rests on through `by`.
                     let closure = d.e.guarantees.iter().find(|g| &g.name == name).map(|g| g.closure.clone()).unwrap_or_default();
-                    let used: Vec<String> = closure
-                        .iter()
-                        .filter(|g| matches!(owner_of(d, g), Some(ClaimOwner::Provider { .. })))
-                        .map(|g| format!("`{g}`"))
-                        .collect();
+                    let used_names: Vec<String> = closure.iter().filter(|g| matches!(owner_of(d, g), Some(ClaimOwner::Provider { .. }))).cloned().collect();
+                    let used: Vec<String> = used_names.iter().map(|g| format!("`{g}`")).collect();
+                    uses = used_names;
+                    kernel_axioms = v.rests_on.clone();
                     depends_on.push(if used.is_empty() {
                         "no provider guarantee (the proof covers every provider action directly)".to_string()
                     } else {
@@ -1688,7 +1781,10 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 warnings.push(format!("the explorer could not run the claim: {e}"));
             }
             let rests_on = rests_on(d, name, word, trace.as_ref(), &co.fired, &scope_text);
-            let proof_text = match d.computed.iter().find(|c| &c.claim == name) {
+            // Weakness is contagious (PRIN-11 as amended 2026-12-16): a proof resting on anything
+            // weaker than a proof is a proof assuming it.
+            let assuming = if matches!(word, Word::Holds | Word::ProvedComputed) { weaker_pieces(&kernel_axioms, &rests_on) } else { Vec::new() };
+            let (word, bound) = if assuming.is_empty() { (word, bound) } else { (Word::HoldsAssuming, assuming_bound(&bound, &assuming)) };            let proof_text = match d.computed.iter().find(|c| &c.claim == name) {
                 Some(cv) => match &cv.outcome {
                     allium_elab::computed::Computed::Proved => format!("proved by computation: the kernel checked `{}`, a proof of the claim built from its parts by cases", cv.declaration),
                     allium_elab::computed::Computed::Refuted { at } => format!(
@@ -1705,6 +1801,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 bound,
                 depends_on,
                 rests_on,
+                assuming,
+                uses,
                 fails_under: fails,
                 proof: proof_text,
                 search: search_text,
@@ -1755,6 +1853,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         }
         entries.push(ClaimEntry { kind, contract, private, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines });
     }
+    spread_weakness(&mut entries);
     // Liveness promises (SCOPE-2 as amended, decided 2026-12-13): a run ending in a loop.
     let mut live_names: Vec<String> = Vec::new();
     for d in &designs {
@@ -1818,6 +1917,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 bound,
                 depends_on: Vec::new(),
                 rests_on: rests,
+                assuming: Vec::new(),
+                uses: Vec::new(),
                 fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
                 proof: "none: that a frame advances is checked by the search for a run ending in a loop; no proof route yet (a measure that falls, as Event-B's variants, is for the authority)".into(),
                 search,
@@ -1899,6 +2000,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 bound,
                 depends_on: vec!["the weights of every distribution drawn from, each summing to one (checked in every state)".into()],
                 rests_on: rests,
+                assuming: Vec::new(),
+                uses: Vec::new(),
                 fails_under: Vec::new(),
                 proof: "none: a probability over runs is computed within the scope; no proof route yet".into(),
                 search,
@@ -1943,6 +2046,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 bound,
                 depends_on: Vec::new(),
                 rests_on,
+                assuming: Vec::new(),
+                uses: Vec::new(),
                 fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
                 proof: "none: the tool checks for deadlock by search only".into(),
                 search,
@@ -2915,6 +3020,11 @@ impl Ledger {
         )
     }
 
+    /// Cells proved, but resting on something weaker than a proof (PRIN-11 as amended).
+    pub fn assuming_count(&self) -> usize {
+        self.entries.iter().flat_map(|e| &e.cells).filter(|v| v.word == Word::HoldsAssuming).count()
+    }
+
     /// The cells by what their verdict rests on, and for every cell with neither a proof nor a
     /// counterexample, what would raise confidence.
     fn confidence(&self, o: &mut String) {
@@ -2922,6 +3032,10 @@ impl Ledger {
         let _ = writeln!(o, "\n== confidence ==\n");
         let computed = self.entries.iter().flat_map(|e| &e.cells).filter(|v| v.word == Word::ProvedComputed).count();
         let _ = writeln!(o, "  {proved} cells proved for every size (each proof checked by the proof kernel in this run; the search ran there too){}", if computed > 0 { format!("; {computed} of them by computation, where no size enters") } else { String::new() });
+        let assuming = self.assuming_count();
+        if assuming > 0 {
+            let _ = writeln!(o, "  {assuming} cells proved, assuming something weaker than a proof (a named assumption, a placeholder, a declared simplification or a guarantee only checked; each listed with its verdict): no stronger than what they assume");
+        }
         let _ = writeln!(o, "  {fails} cells fail, each with a shortest counterexample (or, for a claim decided by computation, a proof of its negation)");
         let _ = writeln!(o, "  {not_claimed} cells where the claim is not made");
         let _ = writeln!(o, "  {neither} cells with neither a proof nor a counterexample: no violation within the scope, or none found before the search was cut short");
@@ -2984,7 +3098,7 @@ impl Ledger {
             return;
         }
         // Non-vacuity: prefer a run from a cell where the claim holds.
-        let good = |v: &&CellVerdict| matches!(v.word, Word::Holds | Word::NoViolationWithin | Word::ProvedComputed);
+        let good = |v: &&CellVerdict| matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::NoViolationWithin | Word::ProvedComputed);
         let ex = e
             .cells
             .iter()

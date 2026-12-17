@@ -125,11 +125,14 @@ pub fn verdict_text(v: &Verdict) -> String {
         .count();
     match &v.checked {
         Some(_) => {
-            let _ = writeln!(
-                o,
-                "guarantee {}: proved for every size  every size, every run length  ({})",
-                v.guarantee, v.covers
-            );
+            // Weakness is contagious (PRIN-11 as amended 2026-12-16): a proof using a named
+            // assumption is a proof assuming it (wording provisional).
+            let assumed: Vec<String> = v.rests_on.iter().filter(|n| n.ends_with(".assumption") || n.ends_with(".where")).map(|n| format!("{} (asserted, not proved)", world_word(n).replace(" (asserted, not proved)", ""))).collect();
+            if assumed.is_empty() {
+                let _ = writeln!(o, "guarantee {}: proved for every size  every size, every run length  ({})", v.guarantee, v.covers);
+            } else {
+                let _ = writeln!(o, "guarantee {}: proved, assuming  every size, every run length, assuming {}  ({})", v.guarantee, assumed.join("; "), v.covers);
+            }
             let _ = writeln!(
                 o,
                 "  {} obligations: {given} by the proofs given, {search} by the elaborator's search; checked by the proof kernel",

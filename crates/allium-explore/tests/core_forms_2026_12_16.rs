@@ -59,9 +59,14 @@ fn verdict(l: &Ledger, claim: &str) -> CellVerdict {
 fn a_named_assumption_is_the_axiom_a_where_was_and_every_verdict_names_it() {
     let l = run(PARTNERS).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = verdict(&l, "mutual");
-    // Proved for every size, from the assumption, which the verdict names.
-    assert_eq!(v.word, Word::Holds, "{}", l.human());
+    // Proved for every size, from the assumption, which the verdict names: proved assuming it
+    // (PRIN-11 as amended 2026-12-16: weakness is contagious), never plainly proved.
+    assert_eq!(v.word, Word::HoldsAssuming, "{}", l.human());
+    assert_eq!(v.assuming, vec!["the assumption `partners-are-mutual` (asserted, not proved)".to_string()], "{}", l.human());
     assert!(v.rests_on.iter().any(|r| r.contains("partners-are-mutual") && r.contains("asserted, not proved")), "{:?}", v.rests_on);
+    let h = l.human();
+    assert!(h.contains("proved, assuming  every size, every run length, assuming the assumption `partners-are-mutual` (asserted, not proved)"), "{h}");
+    assert!(!h.contains("proved for every size  every size"), "{h}");
     // Without it, the claim is not proved, and the explorer builds partners that are not mutual.
     let without = PARTNERS.replace("asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)\n", "");
     assert_ne!(without, PARTNERS);
@@ -69,6 +74,28 @@ fn a_named_assumption_is_the_axiom_a_where_was_and_every_verdict_names_it() {
     let v = verdict(&l, "mutual");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
     assert!(v.rests_on.iter().all(|r| !r.contains("partners-are-mutual")), "{:?}", v.rests_on);
+}
+
+/// Why: PRIN-11 as amended 2026-12-16 (weakness is contagious). The same claim, proved where the
+/// world makes it true by definition rather than by assumption, reads as plainly proved: the
+/// qualification comes from the assumption the proof used, not from the claim.
+#[test]
+fn the_same_claim_proved_without_an_assumption_reads_as_plainly_proved() {
+    let defined = PARTNERS
+        .replace("given partner(a : Account) : Account\n", "def partner(a : Account) : Account = a\n")
+        .replace("asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)\n", "");
+    assert_ne!(defined, PARTNERS);
+    let l = run(&defined).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = verdict(&l, "mutual");
+    assert!(matches!(v.word, Word::Holds | Word::ProvedComputed), "{}", l.human());
+    assert!(v.assuming.is_empty(), "{:?}", v.assuming);
+    // And a claim that does not use the assumption, beside one that does, is plainly proved.
+    let both = PARTNERS.replace("  guarantee mutual :", "  guarantee bounded : n <= limit\n\n  guarantee mutual :");
+    let l = run(&both).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert_eq!(verdict(&l, "mutual").word, Word::HoldsAssuming, "{}", l.human());
+    let b = verdict(&l, "bounded");
+    assert!(matches!(b.word, Word::Holds | Word::NoViolationWithin), "{}", l.human());
+    assert!(b.assuming.is_empty(), "{:?}", b.assuming);
 }
 
 const PIPELINE: &str = include_str!("fixtures/2026-12-12-evening/queue-pipeline.allium");
