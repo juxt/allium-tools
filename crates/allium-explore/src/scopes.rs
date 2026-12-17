@@ -100,7 +100,7 @@ pub fn attribute_scope(spec: &Spec, name: &str) -> Option<Result<AttributeScope,
     let mut read = Vec::new();
     for a in attributes(spec) {
         let Some(x) = a.args.iter().find(|x| x.label.as_deref() == Some(name)) else { continue };
-        let n = match count(&x.value, &format!("`@[check {name}: ...]` on `{}`", a.target.text)) {
+        let n = match count(&x.value, &format!("`@[check {name} := ...]` on `{}`", a.target.text)) {
             Ok(n) => n,
             Err(m) => return Some(Err(m)),
         };
@@ -119,7 +119,7 @@ pub fn attribute_scope(spec: &Spec, name: &str) -> Option<Result<AttributeScope,
             }
             Some("definition") => {
                 if depth.is_some() {
-                    return Some(Err(format!("`@[check {name}: ...]` gives a depth twice; it is written once, on the deployment")));
+                    return Some(Err(format!("`@[check {name} := ...]` gives a depth twice; it is written once, on the deployment")));
                 }
                 depth = Some(n);
                 read.push(format!("`{target}`: runs up to {n} steps"));
@@ -132,7 +132,7 @@ pub fn attribute_scope(spec: &Spec, name: &str) -> Option<Result<AttributeScope,
         }
     }
     let Some(depth) = depth else {
-        return Some(Err(format!("run `{name}` has no depth: write `@[check {name}: n]` on the deployment")));
+        return Some(Err(format!("run `{name}` has no depth: write `@[check {name} := n]` on the deployment")));
     };
     Some(Ok((ScopeValue { sizes, depth }, numbers, read)))
 }
@@ -156,13 +156,13 @@ pub fn attribute_budget(spec: &Spec, name: &str) -> Result<crate::budget::Asked,
         }
         for x in &a.args {
             let Some(run) = &x.label else {
-                return Err(format!("`@[budget ...]` names the run each budget is for (`@[budget thorough: 1]`); found `{}`", printer::expr(&x.value)));
+                return Err(format!("`@[budget ...]` names the run each budget is for (`@[budget thorough := 1]`); found `{}`", printer::expr(&x.value)));
             };
             if !runs.contains(run) {
                 let named = if runs.is_empty() { "the spec names no run".to_string() } else { format!("the spec's runs are {}", runs.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
-                return Err(format!("`@[budget {run}: ...]`: no run `{run}`; {named}"));
+                return Err(format!("`@[budget {run} := ...]`: no run `{run}`; {named}"));
             }
-            let what = format!("`@[budget {run}: ...]`");
+            let what = format!("`@[budget {run} := ...]`");
             let out = by_run.entry(run.clone()).or_default();
             match &x.value.kind {
                 ExprKind::Number(_) => {
@@ -523,6 +523,8 @@ pub fn refinement_words(fact: &str) -> String {
         format!("the filter on the type of `{g}`")
     } else if let Some(g) = fact.strip_suffix(".where") {
         format!("the `where` of `{g}`")
+    } else if let Some(g) = fact.strip_suffix(".assumption") {
+        format!("the assumption `{g}` (asserted, not proved)")
     } else if let Some(g) = fact.strip_suffix(".identity") {
         format!("`{g}` as a business identity (by construction)")
     } else {

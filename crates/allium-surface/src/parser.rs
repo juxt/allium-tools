@@ -205,7 +205,7 @@ pub fn reading_withdrawn_deploy_now() -> bool {
 }
 
 /// `deploy` withdrawn (decided 2026-12-14, stop 8 of the close read of specimen 04).
-pub const DEPLOY_WITHDRAWN: &str = "`deploy` is withdrawn (decided 2026-12-14): a deployment is an ordinary value, the composition applied to real providers, `def production = PaymentSystem(requests: Queue(...), ...)`; its scopes are attributes on it, `@[check fast: 12, thorough: 24]`";
+pub const DEPLOY_WITHDRAWN: &str = "`deploy` is withdrawn (decided 2026-12-14): a deployment is an ordinary value, the composition applied to real providers, `def production = PaymentSystem(requests := Queue(...), ...)`; its scopes are attributes on it, `@[check fast := 12, thorough := 24]`";
 
 /// `emitted(...)` withdrawn (decided 2026-12-13, no magic views; an error from 2026-12-14).
 pub const EMITTED_WITHDRAWN: &str = "`emitted(...)` is withdrawn (decided 2026-12-13: no magic views): a log's and a queue's views are names its contract publishes, used as `postings.appended`, `requests.sent`, `requests.delivered`, `replies.sent`";
@@ -469,7 +469,7 @@ impl Parser {
 
     fn at_member_start(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => (MEMBER_KEYWORDS.contains(&s.as_str()) && !self.end_is_name()) || self.at_input() || self.at_supply() || self.at_link() || self.at_instance(),
+            Tok::Ident(s) => (MEMBER_KEYWORDS.contains(&s.as_str()) && !self.end_is_name()) || self.at_input() || self.at_supply() || self.at_link() || self.at_instance() || (!old_forms() && self.at_bare_definition()),
             Tok::Placeholder(_) => true,
             _ => false,
         }
@@ -1126,7 +1126,25 @@ impl Parser {
                 continue;
             }
             let parsed = if self.at_kw("def") {
-                self.def_member()
+                // `def` heads a top-level definition (decided 2026-12-16, core forms Q7); inside a
+                // container a definition is named bare. A file of a surface of 2026-12-13 or
+                // earlier still reads it.
+                let def = self.span();
+                let next = self.toks[(self.pos + 1).min(self.toks.len() - 1)].span.start;
+                let r = self.def_member();
+                if old_forms() {
+                    mark(Mark::Replace { start: def.start, end: next, with: String::new(), what: "`def` inside a container" });
+                } else if !reading_withdrawn_deploy_now() {
+                    if let Ok(m) = &r {
+                        let shown = crate::printer::member_bare(m);
+                        self.fail_at(def, format!(
+                            "`def` heads a definition at the top level only (decided 2026-12-16, core forms Q7); inside {what} a definition is named bare: `{shown}`"
+                        ));
+                    }
+                }
+                r
+            } else if !old_forms() && self.at_bare_definition() {
+                self.bare_definition()
             } else if self.at_input() {
                 self.input().map(Member::Action)
             } else if self.at_supply() {
@@ -1134,7 +1152,7 @@ impl Parser {
             } else if self.at_link() {
                 self.link().map(Member::Link)
             } else if self.at_instance() {
-                self.instance().map(Member::Instance)
+                self.named_value()
             } else {
                 self.member()
             };
@@ -1160,6 +1178,99 @@ impl Parser {
         self.expect_sym("=", &format!("`=` after `{}`", name.text))?;
         let call = self.expr(&format!("a component after `{} =`", name.text))?;
         Ok(Instance { name, call, span: self.span_from(start) })
+    }
+
+    /// `name(params) : T = body`, `name : T = body`, `holds(s : State) : Boolean` (left open)
+    /// inside a container: a definition named bare (decided 2026-12-16, core forms Q7). Not a
+    /// supply (`name(...) do`), a link (`name by proof`) or an arm (`(...) ->`).
+    fn at_bare_definition(&self) -> bool {
+        if !matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
+            return false;
+        }
+        match self.tok_at(1) {
+            // `name : T = value`: an `=` at the outer level before the next declaration.
+            Tok::Sym(":") => {
+                let mut depth = 0usize;
+                for i in self.pos + 2..self.toks.len() {
+                    match &self.toks[i].tok {
+                        Tok::Sym("(") | Tok::Sym("[") | Tok::Sym("{") => depth += 1,
+                        Tok::Sym(")") | Tok::Sym("]") | Tok::Sym("}") => depth = depth.saturating_sub(1),
+                        Tok::Sym("=") if depth == 0 => return true,
+                        Tok::Ident(w) if depth == 0 && (w == "end" || MEMBER_KEYWORDS.contains(&w.as_str())) => return false,
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                }
+                false
+            }
+            Tok::Sym("(") => {
+                let mut depth = 0usize;
+                for i in self.pos + 1..self.toks.len() {
+                    match &self.toks[i].tok {
+                        Tok::Sym("(") => depth += 1,
+                        Tok::Sym(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return matches!(self.toks.get(i + 1).map(|t| &t.tok), Some(Tok::Sym(":") | Tok::Sym("=")));
+                            }
+                        }
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// A definition named bare inside a container, or `name = value` where the value is not a
+    /// component (a component, or a `match` choosing one, is an instance).
+    fn bare_definition(&mut self) -> PResult<Member> {
+        let start = self.span();
+        let name = self.name("the name of a definition")?;
+        self.decl = Some(format!("definition `{}`", name.text));
+        let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
+        let result = if self.eat_sym(":") {
+            match self.tok().clone() {
+                Tok::Placeholder(text) => {
+                    self.advance();
+                    ResultType::Placeholder(text)
+                }
+                _ => ResultType::Type(self.type_expr(&format!("a result type after `:` in {}", self.decl_name()))?),
+            }
+        } else {
+            ResultType::Omitted
+        };
+        if !self.eat_sym("=") {
+            if matches!(result, ResultType::Type(_)) {
+                return Ok(Member::Open(Open { name, params, result, span: self.span_from(start) }));
+            }
+            return Err(self.expected(&format!("`=` and a body after {}", self.decl_name())));
+        }
+        let mut body = self.expr(&format!("the body of {} after `=`", self.decl_name()))?;
+        if self.eat_sym("->") {
+            let rhs = self.expr(&format!("a value after `->` in {}", self.decl_name()))?;
+            let span = Span { end: self.prev_end(), ..body.span };
+            body = Expr { kind: ExprKind::ArmFn { pattern: Box::new(body), body: Box::new(rhs) }, span };
+        }
+        Ok(Member::Definition(Definition { name, params, result, body, span: self.span_from(start) }))
+    }
+
+    /// `name = value` inside a container: an instance where the value is a component applied (or
+    /// a `match` choosing one), otherwise a definition named bare (core forms Q7).
+    fn named_value(&mut self) -> PResult<Member> {
+        let i = self.instance()?;
+        let component = |e: &Expr| match &e.kind {
+            ExprKind::Match { .. } => true,
+            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if n.starts_with(|c: char| c.is_ascii_uppercase())),
+            ExprKind::Name(n) => n.starts_with(|c: char| c.is_ascii_uppercase()),
+            _ => false,
+        };
+        if old_forms() || component(&i.call) {
+            return Ok(Member::Instance(i));
+        }
+        Ok(Member::Definition(Definition { name: i.name, params: Vec::new(), result: ResultType::Omitted, body: i.call, span: i.span }))
     }
 
     fn deploy(&mut self) -> Deploy {
@@ -1545,10 +1656,10 @@ impl Parser {
             loop {
                 // `capacity: 8`: a labelled argument (2026-12-13), after the positional ones.
                 let label_mark = if old_forms() { ":" } else { ":=" };
-                if !old_forms() && matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(":")) {
+                if !old_forms() && matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) && matches!(self.tok_at(1), Tok::Sym(":") | Tok::Sym("=")) {
                     let l = self.name("a label")?;
                     return Err(self.fail_at(l.span, format!(
-                        "a named argument is written `{} := ...` (decided 2026-12-16, core forms Q4: `:` only gives a type) in the type `{}`{}",
+                        "a named argument is written `{} := ...` (decided 2026-12-16, core forms Q4: `:` only gives a type, `=` only defines) in the type `{}`{}",
                         l.text, name.text, self.in_decl()
                     )));
                 }
@@ -1634,9 +1745,12 @@ impl Parser {
         }
         if !old_forms() {
             let at = self.pos;
+            // An old head (`action f(k) when ...`, `action f = ...`) opens no arm: recovery skips
+            // to the next declaration or the `end` closing the container, never past it.
+            let old_head = (self.at_sym("(") && !self.paren_then_arrow()) || self.at_kw("when") || self.at_kw("then") || self.at_sym("=");
             let r = self.action_arms(name, start);
             if r.is_err() && self.pos >= at {
-                self.skip_to_block_ends(2);
+                self.skip_to_block_ends(if old_head { 0 } else { 2 });
             }
             return r;
         }
@@ -1664,24 +1778,7 @@ impl Parser {
                 if !reading_withdrawn_with_now() {
                     let after = self.pos;
                     self.pos = at;
-                    // `source.hand(r)`: the event `source.hand`, its arm `r -> ...`.
-                    let (event, arm) = match &w.kind {
-                        ExprKind::Apply { function, args } => (
-                            crate::printer::expr(function),
-                            match args.as_slice() {
-                                [a] => crate::printer::expr(&a.value),
-                                many => format!("({})", many.iter().map(|a| crate::printer::expr(&a.value)).collect::<Vec<_>>().join(", ")),
-                            },
-                        ),
-                        _ => (crate::printer::expr(&w), "()".to_string()),
-                    };
-                    let f = self.fail(format!(
-                        "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write \
-                         `on {event}` with the arm `{arm} -> ...` in place of `action {} ... with {}`. A component's own step stays \
-                         `action name when ... then ...`, and its outputs are effects in `then`",
-                        name.text,
-                        crate::printer::expr(&w)
-                    ));
+                    let f = self.fail(with_withdrawn(&name.text, &w));
                     self.pos = after;
                     return Err(f);
                 }
@@ -1742,7 +1839,20 @@ impl Parser {
         if self.at_sym("(") && !self.paren_then_arrow() {
             let at = self.pos;
             let ps = self.params().ok();
+            let clauses_follow = self.at_kw("when") || self.at_kw("then") || self.at_sym("=");
             self.pos = at;
+            // `action deliver(m : T)` with no clauses: a contract's event, stated by its type.
+            if let Some(ps) = ps.as_ref().filter(|ps| !clauses_follow && !ps.is_empty() && ps.iter().all(|p| p.ty.is_some())) {
+                let ty = |p: &Param| crate::printer::type_expr(p.ty.as_ref().unwrap());
+                let shown = match ps.as_slice() {
+                    [p] => ty(p),
+                    many => format!("({})", many.iter().map(|p| format!("{} : {}", p.name.text, ty(p))).collect::<Vec<_>>().join(", ")),
+                };
+                return Err(self.fail_at(start, format!(
+                    "`action {}(...)` with typed names and no clauses is withdrawn: a contract states an event's type, not a name ({HANDLERS_DECIDED}). Write `action {} : {shown}`",
+                    name.text, name.text
+                )));
+            }
             let names = ps.map(|ps| ps.iter().map(|p| p.name.text.clone()).collect::<Vec<_>>()).unwrap_or_default();
             let pattern = match names.as_slice() {
                 [] => "()".to_string(),
@@ -1792,7 +1902,21 @@ impl Parser {
             };
             self.expect_sym("->", &format!("`->` after the parameters of an arm of {d}"))?;
             // `with` (withdrawn 2026-12-12), read only in a file of that surface.
-            let with = if reading_withdrawn_with_now() && self.eat_kw("with") { Some(self.expr(&format!("a provider's action after `with` in {d}"))?) } else { None };
+            let with = if self.at_kw("with") {
+                let at = self.pos;
+                self.advance();
+                let w = self.expr(&format!("a provider's action after `with` in {d}"))?;
+                if !reading_withdrawn_with_now() {
+                    let after = self.pos;
+                    self.pos = at;
+                    let f = self.fail(with_withdrawn(&name.text, &w));
+                    self.pos = after;
+                    return Err(f);
+                }
+                Some(w)
+            } else {
+                None
+            };
             let mut guard = Vec::new();
             if self.eat_kw("when") {
                 guard.push(self.guard_condition(&format!("a condition after `when` in {d}"))?);
@@ -1800,6 +1924,11 @@ impl Parser {
                     guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
                 }
             }
+            // The race gallery wrote `when` and `with` in either order (2026-12-12).
+            let with = match with {
+                None if reading_withdrawn_with_now() && self.eat_kw("with") => Some(self.expr(&format!("a provider's action after `with` in {d}"))?),
+                w => w,
+            };
             let effects = if with.is_some() && !self.at_kw("then") {
                 None
             } else if !self.eat_kw("then") {
@@ -1807,7 +1936,7 @@ impl Parser {
             } else {
                 Some(self.then_effects(&d)?)
             };
-            if !(self.at_kw("end") && !self.end_is_name()) {
+            if !self.at_kw("end") || self.end_is_name() {
                 return Err(self.expected(&format!("`,` or `end` closing the arm of {d} opened at {}:{} (core forms Q8: every block that opens is closed with `end`)", arm_start.line, arm_start.column)));
             }
             self.advance();
@@ -1957,10 +2086,12 @@ impl Parser {
 
     /// Recovery inside a block closed by `end`: skip past `ends` closing `end`s (an arm's and its
     /// action's), counting the blocks opened on the way, or to the next declaration.
+    /// Skip past `ends` unmatched `end`s (a `match` or `do` inside opens one more), stopping
+    /// early at a declaration. With `ends` 0, stop at the first unmatched `end`, not past it.
     fn skip_to_block_ends(&mut self, ends: usize) {
         let (mut depth, mut seen) = (0usize, 0usize);
         while !matches!(self.tok(), Tok::Eof) {
-            if depth == 0 && (self.at_member_start() || self.at_top_start()) {
+            if depth == 0 && (self.at_member_start() || self.at_top_start() || (ends == 0 && self.at_kw("end") && !self.end_is_name())) {
                 return;
             }
             if self.at_kw("match") || (self.at_kw("do") && !self.end_is_name()) {
@@ -2752,7 +2883,7 @@ impl Parser {
         mark(Mark::Quantifier {
             quantifier,
             start: start.start,
-            dot_end: dot_end,
+            dot_end,
             body_end: self.prev_end(),
             binders: binders.iter().map(|b| (b.name.clone(), b.ty.as_ref().map(crate::printer::type_expr))).collect(),
             effect: false,
@@ -2809,8 +2940,11 @@ impl Parser {
                 self.advance();
                 // A number followed by a name on the same line is a quantity with a unit:
                 // `2 steps`, `80ms`. A name on the next line starts something else (a match arm).
+                // A unit is never applied, an arm's pattern, an alternative or a name being
+                // defined: `match n == 0 true -> 1 false -> n end` on one line (core forms Q8).
                 if let Tok::Ident(unit) = self.tok().clone() {
-                    if !is_keyword(&unit) && self.span().line == start.line {
+                    let starts_other = matches!(self.tok_at(1), Tok::Sym("->") | Tok::Sym("(") | Tok::Sym("|") | Tok::Sym("=") | Tok::Sym(":="));
+                    if !is_keyword(&unit) && self.span().line == start.line && !starts_other {
                         self.advance();
                         return Ok(Expr {
                             kind: ExprKind::Quantity { value, unit },
@@ -3063,6 +3197,11 @@ impl Parser {
                             let span = Span { end: self.prev_end(), ..alts[0].span };
                             value = Expr { kind: ExprKind::Choice(alts), span };
                         }
+                        // `filter(granted(_))`: a pattern as a test, withdrawn (decided 2026-12-16,
+                        // core forms Q6); a file of a surface of 2026-12-13 or earlier still reads it.
+                        if !self.at_sym("->") && !old_forms() && !reading_withdrawn_deploy_now() && PATTERN_TESTS.contains(&callee.trim_matches('`')) && (has_wildcard(&value) || matches!(&value.kind, ExprKind::Not(x) if has_wildcard(x))) {
+                            return Err(self.fail_at(value.span, pattern_as_test(&callee, &value)));
+                        }
                         // `answered(_, a) -> a`: a match arm used as a function (2026-12-11).
                         if self.eat_sym("->") {
                             let body = self.expr(&format!("a value after `->` in an argument of {callee}{}", self.in_decl()))?;
@@ -3129,6 +3268,52 @@ impl Parser {
         let p = self.primary()?;
         self.postfix(p, false)
     }
+}
+
+/// The combinators a pattern was once written to as a test (`filter(granted(_))`, `not(pay(_))`).
+const PATTERN_TESTS: &[&str] = &["filter", "contains", "all", "any", "take-while", "count", "not"];
+
+/// Does `e` hold `_`? Only a pattern does: a value never has a part left out.
+fn has_wildcard(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Name(n) if n == "_") || matches!(&e.kind, ExprKind::Apply { args, .. } if args.iter().any(|a| has_wildcard(&a.value)))
+}
+
+/// The message for a pattern written as a test (core forms Q6), showing the test written out.
+fn pattern_as_test(callee: &str, pattern: &Expr) -> String {
+    let f = callee.trim_matches('`');
+    if let ExprKind::Not(x) = &pattern.kind {
+        let p = crate::printer::expr(x);
+        return format!(
+            "`{f}(not({p}))`: a pattern is not a test (decided 2026-12-16, core forms Q6: functions are total, and `_` keeps one meaning). \
+             Write the test out with `match ... end`, covering every case: `{f}(x -> match x {p} -> false _ -> true end)`"
+        );
+    }
+    let p = crate::printer::expr(pattern);
+    format!(
+        "`{f}({p})`: a pattern is not a test (decided 2026-12-16, core forms Q6: functions are total, and `_` keeps one meaning). \
+         Write the test out with `match ... end`, covering every case: `{f}(x -> match x {p} -> true _ -> false end)`"
+    )
+}
+
+/// The message for `action name ... with w` (withdrawn 2026-12-12): `source.hand(r)` is the
+/// event `source.hand`, its arm `r -> ...`.
+fn with_withdrawn(action: &str, w: &Expr) -> String {
+    let (event, arm) = match &w.kind {
+        ExprKind::Apply { function, args } => (
+            crate::printer::expr(function),
+            match args.as_slice() {
+                [a] => crate::printer::expr(&a.value),
+                many => format!("({})", many.iter().map(|a| crate::printer::expr(&a.value)).collect::<Vec<_>>().join(", ")),
+            },
+        ),
+        _ => (crate::printer::expr(w), "()".to_string()),
+    };
+    format!(
+        "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write `on {event}` with the arm `{arm} -> ...` \
+         in place of `action {action} ... with {}`. A component's own step stays an action, `action name`, `k -> when ... then ... end`, `end`, \
+         and its outputs are effects in `then`",
+        crate::printer::expr(w)
+    )
 }
 
 /// The name a placeholder written where a type goes is known by: its text, as written.

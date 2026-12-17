@@ -211,10 +211,27 @@ impl Elaborated {
         self.world_facts()
     }
 
+    /// The named assumptions of the world (`asserts name : ...` at the top level, core forms
+    /// Q10): facts every obligation's search may use, as the proofs' verdicts then name them.
+    pub(crate) fn assumption_facts(&mut self) -> Vec<(Ex, Ex)> {
+        let mut names: Vec<String> = self.aliases.iter().filter(|(k, _)| k.ends_with(".assumption")).map(|(_, v)| v.clone()).collect();
+        names.sort();
+        names.dedup();
+        let mut out = Vec::new();
+        for n in names {
+            if let Some(info) = self.core.env.get(&allium_kernel::Name::new(&n)) {
+                let ty = info.ty.clone();
+                let ty = self.core.from_kernel(&ty);
+                out.push((core::cnst(&n), ty));
+            }
+        }
+        out
+    }
+
     /// The facts about the world the search may use: the givens' conditions (`key.where`).
     fn world_facts(&mut self) -> Vec<(Ex, Ex)> {
         let mut out = Vec::new();
-        let mut names: Vec<String> = self.aliases.iter().filter(|(k, _)| k.ends_with(".where") || k.ends_with(".filter") || k.ends_with(".identity")).map(|(_, v)| v.clone()).collect();
+        let mut names: Vec<String> = self.aliases.iter().filter(|(k, _)| k.ends_with(".where") || k.ends_with(".filter") || k.ends_with(".identity") || k.ends_with(".assumption")).map(|(_, v)| v.clone()).collect();
         names.sort();
         for n in names {
             if let Some(info) = self.core.env.get(&allium_kernel::Name::new(&n)) {

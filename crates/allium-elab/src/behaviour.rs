@@ -447,6 +447,24 @@ impl<'s> Elab<'s> {
         written: &mut [Vec<Vec<Ex>>],
         after: &std::collections::HashMap<u32, Ex>,
     ) -> bool {
+        // What earlier effects set, for the checks made while reading this one (the count check).
+        let prev = cx.after.replace((cx.state.unwrap(), after.clone()));
+        let r = self.one_effect_in_order(cx, eff, binders, fields, writes, written, after);
+        cx.after = prev;
+        r
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn one_effect_in_order(
+        &mut self,
+        cx: &mut Cx,
+        eff: &Effect,
+        binders: &[u32],
+        fields: &mut [Ex],
+        writes: &mut [Vec<String>],
+        written: &mut [Vec<Vec<Ex>>],
+        after: &std::collections::HashMap<u32, Ex>,
+    ) -> bool {
         let s = cx.state.unwrap();
         let later = |e: Ex| if after.is_empty() { e } else { replace_reads(&e, s, after) };
         let (target, value, truth) = match eff {
@@ -826,7 +844,7 @@ pub(crate) fn after_step(context: &Expr) -> Option<String> {
 }
 
 /// Replace each read `stub s` of a state component by its value after a step.
-fn replace_reads(e: &Ex, s: u32, after: &std::collections::HashMap<u32, Ex>) -> Ex {
+pub(crate) fn replace_reads(e: &Ex, s: u32, after: &std::collections::HashMap<u32, Ex>) -> Ex {
     use crate::core::E;
     use std::rc::Rc;
     match &**e {
@@ -942,6 +960,8 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 pub(crate) fn refinement_words(fact: &str) -> String {
     if let Some(g) = fact.strip_suffix(".filter") {
         format!("the filter on the type of `{g}`")
+    } else if let Some(g) = fact.strip_suffix(".assumption") {
+        format!("the assumption `{g}` (asserted, not proved)")
     } else if let Some(g) = fact.strip_suffix(".identity") {
         format!("`{g}` as a business identity (by construction)")
     } else {

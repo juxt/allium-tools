@@ -37,6 +37,9 @@ pub struct Cx {
     /// In a definition's body: each truth-value parameter with its argument computed as a `Bool`
     /// in the caller (`flip(n = 0)`), so that `match b` decides it (2026-12-13).
     pub truths: Vec<(String, Ex)>,
+    /// In an effect: the step's state and what earlier effects of the step set (effects are in
+    /// order, core forms Q1), so a check reads the value the effect will read.
+    pub after: Option<(u32, std::collections::HashMap<u32, Ex>)>,
 }
 
 impl Cx {
@@ -51,6 +54,7 @@ impl Cx {
             hidden: Vec::new(),
             claim: None,
             truths: Vec::new(),
+            after: None,
         }
     }
 
@@ -94,6 +98,38 @@ impl<'s> Elab<'s> {
         }
     }
 
+    /// `m |> any(t -> P)` or `m |> all(t -> P)` where `m` is a maybe: the `match` it reads as.
+    fn maybe_quantifier(&mut self, cx: &mut Cx, left: &Expr, right: &Expr) -> Option<Expr> {
+        let ExprKind::Apply { function, args } = &right.kind else { return None };
+        let ExprKind::Name(q) = &function.kind else { return None };
+        if !matches!(q.as_str(), "any" | "all") || !self.is_unbound(cx, q) || args.len() != 1 {
+            return None;
+        }
+        let ExprKind::ArmFn { pattern, body } = &args[0].value.kind else { return None };
+        if !matches!(&pattern.kind, ExprKind::Name(_)) {
+            return None;
+        }
+        // Is `left` a maybe? Read it once, leaving no trace.
+        let (n, notes, locals) = (self.errors.len(), self.notes.len(), cx.locals.len());
+        let ty = self.expr(cx, left).ok().map(|(_, t)| t);
+        self.errors.truncate(n);
+        self.notes.truncate(notes);
+        cx.locals.truncate(locals);
+        let ty = self.core.whnf(&self.core.zonk(&ty?));
+        let (head, _) = core::spine(&ty);
+        if core::const_name(&head) != Some("Maybe") {
+            return None;
+        }
+        let span = right.span;
+        let name = |n: &str| Expr { kind: ExprKind::Name(n.into()), span };
+        let some = Expr { kind: ExprKind::Apply { function: Box::new(name("some")), args: vec![Arg { label: None, value: (**pattern).clone() }] }, span };
+        let empty = name(if q == "all" { "true" } else { "false" });
+        Some(Expr {
+            kind: ExprKind::Match { scrutinee: Box::new(left.clone()), arms: vec![ExprArm { pattern: some, body: (**body).clone() }, ExprArm { pattern: name("none"), body: empty }] },
+            span: Span { start: left.span.start, line: left.span.line, column: left.span.column, end: right.span.end },
+        })
+    }
+
     /// Elaborate an expression, giving the term and its type.
     pub(crate) fn expr(&mut self, cx: &mut Cx, e: &Expr) -> R<(Ex, Ex)> {
         match &e.kind {
@@ -131,15 +167,23 @@ impl<'s> Elab<'s> {
                 let p = self.truth(cx, x)?;
                 Ok((core::app(core::cnst("Not"), p), core::prop()))
             }
+            // `m |> any(t -> P)`, `m |> all(t -> P)` over a maybe (decided 2026-12-16, core forms
+            // Q9: a maybe is a collection of at most one): `match m some(t) -> P none -> false end`,
+            // `true` for `all`, which holds of an empty one.
             // `x |> f(a)` is `f(a, x)`.
-            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match right.piped(left) {
-                Some(call) => self.expr(cx, &call),
-                None => Err(self.e(
-                    cx,
-                    right.span,
-                    format!("after `|>` comes a combinator or a definition (`s |> filter(p)`), not `{}`", printer::expr(right)),
-                )),
-            },
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => {
+                if let Some(m) = self.maybe_quantifier(cx, left, right) {
+                    return self.expr(cx, &m);
+                }
+                match right.piped(left) {
+                    Some(call) => self.expr(cx, &call),
+                    None => Err(self.e(
+                        cx,
+                        right.span,
+                        format!("after `|>` comes a combinator or a definition (`s |> filter(p)`), not `{}`", printer::expr(right)),
+                    )),
+                }
+            }
             ExprKind::Binary { op, left, right } => self.binary(cx, e, *op, left, right),
             ExprKind::Quantified {
                 quantifier,
@@ -1007,7 +1051,24 @@ impl<'s> Elab<'s> {
                 }
                 // Subtraction: exact only where a guard shows the subtrahend is covered.
                 let need = core::apps(core::cnst("Nat.le"), [y.0.clone(), x.0.clone()]);
-                let Some(h) = self.covering_hyp(cx, &need) else {
+                // In an effect, what the subtraction will read: effects are in order (core forms
+                // Q1), so after `n := n + 1`, `n - 1` reads `(n + 1) - 1`. The guard speaks of the
+                // values before the step, so it covers only what no earlier effect changed.
+                let read = match &cx.after {
+                    Some((s, after)) if !after.is_empty() => crate::behaviour::replace_reads(&need, *s, after),
+                    _ => need.clone(),
+                };
+                let h = match self.covering_hyp(cx, &read) {
+                    Some(h) => Some(h),
+                    // By computation (`1 <= n + 1`), or a short search from the guard. The proof
+                    // goes to the kernel with the step.
+                    None if self.core.unify(&read, &core::cnst("True")) => Some(core::cnst("True.intro")),
+                    None => {
+                        let given: Vec<(Ex, Ex)> = cx.hyps.iter().map(|h| (core::local(*h), self.core.local_info(*h).ty.clone())).collect();
+                        crate::search::run(&mut self.core, &given, &read, &crate::search::Options::plain(6)).proof
+                    }
+                };
+                let Some(h) = h else {
                     let what = match dim {
                         Some((d, _)) => format!("`{}` is never negative", self.dims[d].name),
                         None => "a count is never negative".to_string(),
@@ -1088,7 +1149,7 @@ impl<'s> Elab<'s> {
                     };
                     let jx = self.dim_of(&bty).map(|(_, j)| self.render(&j));
                     let why = match jx {
-                        Some(j) => format!(", and nothing in the spec says `{ixs} = {j}`"),
+                        Some(j) => format!(", and nothing in the spec says `{ixs} == {j}`"),
                         None => String::new(),
                     };
                     return Err(self.e(
@@ -1225,15 +1286,22 @@ impl<'s> Elab<'s> {
         let mark = cx.locals.len();
         let mut ids = Vec::new();
         for b in binders {
-            // A written type the composition has not qualified (a library's own `Record` inside
-            // a contract it is bound through) is read as the old form read an untyped name:
-            // inferred (2026-12-16; the composition does not yet rename a binder's type).
-            let written = b.ty.as_ref().and_then(|t| {
-                let n = self.errors.len();
-                let r = self.type_expr(cx, t).ok();
-                self.errors.truncate(n);
-                r
-            });
+            // A written type is checked (the composition renames a library's `Record` with the
+            // names it qualifies, 2026-12-16); an unwritten one is inferred.
+            let written = match &b.ty {
+                Some(t) => {
+                    let n = self.errors.len();
+                    match self.type_expr(cx, t) {
+                        Ok(t) => Some(t),
+                        Err(()) => {
+                            cx.locals.truncate(mark);
+                            let first = self.errors.drain(n..).next();
+                            return Err(first.unwrap_or_else(|| self.e(cx, t.span, "a type that could not be elaborated")));
+                        }
+                    }
+                }
+                None => None,
+            };
             let ty = match written {
                 Some(t) => t,
                 None => self.core.new_meta(

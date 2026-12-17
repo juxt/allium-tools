@@ -246,6 +246,8 @@ fn member_at(m: &Member, col: usize) -> String {
         }
         Member::Action(a) => action(a, col),
         Member::Claim(c) => claim(c),
+        // Inside a container a definition is named bare (core forms Q7).
+        Member::Definition(d) if col > 0 => definition(d).trim_start_matches("def ").to_string(),
         Member::Definition(d) => definition(d),
         Member::Placeholder(p) => placeholder(p),
         Member::Supply(b) => supply(b, col),
@@ -258,9 +260,19 @@ fn member_at(m: &Member, col: usize) -> String {
                 ResultType::Omitted => String::new(),
             };
             let ps = if o.params.is_empty() { String::new() } else { params(&o.params) };
-            format!("def {}{ps}{result}", o.name.text)
+            if col > 0 {
+                format!("{}{ps}{result}", o.name.text)
+            } else {
+                format!("def {}{ps}{result}", o.name.text)
+            }
         }
     }
+}
+
+/// A member as named inside a container: a definition without `def` (core forms Q7).
+pub fn member_bare(m: &Member) -> String {
+    let s = member_at(m, 2);
+    s.lines().next().unwrap_or_default().to_string() + if s.contains('\n') { " ..." } else { "" }
 }
 
 /// `name(params) do`, the body on its own lines two columns in, `end` (2026-12-12).
@@ -286,6 +298,10 @@ fn action(a: &Action, col: usize) -> String {
     // No clauses: an action a contract publishes, by its event's type (`action deliver : T`).
     if a.effects.is_none() && a.guard.is_empty() && a.with.is_none() && !a.params.is_empty() && a.params.iter().all(|p| p.ty.is_some()) {
         s.push_str(&format!(" : {}", event_type(&a.params)));
+        return s;
+    }
+    // `action restarts` alone: an action a contract publishes, with no payload.
+    if a.effects.is_none() && a.guard.is_empty() && a.with.is_none() && a.params.is_empty() {
         return s;
     }
     // An arm (decided 2026-12-16, core forms Q5): `k -> when ... then ... end`, inside `action
@@ -426,7 +442,14 @@ fn effect_at(e: &Effect, col: usize) -> String {
         Effect::Nothing(_) => "()".to_string(),
         // `K |> all(k -> effect)` (core forms Q2; spelling provisional).
         Effect::Every { binders, effect: inner } => {
-            let head: String = binders.iter().map(|b| format!("{} |> all({} -> ", b.ty.as_ref().map(type_expr).unwrap_or_else(|| "_".into()), b.name.text)).collect();
+            // A binder the composition left untyped prints as the quantifier alone, as in a claim.
+            let head: String = binders
+                .iter()
+                .map(|b| match &b.ty {
+                    Some(t) => format!("{} |> all({} -> ", type_expr(t), b.name.text),
+                    None => format!("all({} -> ", b.name.text),
+                })
+                .collect();
             let at = col + head.len();
             format!("{head}{}{}", effect_at(inner, at), ")".repeat(binders.len()))
         }
@@ -598,6 +621,9 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         ),
         // `not(pay(x) -> x = p)`: a predicate is read only in parentheses after `not`.
         ExprKind::Not(inner) if matches!(inner.kind, ExprKind::ArmFn { .. }) => format!("not({})", expr_at(inner, 0, true)),
+        // `not (V |> any(v -> ...))`: a quantifier under `not` in parentheses, as `no` was
+        // rewritten (core forms Q2), so `not` is never read as applying to the type alone.
+        ExprKind::Not(inner) if matches!(inner.kind, ExprKind::Quantified { .. }) => format!("not ({})", expr_at(inner, 0, true)),
         ExprKind::Not(inner) => format!("not {}", expr_at(inner, NOT_LEVEL + 1, tail)),
         ExprKind::Binary { op, left, right } => {
             let level = op.level();

@@ -5,7 +5,7 @@
 //! migration aid rewrites specs.
 
 use allium_surface::ast::*;
-use allium_surface::{migrate, parse, parse_with_recovery, printer};
+use allium_surface::{parse, parse_with_recovery, printer};
 
 fn errors(src: &str) -> Vec<String> {
     parse_with_recovery(src).errors.iter().map(|e| e.to_string()).collect()

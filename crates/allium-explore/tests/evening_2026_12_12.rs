@@ -8,6 +8,12 @@ use allium_explore::ledger::{run_with, Cell, CellVerdict, Ledger, LibrarySource,
 use std::path::Path;
 
 const PIPELINE: &str = include_str!("fixtures/2026-12-12-evening/queue-pipeline.allium");
+
+/// `src` with `from` replaced by `to`, which must occur exactly once.
+fn variant(src: &str, from: &str, to: &str) -> String {
+    assert_eq!(src.matches(from).count(), 1, "not exactly once: {from}");
+    src.replacen(from, to, 1)
+}
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
 
 fn options() -> Options {
@@ -63,7 +69,7 @@ fn a_producer_that_waits_for_room_keeps_the_queue_s_protocol() {
 
 #[test]
 fn a_producer_that_sends_without_room_breaks_it() {
-    let rude = PIPELINE.replace("    when holding = true, sent(o) = false", "    when sent(o) = false");
+    let rude = PIPELINE.replace("    o -> when holding == true, sent(o) == false", "    o -> when sent(o) == false");
     let l = ledger(&rude);
     for cap in ["1", "0"] {
         let v = verdict(&l, "q.sends-only-with-room", &[cap]);
@@ -83,7 +89,7 @@ fn a_blocking_queue_needs_a_producer_that_can_hear_room() {
 fn a_rejecting_queue_s_rejections_must_be_handled() {
     let src = PIPELINE
         .replace("component Producer(out : BlockingQueueIn(Msg))", "component Producer(out : RejectingQueueIn(Msg))")
-        .replace("full: block", "full: reject");
+        .replace("full := block", "full := reject");
     let e = refused(&src);
     assert!(e.contains("`Producer` has no handler for its input `out.rejected` (`out` : RejectingQueueIn"), "{e}");
     assert!(!e.contains("`Producer` has no handler for its input `out.room`"), "{e}");
@@ -94,8 +100,8 @@ fn a_queue_that_drops_when_full_drops_and_unbounded_is_a_declared_simplification
     let src = PIPELINE
         .replace("component Producer(out : BlockingQueueIn(Msg))", "component Producer(out : QueueIn(Msg))")
         .replace("  on out.room\n    () -> holding := true\n  end\n", "")
-        .replace("    when holding = true, sent(o) = false", "    when sent(o) = false")
-        .replace("capacity: 1 | 0, full: block", "capacity: 1 | unbounded, full: drop-newest");
+        .replace("    o -> when holding == true, sent(o) == false", "    o -> when sent(o) == false")
+        .replace("capacity := 1 | 0, full := block", "capacity := 1 | unbounded, full := drop-newest");
     let l = ledger(&src);
     let drops = l.steps.iter().find(|s| s.step.contains("is full: it drops it")).unwrap_or_else(|| panic!("{:?}", l.steps.iter().map(|s| &s.step).collect::<Vec<_>>()));
     // Two sends into room for one: the second is dropped, in some run.
@@ -138,7 +144,7 @@ fn an_event_a_component_emits_is_not_an_input_it_may_handle() {
 
 #[test]
 fn a_claim_over_what_readers_get_needs_a_durability_promise() {
-    let plain = PIPELINE.replace("every o. emitted(done) |>", "every o. done |>");
+    let plain = variant(PIPELINE, "Order |> all(o -> emitted(done) |>", "Order |> all(o -> done |>");
     let l = ledger(&plain);
     let text = l.human();
     assert!(text.contains("is not checked: `done` names what readers of `done` (Ledger (written in this spec)) get, and `Ledger` states no durability promise"), "{text}");
@@ -153,7 +159,7 @@ fn a_claim_over_what_readers_get_needs_a_durability_promise() {
 
 #[test]
 fn an_event_is_not_compared_with_a_value() {
-    let src = PIPELINE.replace("every o. emitted(done) |> filter(order(x) -> x = o)", "every o. emitted(done) |> filter(e -> e = order(o))");
+    let src = variant(PIPELINE, "Order |> all(o -> emitted(done) |> filter(order(x) -> x == o)", "Order |> all(o -> emitted(done) |> filter(e -> e == order(o))");
     let e = refused(&src);
-    assert!(e.contains("compares the event `e` with the value `order(o)`: `=` on events is identity"), "{e}");
+    assert!(e.contains("compares the event `e` with the value `order(o)`: `==` on events is identity"), "{e}");
 }

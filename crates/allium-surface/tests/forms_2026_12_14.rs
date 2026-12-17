@@ -59,14 +59,14 @@ def d = 1
     assert_eq!(spec, parse(&print(&spec)).unwrap());
     // Nothing after the second: each is reported.
     assert_eq!(
-        errors("type T\n@[check fast: 1]\n@[budget fast: 1]\n"),
+        errors("type T\n@[check fast := 1]\n@[budget fast := 1]\n"),
         ["2:1: `@[check ...]` belongs to the declaration that follows it; none follows", "3:1: `@[budget ...]` belongs to the declaration that follows it; none follows"]
     );
 }
 
 #[test]
 fn an_attribute_with_nothing_after_it_is_an_error() {
-    assert_eq!(errors("type T\n@[check fast: 1]\n"), ["2:1: `@[check ...]` belongs to the declaration that follows it; none follows"]);
+    assert_eq!(errors("type T\n@[check fast := 1]\n"), ["2:1: `@[check ...]` belongs to the declaration that follows it; none follows"]);
 }
 
 #[test]
@@ -76,7 +76,8 @@ fn a_pattern_guard_binds_for_the_rest_of_the_action() {
     let Item::Component(c) = &spec.items[0] else { panic!() };
     let a = c.members.iter().find_map(|m| match m { Member::Action(a) => Some(a), _ => None }).unwrap();
     assert!(matches!(&a.guard[0].kind, ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "$bind-guard") && args.len() == 2));
-    assert!(print(&spec).contains("when some(t) <- recorded-at(k),"), "{}", print(&spec));
+    // It prints as written (core forms Q9: a maybe is a collection of at most one).
+    assert!(print(&spec).contains("k -> when recorded-at(k) |> any(t -> t >= window)"), "{}", print(&spec));
 }
 
 #[test]

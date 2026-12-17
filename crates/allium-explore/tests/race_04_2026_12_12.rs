@@ -155,7 +155,7 @@ fn a_run_names_each_payment_by_its_business_key() {
 /// resting on it; written as `never(a)`, it narrows the model (decided 2026-12-13).
 #[test]
 fn an_extension_s_assertions_narrow_the_model_and_are_listed() {
-    let src = SPEC.replace("    desk-scratch: Memory,", "    desk-scratch: SteadyMemory,")
+    let src = SPEC.replace("    desk-scratch := Memory,", "    desk-scratch := SteadyMemory,")
         + "\ncomponent SteadyMemory extends Memory\n  asserts never-restarts : never(process-restarts)\nend\n";
     let req = Request {
         scope: Some("one-payment".into()),
@@ -177,8 +177,8 @@ fn an_extension_s_assertions_narrow_the_model_and_are_listed() {
 #[test]
 fn a_claim_over_what_readers_of_kafka_get_is_not_checked() {
     let src = SPEC.replace(
-        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    every p. emitted(postings)",
-        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    every p. postings",
+        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    Payment |> all(p -> emitted(postings)",
+        "contract Bank(postings : AppendLog(Posting), replies : AppendLog(Reply))\n  guarantee paid-once :\n    Payment |> all(p -> postings",
     );
     assert_ne!(src, SPEC);
     let req = Request {

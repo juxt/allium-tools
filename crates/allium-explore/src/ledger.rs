@@ -438,6 +438,8 @@ fn world_word(n: &str) -> String {
         format!("the opening value of {x}")
     } else if let Some(x) = n.strip_suffix(".where") {
         format!("the `where` of {x}")
+    } else if let Some(x) = n.strip_suffix(".assumption") {
+        format!("the assumption `{x}` (asserted, not proved)")
     } else if let Some(x) = n.strip_suffix(".identity") {
         format!("{x} as a business identity (by construction)")
     } else if let Some(x) = n.strip_suffix(".filter") {
@@ -2435,6 +2437,10 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             if let Some(w) = &g.where_clause {
                 push(&mut out, format!("given `{}` where {}", g.name.text, allium_surface::printer::expr(w)));
             }
+            // A named assumption of the world narrows every instance too (core forms Q10).
+            if let Some(f) = g.fact.as_ref().filter(|_| g.result.name.text == allium_elab::compose::ASSUMPTION) {
+                push(&mut out, format!("assumption `{}` (asserted, not proved): {}", g.name.text, allium_surface::printer::expr(f)));
+            }
             for n in &g.narrowed {
                 push(&mut out, format!("given `{}` |> {}", g.name.text, allium_surface::printer::expr(n)));
             }
@@ -2526,7 +2532,7 @@ fn axioms_text(rests_on: &[String]) -> Vec<String> {
     let mut world = Vec::new();
     let mut other = Vec::new();
     for n in rests_on {
-        if n.ends_with(".where") || n.ends_with(".filter") || n.ends_with(".identity") {
+        if n.ends_with(".where") || n.ends_with(".filter") || n.ends_with(".identity") || n.ends_with(".assumption") {
             conditions.push(world_word(n));
         } else if let Some(t) = n.strip_suffix(".decide") {
             decide.push(t.to_string());

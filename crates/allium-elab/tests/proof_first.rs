@@ -26,7 +26,7 @@ fn spec() -> String {
 }
 
 fn prove(e: &mut Elaborated, gs: &[&str]) -> Vec<Verdict> {
-    let file = read_proof_file("(proofs (settings (source.acks all)))").unwrap();
+    let file = read_proof_file("(proofs (settings (source.acks all-in-sync)))").unwrap();
     e.check_proofs(&file, gs).unwrap_or_else(|m| panic!("{m}"))
 }
 
@@ -86,7 +86,7 @@ fn a_private_claim_stated_by_the_designer_is_proved_and_offered_as_a_step() {
     // Evidence for the authority: `replies-match` (lockstep's counterpart for replies) is proved
     // automatically. Without a link to a proof, same-key-same-answer is tried through it as a
     // proof step and not proved (the routes have no step from `contains` to `all-equal`).
-    let extra = "  guarantee replies-match :\n    every t, a. replies |> contains(answered(x, y) -> x = t and y = a) implies answer(key(t)) = some(a)\n";
+    let extra = "  guarantee replies-match :\n    Transfer |> all(t -> Answer |> all(a -> replies |> contains(answered(x, y) -> x == t and y == a) implies answer(key(t)) == some(a)))\n";
     let src = spec().replacen("  guarantee lockstep :", &format!("{extra}  guarantee lockstep :"), 1);
     let src = src.replace("\nsame-key-same-answer by replies-match-store\n", "\n");
     let mut e = design(&src, DUAL);

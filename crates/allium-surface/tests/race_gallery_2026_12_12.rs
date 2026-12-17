@@ -68,7 +68,7 @@ fn true_false_and_underscore_are_arms_and_a_unit_stays_on_its_line() {
 #[test]
 fn a_placeholder_may_hold_comparisons_arrows_and_brackets() {
     for text in ["e > epoch", "a <> b", "t >= n", "a -> b", "x < y", "<x>"] {
-        let src = format!("component C\n  action go\n    then <placeholder: {text}>\nend\n");
+        let src = format!("component C\n  action go\n    () -> then <placeholder: {text}>\n          end\n  end\nend\n");
         let s = parse(&src).unwrap_or_else(|e| panic!("{text}: {e:?}"));
         let Member::Action(a) = &component(&s, "C").members[0] else { panic!() };
         let Effect::Bare(Expr { kind: ExprKind::Placeholder(t), .. }) = &a.effect_list()[0] else { panic!() };
@@ -93,7 +93,7 @@ fn a_composition_holds_instances() {
 
 #[test]
 fn when_may_come_before_with_in_the_withdrawn_form() {
-    let src = "component C\n  action take(r)\n    when ready\n    with source.hand(r)\n    then n := 1\nend\n";
+    let src = "component C\n  action take\n    r -> when ready\n         with source.hand(r)\n         then n := 1\n         end\n  end\nend\n";
     let s = allium_surface::parser::reading_withdrawn_with(|| parse(src)).unwrap();
     let Member::Action(a) = &component(&s, "C").members[0] else { panic!() };
     assert!(a.with.is_some());

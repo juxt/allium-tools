@@ -92,22 +92,22 @@ fn the_target_runs_through_its_imports() {
 #[test]
 fn an_unknown_imported_name() {
     let e = errors(&with_imports("import log refer [DurableLog, Kafka-3-7-1]\n"), Some(full()));
-    assert!(e.contains(&"1:30: library `log` (version 1) has no `Kafka-3-7-1`; it declares `DurableLog`".to_string()), "{e:?}");
+    assert!(e.contains(&"1:31: library `log` (version 1) has no `Kafka-3-7-1`; it declares `DurableLog`".to_string()), "{e:?}");
     // The binding that uses it is not reported again as "not imported".
     assert!(!e.iter().any(|x| x.contains("`Kafka-3-7-1` is declared in library")), "{e:?}");
 }
 
 #[test]
 fn a_name_imported_twice() {
-    let e = errors(&with_imports(&format!("{IMPORTS}import store refer DurableStore\n")), Some(full()));
+    let e = errors(&with_imports(&format!("{IMPORTS}import store refer [DurableStore]\n")), Some(full()));
     assert_eq!(e.len(), 1);
-    assert!(e.contains(&"4:20: `DurableStore` is imported twice: from `store` at 3:35 and from `store` here; give one a local name with `as`".to_string()), "{e:?}");
+    assert!(e.contains(&"4:21: `DurableStore` is imported twice: from `store` at 3:36 and from `store` here; give one a local name with `as`".to_string()), "{e:?}");
 }
 
 #[test]
 fn a_name_used_but_not_imported() {
     let e = errors(&with_imports("import log refer [DurableLog]\nimport kafka-3-7-1 refer [Kafka-3-7-1]\nimport store refer [VolatileStore, DurableStore]\n"), Some(full()));
-    assert!(e.iter().any(|x| x.ends_with("`TransactionalStore` is declared in library `store`, which is not imported here: add `import store refer TransactionalStore`")), "{e:?}");
+    assert!(e.iter().any(|x| x.ends_with("`TransactionalStore` is declared in library `store`, which is not imported here: add `import store refer [TransactionalStore]`")), "{e:?}");
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn imports_without_a_project() {
 
 #[test]
 fn a_local_name_becomes_the_library_name() {
-    let src = with_imports(IMPORTS).replace("TransactionalStore\n", "TransactionalStore as Tx\n").replace("| TransactionalStore", "| Tx");
+    let src = with_imports(IMPORTS).replace("TransactionalStore]\n", "TransactionalStore as Tx]\n").replace("| TransactionalStore", "| Tx");
     let mut spec = allium_surface::parse(&src).unwrap();
     let libs = imports::resolve(&mut spec, Some(full())).unwrap();
     let names: Vec<&str> = libs.iter().map(|l| l.path.as_str()).collect();

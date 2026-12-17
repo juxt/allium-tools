@@ -72,7 +72,7 @@ const ANSWERS: &str = "component Toy
   entity Transfer
   state answer(t : Transfer) : Answer? := none
 
-  def code(a : Answer?) : Natural =
+  code(a : Answer?) : Natural =
     match a
       some(paid)     -> 1
       some(declined) -> 2
@@ -120,7 +120,7 @@ const WINDOW: &str = "component Toy
   entity Payment
   type Window = window(n : Natural, first : Payment -> Natural?, ok : Boolean)
 
-  def start : Window = window(0, _ -> none, true)
+  start : Window = window(0, _ -> none, true)
 
   state seen(p : Payment) : Natural := 0
 

@@ -95,9 +95,9 @@ component Lock(
   state scratch.passed(dn : DeskName)  : Natural  := 0       -- grants to others since dn asked
   state scratch.arrivals             : Natural  := 0
 
-  def waiting-desks : List(DeskName) = all-desks |> filter(dn -> waiting(dn))
+  waiting-desks : List(DeskName) = all-desks |> filter(dn -> waiting(dn))
 
-  def oldest : DeskName? =
+  oldest : DeskName? =
     waiting-desks |> reduce(none, (best, dn) -> match best
                                                   none     -> some(dn)
                                                   some(bd) -> match since(dn) < since(bd)
@@ -106,7 +106,7 @@ component Lock(
 
   -- The choice, as a distribution over "who next". `none` only when nobody waits, which the guard on `grants` rules
   -- out; the type still has to say what happens then (PB-13).
-  def next-holder : Distribution(DeskName?) =
+  next-holder : Distribution(DeskName?) =
     match pick
       oldest-first ->
         uniform([oldest])
@@ -128,7 +128,7 @@ component Lock(
     DeskName |> all(dn -> holder == none and waiting(dn) implies
       probability(next-holder, some(dn)) == 1 / count(waiting-desks))
 
-  def tell(dn : DeskName, ans : Answer) =
+  tell(dn : DeskName, ans : Answer) =
     match dn
       desk-1 -> to-1.send(ans)
       desk-2 -> to-2.send(ans)

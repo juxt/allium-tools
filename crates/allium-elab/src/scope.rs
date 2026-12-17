@@ -196,7 +196,7 @@ impl Checker<'_> {
         }
         if core_names::is_core(&n.text) && !core_names::CORE_CONSTRUCTORS.contains(&n.text.as_str()) && !self.excluded.contains(&n.text) {
             self.error(n.span, format!(
-                "`{}` is a core name; to declare it here, exclude it first (`import core exclude {}`), and reach the core one as `core.{}`",
+                "`{}` is a core name; to declare it here, exclude it first (`import core exclude [{}]`), and reach the core one as `core.{}`",
                 n.text, n.text, n.text
             ));
         }
@@ -589,7 +589,7 @@ impl Checker<'_> {
                     if let ExprKind::Name(n) = &a.value.kind {
                         if n != "_" && !self.is_ctor(n) && !core_names::is_core(n) && self.lookup(n).is_none() {
                             self.error(a.value.span, format!(
-                                "`{n}` is not in scope here; only `<-` introduces a name in a guard (`{} <- value`), and `=` always compares",
+                                "`{n}` is not in scope here; a guard introduces a name only on the left of `->` (core forms Q9: `when value |> any({n} -> ...)`), and `==` always compares in `{}`",
                                 printer::expr(g)
                             ));
                         }
@@ -622,7 +622,7 @@ impl Checker<'_> {
             Effect::Bare(x) => self.expr(x),
             Effect::Every { binders, effect } => {
                 self.push();
-                self.params(binders, "the name `every` binds");
+                self.params(binders, "the name `all` binds");
                 self.effect(effect);
                 self.pop();
             }
@@ -730,7 +730,7 @@ impl Checker<'_> {
             }
             ExprKind::Quantified { quantifier, binders, body } => {
                 self.push();
-                self.params(binders, &format!("the name `{}` binds", quantifier.keyword()));
+                self.params(binders, &format!("the name `{}` binds", if *quantifier == Quantifier::Every { "all" } else { "any" }));
                 self.expr(body);
                 self.pop();
             }
@@ -922,7 +922,7 @@ impl Checker<'_> {
                     let (pl, pc, pw) = (prev.span.line, prev.span.column, prev.what.clone());
                     prev.used = true;
                     self.error(p.span, format!(
-                        "`{n}` is already in scope here ({pw}, at {pl}:{pc}); a name in a pattern always introduces a new name, and never compares. To compare, write `=` in a predicate, e.g. `filter(x -> x.field = {n})`"
+                        "`{n}` is already in scope here ({pw}, at {pl}:{pc}); a name in a pattern always introduces a new name, and never compares. To compare, write `==` in a predicate, e.g. `filter(x -> x.field == {n})`"
                     ));
                     return;
                 }
@@ -941,7 +941,7 @@ impl Checker<'_> {
                                 prev.used = true;
                                 let field = fields.get(i).cloned().unwrap_or_else(|| "field".into());
                                 self.error(a.value.span, format!(
-                                    "`{n}` is already in scope here ({pw}, at {pl}:{pc}); a name in a pattern always introduces a new name, and never compares. To compare, write `=` in a predicate, e.g. `x -> x.{field} = {n}`"
+                                    "`{n}` is already in scope here ({pw}, at {pl}:{pc}); a name in a pattern always introduces a new name, and never compares. To compare, write `==` in a predicate, e.g. `x -> x.{field} == {n}`"
                                 ));
                                 continue;
                             }

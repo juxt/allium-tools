@@ -221,21 +221,21 @@ fn only_values_that_pass_the_filters_are_built() {
     assert_eq!(as_written, (32, 20, true));
     // Inline only.
     let inline = spec_text("").replacen(
-        "  |> filter(same-currency-as(from(t)))\n  |> filter(a -> a <> from(t))",
-        "  |> filter(a -> ccy(a) = ccy(from(t)) and a <> from(t))",
+        "  |> filter(same-currency-as(from(t)))\n  |> filter(a -> a != from(t))",
+        "  |> filter(a -> ccy(a) == ccy(from(t)) and a != from(t))",
         1,
     );
     assert_ne!(inline, spec_text(""));
     assert_eq!(filtered(&inline), as_written);
     // Named only: a definition whose value is a function, and one given all but the value.
     let named = spec_text("").replacen(
-        "  |> filter(a -> a <> from(t))",
+        "  |> filter(a -> a != from(t))",
         "  |> filter(differs-from(from(t)))",
         1,
     ) + "\ndef differs-from(b : Account, a : Account) : Boolean = a != b\n";
     assert_eq!(filtered(&named), as_written);
     // Without the second filter, the explorer also builds transfers to the debited account.
-    let open = spec_text("").replacen("\n  |> filter(a -> a <> from(t))", "", 1);
+    let open = spec_text("").replacen("\n  |> filter(a -> a != from(t))", "", 1);
     let (n, discarded, keeps) = filtered(&open);
     assert!(n > 32 && discarded < 20 && !keeps, "{n} {discarded} {keeps}");
 }
@@ -246,7 +246,7 @@ fn the_ledger_notes_the_type_built_by_filtering() {
     let l = run(&req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert_eq!(
         l.filtered,
-        ["`to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a <> from(t))`: the explorer builds only values that pass, as facts about the value the proofs may use (`to.filter`): ccy(to(t)) = ccy(from(t)) and to(t) <> from(t); 20 candidates discarded in the instance search of each design"]
+        ["`to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a != from(t))`: the explorer builds only values that pass, as facts about the value the proofs may use (`to.filter`): ccy(to(t)) == ccy(from(t)) and to(t) != from(t); 20 candidates discarded in the instance search of each design"]
     );
     assert!(l.performance[0].contains("(64 interpretations; 20 candidates discarded: 20 by the filter on the type of `to`)"), "{}", l.performance[0]);
 }

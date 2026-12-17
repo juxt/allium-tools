@@ -141,7 +141,7 @@ fn the_scheduler_s_choice_gives_a_range() {
     assert_eq!(v.word, Word::ProbabilityBetween, "{}", l.human());
     assert_eq!(v.bound, "1/3 to 1/2 (claimed <= 1/3: holds under some schedulers and fails under others, 3/2 times the bound)");
     // With one coin only, one number.
-    let one = COIN.replace("  action flip-half\n    when done = false\n    then do\n           b <- bernoulli(1 / 2)\n           match b\n             true -> out.append(heads)\n             false -> out.append(tails),\n           done := true\n         end\n", "");
+    let one = COIN.replace("  action flip-half\n    () -> when done == false\n          then do\n                 b <- bernoulli(1 / 2)\n                 match b\n                   true -> out.append(heads)\n                   false -> out.append(tails)\n                 end,\n                 done := true\n               end\n          end\n  end\n", "");
     assert_ne!(one, COIN);
     let l = ledger(&one, "once");
     let v = verdict(&l, "seldom-heads", &[]);
@@ -167,11 +167,11 @@ fn uniform_of_nothing_is_refused() {
 
 #[test]
 fn a_fairness_promise_must_name_its_kind() {
-    let src = LIVE.replace("  state begun(j : Job) : Boolean = false\n", "  state begun(j : Job) : Boolean = false\n  guarantee works : fair\n");
+    let src = LIVE.replace("  state begun(j : Job) : Boolean := false\n", "  state begun(j : Job) : Boolean := false\n  guarantee works : fair\n");
     assert_ne!(src, LIVE);
     let errs = run(&src, "small").map(|_| ()).unwrap_err().join("\n");
     assert!(errs.contains("a fairness promise names its kind (decided 2026-12-13): `fair(weak)` or `fair(strong)`"), "{errs}");
-    let src = LIVE.replace("  state begun(j : Job) : Boolean = false\n", "  state begun(j : Job) : Boolean = false\n  guarantee works : fair(sometimes)\n");
+    let src = LIVE.replace("  state begun(j : Job) : Boolean := false\n", "  state begun(j : Job) : Boolean := false\n  guarantee works : fair(sometimes)\n");
     let errs = run(&src, "small").map(|_| ()).unwrap_err().join("\n");
     assert!(errs.contains("`fair(sometimes)`: a fairness promise names its kind"), "{errs}");
 }
@@ -184,14 +184,14 @@ fn strong_fairness_stops_the_worker_dithering() {
     let w = verdict(&weak, "finishes-every-job: frame advances", &[]);
     assert_eq!(w.word, Word::FailsLoop, "{}", weak.human());
     assert!(w.rests_on[0].contains("`worker` writes no fairness promise: weak fairness of its own actions is assumed"), "{:?}", w.rests_on);
-    let src = LIVE.replace("  state begun(j : Job) : Boolean = false\n", "  state begun(j : Job) : Boolean = false\n  guarantee works : fair(strong)\n");
+    let src = LIVE.replace("  state begun(j : Job) : Boolean := false\n", "  state begun(j : Job) : Boolean := false\n  guarantee works : fair(strong)\n");
     let strong = ledger(&src, "small");
     let s = verdict(&strong, "finishes-every-job: frame advances", &[]);
     assert_eq!(s.word, Word::NoViolationWithin, "{}", strong.human());
     assert!(s.rests_on[0].starts_with("fairness: strong fairness on the actions of `worker` only"), "{:?}", s.rests_on);
     assert!(s.rests_on[0].contains("`worker` promises strong fairness of its own actions (`worker.works`)"), "{:?}", s.rests_on);
     // Kinds the search does not check yet say so, and fall back to weak.
-    let src = LIVE.replace("  state begun(j : Job) : Boolean = false\n", "  state begun(j : Job) : Boolean = false\n  guarantee works : fair(probabilistic)\n");
+    let src = LIVE.replace("  state begun(j : Job) : Boolean := false\n", "  state begun(j : Job) : Boolean := false\n  guarantee works : fair(probabilistic)\n");
     let p = ledger(&src, "small");
     let v = verdict(&p, "finishes-every-job: frame advances", &[]);
     assert_eq!(v.word, Word::FailsLoop);

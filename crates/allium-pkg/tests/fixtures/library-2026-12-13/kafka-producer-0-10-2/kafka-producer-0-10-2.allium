@@ -46,7 +46,7 @@ component KafkaProducer-0-10-2(
   state outlived(n : Natural) : Boolean := false
   state open : Boolean := true
 
-  def in-order-mode : Boolean = retries == 0 or max-in-flight == 1
+  in-order-mode : Boolean = retries == 0 or max-in-flight == 1
 
   on send
     m -> message(next) := some(m),

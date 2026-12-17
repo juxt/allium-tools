@@ -33,7 +33,7 @@
 //! the sums' recursors, so the explorer runs it as it runs every other definition.
 
 use crate::core::{self, Ex, E};
-use crate::elab::{Elab, NoteKind};
+use crate::elab::{Elab, NoteKind, TypeKind};
 use crate::error::ElabError;
 use crate::expr::Cx;
 use allium_kernel::env::ConstantKind;
@@ -102,6 +102,30 @@ impl<'s> Elab<'s> {
                 let shown = self.render(&ty);
                 Err(self.le(cx, e.span, format!("`{}` is {}, not a sequence (a log, or what a combinator makes of one)", printer::expr(e), crate::expr::shown_type(&shown))))
             }
+        }
+    }
+
+    /// `T |> count` where `T` names a type (decided 2026-12-16: `count` is available only on a
+    /// `Finite` type, after Lean's `Fintype`). An entity type is finite at every moment (its
+    /// existing entities), and so is a sum whose alternatives carry nothing; a number type is not.
+    /// Read as `finite-sum(T, _ -> 1)`. None where `e` names no type.
+    fn count_of_type(&mut self, cx: &mut Cx, e: &Expr) -> Option<R<(Ex, Ex)>> {
+        let ExprKind::Name(n) = &e.kind else { return None };
+        if !self.is_unbound(cx, n) {
+            return None;
+        }
+        let kind = self.types.get(n).cloned()?;
+        let entity = self.members().iter().any(|m| matches!(m, Member::Entity(en) if &en.name.text == n));
+        let enumeration = self.members().iter().any(|m| matches!(m, Member::Type(t) if &t.name.text == n && matches!(&t.definition, Some(TypeDef::Sum(alts)) if alts.iter().all(|a| a.payload.is_empty()))));
+        match kind {
+            TypeKind::Const(ty) if entity || enumeration => {
+                let x = self.core.fresh_local("_", ty.clone());
+                let one = self.core.lam(x, core::nat(1));
+                Some(Ok((core::apps(core::cnst("finite-sum"), [ty, one]), core::cnst("Nat"))))
+            }
+            _ => Some(Err(self.le(cx, e.span, format!(
+                "`{n} |> count`: `count` needs a finite collection, and `{n}` is not known to be finite (decided 2026-12-16: `Finite` is a library contract; an entity type is finite, its entities existing at each moment, and so is a sum whose alternatives carry nothing; `Natural` is not). Count a finite collection instead: an entity type, a log, or one of them filtered"
+            )))),
         }
     }
 
@@ -337,6 +361,12 @@ impl<'s> Elab<'s> {
         if x == "take-before" {
             return Err(self.le(cx, e.span, format!("`{}`: `take-before(e)` is read inside `s |> all(e -> ...)`, where `e` is an event of `s` (or of `s` filtered) and the sequence before it is `s`'s own", printer::expr(e))));
         }
+        // `Payment |> count` (decided 2026-12-16, `Finite`): the values of a finite type.
+        if x == "count" {
+            if let Some(r) = self.count_of_type(cx, args[0]) {
+                return r;
+            }
+        }
         let (l, a) = self.seq(cx, args[want - 1])?;
         let list = |t: &Ex| core::app(core::cnst("List"), t.clone());
         match x {
@@ -389,6 +419,18 @@ impl<'s> Elab<'s> {
                 let ExprKind::ArmFn { pattern, body } = &args[0].kind else {
                     return Err(self.le(cx, args[0].span, format!("`{x}` takes a match arm used as a function: {usage}")));
                 };
+                if x == "map" && !self.irrefutable(pattern, &a) && !filtered_by_shape(args[1], pattern) {
+                    // Functions are total (decided 2026-12-16, core forms Q6): a partial arm would
+                    // silently drop the messages it does not match.
+                    let p = printer::expr(pattern);
+                    return Err(self.le(cx, args[0].span, format!(
+                        "`map({})`: the arm `{p} -> ...` does not match every message it may be given, and `map` would drop the rest unseen (decided 2026-12-16, core forms Q6: functions are total). \
+                         Filter first, then map: `s |> filter(m -> match m {} -> true _ -> false end) |> map({})`, or cover every case: `map(m -> match m {p} -> ... _ -> ... end)`",
+                        printer::expr(args[0]),
+                        printer::expr(&wildcards(pattern)),
+                        printer::expr(args[0])
+                    )));
+                }
                 self.note_partial_arm(cx, pattern, &a, args[0]);
                 let (f, b) = self.arm_fn(cx, pattern, body, &a)?;
                 if x == "map" {
@@ -1327,5 +1369,73 @@ fn head_of(p: &Expr) -> Option<&str> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Is `s` filtered with a pattern of the shape of `pattern` (`s |> filter(answered(x, _) -> ...)`
+/// before `map(answered(_, a) -> a)`)? Then the arm matches every message left (core forms Q6:
+/// a partial map is a `filter` then a `map`).
+fn filtered_by_shape(s: &Expr, pattern: &Expr) -> bool {
+    let head = |p: &Expr| match &p.kind {
+        ExprKind::Apply { function, args } => match &function.kind {
+            ExprKind::Name(c) => Some((c.clone(), args.len())),
+            _ => None,
+        },
+        ExprKind::Name(c) => Some((c.clone(), 0)),
+        _ => None,
+    };
+    let Some(want) = head(pattern) else { return false };
+    // The predicate of a step `x |> filter(p)` or `filter(p, x)`, and what it filters.
+    let step = |e: &Expr| -> Option<(Expr, Expr)> {
+        match &e.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match &right.kind {
+                ExprKind::Apply { function, args } if args.len() == 1 => match &function.kind {
+                    ExprKind::Name(f) => Some((Expr { kind: ExprKind::Name(f.clone()), span: e.span }, Expr { kind: ExprKind::Tuple(vec![args[0].value.clone(), (**left).clone()]), span: e.span })),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let mut cur = s.clone();
+    // Through the steps that keep each message as it is, to the nearest `filter`.
+    while let Some((f, parts)) = step(&cur) {
+        let ExprKind::Name(f) = &f.kind else { return false };
+        let ExprKind::Tuple(xs) = &parts.kind else { return false };
+        let (pred, inner) = (&xs[0], &xs[1]);
+        match f.as_str() {
+            "filter" => {
+                let pat = match &pred.kind {
+                    ExprKind::ArmFn { pattern, .. } => &**pattern,
+                    _ => pred,
+                };
+                let alts: Vec<&Expr> = match &pat.kind {
+                    ExprKind::Choice(xs) => xs.iter().collect(),
+                    _ => vec![pat],
+                };
+                if alts.iter().all(|a| head(a).as_ref() == Some(&want)) {
+                    return true;
+                }
+                cur = inner.clone();
+            }
+            "take-while" | "distinct-by" => cur = inner.clone(),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `answered(x, paid)` as the shape `answered(_, _)`.
+fn wildcards(p: &Expr) -> Expr {
+    match &p.kind {
+        ExprKind::Apply { function, args } => Expr {
+            kind: ExprKind::Apply {
+                function: function.clone(),
+                args: args.iter().map(|a| Arg { label: None, value: Expr { kind: ExprKind::Name("_".into()), span: a.value.span } }).collect(),
+            },
+            span: p.span,
+        },
+        _ => p.clone(),
     }
 }

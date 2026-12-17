@@ -37,7 +37,7 @@ fn unit_is_the_effect_that_changes_nothing() {
     let a = first_action("component C\n  on timer.fires\n    p -> match step(p)\n      waiting -> n := 1\n      _ -> ()\n         end\n  end\nend\n");
     let Effect::Match(m) = &a.effect_list()[0] else { panic!() };
     assert!(matches!(m.arms[1].effects.as_slice(), [Effect::Nothing(_)]));
-    let a = first_action("component C\n  action restarts\n    then ()\nend\n");
+    let a = first_action("component C\n  action restarts\n    () -> then () end\n  end\nend\n");
     assert!(matches!(a.effect_list(), [Effect::Nothing(_)]));
     // It prints back as written.
     let s = parse("component C\n  on timer.fires\n    p -> ()\n  end\nend\n").unwrap();
@@ -54,10 +54,10 @@ fn an_input_takes_no_guard() {
 
 #[test]
 fn with_is_withdrawn_and_points_to_on() {
-    let src = "component C\n  action receive(r)\n    with source.hand(r)\n    then n := 1\nend\n";
+    let src = "component C\n  action receive\n    r -> with source.hand(r)\n         then n := 1\n         end\n  end\nend\n";
     let e = errors(src);
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].starts_with("3:5: `with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write `on source.hand` with the arm `r -> ...` in place of `action receive ... with source.hand(r)`"), "{e:?}");
+    assert!(e[0].starts_with("3:10: `with` is withdrawn (decided 2026-12-12): an input is handled with `on`; write `on source.hand` with the arm `r -> ...` in place of `action receive ... with source.hand(r)`"), "{e:?}");
     // The older fixtures are read in the older surface only when asked.
     let a = allium_surface::parser::reading_withdrawn_with(|| parse(src)).unwrap();
     assert!(errors(src).len() == 1);

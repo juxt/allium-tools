@@ -90,8 +90,8 @@ fn a_condition_on_settings_scopes_the_claim() {
     let vs = verdicts(TARGET, "TransactionalStore", "(proofs (settings (ack-point on-take)))", &["prompt-answer"]);
     assert!(vs[0].checked.is_none());
     assert_eq!(
-        how(&vs[0], "`prompt-answer` is claimed only where ack-point = on-applied"),
-        &Discharge::Open("these settings do not meet its condition `ack-point = on-applied`".into())
+        how(&vs[0], "`prompt-answer` is claimed only where ack-point == on-applied"),
+        &Discharge::Open("these settings do not meet its condition `ack-point == on-applied`".into())
     );
 }
 

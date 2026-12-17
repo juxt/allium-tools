@@ -945,18 +945,30 @@ impl<'s> Elab<'s> {
     /// A fact taken as given: an axiom named by the given, which every verdict resting on it
     /// lists, and which `by` may name (2026-12-13, provisional).
     fn given_fact(&mut self, g: &Given) {
-        let decl = format!("given `{}`", g.name.text);
+        let decl = if g.result.name.text == crate::compose::ASSUMPTION { format!("asserts `{}`", g.name.text) } else { format!("given `{}`", g.name.text) };
         if !self.claim_name(&g.name, &decl) {
             return;
         }
         let Some(f) = &g.fact else { return };
         if g.params.is_some() {
-            self.err(g.span, &decl, "a fact taken as given has no parameters: quantify inside it (`every r. ...`)");
+            self.err(g.span, &decl, "a fact taken as given has no parameters: quantify inside it (`Record |> all(r -> ...)`)");
             return;
         }
         let mut cx = crate::expr::Cx::new(&decl);
         let Ok(body) = self.prop_expr(&mut cx, f) else { return };
         if !self.all_solved(&cx, &body, f.span) {
+            return;
+        }
+        // A named assumption of the world (`asserts name : ...` at the top level, core forms
+        // Q10): `name.assumption`, which the proofs' search may use and the explorer checks on
+        // every instance, as a `where` was; every verdict resting on it names it (PRIN-11).
+        if g.result.name.text == crate::compose::ASSUMPTION {
+            let k = self.k(&format!("{}.assumption", g.name.text));
+            if self.add_axiom(f.span, &format!("asserts `{}`", g.name.text), &k, &body) {
+                self.aliases.insert(g.name.text.clone(), k.clone());
+                self.aliases.insert(format!("{}.assumption", g.name.text), k);
+                self.world.push(format!("asserts {} : {} (assumed, not proved)", g.name.text, allium_surface::printer::expr(f)));
+            }
             return;
         }
         let k = self.k(&g.name.text);
@@ -1177,6 +1189,12 @@ impl<'s> Elab<'s> {
 
     pub(crate) fn decide_axiom(&mut self, sort: &Ex, span: Span, decl: &str) -> Option<Ex> {
         let sort = self.core.zonk(sort);
+        // A type nothing fixes: say so, rather than blame the state.
+        if let Some(m) = self.core.has_unsolved(&sort) {
+            let what = self.core.meta_info(m).what.clone();
+            self.err(span, decl, format!("cannot work out {what}: write it (`(x : T) -> ...`)"));
+            return None;
+        }
         let E::Const(n, _) = &*sort else {
             self.err(
                 span,

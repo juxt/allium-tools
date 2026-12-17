@@ -165,6 +165,8 @@ fn world_word(n: &str) -> String {
         format!("the opening value of {x}")
     } else if let Some(x) = n.strip_suffix(".where") {
         format!("the `where` of {x}")
+    } else if let Some(x) = n.strip_suffix(".assumption") {
+        format!("the assumption `{x}` (asserted, not proved)")
     } else if let Some(x) = n.strip_suffix(".filter") {
         format!("the filter on the type of {x}")
     } else {

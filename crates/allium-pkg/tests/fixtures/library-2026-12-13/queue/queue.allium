@@ -47,7 +47,7 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
   state asked : Natural := 0
   state overrun : Boolean := false
 
-  def has-room : Boolean =
+  has-room : Boolean =
     <placeholder: count + granted < capacity, with capacity 0 read as one message in hand-over; true when capacity
      is unbounded>
 

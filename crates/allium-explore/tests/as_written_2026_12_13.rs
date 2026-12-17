@@ -145,7 +145,7 @@ fn library_stage(name: &str, loaded: &Loaded) -> (Stage, Option<String>) {
     // every library it imports.
     let first = parsed.spec.items.iter().find_map(declared_name);
     let Some(first) = first else { return (Stage::Parsed, Some("declares nothing to import".into())) };
-    let mut importer = allium_surface::parse(&format!("import {name} refer {first}\n")).unwrap();
+    let mut importer = allium_surface::parse(&format!("import {name} refer [{first}]\n")).unwrap();
     match imports::resolve(&mut importer, Some(loaded)) {
         Ok(_) => (Stage::Resolved, None),
         Err(e) => (Stage::Parsed, e.into_iter().next()),
@@ -344,7 +344,7 @@ end
 fn a_definition_matching_on_a_truth_value_runs() {
     let src = "component C
   type Colour = red | green
-  def flip(b : Boolean) : Colour =
+  flip(b : Boolean) : Colour =
     match b
       true  -> red
       false -> green

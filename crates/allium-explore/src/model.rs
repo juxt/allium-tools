@@ -277,7 +277,7 @@ impl Model {
                     continue;
                 }
             }
-            if s.ends_with(".where") || s.ends_with(".filter") || s.ends_with(".identity") {
+            if s.ends_with(".where") || s.ends_with(".filter") || s.ends_with(".identity") || s.ends_with(".assumption") {
                 let mut cs = BTreeSet::new();
                 ty.constants(&mut cs);
                 let deps = cs.iter().filter_map(|c| prog.ids.get(c).copied()).collect();

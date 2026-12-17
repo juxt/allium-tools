@@ -41,7 +41,7 @@ fn verdict(l: &Ledger, claim: &str) -> CellVerdict {
 
 /// The worker that only finishes: no pause, no resume.
 fn steady() -> String {
-    let src = LIVE.replace("  action pause\n    when ready = true\n    then ready := false\n\n  action resume\n    when ready = false\n    then ready := true\n", "");
+    let src = LIVE.replace("  action pause\n    () -> when ready == true\n          then ready := false\n          end\n  end\n\n  action resume\n    () -> when ready == false\n          then ready := true\n          end\n  end\n", "");
     assert_ne!(src, LIVE);
     src
 }
@@ -74,7 +74,7 @@ fn weak_fairness_lets_a_worker_dither_for_ever() {
 #[test]
 fn a_worker_that_stops_for_good_fails_by_staying_put() {
     // Paused for good: nothing the worker can do, so the run may stay there for ever.
-    let src = LIVE.replace("  action resume\n    when ready = false\n    then ready := true\n", "");
+    let src = LIVE.replace("  action resume\n    () -> when ready == false\n          then ready := true\n          end\n  end\n", "");
     let l = ledger(&src);
     let v = verdict(&l, "finishes-every-job: frame advances");
     assert_eq!(v.word, Word::FailsLoop);
@@ -86,7 +86,7 @@ fn a_worker_that_stops_for_good_fails_by_staying_put() {
 fn a_rising_counter_makes_the_search_inconclusive_not_green() {
     // Every turn counts: no state repeats, the loop pause/resume never closes, and the search
     // says so rather than "no violation".
-    let src = LIVE.replace("    then ready := false\n", "    then ready := false,\n         turns := turns + 1\n");
+    let src = LIVE.replace("          then ready := false\n", "          then ready := false,\n               turns := turns + 1\n");
     assert_ne!(src, LIVE);
     let l = ledger(&src);
     let v = verdict(&l, "finishes-every-job: frame advances");
@@ -179,7 +179,7 @@ fn a_promise_relies_on_one_checked_before_it_and_lists_it() {
 fn a_promise_that_fails_is_not_relied_on() {
     // A server that may sit on a request for ever: its own promise fails (it can stop), so the
     // office cannot rely on it, and fails too, waiting for an answer that never comes.
-    let src = RELIANCE.replace("    when pending(j) = true\n    then answers.send", "    when pending(j) = true, false = true\n    then answers.send");
+    let src = RELIANCE.replace("    j -> when pending(j) == true\n         then answers.send", "    j -> when pending(j) == true, false == true\n         then answers.send");
     assert_ne!(src, RELIANCE);
     let l = ledger(&src);
     assert_eq!(verdict(&l, "answers-every-ask: frame advances").word, Word::FailsLoop, "{}", l.human());
@@ -201,8 +201,8 @@ fn safety(l: &Ledger, claim: &str) -> CellVerdict {
 #[test]
 fn eventually_is_an_error_pointing_to_responds() {
     let src = RESPONDS.replace(
-        "every j. emitted(out) |> responds(started(x) -> x = j, (done(x) | gave-up(x)) -> x = j, within(_, 3))",
-        "every j. emitted(out) |> contains(started(x) -> x = j) implies eventually(emitted(out) |> contains(done(x) -> x = j))",
+        "Job |> all(j -> emitted(out) |> responds(started(x) -> x == j, (done(x) | gave-up(x)) -> x == j, within(_, 3)))",
+        "Job |> all(j -> emitted(out) |> contains(started(x) -> x == j) implies eventually(emitted(out) |> contains(done(x) -> x == j)))",
     );
     assert_ne!(src, RESPONDS);
     let errs = run(&src).map(|_| ()).unwrap_err().join("\n");

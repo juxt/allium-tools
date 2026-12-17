@@ -24,8 +24,8 @@ fn numbers_in_a_spec_are_literals_of_any_size() {
     let big = "1000000000000000000000"; // 10^21, past a machine word
     let src = variant(
         TARGET,
-        "every t. applied(t) <= 1",
-        &format!("every t. applied(t) <= {big}"),
+        "Transfer |> all(t -> applied(t) <= 1)",
+        &format!("Transfer |> all(t -> applied(t) <= {big})"),
     );
     let e = elaborate(&src, "TransactionalStore");
     let mentions_big = e

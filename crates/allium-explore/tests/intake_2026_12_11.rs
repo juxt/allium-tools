@@ -252,7 +252,7 @@ fn the_spec_reads_its_libraries_through_the_lock() {
     // `Outbox`, which it uses: each is reported where it is used.
     let as_in_rnd = SPEC
         .replace("import log refer [DurableLog, AppendLog] ", "import log refer [DurableLog] ")
-        .replace(", RecordStore, Outbox   ", "   ");
+        .replace(", RecordStore, Outbox]   ", "]   ");
     let opts = Options { scope: scope(3), proofs: vec![], libraries: vec![], imports: Some(allium_pkg::load(&ctx).unwrap()), record: None };
     let e = run(&as_in_rnd, &opts).expect_err("an error");
     let all = e.join("\n");

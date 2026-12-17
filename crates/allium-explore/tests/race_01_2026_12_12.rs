@@ -62,7 +62,7 @@ fn shape(v: &CellVerdict) -> (Word, Option<usize>) {
 
 /// The tellers' scratch in plain `Memory`, which restarts: the roughest provider (METHOD-6).
 fn roughest() -> String {
-    let src = SPEC.replace("scratch-1: SteadyMemory, scratch-2: SteadyMemory", "scratch-1: Memory, scratch-2: Memory");
+    let src = SPEC.replace("scratch-1 := SteadyMemory, scratch-2 := SteadyMemory", "scratch-1 := Memory, scratch-2 := Memory");
     assert_ne!(src, SPEC);
     src
 }

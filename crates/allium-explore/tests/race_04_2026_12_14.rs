@@ -3,7 +3,7 @@
 //! that day (`allium-pkg/tests/fixtures/library-2026-12-14`: queue 3, a tool fixture adding what
 //! the 2026-12-14 decisions name; time 4, store 4, log 4, kafka-3-7-1 4, network 3 as published).
 //!
-//! One change from the spec as written, in this copy only (2026-12-15): `@[budget thorough: 1]`
+//! One change from the spec as written, in this copy only (2026-12-15): `@[budget thorough := 1]`
 //! on the deployment, so that `thorough` runs with each provider's own action at most once per
 //! run (allium-rnd `DECISIONS.md` 2026-12-15, the generalised budget). `fast` has no budget.
 //!
@@ -107,7 +107,7 @@ fn errors_of(src: &str) -> String {
 fn a_merge_of_views_that_share_no_order_is_an_error_inside_a_contract() {
     // `requests.delivered` is the server's input, not the desk's: merged with the replies the desk
     // heard, the two have no shared order.
-    let src = SPEC.replace("    sent     = requests.sent,", "    sent     = requests.delivered,");
+    let src = SPEC.replace("    sent     := requests.sent,", "    sent     := requests.delivered,");
     assert_ne!(src, SPEC);
     let errs = errors_of(&src);
     assert!(errs.contains("merges sequences that share no order (PRIN-8)"), "{errs}");
@@ -117,7 +117,7 @@ fn a_merge_of_views_that_share_no_order_is_an_error_inside_a_contract() {
 
 #[test]
 fn emitted_is_an_error_pointing_to_the_published_views() {
-    let src = SPEC.replace("debits  = postings.appended,\n    answers = replies.sent)\n\n  desk", "debits  = emitted(postings),\n    answers = replies.sent)\n\n  desk");
+    let src = SPEC.replace("debits  := postings.appended,\n    answers := replies.sent)\n\n  desk", "debits  := emitted(postings),\n    answers := replies.sent)\n\n  desk");
     assert_ne!(src, SPEC);
     let errs = errors_of(&src);
     assert!(errs.contains("`emitted(...)` is withdrawn"), "{errs}");
@@ -125,7 +125,7 @@ fn emitted_is_an_error_pointing_to_the_published_views() {
 
 #[test]
 fn a_view_a_provider_does_not_publish_is_an_error() {
-    let src = SPEC.replace("outcomes = outcomes.appended)", "outcomes = outcomes.kept)");
+    let src = SPEC.replace("outcomes := outcomes.appended)", "outcomes := outcomes.kept)");
     assert_ne!(src, SPEC);
     let errs = errors_of(&src);
     assert!(errs.contains("`outcomes.kept`: `outcomes`") && errs.contains("publishes no view `kept`"), "{errs}");
@@ -133,7 +133,7 @@ fn a_view_a_provider_does_not_publish_is_an_error() {
 
 #[test]
 fn two_deployments_need_an_attribute_to_say_which_is_checked() {
-    let src = SPEC.replace("@[check fast: 12, thorough: 24]\n", "");
+    let src = SPEC.replace("@[check fast := 12, thorough := 24]\n", "");
     assert_ne!(src, SPEC);
     let twice = format!("{src}\ndef other = PaymentSystem(window := 4)\n");
     let errs = errors_of(&twice);
@@ -187,7 +187,7 @@ fn a_two_run_claim_shows_what_its_condition_leaves_out() {
     let l = short(4);
     let h = l.human();
     assert!(h.contains("== not promised (PRIN-11)"), "{h}");
-    assert!(h.contains("`idempotent`, where `first-arrivals(r1.arrived) = first-arrivals(r2.arrived)` fails"), "{h}");
+    assert!(h.contains("`idempotent`, where `first-arrivals(r1.arrived) == first-arrivals(r2.arrived)` fails"), "{h}");
     let e = l.entries.iter().find(|e| e.name == "idempotent").unwrap();
     assert!(e.cells[0].rests_on.iter().any(|r| r.contains("checked on pairs of runs")), "{:?}", e.cells[0].rests_on);
     assert!(e.cells[0].exercised.is_some(), "a pair where the whole condition holds");
@@ -312,7 +312,7 @@ fn a_budget_is_stated_wherever_it_narrows_the_run_and_never_on_a_failure() {
     assert!(rests_on_budget(&none, "answered-or-given-up"));
 }
 
-/// `thorough` cut to `steps`, as the spec's `@[budget thorough: 1]` asks.
+/// `thorough` cut to `steps`, as the spec's `@[budget thorough := 1]` asks.
 fn thorough_short(steps: u32, how: impl Fn(&mut Scope)) -> Result<Ledger, Vec<String>> {
     let mut req = Request { scope: Some("thorough".into()), ..Request::default() };
     req.overrides.steps = Some(steps);
@@ -353,26 +353,26 @@ fn a_budget_naming_no_provider_action_is_an_error_naming_those_it_could() {
 
 #[test]
 fn a_budget_attribute_is_checked_whichever_run_is_asked_for() {
-    let with = |attr: &str| SPEC.replace("@[budget thorough: 1]\n", attr);
+    let with = |attr: &str| SPEC.replace("@[budget thorough := 1]\n", attr);
     let cases = [
-        ("@[budget thorough: 1]\n@[budget thorough: 2]\n", "`@[budget thorough: ...]` gives two numbers; a run has one number for every provider's own action, and a map for those it names"),
-        ("@[budget deep: 1]\n", "`@[budget deep: ...]`: no run `deep`; the spec's runs are `fast`, `thorough`"),
-        ("@[budget 1]\n", "`@[budget ...]` names the run each budget is for (`@[budget thorough: 1]`); found `1`"),
-        ("@[budget thorough: { lose: 1 }]\n", "`@[budget thorough: ...]`: `lose` is not a provider's action; name one qualified, as `requests.lose`"),
-        ("@[budget thorough: { requests.lose: 1, requests.lose: 2 }]\n", "`@[budget thorough: ...]` gives `requests.lose` two budgets"),
-        ("@[budget thorough: all]\n", "`@[budget thorough: ...]` is a number (each provider's own action at most that many times per run) or a map from actions to numbers (`{ requests.lose: 2 }`); found `all`"),
+        ("@[budget thorough := 1]\n@[budget thorough := 2]\n", "`@[budget thorough := ...]` gives two numbers; a run has one number for every provider's own action, and a map for those it names"),
+        ("@[budget deep := 1]\n", "`@[budget deep := ...]`: no run `deep`; the spec's runs are `fast`, `thorough`"),
+        ("@[budget 1]\n", "`@[budget ...]` names the run each budget is for (`@[budget thorough := 1]`); found `1`"),
+        ("@[budget thorough := { lose: 1 }]\n", "`@[budget thorough := ...]`: `lose` is not a provider's action; name one qualified, as `requests.lose`"),
+        ("@[budget thorough := { requests.lose: 1, requests.lose: 2 }]\n", "`@[budget thorough := ...]` gives `requests.lose` two budgets"),
+        ("@[budget thorough := all]\n", "`@[budget thorough := ...]` is a number (each provider's own action at most that many times per run) or a map from actions to numbers (`{ requests.lose: 2 }`); found `all`"),
     ];
     for (attr, want) in cases {
         assert_eq!(errors_of(&with(attr)), want, "{attr}");
     }
-    let on_a_type = SPEC.replace("@[check fast: 1, thorough: 2]\nentity Payment", "@[check fast: 1, thorough: 2]\n@[budget thorough: 1]\nentity Payment");
+    let on_a_type = SPEC.replace("@[check fast := 1, thorough := 2]\nentity Payment", "@[check fast := 1, thorough := 2]\n@[budget thorough := 1]\nentity Payment");
     assert_ne!(on_a_type, SPEC);
     assert_eq!(errors_of(&on_a_type), "`@[budget ...]` on `Payment`: a budget is written on the deployment (a `def`), beside its `@[check ...]`");
 }
 
 #[test]
 fn a_budget_with_a_number_and_a_map_reads_as_both() {
-    let src = SPEC.replace("@[budget thorough: 1]\n", "@[budget thorough: 1, thorough: { requests.deliver: 2 }]\n");
+    let src = SPEC.replace("@[budget thorough := 1]\n", "@[budget thorough := 1, thorough := { requests.deliver: 2 }]\n");
     let mut req = Request { scope: Some("thorough".into()), ..Request::default() };
     req.overrides.steps = Some(2);
     let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));

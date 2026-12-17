@@ -153,3 +153,60 @@ fn the_migration_rewrites_each_old_form_reads_the_same_and_runs_once() {
     let e = allium_surface::migrate::migrate("component C\n  guarantee g : every q. q = q\nend\n", &none).unwrap_err();
     assert!(e.contains("the type `q` ranges over is not known"), "{e}");
 }
+
+/// Q6: a pattern is not a test. `filter(granted(_))` silently read as "matches `granted`"; it is
+/// refused with the test written out, which reads.
+#[test]
+fn a_pattern_as_a_test_is_rejected_showing_the_match_form() {
+    let src = "type Answer = granted(n : Natural) | refused\ncomponent C(answers : AppendLog(Answer))\n  guarantee g : answers |> filter(granted(_)) |> count <= 1\nend\n";
+    let e = errors(src);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("`filter(granted(_))`: a pattern is not a test (decided 2026-12-16, core forms Q6"), "{e:?}");
+    assert!(e[0].contains("`filter(x -> match x granted(_) -> true _ -> false end)`"), "{e:?}");
+    // The form shown reads.
+    let written = src.replace("filter(granted(_))", "filter(x -> match x granted(_) -> true _ -> false end)");
+    assert!(errors(&written).is_empty(), "{:?}", errors(&written));
+    // Under `not`, the same.
+    let e = errors(&src.replace("filter(granted(_))", "take-while(not(granted(_)))"));
+    assert!(e[0].contains("`take-while(not(granted(_)))`: a pattern is not a test") && e[0].contains("`take-while(x -> match x granted(_) -> false _ -> true end)`"), "{e:?}");
+    // A value is not a pattern: `contains(id(m))` compares.
+    assert!(errors("component C(log : AppendLog(T))\n  guarantee g : T |> all(m -> log |> contains(id(m)))\nend\n").is_empty());
+    // A file of an earlier surface still reads it.
+    assert!(errors(&format!("{src}-- (surface: 2026-12-13)\n")).is_empty());
+}
+
+/// Q7: `def` heads a definition at the top level; inside a container a definition is named
+/// bare, and reads as the same definition.
+#[test]
+fn def_inside_a_container_is_rejected_and_the_bare_form_reads_the_same() {
+    let bare = "component C(limit : Natural)\n  state n : Natural := 0\n  has-room : Boolean = n < limit\n  twice(k : Natural) : Natural = k + k\n  plain = limit + 1\n  guarantee g : n <= limit\nend\n";
+    let spec = parse(bare).unwrap_or_else(|e| panic!("{e:?}"));
+    let allium_surface::ast::Item::Component(c) = &spec.items[0] else { panic!() };
+    let defs: Vec<&str> = c.members.iter().filter_map(|m| match m { allium_surface::ast::Member::Definition(d) => Some(d.name.text.as_str()), _ => None }).collect();
+    assert_eq!(defs, ["has-room", "twice", "plain"]);
+    // Printed bare inside the container, and read back the same.
+    let printed = allium_surface::print(&spec);
+    assert!(printed.contains("\n  has-room : Boolean = n < limit\n") && !printed.contains("  def "), "{printed}");
+    assert_eq!(parse(&printed).unwrap(), spec);
+    // `def` inside a container is refused, showing the bare form.
+    let e = errors(&bare.replace("  has-room :", "  def has-room :"));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("`def` heads a definition at the top level only (decided 2026-12-16, core forms Q7); inside component `C` a definition is named bare: `has-room : Boolean = n < limit`"), "{e:?}");
+    // At the top level `def` stays; a component applied is still an instance.
+    assert!(errors("def production = Sys(limit := 1)\ncomponent S\n  desk = Desk(limit := 2)\nend\n").is_empty());
+    let s = parse("component S\n  desk = Desk(limit := 2)\nend\n").unwrap();
+    let allium_surface::ast::Item::Component(c) = &s.items[0] else { panic!() };
+    assert!(matches!(c.members[0], allium_surface::ast::Member::Instance(_)));
+}
+
+/// Q8: one-line forms read without any line rule: a number followed by an arm's pattern is not a
+/// quantity (`0 true` is not `0` in units of `true`).
+#[test]
+fn a_number_before_an_arm_is_not_a_quantity() {
+    let src = "component C\n  state n : Natural := 0\n  action tick () -> when n < 2 then n := match n == 0 true -> 1 false -> n end end end\nend\n";
+    let s = parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let printed = allium_surface::print(&s);
+    assert!(printed.contains("match n == 0") && printed.contains("true -> 1") && printed.contains("false -> n"), "{printed}");
+    // A unit still reads: `2 steps`.
+    assert!(errors("component C\n  guarantee g : x within 2 steps\nend\n").is_empty());
+}

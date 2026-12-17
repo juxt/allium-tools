@@ -88,10 +88,13 @@ thread_local! {
     static PRELUDE_OVERRIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A quantified name, its 1-based line and column, and its type as the surface writes it.
+type BinderType = (String, u32, u32, String);
+
 thread_local! {
     /// The types inferred for quantified names written without one, when asked: the name, its
     /// 1-based line and column, and the type as the surface writes it (for the migration aid).
-    static BINDER_TYPES: std::cell::RefCell<Option<Vec<(String, u32, u32, String)>>> = const { std::cell::RefCell::new(None) };
+    static BINDER_TYPES: std::cell::RefCell<Option<Vec<BinderType>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `f`, and return with its result the type inferred for each quantified name written

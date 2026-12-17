@@ -245,7 +245,7 @@ impl Resolver<'_> {
         for (name, span) in refs {
             if let Some(lib) = self.declaring(&name) {
                 self.errors.push(format!(
-                    "{}: `{name}` is declared in library `{lib}`, which is not imported here: add `import {lib} refer {name}`",
+                    "{}: `{name}` is declared in library `{lib}`, which is not imported here: add `import {lib} refer [{name}]`",
                     unit.place(span)
                 ));
             }

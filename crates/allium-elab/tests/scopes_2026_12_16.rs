@@ -50,7 +50,7 @@ fn flat(src: &str, libraries: &[(&str, &str)]) -> String {
     allium_surface::printer::print(&ds[0].flat)
 }
 
-const ALL_EQUAL: &str = "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n";
+const ALL_EQUAL: &str = "    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal)\n";
 
 // ---- Patterns only take things apart ----------------------------------------------------------
 
@@ -59,12 +59,12 @@ const ALL_EQUAL: &str = "    every t. postings |> filter(entry(x, _, _, _) -> x 
 /// two things, so a name in scope in a pattern is refused, with how to compare.
 #[test]
 fn a_name_in_scope_used_in_a_pattern_is_rejected_with_how_to_compare() {
-    let src = variant(&payments(), ALL_EQUAL, "    every t. postings |> filter(entry(t, _, _, _)) |> all-equal\n");
+    let src = variant(&payments(), ALL_EQUAL, "    Transfer |> all(t -> postings |> filter(entry(t, _, _, _)) |> all-equal)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(
-        es.iter().any(|e| e.contains("`t` is already in scope here (the name `every` binds")
+        es.iter().any(|e| e.contains("`t` is already in scope here (the name `all` binds")
             && e.contains("a name in a pattern always introduces a new name, and never compares")
-            && e.contains("To compare, write `=` in a predicate")),
+            && e.contains("To compare, write `==` in a predicate")),
         "{es:?}"
     );
 }
@@ -73,7 +73,7 @@ fn a_name_in_scope_used_in_a_pattern_is_rejected_with_how_to_compare() {
 /// every new name must be used catches it.
 #[test]
 fn a_misspelt_pattern_name_that_is_never_used_is_rejected() {
-    let src = variant(&payments(), ALL_EQUAL, "    every t. postings |> filter(entry(xx, _, _, _) -> true) |> all-equal\n");
+    let src = variant(&payments(), ALL_EQUAL, "    Transfer |> all(t -> postings |> filter(entry(xx, _, _, _) -> true) |> all-equal)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`xx` is introduced by the pattern here but never used; write `_`")), "{es:?}");
 }
@@ -82,7 +82,7 @@ fn a_misspelt_pattern_name_that_is_never_used_is_rejected() {
 /// be `_`, or the pattern must become a predicate.
 #[test]
 fn a_new_name_in_a_pattern_with_no_body_is_rejected() {
-    let src = variant(&payments(), ALL_EQUAL, "    every t. postings |> filter(entry(y, _, _, _)) |> all-equal and answer(key(t)) = none\n");
+    let src = variant(&payments(), ALL_EQUAL, "    Transfer |> all(t -> postings |> filter(entry(y, _, _, _)) |> all-equal and answer(key(t)) == none)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`y` is introduced by the pattern here but never used")), "{es:?}");
 }
@@ -91,7 +91,7 @@ fn a_new_name_in_a_pattern_with_no_body_is_rejected() {
 /// either is meaningless on the other side.
 #[test]
 fn alternatives_of_a_pattern_must_introduce_the_same_names() {
-    let src = variant(&payments(), ALL_EQUAL, "    every t. postings |> filter((entry(x, _, _, _) | entry(_, y, _, _)) -> x = t) |> all-equal\n");
+    let src = variant(&payments(), ALL_EQUAL, "    Transfer |> all(t -> postings |> filter((entry(x, _, _, _) | entry(_, y, _, _)) -> x == t) |> all-equal)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("must introduce the same names")), "{es:?}");
 }
@@ -112,7 +112,7 @@ fn a_comparison_written_in_a_predicate_is_read_as_the_pattern_it_replaces() {
 /// something else.
 #[test]
 fn shadowing_a_given_in_a_quantifier_is_rejected() {
-    let src = variant(&payments(), ALL_EQUAL, "    every from. postings |> filter(entry(x, _, _, _) -> x = from) |> all-equal\n");
+    let src = variant(&payments(), ALL_EQUAL, "    Transfer |> all(from -> postings |> filter(entry(x, _, _, _) -> x == from) |> all-equal)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`from` is already in scope here (given `from`") && e.contains("needs a name of its own")), "{es:?}");
 }
@@ -120,7 +120,7 @@ fn shadowing_a_given_in_a_quantifier_is_rejected() {
 /// Why: an action's parameter named like a state silently hid the state.
 #[test]
 fn an_action_parameter_named_like_a_state_is_rejected() {
-    let src = variant(&payments(), "  action settle(t)\n    when waiting(t)\n", "  action settle(waiting)\n    when true\n");
+    let src = variant(&payments(), "  action settle\n    t -> when waiting(t)\n", "  action settle\n    waiting -> when true\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`waiting` is already in scope here (state `waiting`")), "{es:?}");
 }
@@ -146,7 +146,7 @@ fn a_definition_named_like_a_given_is_rejected() {
 /// Why: two instances with one name were both accepted.
 #[test]
 fn two_instances_with_one_name_are_rejected() {
-    let src = variant(PIPELINE, "  consumer = Consumer(inbox: q, done: done)\n", "  consumer = Consumer(inbox: q, done: done)\n  consumer = Consumer(inbox: q, done: done)\n");
+    let src = variant(PIPELINE, "  consumer = Consumer(inbox := q, done := done)\n", "  consumer = Consumer(inbox := q, done := done)\n  consumer = Consumer(inbox := q, done := done)\n");
     let es = errors(&src, &PIPELINE_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`consumer` is declared twice in one scope: as instance `consumer`")), "{es:?}");
 }
@@ -157,9 +157,9 @@ fn two_instances_with_one_name_are_rejected() {
 /// the action fire for any value. Only `<-` binds.
 #[test]
 fn an_unknown_name_in_an_equality_guard_is_an_error_not_a_binding() {
-    let src = variant(&payments(), "  action settle(t)\n    when waiting(t)\n", "  action settle(t)\n    when waiting(t), answer(key(t)) = some(b)\n");
+    let src = variant(&payments(), "  action settle\n    t -> when waiting(t)\n", "  action settle\n    t -> when waiting(t), answer(key(t)) == some(b)\n");
     let es = errors(&src, &PAYMENT_LIBRARIES);
-    assert!(es.iter().any(|e| e.contains("`b` is not in scope here; only `<-` introduces a name in a guard")), "{es:?}");
+    assert!(es.iter().any(|e| e.contains("`b` is not in scope here; a guard introduces a name only on the left of `->`")), "{es:?}");
 }
 
 // ---- Core names (S-9) ------------------------------------------------------------------------
@@ -169,7 +169,7 @@ fn an_unknown_name_in_an_equality_guard_is_an_error_not_a_binding() {
 fn declaring_a_core_name_without_excluding_it_is_rejected() {
     let src = format!("{}\ndef count = 1\n", payments());
     let es = errors(&src, &PAYMENT_LIBRARIES);
-    assert!(es.iter().any(|e| e.contains("`count` is a core name; to declare it here, exclude it first (`import core exclude count`)")), "{es:?}");
+    assert!(es.iter().any(|e| e.contains("`count` is a core name; to declare it here, exclude it first (`import core exclude [count]`)")), "{es:?}");
 }
 
 /// Why: a file may take a core name for itself once it says so; the exclusion is visible.
@@ -179,7 +179,7 @@ fn an_excluded_core_name_may_be_declared_and_the_core_one_is_reached_qualified()
     let spec = allium_surface::parse(&base).unwrap();
     assert!(allium_elab::check_scopes(&spec, &libs(&PAYMENT_LIBRARIES)).is_empty());
     // Excluded and not declared: the bare name is an error, the qualified one is not.
-    let bare = "import core exclude all-equal\n".to_string() + &payments();
+    let bare = "import core exclude [all-equal]\n".to_string() + &payments();
     let es = errors(&bare, &PAYMENT_LIBRARIES);
     assert!(es.iter().any(|e| e.contains("`all-equal` is excluded from the core names in this file")), "{es:?}");
 }
@@ -187,7 +187,7 @@ fn an_excluded_core_name_may_be_declared_and_the_core_one_is_reached_qualified()
 /// Why: `core.x` must mean exactly the core `x`.
 #[test]
 fn a_core_name_reached_qualified_means_the_same() {
-    let qualified = variant(&payments(), ALL_EQUAL, "    every t. postings |> core.filter(entry(x, _, _, _) -> x = t) |> core.all-equal\n");
+    let qualified = variant(&payments(), ALL_EQUAL, "    Transfer |> all(t -> postings |> core.filter(entry(x, _, _, _) -> x == t) |> core.all-equal)\n");
     assert_eq!(flat(&qualified, &PAYMENT_LIBRARIES), flat(&payments(), &PAYMENT_LIBRARIES));
 }
 

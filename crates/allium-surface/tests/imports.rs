@@ -60,11 +60,11 @@ fn an_import_without_refer_says_what_is_missing() {
 #[test]
 fn an_import_with_a_dangling_comma_or_as() {
     assert_eq!(
-        errors("import log refer DurableLog,\ncontract C\nend\n"),
+        errors("import log refer [DurableLog,\ncontract C\nend\n"),
         ["2:1: expected a name to take from library `log`, found `contract`"]
     );
     assert_eq!(
-        errors("import log refer DurableLog as\ncontract C\nend\n"),
+        errors("import log refer [DurableLog as\ncontract C\nend\n"),
         ["2:1: expected a local name after `DurableLog as`, found `contract`"]
     );
 }

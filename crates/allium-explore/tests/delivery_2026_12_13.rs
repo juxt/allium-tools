@@ -49,7 +49,7 @@ fn a_consumer_that_takes_completes_every_rendezvous() {
 #[test]
 fn a_send_nobody_takes_is_a_deadlock() {
     // The consumer never asks: the producer's send waits for ever (CSP's deadlock).
-    let src = PULL.replace("    when asking = false\n    then inbox.take,", "    when asking = true\n    then inbox.take,");
+    let src = PULL.replace("    () -> when asking == false\n          then inbox.take,", "    () -> when asking == true\n          then inbox.take,");
     assert_ne!(src, PULL);
     let l = ledger(&src);
     let v = verdict(&l, DEADLOCK);
@@ -77,10 +77,10 @@ fn under_push_the_receiver_cannot_refuse_and_nothing_waits() {
     // The same consumer, pushed to: no take is needed (its `take` would have nothing to ask), so
     // the queue is bound with the push end and the consumer only handles deliveries.
     let src = PULL
-        .replace("full: block, delivery: pull", "full: drop-newest, delivery: push")
+        .replace("full := block, delivery := pull", "full := drop-newest, delivery := push")
         .replace("component Consumer(inbox : PullQueueOut(Msg)", "component Consumer(inbox : QueueOut(Msg)")
         .replace("component Pipeline(q : PullQueueOut(Msg)", "component Pipeline(q : QueueOut(Msg)")
-        .replace("  action asks\n    when asking = false\n    then inbox.take,\n         asking := true\n", "");
+        .replace("  action asks\n    () -> when asking == false\n          then inbox.take,\n               asking := true\n          end\n  end\n", "");
     let l = ledger(&src);
     assert!(l.entries.iter().all(|e| e.name != DEADLOCK), "no pull rendezvous, so no deadlock check");
     assert_eq!(verdict(&l, "each-at-most-once").word, Word::NoViolationWithin);
@@ -88,14 +88,14 @@ fn under_push_the_receiver_cannot_refuse_and_nothing_waits() {
 
 #[test]
 fn taking_from_a_push_queue_is_an_error() {
-    let src = PULL.replace("full: block, delivery: pull", "full: drop-newest, delivery: push");
+    let src = PULL.replace("full := block, delivery := pull", "full := drop-newest, delivery := push");
     let errs = run(&src).map(|_| ()).unwrap_err().join("\n");
     assert!(errs.contains("`inbox.take`: `q` delivers by push (its own output, which the receiver cannot refuse), so there is nothing to take"), "{errs}");
 }
 
 #[test]
 fn a_queue_states_its_delivery() {
-    let src = PULL.replace(", delivery: pull", "");
+    let src = PULL.replace(", delivery := pull", "");
     let errs = run(&src).map(|_| ()).unwrap_err().join("\n");
-    assert!(errs.contains("a queue states its delivery: `delivery: push`"), "{errs}");
+    assert!(errs.contains("a queue states its delivery: `delivery := push`"), "{errs}");
 }

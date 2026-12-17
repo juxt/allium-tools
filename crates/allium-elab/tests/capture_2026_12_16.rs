@@ -55,7 +55,7 @@ fn partner_fact(extra: &str) -> String {
 fn a_filter_named_by_a_definition_keeps_the_given_s_parameter_apart_from_its_binder() {
     // `same-currency-as` is the fixture's own: `def same-currency-as(b : Account) = a -> ccy(a) = ccy(b)`.
     let fact = partner_fact("given partner(a : Account) : Account\n  |> filter(same-currency-as(a))");
-    assert_eq!(fact, "ccy(partner(a)) = ccy(a)");
+    assert_eq!(fact, "ccy(partner(a)) == ccy(a)");
 }
 
 /// Why: the same capture read `partner(a) <> partner(a)`, a false fact, so the explorer found no
@@ -63,7 +63,7 @@ fn a_filter_named_by_a_definition_keeps_the_given_s_parameter_apart_from_its_bin
 #[test]
 fn a_filter_excluding_the_given_s_parameter_states_that_the_value_differs_from_it() {
     let fact = partner_fact("def other-than(b : Account) = a -> a != b\ngiven partner(a : Account) : Account\n  |> filter(other-than(a))");
-    assert_eq!(fact, "partner(a) <> a");
+    assert_eq!(fact, "partner(a) != a");
 }
 
 /// Why: race-gallery 02 (`02-write-skew.allium`, lines 47-52) has exactly this given; once it
@@ -78,7 +78,7 @@ given partner(a : Account) : Account
   |> filter(same-currency-as(a))
   |> filter(b -> holding(b) == holding(a))",
     );
-    assert_eq!(fact, "partner(a) <> a and ccy(partner(a)) = ccy(a) and holding(partner(a)) = holding(a)");
+    assert_eq!(fact, "partner(a) != a and ccy(partner(a)) == ccy(a) and holding(partner(a)) == holding(a)");
 }
 
 // ---- Contract claims (B1) ---------------------------------------------------------------------
@@ -89,21 +89,21 @@ given partner(a : Account) : Account
 fn a_contract_claim_s_binder_named_like_the_argument_does_not_capture_it() {
     let promise = "  -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
-    every t, u. key(t) = key(u) implies
-      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
+    Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies
+      replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))
 ";
     // The contract calls the log `r`, and names its first binder `replies`, the component's name
     // for the log it passes.
     let renamed = "  guarantee same-key-same-answer :
-    every replies, u. key(replies) = key(u) implies
-      r |> filter(answered(x, _) -> x = replies or x = u) |> map(answered(_, a) -> a) |> all-equal
+    Transfer |> all(replies -> Transfer |> all(u -> key(replies) == key(u) implies
+      r |> filter(answered(x, _) -> x == replies or x == u) |> map(answered(_, a) -> a) |> all-equal))
 ";
     let src = variant(&payments(), promise, "");
     let src = variant(&src, "contract PaymentService(", &format!("contract ClientPromise(order : Order, r : AppendLog(Reply, order))\n{renamed}end\n\ncontract PaymentService("));
     let src = variant(&src, "satisfies PaymentService(source, order, replies, postings)", "satisfies PaymentService(source, order, replies, postings), ClientPromise(order, replies)");
     let flat = allium_surface::printer::print(&designs(&src, &PAYMENT_LIBRARIES)[0].flat);
     let claim = flat.lines().skip_while(|l| !l.contains("same-key-same-answer")).take(3).collect::<Vec<_>>().join("\n");
-    assert!(claim.contains("every replies' u. key(replies') = key(u) implies"), "{claim}");
+    assert!(claim.contains("Transfer |> all(replies' -> Transfer |> all(u -> key(replies') == key(u) implies"), "{claim}");
     assert!(claim.contains("filter(answered(replies', _) | answered(u, _))"), "{claim}");
     assert!(!claim.contains("answered(replies, _)"), "{claim}");
 }
@@ -121,9 +121,9 @@ fn a_hook_s_quantifier_named_like_the_event_s_parameter_does_not_capture_it() {
         "component Pipeline(",
         "component Watcher(inbox : QueueOut(Msg))\n  state last(n : Msg) : Boolean := false\n\n  on inbox.deliver\n    x -> Msg |> all(m -> last(m) := (m == x))\n  end\nend\n\ncomponent Pipeline(",
     );
-    let src = variant(&src, "  consumer = Consumer(inbox: q, done: done)\n", "  consumer = Consumer(inbox: q, done: done)\n  watcher = Watcher(inbox: q)\n");
+    let src = variant(&src, "  consumer = Consumer(inbox := q, done := done)\n", "  consumer = Consumer(inbox := q, done := done)\n  watcher = Watcher(inbox := q)\n");
     let flat = allium_surface::printer::print(&designs(&src, &PIPELINE_LIBRARIES)[0].flat);
     let step: Vec<&str> = flat.lines().filter(|l| l.contains("watcher.last(") && !l.contains("state ")).collect();
     assert!(!step.is_empty(), "{flat}");
-    assert!(step.iter().all(|l| l.contains("every m'") && l.contains("m' = m")), "{flat}");
+    assert!(step.iter().all(|l| l.contains("Msg |> all(m' ->") && l.contains("m' == m")), "{flat}");
 }

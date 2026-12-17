@@ -406,7 +406,8 @@ impl Elaborated {
                         Err(why) => Discharge::Open(why),
                     },
                     None => {
-                        let out = self.attempt(&[], &target, &crate::search::Options::plain(12));
+                        let given = self.assumption_facts();
+                        let out = self.attempt(&given, &target, &crate::search::Options::plain(12));
                         match &out.proof {
                             Some(p) => match self.add_def(&name, &target, p) {
                                 Ok(_) => Discharge::Search,

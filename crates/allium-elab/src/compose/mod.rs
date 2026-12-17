@@ -193,6 +193,26 @@ impl ProviderUse {
     }
 }
 
+/// The result type of the given a named assumption of the world is read into (`asserts
+/// partners-are-mutual : ...` at the top level, decided 2026-12-16, core forms Q10): a fact
+/// taken as given that the proofs may use and the explorer checks on every instance, as a
+/// `where` was, and that every verdict resting on it names (PRIN-11).
+pub const ASSUMPTION: &str = "$assumption";
+
+/// A top-level `asserts name : body` as the given that carries it.
+pub(crate) fn assumption_given(k: &Claim) -> Option<Member> {
+    let body = k.body.clone()?;
+    Some(Member::Given(Given {
+        name: k.name.clone(),
+        params: None,
+        result: TypeExpr::named(nm(ASSUMPTION, k.name.span)),
+        narrowed: Vec::new(),
+        where_clause: None,
+        fact: Some(body),
+        span: k.span,
+    }))
+}
+
 /// One point of the design space, flattened.
 #[derive(Clone, Debug)]
 pub struct Composition {
@@ -977,7 +997,7 @@ impl<'a> Flattener<'a> {
         let mut subst: HashMap<String, Expr> = HashMap::new();
         for a in &args {
             let Some(l) = &a.label else {
-                self.errors.push(err(a.value.span, &decl, "a provider's settings are given by name: `acks: all`"));
+                self.errors.push(err(a.value.span, &decl, "a provider's settings are given by name: `acks := all-in-sync`"));
                 continue;
             };
             if !pc.members.iter().any(|m| matches!(m, Member::Setting(s) if &s.name.text == l)) {
@@ -996,7 +1016,7 @@ impl<'a> Flattener<'a> {
                     subst.insert(s.name.text.clone(), a.value.clone());
                     self.note(NoteKind::Assumed, a.value.span, format!("`{}` = {} for `{binding}`, fixed by the deployment", q(&s.name.text), printer::expr(&a.value)));
                 }
-                (None, true) => self.errors.push(err(s.span, &decl, format!("`{pname}`'s setting `{}` has no alternatives to explore; give it a value in the binding (`{}: ...`)", s.name.text, s.name.text))),
+                (None, true) => self.errors.push(err(s.span, &decl, format!("`{pname}`'s setting `{}` has no alternatives to explore; give it a value in the binding (`{} := ...`)", s.name.text, s.name.text))),
                 (g, false) => {
                     if let Some(a) = g {
                         let v = printer::expr(&a.value);
@@ -1018,7 +1038,9 @@ impl<'a> Flattener<'a> {
             if let Some(v) = subst.get(n) {
                 return Some(v.clone());
             }
-            pm_names.contains(n).then(|| name_e(&q(n), Span::default()))
+            // A type the provider declares, written as a binder's type in a claim, is qualified
+            // as its declaration is (`Record |> all(r -> ...)` reads `source.Record`).
+            (pm_names.contains(n) || pm_types.contains(n)).then(|| name_e(&q(n), Span::default()))
         };
         let rename_ty = |t: &TypeExpr| -> TypeExpr {
             let mut bound = Vec::new();

@@ -183,7 +183,7 @@ pub fn migrate(src: &str, types: BinderTypes) -> Result<Migration, String> {
                 };
                 let head: Vec<String> = tys.iter().map(|(x, t)| format!("{t} |> {word}({x} ->")).collect();
                 edits.push(Edit { start: *start, end: *dot_end, text: format!("{open}{}", head.join(" ")), order: 0 });
-                let closes = close.repeat(1) + &")".repeat(tys.len() - 1);
+                let closes = close.to_string() + &")".repeat(tys.len() - 1);
                 let closes = if *quantifier == Quantifier::No { format!("{}))", ")".repeat(tys.len() - 1)) } else { closes };
                 let at = moved.get(body_end).copied().unwrap_or(*body_end);
                 edits.push(Edit { start: at, end: at, text: closes, order: -(*start as i64) });

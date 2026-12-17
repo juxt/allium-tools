@@ -116,7 +116,7 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
     );
     // `not((p1 | p2) -> c)`: the opposite of a predicate over alternatives, which print in
     // parentheses.
-    assert!(p("decisions-match-ledger").contains("take-while(not((entry(x, _, _, _) | answered(x, _)) -> x = t))"), "{}", p("decisions-match-ledger"));
+    assert!(p("decisions-match-ledger").contains("take-while(not((entry(x, _, _, _) | answered(x, _)) -> x == t))"), "{}", p("decisions-match-ledger"));
     // The pipe is looser than arithmetic and tighter than comparison; it groups to the left.
     let ExprKind::Quantified { body, .. } = &claim(service, "same-entry-for-each-transfer").body.as_ref().unwrap().kind else { panic!() };
     let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &body.kind else { panic!("{body:?}") };

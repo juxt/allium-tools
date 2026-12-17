@@ -74,7 +74,7 @@ impl<'a> Substitution<'a> {
             }
             ExprKind::Quantified { quantifier, binders, body } => {
                 // The binders' types are read outside the binders.
-                let tys: Vec<Option<TypeExpr>> = binders.iter().map(|b| b.ty.as_ref().map(|t| self.type_expr(t, bound))).collect();
+                let tys: Vec<Option<TypeExpr>> = binders.iter().map(|b| b.ty.as_ref().map(|t| self.binder_type(t, bound))).collect();
                 let names: Vec<String> = binders.iter().map(|b| b.name.text.clone()).collect();
                 let (names, body) = self.open(&names, body, bound);
                 let body = self.under(&names, bound, |s, b| s.expr(&body, b));
@@ -121,6 +121,20 @@ impl<'a> Substitution<'a> {
         }
     }
 
+    /// The type a binder ranges over, written in the claim (`Record |> all(r -> ...)`): its name
+    /// is replaced too where the substitution renames it to another name (a library's `Record`
+    /// qualified by the composition, `source.Record`), so a written binder type means inside a
+    /// composition what it meant where it was written (2026-12-16).
+    fn binder_type(&self, t: &TypeExpr, bound: &mut Vec<String>) -> TypeExpr {
+        let mut out = self.type_expr(t, bound);
+        if !bound.contains(&t.name.text) {
+            if let Some(Expr { kind: ExprKind::Name(n), .. }) = (self.replace)(&t.name.text) {
+                out.name = Name { text: n, span: t.name.span };
+            }
+        }
+        out
+    }
+
     /// An effect with each free name replaced.
     pub(crate) fn effect(&self, e: &Effect, bound: &mut Vec<String>) -> Effect {
         match e {
@@ -147,7 +161,7 @@ impl<'a> Substitution<'a> {
                 let names: Vec<String> = binders.iter().map(|b| b.name.text.clone()).collect();
                 let (renamed, inner) = self.open_effects(&names, std::slice::from_ref(&**effect), bound);
                 let inner = self.under(&renamed, bound, |s, b| s.effect(&inner[0], b));
-                let binders = binders.iter().zip(renamed).map(|(b, n)| Param { name: Name { text: n, span: b.name.span }, ty: b.ty.clone() }).collect();
+                let binders = binders.iter().zip(renamed).map(|(b, n)| Param { name: Name { text: n, span: b.name.span }, ty: b.ty.as_ref().map(|t| self.binder_type(t, bound)) }).collect();
                 Effect::Every { binders, effect: Box::new(inner) }
             }
         }
@@ -481,7 +495,7 @@ mod tests {
         let paid = n("paid");
         let is_paid = |c: &str| c == "paid";
         let e = substitute(&status_match(), &[("s", &paid)], &is_paid);
-        assert_eq!(arms(&e), ["paid -> paid = paid", "y -> paid = y"]);
+        assert_eq!(arms(&e), ["paid -> paid == paid", "y -> paid == y"]);
     }
 
     /// Why: a name a pattern binds is renamed where the replacement mentions it, so the
@@ -490,6 +504,6 @@ mod tests {
     fn a_pattern_binder_the_replacement_mentions_is_renamed() {
         let y = n("y");
         let e = substitute(&status_match(), &[("s", &y)], &|c| c == "paid");
-        assert_eq!(arms(&e), ["paid -> y = paid", "y' -> y = y'"]);
+        assert_eq!(arms(&e), ["paid -> y == paid", "y' -> y == y'"]);
     }
 }

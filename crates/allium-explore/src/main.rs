@@ -64,7 +64,7 @@ The scope as engine options (ask for a wider one explicitly):
                      holds only within the budget, and says so
   --budget ACTION=N,...
                      a budget for named actions (`requests.lose=2,desk-machine.crashes=1`), over
-                     --budget N and over the spec's `@[budget RUN: ...]` for the run asked for
+                     --budget N and over the spec's `@[budget RUN := ...]` for the run asked for
 
 Room for the search (the ledger says when either cut a search short):
   --state-cap N      most states in one exploration (default {state_cap})

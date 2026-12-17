@@ -13,7 +13,7 @@ fn one_flat_component_per_store() {
     assert_eq!(choices, ["db = VolatileStore", "db = DurableStore", "db = TransactionalStore"]);
     for c in &cs {
         // The deployment fixes Kafka's `acks`; `min-in-sync-replicas` is substituted.
-        assert_eq!(c.pinned, [("source.acks".to_string(), "all".to_string())]);
+        assert_eq!(c.pinned, [("source.acks".to_string(), "all-in-sync".to_string())]);
         // The provider's actions are the environment's; `take` is the component's, with `hand`.
         assert!(c.steps["source.append"].is_environment());
         assert!(matches!(&c.steps["take"], StepRole::Action { with: Some(pa) } if pa.action == "hand" && pa.provider == "Kafka-3-7-1"));
@@ -39,13 +39,13 @@ fn the_flat_component_reads_as_a_spec() {
     let durable = allium_surface::print(&design(TARGET, "DurableStore").flat);
     for expected in [
         // `take` together with `hand`: both guards, both effects.
-        "  action take(t)\n    when source.appended(carried-by(t)),\n         source.offset(carried-by(t)) = source.position(me, source.partition-of(carried-by(t)))\n    then waiting(t),",
+        "  action take\n    t -> when source.appended(carried-by(t)),\n              source.offset(carried-by(t)) == source.position(me, source.partition-of(carried-by(t)))\n         then waiting(t),",
         // `hand` alone only where the intake takes no part in it.
-        "not some t. c = me and r = carried-by(t)\n",
-        "  action source.consumer-restarts(c, p)\n    when not c = me\n",
+        "not (any(t -> c == me and r == carried-by(t)))\n",
+        "  action source.consumer-restarts\n    (c, p) -> when not c == me\n",
         // The process restarts everything in it, in one step.
-        "  action intake.restarts\n    then every p. source.position(me, p) becomes source.committed(me, p),\n         every t. not waiting(t),\n         every a. balance(a) becomes db.landed-balance(a),\n         every k. seen(k) becomes db.landed-seen(k)\n",
-        "  action db.write-lands-seen(k)\n    when seen(k) <> db.landed-seen(k)\n    then db.landed-seen(k) becomes seen(k)\n",
+        "  action intake.restarts\n    () -> then all(p -> source.position(me, p) becomes source.committed(me, p)),\n               all(t -> not waiting(t)),\n               all(a -> balance(a) becomes db.landed-balance(a)),\n               all(k -> seen(k) becomes db.landed-seen(k))\n",
+        "  action db.write-lands-seen\n    k -> when seen(k) != db.landed-seen(k)\n         then db.landed-seen(k) becomes seen(k)\n",
         // The frame of the bound, per partition: the record's own.
         "before source.committed(me, source.partition-of(carried-by(t))) passes source.offset(carried-by(t))",
         "  guarantee crash-preserves-lockstep",
@@ -57,8 +57,8 @@ fn the_flat_component_reads_as_a_spec() {
         }
     }
     let volatile = allium_surface::print(&design(TARGET, "VolatileStore").flat);
-    assert!(volatile.contains("         every a. balance(a) becomes 0,\n         every k. not seen(k)\n"), "{volatile}");
-    assert!(volatile.contains("  guarantee crash-preserves-lockstep : (every t. seen(key(t)) = (applied(t) >= 1)) @ after intake.restarts\n"));
+    assert!(volatile.contains("               all(a -> balance(a) becomes 0),\n               all(k -> not seen(k))\n"), "{volatile}");
+    assert!(volatile.contains("  guarantee crash-preserves-lockstep : (Transfer |> all(t -> seen(key(t)) == (applied(t) >= 1))) @ after intake.restarts\n"));
 }
 
 #[test]
@@ -84,10 +84,10 @@ fn every_design_elaborates_and_prints_its_obligations() {
         assert_eq!(apply_eo.details, ["when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)", "by `lockstep`"]);
         // A condition on settings stated in the body scopes the claim.
         let pa = e.obligations.iter().find(|o| o.headline == "action `commit(p)` preserves `prompt-answer`").unwrap();
-        assert_eq!(pa.details, ["claimed only where ack-point = on-applied"]);
+        assert_eq!(pa.details, ["claimed only where ack-point == on-applied"]);
         // The asserted addition has no obligations: it is checked, never proved.
         assert!(!e.obligations.iter().any(|o| o.claim == "crash-preserves-lockstep"));
-        assert!(report.contains("guarantee conserved : every c. total(balance, c) = total(balance, c) @ initial"), "{report}");
+        assert!(report.contains("guarantee conserved : Currency |> all(c -> total(balance, c) == total(balance, c) @ initial)"), "{report}");
     }
 }
 
@@ -147,18 +147,19 @@ fn types_left_out_are_worked_out_by_unification() {
 fn a_type_nothing_fixes_is_reported() {
     let src = variant(
         TARGET,
-        "guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1",
-        "guarantee acked-means-applied : every x. x = x",
+        "guarantee acked-means-applied : Transfer |> all(t -> acked(t) implies applied(t) >= 1)",
+        "guarantee acked-means-applied : [] |> all(x -> x == x)",
     );
     let line = line_of(&src, "guarantee acked-means-applied");
-    assert_eq!(errors(&src), [format!("{line}:3: in guarantee `acked-means-applied`: cannot work out the type of `x` in `every x. x = x`")]);
+    let es = errors(&src);
+    assert!(es[0].starts_with(&format!("{line}:")) && es[0].contains("in guarantee `acked-means-applied`: cannot work out what the list holds: write it"), "{es:?}");
 }
 
 // ---- The collapsed claim model --------------------------------------------------------------
 
 #[test]
 fn a_component_changes_a_providers_state_only_through_the_providers_actions() {
-    let src = variant(TARGET, "    then not waiting(t)\n\n  -- Tell the log", "    then not waiting(t), not source.appended(carried-by(t))\n\n  -- Tell the log");
+    let src = variant(TARGET, "         then not waiting(t)\n         end\n  end\n\n  -- Tell the log", "         then not waiting(t), not source.appended(carried-by(t))\n         end\n  end\n\n  -- Tell the log");
     let errs = errors(&src);
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains(
@@ -178,7 +179,7 @@ fn placement_is_checked() {
     let src = variant(TARGET, "db            = VolatileStore | DurableStore | TransactionalStore", "db            = VolatileStore | Postgres");
     assert!(errors(&src).iter().any(|e| e.contains("unknown provider `Postgres` for `db`")), "{:?}", errors(&src));
     // A setting with nothing to explore must be given a value.
-    let src = variant(TARGET, "Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)", "Kafka-3-7-1(acks: all)");
+    let src = variant(TARGET, "Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)", "Kafka-3-7-1(acks := all-in-sync)");
     assert!(errors(&src).iter().any(|e| e.contains("`Kafka-3-7-1`'s setting `min-in-sync-replicas` has no alternatives to explore")), "{:?}", errors(&src));
 }
 
@@ -196,8 +197,8 @@ fn a_providers_name_needs_its_binding() {
 fn a_bound_in_steps_is_reported_not_checked() {
     let src = variant(
         TARGET,
-        "guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1",
-        "guarantee acked-means-applied : every t. waiting(t) implies acked(t) within 2 steps",
+        "guarantee acked-means-applied : Transfer |> all(t -> acked(t) implies applied(t) >= 1)",
+        "guarantee acked-means-applied : Transfer |> all(t -> waiting(t) implies acked(t) within 2 steps)",
     );
     let e = elaborate(&src, "TransactionalStore");
     assert!(!e.claims.iter().any(|c| c.name == "acked-means-applied"));
@@ -208,7 +209,7 @@ fn a_bound_in_steps_is_reported_not_checked() {
 
 #[test]
 fn a_hyphenated_name_that_is_unknown_suggests_a_subtraction() {
-    let src = variant(TARGET, "when ack-point = on-applied, applied(t) >= 1", "when ack-point = on-applied, applied(t) >= ack-point-1");
+    let src = variant(TARGET, "when ack-point == on-applied, applied(t) >= 1", "when ack-point == on-applied, applied(t) >= ack-point-1");
     let errs = errors(&src);
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains("in action `ack-on-applied`: unknown name `ack-point-1`: did you mean `ack-point - 1`? names may contain `-`, so subtraction needs spaces"), "{}", errs[0]);

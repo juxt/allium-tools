@@ -36,14 +36,14 @@ fn a_dimension_carried_by_integer_may_go_negative() {
     let src = BALANCE.replace("  given home : Currency\n", "  given home : Currency\n  dimension Money(ccy : Currency) of Natural\n  given fee : Money(home)\n").replace("bal := bal - 1", "bal := bal - fee");
     assert!(elaborate(&src).is_err());
     // `total` over it is not yet read, and says so.
-    let src = BALANCE.replace("guarantee above : bal + 1 >= 0", "state per(a : Currency) : Balance(a) = 0\n  guarantee t : total(per, home) >= 0");
+    let src = BALANCE.replace("guarantee above : bal + 1 >= 0", "state per(a : Currency) : Balance(a) := 0\n  guarantee t : total(per, home) >= 0");
     let m = elaborate(&src).err().unwrap();
     assert!(m.contains("carried by `Integer`, is not yet supported"), "{m}");
 }
 
 pub const FLIP: &str = "component C
   type Colour = red | green
-  def flip(b : Boolean) : Colour =
+  flip(b : Boolean) : Colour =
     match b
       true  -> red
       false -> green
@@ -63,7 +63,7 @@ end
 fn a_definition_matches_on_a_truth_value_parameter() {
     elaborate(FLIP).unwrap_or_else(|m| panic!("{m}"));
     // An argument that does not compute is reported at the match, as before.
-    let src = FLIP.replace("c := flip(n = 0)", "c := flip(coin)").replace("  state n :", "  given coin : Boolean\n  state n :");
+    let src = FLIP.replace("c := flip(n == 0)", "c := flip(coin)").replace("  state n :", "  given coin : Boolean\n  state n :");
     let m = elaborate(&src).err().unwrap();
     assert!(m.contains("a `match` on a truth value decides it"), "{m}");
 }
@@ -71,7 +71,7 @@ fn a_definition_matches_on_a_truth_value_parameter() {
 #[test]
 fn whole_numbers_multiply() {
     let src = "component C
-  def square(k : Natural) : Natural = k * k
+  square(k : Natural) : Natural = k * k
   state n : Natural := 0
   action step
     () -> when n < 2
@@ -82,7 +82,7 @@ fn whole_numbers_multiply() {
 end
 ";
     elaborate(src).unwrap_or_else(|m| panic!("{m}"));
-    let money = src.replace("  def square", "  type Currency\n  dimension Money(ccy : Currency) of Natural\n  given home : Currency\n  given fee : Money(home)\n  def square").replace("square(n) <= 4", "fee * fee <= fee");
+    let money = src.replace("  square(k", "  type Currency\n  dimension Money(ccy : Currency) of Natural\n  given home : Currency\n  given fee : Money(home)\n  square(k").replace("square(n) <= 4", "fee * fee <= fee");
     let m = elaborate(&money).err().unwrap();
     assert!(m.contains("which have no product"), "{m}");
 }
@@ -98,5 +98,5 @@ fn a_given_fact_is_an_axiom_of_the_world() {
 end
 ";
     let e = elaborate(src).unwrap_or_else(|m| panic!("{m}"));
-    assert!(e.world.iter().any(|w| w == "given painted-red : Colour |> all(c -> c) == paint implies c == red (a fact taken as given)"), "{:?}", e.world);
+    assert!(e.world.iter().any(|w| w == "given painted-red : Colour |> all(c -> c == paint implies c == red) (a fact taken as given)"), "{:?}", e.world);
 }

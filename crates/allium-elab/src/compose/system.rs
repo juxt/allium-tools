@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub const NUMBERS: &str = "$numbers";
 
 /// What a queue says about its delivery (decided 2026-12-13: push and pull are both first class).
-pub(crate) const DELIVERY: &str = "a queue states its delivery: `delivery: push` (delivery is the queue's own output; the receiver cannot refuse it) or `delivery: pull` (taking the next message is the consumer's own event, `q.take`) (PRIN-12, 2026-12-13)";
+pub(crate) const DELIVERY: &str = "a queue states its delivery: `delivery := push` (delivery is the queue's own output; the receiver cannot refuse it) or `delivery := pull` (taking the next message is the consumer's own event, `q.take`) (PRIN-12, 2026-12-13)";
 
 /// The error for an `asserts` whose body is a placeholder (decided 2026-12-13).
 pub(crate) const PLACEHOLDER_ASSERTS: &str =
@@ -942,7 +942,7 @@ impl<'a> Design<'a> {
                         match &h.kind {
                             ExprKind::Name(n) => match args.get(n).or(siblings.get(n)) {
                                 Some(Bound::Inst(host)) => self.fails_with.push((i.name.text.clone(), host.clone())),
-                                _ => self.error(h.span, &decl, format!("`fails-with: {n}`: `{n}` is not a host `{}` is given", comp.name.text)),
+                                _ => self.error(h.span, &decl, format!("`fails-with := {n}`: `{n}` is not a host `{}` is given", comp.name.text)),
                             },
                             _ => self.error(h.span, &decl, "`fails-with:` names a host the composition is given"),
                         }
@@ -1657,6 +1657,8 @@ impl<'a> Design<'a> {
                     Member::Definition(d) if is_scope_value(&d.body, self.spec) => {}
                     Member::Definition(_) => self.members.push(m.clone()),
                     Member::Link(_) => {}
+                    // A named assumption of the world (core forms Q10).
+                    Member::Claim(k) if k.kind == ClaimKind::Asserts && k.body.is_some() => self.members.extend(assumption_given(k)),
                     _ => self.error(Span::default(), "the world", "only declarations of the world belong outside a component"),
                 }
             }
@@ -2523,7 +2525,7 @@ impl<'a> Design<'a> {
         });
         let Some(parts) = parts else {
             self.note(NoteKind::Assumed, span, format!(
-                "guarantee `{name}`{whose}: checked as a safety claim; that its frames advance is not checked, as the tool reads that only of a promise written `every x. [P implies] view |> responds(trigger, outcomes, within(frame, n))`"
+                "guarantee `{name}`{whose}: checked as a safety claim; that its frames advance is not checked, as the tool reads that only of a promise written `X |> all(x -> [P implies] view |> responds(trigger, outcomes, within(frame, n)))`"
             ));
             return flat.clone();
         };
@@ -3434,6 +3436,33 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// A call in `e` to an event of an instance `inst` is given (`out.send(m)`, `inbox.take`),
+    /// read from `inst`'s own text: the actions and inputs of the component it is bound to.
+    fn event_call_in(&self, inst: &str, e: &Expr) -> Option<Expr> {
+        let target = |f: &Expr| -> Option<(String, String)> {
+            match &f.kind {
+                ExprKind::Field { target, field } => match &target.kind {
+                    ExprKind::Name(x) => Some((x.clone(), field.clone())),
+                    _ => None,
+                },
+                ExprKind::Name(n) => n.split_once('.').map(|(x, f)| (x.to_string(), f.to_string())),
+                _ => None,
+            }
+        };
+        let is_event = |x: &str, f: &str| -> bool {
+            let Some(i) = self.instances.get(inst) else { return false };
+            let Some(Bound::Inst(j)) = i.args.get(x) else { return false };
+            let Some(ji) = self.instances.get(j) else { return false };
+            ji.comp.members.iter().any(|m| matches!(m, Member::Action(a) if a.name.text == f))
+        };
+        let hit = match &e.kind {
+            ExprKind::Apply { function, .. } => target(function).filter(|(x, f)| is_event(x, f)).map(|_| e.clone()),
+            ExprKind::Field { .. } => target(e).filter(|(x, f)| is_event(x, f)).map(|_| e.clone()),
+            _ => None,
+        };
+        hit.or_else(|| e.children().into_iter().find_map(|c| self.event_call_in(inst, c)))
+    }
+
     /// A provider action's guard and effects as the pieces of one step, its parameters replaced
     /// by `sub` where given (and kept as `params` otherwise).
     fn provider_body(&mut self, j: &str, a: &Action, sub: &HashMap<String, Expr>, params: &[String], decl: &str) -> Result<Vec<Piece>, ElabError> {
@@ -3476,6 +3505,16 @@ impl<'a> Design<'a> {
     /// An action's guard and effects, in flat terms, one piece per path through its matches; each
     /// output adds what it causes in the receiving instance.
     fn body(&mut self, inst: &str, a: &Action, params: &[String], decl: &str) -> Result<Vec<Piece>, ElabError> {
+        // A guard only reads (decided 2026-12-16, core forms Q5): no sending, setting or calling.
+        for g in &a.guard {
+            if let Some(call) = self.event_call_in(inst, g) {
+                return Err(err(call.span, decl, format!(
+                    "`{}` in the guard of {decl} takes part in an event of `{}`: a guard only reads (decided 2026-12-16, core forms Q5: no sending, setting or calling). Move it to the effects after `then`, and state in the guard what must hold for it",
+                    printer::expr(&call),
+                    printer::expr(match &call.kind { ExprKind::Apply { function, .. } => function, _ => &call }).rsplit_once('.').map(|(t, _)| t.to_string()).unwrap_or_default()
+                )));
+            }
+        }
         // The guard, with settings decided.
         let mut guards = Vec::new();
         for g in &a.guard {
@@ -3921,7 +3960,7 @@ impl<'a> Design<'a> {
             // Pull: the consumer takes the next message as its own event (decided 2026-12-13).
             if action == "take" {
                 if !shape.pull {
-                    return Err(err(span, decl, format!("`{target}.take`: `{j}` delivers by push (its own output, which the receiver cannot refuse), so there is nothing to take; bind it with `delivery: pull` for the consumer to take each message")));
+                    return Err(err(span, decl, format!("`{target}.take`: `{j}` delivers by push (its own output, which the receiver cannot refuse), so there is nothing to take; bind it with `delivery := pull` for the consumer to take each message")));
                 }
                 if !args.is_empty() {
                     return Err(err(span, decl, format!("`{target}.take` takes no arguments: it asks for the next message")));
@@ -4717,7 +4756,7 @@ impl<'a> Design<'a> {
                             what.push(format!("puts {} back to their start values", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
                         }
                         other => {
-                            self.error(a.span, &decl, format!("the store action `{}`: `{}` is not read yet (a restart is `every s. held(s) := none`, a placeholder, or `nothing changes`)", a.name.text, printer::effect(other)));
+                            self.error(a.span, &decl, format!("the store action `{}`: `{}` is not read yet (a restart is `Slot |> all(s -> held(s) := none)`, a placeholder, or `nothing changes`)", a.name.text, printer::effect(other)));
                         }
                     }
                 }
@@ -4915,7 +4954,7 @@ fn event_compared_with_value(e: &Expr, logs: &HashMap<String, (String, String)>)
             for (a, b) in [(left, right), (right, left)] {
                 if is_event(a) && is_value(b) {
                     return Err(format!(
-                        "`{}` compares the event `{}` with the value `{}`: `=` on events is identity (decided 2026-12-12), so this is a type error. Match its content with a pattern (`filter({})`), or compare identities (`id(e) = id(f)`)",
+                        "`{}` compares the event `{}` with the value `{}`: `==` on events is identity (decided 2026-12-12), so this is a type error. Match its content with a pattern (`filter({})`), or compare identities (`id(e) == id(f)`)",
                         printer::expr(e), printer::expr(a), printer::expr(b), printer::expr(b)
                     ));
                 }

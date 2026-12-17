@@ -61,7 +61,7 @@ fn the_design_space_is_the_bindings_with_alternatives() {
     let c = &ds[0];
     let Item::Component(flat) = &c.flat.items[0] else { panic!() };
     assert!(flat.members.iter().any(|m| matches!(m, Member::Setting(s) if s.name.text == "ack-point" && s.alternatives.len() == 2)));
-    assert!(c.pinned.contains(&("source.acks".to_string(), "all".to_string())));
+    assert!(c.pinned.contains(&("source.acks".to_string(), "all-in-sync".to_string())));
 }
 
 #[test]
@@ -117,12 +117,12 @@ fn stores_logs_and_the_outbox_bring_their_own_steps() {
 fn a_match_must_cover_every_case() {
     let src = variant(
         &spec_text(),
-        "      none ->\n        dead-letters.append(r)                    -- a poison record: set aside and reported (business decision)\n",
+        "           none ->\n             dead-letters.append(r)                    -- a poison record: set aside and reported (business decision)\n",
         "",
     );
     let e = errors(&src);
     assert!(e[0].contains("the match on `parse(r)` does not cover `none`: a match must cover every case"), "{e:?}");
-    let src = variant(&spec_text(), "          false ->                                            -- the source", "          true ->                                            -- the source");
+    let src = variant(&spec_text(), "               false ->                                            -- the source", "               true ->                                            -- the source");
     let e = errors(&src);
     assert!(e[0].contains("`true` is covered twice"), "{e:?}");
 }
@@ -141,8 +141,8 @@ fn a_second_writer_is_reported() {
     // The ownership rule: two intakes given `ledger-db` both write `balance` and `answer`.
     let src = variant(
         &spec_text(),
-        "    dead-letters: payments-out)\nend",
-        "    dead-letters: payments-out)\n  other = PaymentIntake(\n    source:       Kafka-3-7-1(acks: all, min-in-sync-replicas: 2),\n    ack-point:    on-take,\n    ledger:       ledger-db,\n    scratch:      Memory,\n    replies:      out,\n    postings:     out,\n    dead-letters: payments-out)\nend",
+        "    dead-letters := payments-out)\nend",
+        "    dead-letters := payments-out)\n  other = PaymentIntake(\n    source := Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2),\n    ack-point := on-take,\n    ledger := ledger-db,\n    scratch := Memory,\n    replies := out,\n    postings := out,\n    dead-letters := payments-out)\nend",
     );
     let e = errors(&src);
     assert!(e.iter().any(|x| x.contains("`ledger-db` is given to `intake` and `other`, which each write `answer` and `balance` through it: a second writer")), "{e:?}");
@@ -153,7 +153,7 @@ fn an_extension_only_adds() {
     let src = variant(
         &spec_text(),
         "component TrustedCache extends VolatileStore\n",
-        "component TrustedCache extends VolatileStore\n  action restarts\n    then nothing changes\n",
+        "component TrustedCache extends VolatileStore\n  action restarts\n    () -> then nothing changes\n          end\n  end\n",
     );
     let e = errors(&src);
     assert!(e.iter().any(|x| x.contains("`restarts` is already declared by `VolatileStore`: an extension only adds (SEAL-2)")), "{e:?}");
@@ -191,8 +191,8 @@ fn logs_sharing_an_order_must_be_bound_to_one_log() {
     // `replies` and `postings` are both `AppendLog(..., order)`: bound to two logs, the call is
     // wrong. (An outbox relaying into `payments-out` puts its messages in `payments-out`'s order,
     // so `out` and `payments-out` are one log here; a second Kafka is not.)
-    let src = variant(&spec_text(), "    postings:     out,\n", "    postings:     audit-log,\n");
-    let src = variant(&src, "  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n", "  payments-out = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n  audit-log    = Kafka-3-7-1(acks: all, min-in-sync-replicas: 2)\n");
+    let src = variant(&spec_text(), "    postings :=     out,\n", "    postings :=     audit-log,\n");
+    let src = variant(&src, "  payments-out = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)\n", "  payments-out = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)\n  audit-log    = Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2)\n");
     let e = errors(&src);
     assert!(
         e.iter().any(|x| x.contains("`replies` and `postings` share the order `order` in `PaymentIntake`'s header, so they must be bound to logs in one order; here intake binds `replies` to `payments-out` and `postings` to `audit-log`")
@@ -203,7 +203,7 @@ fn logs_sharing_an_order_must_be_bound_to_one_log() {
 
 #[test]
 fn the_order_is_read_from_the_logs_never_passed() {
-    let src = variant(&spec_text(), "    replies:      out,\n", "    order:        out,\n    replies:      out,\n");
+    let src = variant(&spec_text(), "    replies :=      out,\n", "    order :=        out,\n    replies :=      out,\n");
     let e = errors(&src);
     assert!(e.iter().any(|x| x.contains("`order` is not passed: it is the order the logs given for it share")), "{e:?}");
 }
@@ -220,7 +220,7 @@ fn merging_logs_in_different_orders_is_a_type_error() {
         let src = variant(
             &spec_text(),
             "  -- Not in the contract, so private",
-            &format!("  guarantee mixed :\n    every t. {merged} |> contains(answered(x, paid) -> x = t)\n\n  -- Not in the contract, so private"),
+            &format!("  guarantee mixed :\n    Transfer |> all(t -> {merged} |> contains(answered(x, paid) -> x == t))\n\n  -- Not in the contract, so private"),
         );
         let e = errors(&src);
         assert!(
@@ -257,7 +257,7 @@ fn merging_logs_in_one_order_reads_one_log() {
 #[test]
 fn a_placeholder_is_never_read_as_code() {
     let store = LIBRARIES[2].1;
-    let prose = store.replacen("then every s. held(s) := none ", "then <placeholder: every s. held(s) := none>", 1);
+    let prose = store.replacen("then Slot |> all(s -> held(s) := none) ", "then <placeholder: Slot |> all(s -> held(s) := none)>", 1);
     assert_ne!(prose, store);
     let mut ls = libs();
     ls[2].spec = allium_surface::parse(&prose).unwrap();
@@ -266,5 +266,5 @@ fn a_placeholder_is_never_read_as_code() {
     let v = design(&ds, "VolatileStore", "payments-out");
     // The cache's restart reads as no effect, so no step is left for it; the design rests on it.
     assert!(!v.steps.contains_key("ledger-db.restarts"), "{:?}", steps(v));
-    assert!(v.basis.design_placeholders.iter().any(|p| p.contains("every s. held(s) := none")), "{:?}", v.basis);
+    assert!(v.basis.design_placeholders.iter().any(|p| p.contains("Slot |> all(s -> held(s) := none)")), "{:?}", v.basis);
 }

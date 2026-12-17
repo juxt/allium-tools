@@ -19,7 +19,7 @@ end
 -- Each send delivered at most once.
 contract AtMostOnce(Message : Type, sent : AppendLog(Message, _), delivered : AppendLog(Message, _))
   guarantee no-duplicates :
-    (emitted(delivered) |> distinct-by(id)) = emitted(delivered)
+    (emitted(delivered) |> distinct-by(id)) == emitted(delivered)
 end
 
 -- Delivered in the order sent, gaps allowed.

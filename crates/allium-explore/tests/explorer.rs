@@ -11,7 +11,7 @@ use std::time::Duration;
 fn the_runs_follow_the_elaborated_guard() {
     // Without the dedup guard, a transfer the log hands over again is applied again, even
     // where the store keeps `seen` with the balances.
-    let src = variant(TARGET, "    when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)\n", "    when waiting(t), balance(from(t)) >= amount(t)\n");
+    let src = variant(TARGET, "    t -> when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)\n", "    t -> when waiting(t), balance(from(t)) >= amount(t)\n");
     let l = ledger(&src, small(6), false);
     let v = cell(&l, "exactly-once", "TransactionalStore", "on-applied");
     assert_eq!((v.word, v.trace.as_ref().map(|t| t.len)), (Word::Fails, Some(6)));
@@ -58,8 +58,8 @@ fn symmetry_reduction_changes_no_verdict() {
 fn a_claim_the_explorer_cannot_run_is_reported() {
     let src = variant(
         TARGET,
-        "  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1",
-        "  guarantee acked-means-applied : every t. acked(t) implies applied(t) >= 1\n  guarantee numbers : every n. n >= 1",
+        "  guarantee acked-means-applied : Transfer |> all(t -> acked(t) implies applied(t) >= 1)",
+        "  guarantee acked-means-applied : Transfer |> all(t -> acked(t) implies applied(t) >= 1)\n  guarantee numbers : Natural |> all(n -> n >= 1)",
     );
     let l = ledger(&src, small(2), false);
     let e = l.entries.iter().find(|e| e.name == "numbers").unwrap();
@@ -72,7 +72,7 @@ fn a_claim_the_explorer_cannot_run_is_reported() {
 #[test]
 fn the_settings_the_deployment_fixes_are_explored_at_that_value_only() {
     let l = ledger(TARGET, small(3), false);
-    assert_eq!(l.fixed, ["source.acks = all", "source.min-in-sync-replicas = 2"]);
+    assert_eq!(l.fixed, ["source.acks = all-in-sync", "source.min-in-sync-replicas = 2"]);
     assert_eq!(l.settings, [("ack-point".to_string(), vec!["on-take".to_string(), "on-applied".to_string()])]);
     assert_eq!(l.bindings, [("db".to_string(), vec!["VolatileStore".to_string(), "DurableStore".to_string(), "TransactionalStore".to_string()])]);
     assert_eq!(l.cells.len(), 6);

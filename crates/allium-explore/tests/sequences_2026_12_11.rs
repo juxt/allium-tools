@@ -14,24 +14,24 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 const EXTRA: &str = "
   -- `take-while` stops strictly before the first message its predicate fails on.
   guarantee take-while-stops-before :
-    every t. not (replies |> take-while(not(answered(x, paid) -> x = t)) |> contains(answered(x, paid) -> x = t))
+    Transfer |> all(t -> not (replies |> take-while(not(answered(x, paid) -> x == t)) |> contains(answered(x, paid) -> x == t)))
 
   -- ... and keeps everything before it: false once an entry precedes the answer.
   guarantee take-while-keeps-nothing :
-    every t. not (merge(postings, replies) |> take-while(not(answered(x, _) -> x = t)) |> contains(entry(x, _, _, _) -> x = t))
+    Transfer |> all(t -> not (merge(postings, replies) |> take-while(not(answered(x, _) -> x == t)) |> contains(entry(x, _, _, _) -> x == t)))
 
   -- False as soon as a transfer is paid.
   guarantee never-paid :
-    every t. not (replies |> contains(answered(x, paid) -> x = t))
+    Transfer |> all(t -> not (replies |> contains(answered(x, paid) -> x == t)))
 
   -- The published ledger moves an account's balance: false once an entry is published.
   guarantee ledger-never-moves :
-    every a. ledger-balance(a, postings) = opening-balance(a)
+    Account |> all(a -> ledger-balance(a, postings) == opening-balance(a))
 
   -- With one transfer of at most 1, no account moves by more than 1: each transfer is counted once,
   -- though an outbox may publish its entry twice (a relay, a restart, the relay again).
   guarantee ledger-moves-at-most-one :
-    every a. ledger-balance(a, postings) + 1 >= opening-balance(a)
+    Account |> all(a -> ledger-balance(a, postings) + 1 >= opening-balance(a))
 
 ";
 

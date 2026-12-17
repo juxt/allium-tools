@@ -1010,7 +1010,7 @@ impl<'a> Design<'a> {
                         g.where_clause.as_ref().map_or(g.span, |w| w.span),
                         &format!("given `{}`", g.name.text),
                         format!(
-                            "a condition on one value of `{}` is a filter on its type (2026-12-11): `given {}{} : {} |> filter(v -> ...)`; `where` is kept for a condition across values (`where every u. ...`)",
+                            "a condition on one value of `{}` is a filter on its type (2026-12-11): `given {}{} : {} |> filter(v -> ...)`; `where` is kept for a condition across values (`where U |> all(u -> ...)`)",
                             g.name.text,
                             g.name.text,
                             crate::elab::params_text(g.params.as_deref()),
@@ -1029,6 +1029,8 @@ impl<'a> Design<'a> {
                     }
                     // Read with the proofs (`Design::proof_members`).
                     Member::Link(_) => {}
+                    // A named assumption of the world (core forms Q10).
+                    Member::Claim(k) if k.kind == ClaimKind::Asserts && k.body.is_some() => self.f.members.extend(assumption_given(k)),
                     other => self.error(Span::default(), "the world", format!("`{}` belongs inside a component", printer_member_kind(other))),
                 }
             }

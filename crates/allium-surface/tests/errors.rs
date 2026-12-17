@@ -104,7 +104,9 @@ end
     assert!(es[0].starts_with("2:3: hazards are withdrawn (2026-12-08): a failure is an action of the provider that has it"), "{}", es[0]);
     assert!(es[1].starts_with("3:3: `rely` is withdrawn (2026-12-08): what a component may count on is a guarantee of a provider"), "{}", es[1]);
     assert!(es[2].starts_with("5:5: `tolerates` is withdrawn (2026-12-08): what a guarantee survives or fails under is computed"), "{}", es[2]);
-    assert!(es[3].starts_with("6:19: no `=` after the name of action `apply` (decided 2026-12-08)"), "{}", es[3]);
+    // The old head is answered with the decided form (core forms Q5), and recovery stops at the
+    // component's `end`.
+    assert!(es[3].starts_with("6:15: an action's parameters are named on the left of `->` (decided 2026-12-16, core forms Q5"), "{}", es[3]);
 }
 
 #[test]
@@ -213,8 +215,8 @@ fn recovery_on_the_fixture() {
     assert_eq!(
         errors(&broken),
         [
-            format!("{}:21: expected `then` after the guard of action `apply`, found `not`", line("when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)")),
-            format!("{}:22: expected `:` after the name of guarantee `lockstep`, found `every`", line("guarantee lockstep :")),
+            format!("{}:26: expected `then` and the effects of an arm of action `apply`, found `not`", line("when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)")),
+            format!("{}:22: expected `:` after the name of guarantee `lockstep`, found `Transfer`", line("guarantee lockstep :")),
             format!("{}:17: expected `=` after `balance, seen` in deploy `PaymentIntake`, found `db`", line("balance, seen = db")),
         ]
     );

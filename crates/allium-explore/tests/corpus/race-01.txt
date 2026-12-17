@@ -1,6 +1,6 @@
 specimen race-01
 
-== design db = ReadCommittedStore(requests: requests, replies: replies, changes: postings)
+== design db = ReadCommittedStore(requests := requests, replies := replies, changes := postings)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.1 BankSystem.Settings.mk)
   proved: 3 goals, 0 costly; proof b215cf88df2369ca (62 chars)
@@ -361,7 +361,7 @@ run the elaborator's search alone []
     action `teller-1.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
     action `teller-2.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
 
-== design db = SnapshotStore(requests: requests, replies: replies, changes: postings, check: unchecked)
+== design db = SnapshotStore(requests := requests, replies := replies, changes := postings, check := unchecked)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.1 BankSystem.Settings.mk)
   proved: 3 goals, 0 costly; proof b215cf88df2369ca (62 chars)
@@ -884,7 +884,7 @@ run the elaborator's search alone []
     action `teller-1.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
     action `teller-2.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
 
-== design db = SnapshotStore(requests: requests, replies: replies, changes: postings, check: write-write)
+== design db = SnapshotStore(requests := requests, replies := replies, changes := postings, check := write-write)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.1 BankSystem.Settings.mk)
   proved: 3 goals, 0 costly; proof b215cf88df2369ca (62 chars)
@@ -1479,7 +1479,7 @@ run the elaborator's search alone []
     action `teller-1.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
     action `teller-2.take / requests hands it over / db / requests hands it over / db(w)` preserves `debited-once`: search
 
-== design db = SnapshotStore(requests: requests, replies: replies, changes: postings, check: read-write)
+== design db = SnapshotStore(requests := requests, replies := replies, changes := postings, check := read-write)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.1 BankSystem.Settings.mk)
   proved: 3 goals, 0 costly; proof b215cf88df2369ca (62 chars)

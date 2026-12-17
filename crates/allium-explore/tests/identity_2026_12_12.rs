@@ -14,10 +14,10 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 
 const EXTRA: &str = "
   guarantee one-entry-per-append :
-    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> reduce(0, (n, _) -> n + 1) <= 1
+    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> reduce(0, (n, _) -> n + 1) <= 1)
 
   guarantee one-entry-per-event :
-    every t. postings |> distinct-by(id) |> filter(entry(x, _, _, _) -> x = t) |> reduce(0, (n, _) -> n + 1) <= 1
+    Transfer |> all(t -> postings |> distinct-by(id) |> filter(entry(x, _, _, _) -> x == t) |> reduce(0, (n, _) -> n + 1) <= 1)
 
 ";
 

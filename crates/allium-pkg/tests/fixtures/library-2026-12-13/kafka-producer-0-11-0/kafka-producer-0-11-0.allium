@@ -48,8 +48,8 @@ component KafkaProducer-0-11-0(
   state forgotten : Boolean := false
   state open : Boolean := true
 
-  def in-order-mode : Boolean = retries == 0 or max-in-flight == 1 or idempotence == true
-  def starts : Boolean = idempotence == false or (acks == all-in-sync and retries > 0 and max-in-flight == 1)
+  in-order-mode : Boolean = retries == 0 or max-in-flight == 1 or idempotence == true
+  starts : Boolean = idempotence == false or (acks == all-in-sync and retries > 0 and max-in-flight == 1)
 
   on send
     m -> message(next) := some(m),

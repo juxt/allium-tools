@@ -20,7 +20,7 @@ library invariant
 
 contract Invariant(sys : System, promise : sys.State -> Prop)
   -- The claim the proof supplies: it holds in a state `s` of the system.
-  def holds(s : sys.State) : Prop
+  holds(s : sys.State) : Prop
 
   -- It holds before any event.
   guarantee init : holds(sys.init)

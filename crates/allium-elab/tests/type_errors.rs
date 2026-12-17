@@ -4,8 +4,8 @@
 mod common;
 use common::*;
 
-const TO: &str = "where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)";
-const TO_ANY: &str = "where to(t) <> from(t)";
+const TO: &str = "where ccy(to(t)) == ccy(from(t)) and to(t) != from(t)";
+const TO_ANY: &str = "where to(t) != from(t)";
 const AMOUNT: &str = "given amount(t : Transfer) : Money(ccy(from(t)))";
 const GUARD: &str = "when waiting(t), not seen(key(t)), balance(from(t)) >= amount(t)";
 
@@ -26,7 +26,7 @@ fn a_transfer_to_an_account_in_another_currency_does_not_type_check() {
         &variant(TARGET, TO, TO_ANY),
         "balance(to(t))   becomes",
         "in action `apply`: cannot add `balance(to(t))` and `amount(t)`: `balance(to(t))` is `Money(ccy(to(t)))` but \
-         `amount(t)` is `Money(ccy(from(t)))`, and nothing in the spec says `ccy(to(t)) = ccy(from(t))`",
+         `amount(t)` is `Money(ccy(from(t)))`, and nothing in the spec says `ccy(to(t)) == ccy(from(t))`",
     );
 }
 
@@ -36,12 +36,12 @@ fn an_amount_in_the_wrong_currency_does_not_type_check() {
     let src = variant(&variant(TARGET, TO, TO_ANY), AMOUNT, "given amount(t : Transfer) : Money(ccy(to(t)))");
     let errs = errors(&src);
     let text = "cannot compare `balance(from(t))` and `amount(t)`: `balance(from(t))` is `Money(ccy(from(t)))` \
-                but `amount(t)` is `Money(ccy(to(t)))`, and nothing in the spec says `ccy(from(t)) = ccy(to(t))`";
+                but `amount(t)` is `Money(ccy(to(t)))`, and nothing in the spec says `ccy(from(t)) == ccy(to(t))`";
     assert_eq!(
         errs,
         [
-            format!("{}:40: in action `apply`: {text}", line_of(&src, GUARD)),
-            format!("{}:40: in action `decline`: {text}", line_of(&src, "balance(from(t)) < amount(t)")),
+            format!("{}:45: in action `apply`: {text}", line_of(&src, GUARD)),
+            format!("{}:45: in action `decline`: {text}", line_of(&src, "balance(from(t)) < amount(t)")),
         ]
     );
 }
@@ -58,7 +58,7 @@ fn with_the_refinement_the_credit_is_cast_along_it() {
     assert!(value.mentions(&allium_kernel::Name::new("Eq.cast")));
     assert!(value.mentions(&allium_kernel::Name::new("And.left")));
     // Without `to(t) <> from(t)` the double write is reported.
-    let src = variant(TARGET, TO, "where ccy(to(t)) = ccy(from(t))");
+    let src = variant(TARGET, TO, "where ccy(to(t)) == ccy(from(t))");
     let report = elaborate(&src, "TransactionalStore").report();
     assert!(report.contains(
         "action `apply` changes `balance` 2 times (`balance(from(t))`, `balance(to(t))`); the changes apply in \
@@ -86,9 +86,9 @@ fn an_unguarded_debit_does_not_type_check() {
 
 #[test]
 fn other_mistakes_read_in_the_spec_s_terms() {
-    let src = variant(TARGET, "guarantee exactly-once : every t. applied(t) <= 1", "guarantee exactly-once : every t. seen(key(t)) <= 1");
+    let src = variant(TARGET, "guarantee exactly-once : Transfer |> all(t -> applied(t) <= 1)", "guarantee exactly-once : Transfer |> all(t -> seen(key(t)) <= 1)");
     one_error(&src, "guarantee exactly-once", "in guarantee `exactly-once`: cannot compare `seen(key(t))`: it is a truth value");
-    let src = variant(TARGET, "    then declined(t), not waiting(t)", "    then declind(t), not waiting(t)");
+    let src = variant(TARGET, "         then declined(t), not waiting(t)", "         then declind(t), not waiting(t)");
     one_error(&src, "then declind(t)", "in action `decline`: `declind(t)` is not state, so it cannot change");
     let src = variant(TARGET, "    by lockstep\n", "    by lockstp\n");
     one_error(&src, "guarantee exactly-once", "in guarantee `exactly-once`: `by lockstp`: `lockstp` is not a guarantee this spec elaborates");

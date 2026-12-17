@@ -51,7 +51,7 @@ fn the_contract_s_guarantees_are_checked_under_its_name_and_the_rest_is_private(
 
 const AUDITOR: &str = "
 component Auditor(intake : PaymentIntake)
-  guarantee trusts-the-intake : every t. true
+  guarantee trusts-the-intake : Transfer |> all(t -> true)
     by intake.lockstep
 end
 ";
@@ -76,7 +76,7 @@ fn private_state_is_refused_to_an_extension_and_to_the_deployment() {
     // An extension of the designed component sees only its public part.
     let ext = "
 component TrustingIntake extends PaymentIntake
-  asserts paid-is-remembered : every t. answer(key(t)) = some(paid)
+  asserts paid-is-remembered : Transfer |> all(t -> answer(key(t)) == some(paid))
 end
 ";
     let e = errors(&format!("{}\n{ext}", spec_text()));
@@ -84,13 +84,13 @@ end
     // A store's sealed state, from an extension of the store.
     let peek = "
 component PeekingCache extends VolatileStore
-  asserts empty-after-restart : every s. held(s) = none
+  asserts empty-after-restart : Slot |> all(s -> held(s) == none)
 end
 ";
     let e = errors(&format!("{}\n{peek}", spec_text()));
     assert!(e.contains("`held` (state) is private to `VolatileStore`: an extension sees only what `VolatileStore` publishes in the contracts it satisfies (`RecordStore` and `Volatile`)"), "{e}");
     // A claim made at the deployment, about the intake it binds.
-    let src = variant(&spec_text(), "    dead-letters: payments-out)\nend", "    dead-letters: payments-out)\n  guarantee decided : every k. intake.answer(k) = none\nend");
+    let src = variant(&spec_text(), "    dead-letters := payments-out)\nend", "    dead-letters := payments-out)\n  guarantee decided : IdempotencyKey |> all(k -> intake.answer(k) == none)\nend");
     let e = errors(&src);
     assert!(e.contains("in guarantee `decided` of the deployment: `answer` (state) is private to `PaymentIntake`; to rely on it"), "{e}");
 }
@@ -106,8 +106,8 @@ fn the_team_s_extension_of_the_store_uses_only_published_terms() {
 fn a_contract_guarantee_naming_a_non_parameter_is_an_error() {
     let src = variant(
         &spec_text(),
-        "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n",
-        "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal and answer(key(t)) = some(paid)\n",
+        "    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal)\n",
+        "    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal and answer(key(t)) == some(paid))\n",
     );
     let e = errors(&src);
     assert!(
@@ -117,7 +117,7 @@ fn a_contract_guarantee_naming_a_non_parameter_is_an_error() {
         "{e}"
     );
     // A proof step named with `by` is the component's business, not the contract's.
-    let src = variant(&spec_text(), "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n", "    every t. postings |> filter(entry(x, _, _, _) -> x = t) |> all-equal\n    by lockstep\n");
+    let src = variant(&spec_text(), "    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal)\n", "    Transfer |> all(t -> postings |> filter(entry(x, _, _, _) -> x == t) |> all-equal)\n    by lockstep\n");
     assert!(errors(&src).contains("`lockstep` is not a parameter of `PaymentService`"));
 }
 
@@ -126,8 +126,8 @@ fn a_component_may_satisfy_two_contracts() {
     // `same-key-same-answer` moves to a narrower contract of its own.
     let promise = "  -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
-    every t, u. key(t) = key(u) implies
-      replies |> filter(answered(x, _) -> x = t or x = u) |> map(answered(_, a) -> a) |> all-equal
+    Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies
+      replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))
 ";
     let src = variant(&spec_text(), promise, "");
     let src = variant(
@@ -157,10 +157,10 @@ fn a_condition_on_one_value_is_a_filter_not_a_where() {
     let src = variant(
         &spec_text(),
         "given to(t : Transfer)     : Account\n  |> filter(same-currency-as(from(t)))\n  |> filter(a -> a != from(t))",
-        "given to(t : Transfer)     : Account\n  where ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)",
+        "given to(t : Transfer)     : Account\n  where ccy(to(t)) == ccy(from(t)) and to(t) != from(t)",
     );
     let e = errors(&src);
-    assert!(e.contains("in given `to`: a condition on one value of `to` is a filter on its type (2026-12-11): `given to(t : Transfer) : Account |> filter(v -> ...)`; `where` is kept for a condition across values (`where every u. ...`)"), "{e}");
+    assert!(e.contains("in given `to`: a condition on one value of `to` is a filter on its type (2026-12-11): `given to(t : Transfer) : Account |> filter(v -> ...)`; `where` is kept for a condition across values (`where U |> all(u -> ...)`)"), "{e}");
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn the_filters_become_one_fact_about_the_given_s_value() {
     let line = e.world.iter().find(|w| w.contains("built by filtering")).unwrap();
     assert_eq!(
         line,
-        "given to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a != from(t)) (built by filtering): ccy(to(t)) = ccy(from(t)) and to(t) <> from(t)"
+        "given to(t : Transfer) : Account |> filter(same-currency-as(from(t))) |> filter(a -> a != from(t)) (built by filtering): ccy(to(t)) == ccy(from(t)) and to(t) != from(t)"
     );
     // The fact still shows the two credits of one settle never name the same account.
     assert!(e.notes.iter().any(|n| n.text.contains("they never name the same value: the filter on the type of `to` says so")), "{:?}", e.notes);
@@ -180,7 +180,7 @@ fn the_filters_become_one_fact_about_the_given_s_value() {
 
 #[test]
 fn map_on_a_type_and_other_steps_are_reported() {
-    let src = variant(&spec_text(), "  |> filter(a -> a <> from(t))", "  |> map(a -> a)");
+    let src = variant(&spec_text(), "  |> filter(a -> a != from(t))", "  |> map(a -> a)");
     let ds = designs(&src).unwrap();
     let e = allium_elab::elaborate_composition(&ds[0]).err().unwrap();
     assert!(e.iter().any(|x| x.message.contains("`map(a -> a)`: `map` on a type (the values a function takes over it) is not yet read by the tool")), "{e:?}");
