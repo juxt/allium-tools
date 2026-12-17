@@ -211,3 +211,36 @@ fn declaration_order_at_the_top_level_does_not_change_the_composition() {
         assert_eq!(ex.claims.len(), ey.claims.len());
     }
 }
+
+fn standalone_errors(src: &str) -> Vec<String> {
+    match allium_elab::elaborate_source(src) {
+        Ok(_) => Vec::new(),
+        Err(es) => es.iter().map(|e| e.to_string()).collect(),
+    }
+}
+
+/// Why: S-4 (scoping stock-take SC-11). Declaration order does not matter at the top level, so a
+/// definition may use one written after it; but two definitions that use each other were caught
+/// only where one was expanded, with a message naming one of them. The cycle is an error naming
+/// every declaration on it; a sum naming itself (a recursive type) is not a cycle.
+#[test]
+fn a_cycle_among_top_level_declarations_is_an_error_naming_it() {
+    let ok = "def twice(n : Natural) : Natural = add(n, n)\ndef add(a : Natural, b : Natural) : Natural = a + b\n\ncomponent C\n  state n : Natural := 0\n  action step\n    () -> when n < 2\n          then n := twice(n)\n          end\n  end\nend\n";
+    let es = standalone_errors(ok);
+    assert!(es.iter().all(|e| !e.contains("cycle")), "{es:?}");
+    let cyclic = ok.replace("= a + b", "= twice(a) + b");
+    assert_ne!(cyclic, ok);
+    let es = standalone_errors(&cyclic);
+    assert!(
+        es.iter().any(|e| e.contains("definition `twice`, definition `add` depend on each other in a cycle: `twice` uses `add`, `add` uses `twice`")),
+        "{es:?}"
+    );
+    let selfish = ok.replace("= a + b", "= add(a, b)");
+    let es = standalone_errors(&selfish);
+    assert!(es.iter().any(|e| e.contains("definition `add` refers to itself; a declaration may not depend on itself (S-4)")), "{es:?}");
+    // Two types that name each other are a cycle; a sum naming itself is not.
+    let types = ok.replace("def twice", "type A = a(x : B) | stop\ntype B = b(y : A)\ntype L = cons(l : L) | nil\n\ndef twice");
+    let es = standalone_errors(&types);
+    assert!(es.iter().any(|e| e.contains("type `A`, type `B` depend on each other in a cycle: `A` uses `B`, `B` uses `A`")), "{es:?}");
+    assert!(es.iter().all(|e| !e.contains("type `L`")), "{es:?}");
+}

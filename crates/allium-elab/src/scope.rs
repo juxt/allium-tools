@@ -65,7 +65,192 @@ struct Checker<'a> {
 
 /// Check `spec` (and nothing of `libs` but their constructors) against the scoping rules.
 pub(crate) fn check(spec: &Spec, libs: &[LibraryFile]) -> Vec<ElabError> {
-    checker(spec, libs, None).errors
+    let mut errors = checker(spec, libs, None).errors;
+    errors.extend(cycles(spec));
+    errors
+}
+
+/// The names an expression refers to (a superset: binders are left in, which is harmless here,
+/// since no binder may reuse a declared name, S-3).
+fn names_used(e: &Expr, out: &mut HashSet<String>) {
+    fn go(e: &Expr, out: &mut HashSet<String>) -> Expr {
+        if let ExprKind::Name(n) = &e.kind {
+            out.insert(n.clone());
+        }
+        if let ExprKind::Typed { ty, .. } = &e.kind {
+            type_names(ty, out);
+        }
+        e.map_children(&mut |c| go(c, out))
+    }
+    go(e, out);
+}
+
+fn type_names(t: &TypeExpr, out: &mut HashSet<String>) {
+    out.insert(t.name.text.clone());
+    for a in t.args.iter().chain(t.labelled.iter().map(|(_, a)| a)) {
+        names_used(a, out);
+    }
+    if let Some(r) = &t.to {
+        type_names(r, out);
+    }
+}
+
+/// What a declaration refers to, for the cycle check: a definition's body and types, a given's
+/// signature, a type's definition. `None` for what takes no part.
+fn declaration_uses(m: &Member) -> Option<(&Name, &'static str, HashSet<String>)> {
+    let mut out = HashSet::new();
+    let params = |ps: &[Param], out: &mut HashSet<String>| {
+        for p in ps {
+            if let Some(t) = &p.ty {
+                type_names(t, out);
+            }
+        }
+    };
+    match m {
+        Member::Definition(d) => {
+            params(&d.params, &mut out);
+            if let ResultType::Type(t) = &d.result {
+                type_names(t, &mut out);
+            }
+            names_used(&d.body, &mut out);
+            Some((&d.name, "definition", out))
+        }
+        // A given's signature only: its conditions are facts about values already declared
+        // (`where key(u) == key(t) ...` names the given itself), read after every signature.
+        Member::Given(g) => {
+            params(g.params.as_deref().unwrap_or_default(), &mut out);
+            type_names(&g.result, &mut out);
+            out.remove(&g.name.text);
+            Some((&g.name, "given", out))
+        }
+        Member::Type(t) => {
+            params(&t.params, &mut out);
+            match &t.definition {
+                Some(TypeDef::Alias(x)) => type_names(x, &mut out),
+                Some(TypeDef::Sum(alts)) => {
+                    for a in alts {
+                        params(&a.payload, &mut out);
+                    }
+                }
+                _ => {}
+            }
+            Some((&t.name, "type", out))
+        }
+        _ => None,
+    }
+}
+
+/// S-4: declaration order does not matter at the top level or in a component, so a declaration
+/// may refer to one declared later; it may not depend on itself, directly or through others. A
+/// definition is not yet recursive (declared recursion waits for a specimen that needs it, D-8);
+/// a sum may name itself in its own alternatives (a recursive type), but two types may not
+/// depend on each other. Each cycle is reported once, naming every declaration on it.
+fn cycles(spec: &Spec) -> Vec<ElabError> {
+    let mut errors = Vec::new();
+    let top: Vec<&Member> = spec.items.iter().filter_map(|i| if let Item::Member(m) = i { Some(m) } else { None }).collect();
+    scope_cycles(&top, None, &mut errors);
+    for i in &spec.items {
+        if let Item::Component(c) = i {
+            let ms: Vec<&Member> = c.members.iter().collect();
+            scope_cycles(&ms, Some(&format!("{} `{}`", c.kind.keyword(), c.name.text)), &mut errors);
+        }
+    }
+    errors
+}
+
+fn scope_cycles(members: &[&Member], decl: Option<&str>, errors: &mut Vec<ElabError>) {
+    let decls: Vec<(&Name, &'static str, HashSet<String>)> = members.iter().filter_map(|m| declaration_uses(m)).collect();
+    let index: HashMap<&str, usize> = decls.iter().enumerate().map(|(i, (n, _, _))| (n.text.as_str(), i)).collect();
+    // Edges, in the order each declaration is written; a type naming itself is a recursive type.
+    let edges: Vec<Vec<usize>> = decls
+        .iter()
+        .enumerate()
+        .map(|(i, (_, kind, uses))| {
+            let mut es: Vec<usize> = uses.iter().filter_map(|u| index.get(u.as_str()).copied()).filter(|j| !(*j == i && *kind == "type")).collect();
+            es.sort();
+            es.dedup();
+            es
+        })
+        .collect();
+    // Tarjan's strongly connected components.
+    struct T<'a> {
+        edges: &'a [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        out: Vec<Vec<usize>>,
+    }
+    fn visit(t: &mut T, v: usize) {
+        t.index[v] = Some(t.next);
+        t.low[v] = t.next;
+        t.next += 1;
+        t.stack.push(v);
+        t.on[v] = true;
+        for w in t.edges[v].clone() {
+            match t.index[w] {
+                None => {
+                    visit(t, w);
+                    t.low[v] = t.low[v].min(t.low[w]);
+                }
+                Some(iw) if t.on[w] => t.low[v] = t.low[v].min(iw),
+                _ => {}
+            }
+        }
+        if Some(t.low[v]) == t.index[v] {
+            let mut c = Vec::new();
+            while let Some(w) = t.stack.pop() {
+                t.on[w] = false;
+                c.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            t.out.push(c);
+        }
+    }
+    let n = decls.len();
+    let mut t = T { edges: &edges, index: vec![None; n], low: vec![0; n], on: vec![false; n], stack: Vec::new(), next: 0, out: Vec::new() };
+    for v in 0..n {
+        if t.index[v].is_none() {
+            visit(&mut t, v);
+        }
+    }
+    for mut c in t.out {
+        let self_loop = c.len() == 1 && edges[c[0]].contains(&c[0]);
+        if c.len() < 2 && !self_loop {
+            continue;
+        }
+        c.sort();
+        // The cycle as a path, from the first declaration written, following edges within it.
+        let mut path = vec![c[0]];
+        while path.len() < c.len() {
+            let last = *path.last().unwrap();
+            match edges[last].iter().find(|w| c.contains(w) && !path.contains(w)) {
+                Some(w) => path.push(*w),
+                None => break,
+            }
+        }
+        let first = decls[c[0]].0;
+        let shown = |i: usize| format!("{} `{}`", decls[i].1, decls[i].0.text);
+        let message = if self_loop {
+            format!("{} refers to itself; a declaration may not depend on itself (S-4), and a definition is not yet recursive", shown(c[0]))
+        } else {
+            let mut steps: Vec<String> = path.windows(2).map(|w| format!("`{}` uses `{}`", decls[w[0]].0.text, decls[w[1]].0.text)).collect();
+            let last = *path.last().unwrap();
+            if edges[last].contains(&path[0]) {
+                steps.push(format!("`{}` uses `{}`", decls[last].0.text, decls[path[0]].0.text));
+            }
+            format!(
+                "{} depend on each other in a cycle: {} (S-4: declaration order does not matter, but a declaration may not depend on itself, directly or through others; a definition is not yet recursive)",
+                path.iter().map(|i| shown(*i)).collect::<Vec<_>>().join(", "),
+                steps.join(", ")
+            )
+        };
+        let what = decl.map(str::to_string).unwrap_or_else(|| shown(c[0]));
+        errors.push(ElabError::at(first.span, Some(&what), message));
+    }
 }
 
 /// The source with every pattern that compares with a name in scope rewritten as a predicate
