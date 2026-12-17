@@ -584,6 +584,10 @@ struct Design<'a> {
     /// (`asserts never-restarts : never(process-restarts)`): runs that take them are not
     /// explored (decided 2026-12-13: an `asserts` narrows the model).
     narrowed: HashMap<String, BTreeSet<String>>,
+    /// `never(a(x...)) when c` (decided 2026-12-13): per instance and action, the names given to
+    /// the action's parameters and the condition under which it never happens, in the provider's
+    /// own terms.
+    narrowed_when: HashMap<(String, String), Vec<NarrowedWhen>>,
     /// Some write to state keyed by a number needs the scope's numbers (`$numbers`).
     needs_numbers: bool,
     /// Each instance placed on a host by `fails-with:` (decided 2026-12-14: hosts are
@@ -619,6 +623,9 @@ struct ViewOf {
     /// As the spec writes it: `requests.sent`.
     shown: String,
 }
+
+/// `never(a(x...)) when c`: the names given to the action's parameters, and the condition.
+type NarrowedWhen = (Vec<String>, Expr);
 
 /// A merge of views that share one order: kept as one sequence of a sum the tool declares, each
 /// source's messages wrapped in its own constructor, appended in the step order.
@@ -740,6 +747,7 @@ impl<'a> Design<'a> {
             body_start: usize::MAX,
             shared_reported: BTreeSet::new(),
             narrowed: HashMap::new(),
+            narrowed_when: HashMap::new(),
             needs_numbers: false,
             fails_with: Vec::new(),
             delivered: BTreeMap::new(),
@@ -1555,7 +1563,12 @@ impl<'a> Design<'a> {
                         format!("`{}.{}` (asserted about `{}` by `{}` extending it; not proved", c.name.text, k.name.text, i.comp.name.text, c.name.text)
                     };
                     match self.never_action(&i, body) {
-                        Some(Ok(a)) => {
+                        Some(Ok((a, Some((names, c))))) => {
+                            let shown = printer::expr(&c);
+                            self.narrowed_when.entry((i.name.clone(), a.clone())).or_default().push((names, c));
+                            self.basis.narrowings.entry(i.name.clone()).or_default().push(format!("{who}): `{}.{a}` never happens where `{shown}` holds, so its steps there are not explored", i.name));
+                        }
+                        Some(Ok((a, None))) => {
                             self.narrowed.entry(i.name.clone()).or_default().insert(a.clone());
                             self.basis.narrowings.entry(i.name.clone()).or_default().push(format!("{who}): `{}.{a}` never happens, so runs that take it are not explored", i.name));
                         }
@@ -1581,28 +1594,42 @@ impl<'a> Design<'a> {
 
     /// `never(a)`: the action `a` of provider `i` never happens. `None` where the body is not of
     /// this form; an error where it names no action of the provider.
-    fn never_action(&self, i: &Inst<'a>, body: &Expr) -> Option<Result<String, String>> {
+    #[allow(clippy::type_complexity)]
+    fn never_action(&self, i: &Inst<'a>, body: &Expr) -> Option<Result<(String, Option<(Vec<String>, Expr)>), String>> {
         let ExprKind::Apply { function, args } = &body.kind else { return None };
         if head_name(function) != Some("never") {
             return None;
         }
-        // `never(a) when c` (decided 2026-12-13): read, but not yet narrowed by (the model is not
-        // narrowed, and the verdicts say so).
-        if args.iter().any(|a| a.label.as_deref() == Some(allium_surface::parser::NEVER_WHEN)) {
-            return None;
-        }
+        // `never(a) when c`, `never(a(x, y)) when c` (decided 2026-12-13): the action never
+        // happens where `c` holds, `x` and `y` naming its parameters.
+        let when = args.iter().find(|a| a.label.as_deref() == Some(allium_surface::parser::NEVER_WHEN)).map(|a| a.value.clone());
+        let args: Vec<&Arg> = args.iter().filter(|a| a.label.as_deref() != Some(allium_surface::parser::NEVER_WHEN)).collect();
         let [a] = args.as_slice() else {
             return Some(Err("`never(a)` takes one action of the provider".into()));
         };
-        let ExprKind::Name(n) = &a.value.kind else {
-            return Some(Err(format!("`never({})`: name one action of `{}` (its arguments are not yet read)", printer::expr(&a.value), i.comp.name.text)));
+        let (n, names) = match (&a.value.kind, &when) {
+            (ExprKind::Name(n), _) => (n, Vec::new()),
+            (ExprKind::Apply { function, args }, Some(_)) if head_name(function).is_some() && args.iter().all(|x| x.label.is_none() && matches!(&x.value.kind, ExprKind::Name(_))) => {
+                (match &function.kind {
+                    ExprKind::Name(n) => n,
+                    _ => unreachable!(),
+                }, args.iter().map(|x| head_name(&x.value).unwrap_or_default().to_string()).collect())
+            }
+            _ => return Some(Err(format!("`never({})`: name one action of `{}` (its arguments are read only with `when`, as names of its parameters)", printer::expr(&a.value), i.comp.name.text))),
         };
         let own: Vec<String> = i.comp.members.iter().filter_map(|m| match m {
             Member::Action(x) if !x.is_input() => Some(x.name.text.clone()),
             _ => None,
         }).collect();
         if own.contains(n) {
-            Some(Ok(n.clone()))
+            let arity = i.comp.members.iter().find_map(|m| match m {
+                Member::Action(x) if &x.name.text == n => Some(x.params.len()),
+                _ => None,
+            });
+            if !names.is_empty() && arity != Some(names.len()) {
+                return Some(Err(format!("`never({})`: `{n}` takes {} value(s)", printer::expr(&a.value), arity.unwrap_or(0))));
+            }
+            Some(Ok((n.clone(), when.map(|c| (names, c)))))
         } else {
             Some(Err(format!(
                 "`never({n})`: `{}` has no action `{n}` of its own{}",
@@ -4197,6 +4224,25 @@ impl<'a> Design<'a> {
 
     /// One flat step, with the kept logs' contents extended by what it appends.
     fn add_step(&mut self, name: String, p: Piece, role: StepRole, span: Span) {
+        let mut p = p;
+        // `never(a) when c`: the step of `a` is cut where `c` holds.
+        let provider = match &role {
+            StepRole::Provider(pa) | StepRole::Lands { action: pa, .. } | StepRole::Action { with: Some(pa) } => Some(pa.clone()),
+            _ => None,
+        };
+        if let Some(pa) = provider {
+            let conds = self.narrowed_when.get(&(pa.binding.clone(), pa.action.clone())).cloned().unwrap_or_default();
+            let params: Vec<String> = self.instances.get(&pa.binding).and_then(|i| i.action(&pa.action)).map(|a| a.params.iter().map(|x| x.name.text.clone()).collect()).unwrap_or_default();
+            for (names, c) in conds {
+                let rename = self.renamer(&pa.binding);
+                let by_name = |n: &str| match names.iter().position(|x| x == n) {
+                    Some(k) => params.get(k).map(|q| name_e(q, span)),
+                    None => rename(n),
+                };
+                let c = self.subst_expr(&c, &mut Vec::new(), &by_name);
+                p.guards.push(ex(ExprKind::Not(Box::new(c)), span));
+            }
+        }
         let mut effects = p.effects;
         // A send's waits come last: the explorer reads a step whose first false condition is one
         // of them as waiting for a taker.

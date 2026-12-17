@@ -174,8 +174,7 @@ fn an_extension_s_assertions_narrow_the_model_and_are_listed() {
 /// Why: `extends K as k` (decided 2026-12-13, S-11; scoping stock-take SC-1): an extension uses
 /// what it extends through the name it gives it. A bare use is an error naming the qualified
 /// form; the qualified form narrows the model exactly as the bare one did before; an override
-/// is still an error; `never(a) when c` is read, and listed as not yet narrowing the model rather
-/// than silently dropped or silently applied.
+/// is still an error; `never(a) when c` cuts the action's steps exactly where `c` holds.
 #[test]
 fn an_extension_names_what_it_extends() {
     let with = |ext: &str| SPEC.replace("    desk-scratch := Memory,", "    desk-scratch := SteadyMemory,") + ext;
@@ -199,13 +198,23 @@ fn an_extension_names_what_it_extends() {
     let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
     assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
     assert!(v.rests_on.iter().any(|r| r.contains("`desk-scratch.process-restarts` never happens, so runs that take it are not explored")), "{:?}", v.rests_on);
-    // With a condition: read, listed as not narrowing the model; the restart is still explored.
-    let when = with("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(m.process-restarts) when true\nend\n");
-    let l = run_with(&when, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    // With a condition (SC-1): the restart is cut exactly where the condition holds. Where it
+    // always holds, as `never(a)`; where it never holds, nothing is cut.
+    let when = |c: &str| with(&format!("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(m.process-restarts) when {c}\nend\n"));
+    let run = |src: String| run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let l = run(when("true"));
+    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
+    assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
+    assert!(v.rests_on.iter().any(|r| r.contains("`desk-scratch.process-restarts` never happens where `true` holds, so its steps there are not explored")), "{:?}", v.rests_on);
+    assert!(!l.human().contains("does not yet read this form"), "{}", l.human());
+    let l = run(when("false"));
     let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
-    assert!(v.rests_on.iter().all(|r| !r.contains("never happens, so runs that take it are not explored")), "{:?}", v.rests_on);
-    assert!(l.human().contains("never(process-restarts) when true: written, but the tool does not yet read this form, so the model is not narrowed by it"), "{}", l.human());
+    assert!(v.rests_on.iter().any(|r| r.contains("never happens where `false` holds")), "{:?}", v.rests_on);
+    // The condition is read in `Memory`'s published terms: its private state is refused.
+    let private = when("Slot |> any(s -> m.held(s) != none)");
+    let errs = run_with(&private, &options(), &req).err().unwrap_or_default().join("\n");
+    assert!(errs.contains("`held` (state) is private to `Memory`"), "{errs}");
 }
 
 /// Under the evening decisions a claim names its view of a log: over plain `postings` (what
