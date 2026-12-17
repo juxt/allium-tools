@@ -290,17 +290,17 @@ proof debits-follow-the-fold satisfies Invariant(PaymentServer, debited-at-most-
         and (Payment |> all(p ->
           match window-so-far(s.requests.delivered, 8).first(p)
             none ->
-              s.answer(key(p)) == none
-                and s.recorded-at(key(p)) == none
+              s.answer(p.key) == none
+                and s.recorded-at(p.key) == none
                 and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 0
             some(f) ->
-              match s.recorded-at(key(p))
+              match s.recorded-at(p.key)
                 some(t) ->
                   t == f
-                    and ((s.answer(key(p)) == some(paid) and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 1)
-                      or (s.answer(key(p)) == some(declined) and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 0))
+                    and ((s.answer(p.key) == some(paid) and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 1)
+                      or (s.answer(p.key) == some(declined) and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 0))
                 none ->
-                  s.answer(key(p)) == none
+                  s.answer(p.key) == none
                     and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) <= 1
                     and s.taken >= f + 8 end end)))
   end

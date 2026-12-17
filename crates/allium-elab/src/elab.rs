@@ -209,6 +209,9 @@ pub struct Elab<'s> {
     /// Inside a `match` read as a test (`m -> match m P -> b _ -> false end`): each arm's body is
     /// a test, decided as a truth value.
     pub(crate) arm_tests: bool,
+    /// Each entity's identity fields: (the entity's type, the field) to the given that reads it
+    /// (`p.key`, decided 2026-12-16).
+    pub(crate) identity_fields: HashMap<(String, String), String>,
 }
 
 /// Names the elaborator generates inside a component's namespace.
@@ -255,6 +258,7 @@ impl<'s> Elab<'s> {
             offset_noted: false,
             def_stack: Vec::new(),
             arm_tests: false,
+            identity_fields: HashMap::new(),
         }
     }
 
@@ -875,9 +879,20 @@ impl<'s> Elab<'s> {
     /// identity of the entity: `key.identity`.
     fn identities(&mut self) {
         let ents: Vec<Entity> = self.members().iter().filter_map(|m| match m { Member::Entity(e) if !e.identity.is_empty() => Some(e.clone()), _ => None }).collect();
+        // A field name two entities share is read by a given of each, named for its entity
+        // (`key-of-Payment`); one only one declares keeps its name, as the ledger shows it.
+        let mut shared: HashMap<String, usize> = HashMap::new();
+        for en in &ents {
+            for id in &en.identity {
+                *shared.entry(id.name.text.clone()).or_default() += 1;
+            }
+        }
         for en in ents {
             for id in &en.identity {
                 let span = id.name.span;
+                let given_name = if shared[&id.name.text] > 1 { format!("{}-of-{}", id.name.text, en.name.text) } else { id.name.text.clone() };
+                self.identity_fields.insert((en.name.text.clone(), id.name.text.clone()), given_name.clone());
+                let id = &Param { name: allium_surface::ast::Name { text: given_name, span }, ty: id.ty.clone() };
                 let ty = TypeExpr::named(en.name.clone());
                 let x = allium_surface::ast::Name { text: "$t".into(), span };
                 let y = allium_surface::ast::Name { text: "$u".into(), span };

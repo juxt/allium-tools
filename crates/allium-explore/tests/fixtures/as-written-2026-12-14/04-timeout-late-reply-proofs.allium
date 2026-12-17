@@ -271,7 +271,7 @@ def production = PaymentSystem(
 proof recorded-means-debited-once satisfies Invariant(PaymentServer, debited-at-most-once)
   holds(s) do
     Payment |> all(p ->
-      match s.answer(key(p))
+      match s.answer(p.key)
         some(paid) -> s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count == 1
         _          -> s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count == 0
       end)
@@ -294,18 +294,18 @@ proof debits-follow-the-window satisfies Invariant(PaymentServer, debited-at-mos
         and (Payment |> all(p ->
           match s.requests.delivered |> all(not(pay(x) -> x == p))
             true ->
-              s.answer(key(p)) == none
-                and s.recorded-at(key(p)) == none
+              s.answer(p.key) == none
+                and s.recorded-at(p.key) == none
                 and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 0
             false ->
-              match s.answer(key(p))
+              match s.answer(p.key)
                 some(a) ->
-                  s.recorded-at(key(p)) == some((s.requests.delivered |> take-while(not(pay(x) -> x == p)) |> count) + 1)
+                  s.recorded-at(p.key) == some((s.requests.delivered |> take-while(not(pay(x) -> x == p)) |> count) + 1)
                     and (match a
                            paid     -> (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 1
                            declined -> (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) == 0 end)
                 none ->
-                  s.recorded-at(key(p)) == none
+                  s.recorded-at(p.key) == none
                     and (s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count) <= 1
                     and (s.requests.delivered |> take-while(not(pay(x) -> x == p)) |> count) + 1 + 8 <= s.taken end end)))
   end

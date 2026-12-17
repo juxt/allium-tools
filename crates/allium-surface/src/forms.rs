@@ -1,9 +1,6 @@
 //! The core forms decided on 2026-12-16 read into the record every later stage already reads,
 //! and the lints that go with them (a tool's warnings, not errors).
 //!
-//! * An entity's identity read as a field, `p.key` (decided 2026-12-16), is the identity applied,
-//!   `key(p)`, as the elaborator has always read it. Only identities the file declares
-//!   (`entity Payment(key : IdempotencyKey)`) are read so.
 //! * A guard `recorded-at(k) |> any(t -> c1 and c2)` over a maybe (core forms Q9: a maybe is a
 //!   collection of at most one) is the pattern guard it replaces, `some(t) <- recorded-at(k)`,
 //!   then `c1`, `c2`. Only a state or given the file declares with a maybe result is read so.
@@ -14,56 +11,28 @@ use std::collections::BTreeSet;
 
 /// Read the decided forms into the record later stages read (see the module's comment).
 pub fn read_as_before(spec: &mut Spec) {
-    let ids = identities(spec);
     let world_maybes = maybes(spec.items.iter().filter_map(|i| match i {
         Item::Member(m) => Some(m),
         _ => None,
     }));
     for item in spec.items.iter_mut() {
         match item {
-            Item::Member(m) => member(m, &ids, &world_maybes),
+            Item::Member(m) => member(m, &world_maybes),
             Item::Component(c) => {
                 let mut ms = world_maybes.clone();
                 ms.extend(maybes(c.members.iter()));
                 for m in c.members.iter_mut() {
-                    member(m, &ids, &ms);
+                    member(m, &ms);
                 }
             }
             Item::Reopen(r) => {
                 for m in r.members.iter_mut() {
-                    member(m, &ids, &world_maybes);
-                }
-            }
-            Item::Deploy(d) => {
-                for m in d.members.iter_mut() {
-                    match m {
-                        DeployMember::Binding(b) => b.alternatives = b.alternatives.iter().map(|e| field(e, &ids)).collect(),
-                        DeployMember::Claim(c) => c.body = c.body.as_ref().map(|e| field(e, &ids)),
-                        DeployMember::Placeholder(_) => {}
-                    }
+                    member(m, &world_maybes);
                 }
             }
             _ => {}
         }
     }
-}
-
-/// The identities the file declares (`key` in `entity Payment(key : K)`).
-fn identities(spec: &Spec) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for i in &spec.items {
-        let ms: Vec<&Member> = match i {
-            Item::Member(m) => vec![m],
-            Item::Component(c) => c.members.iter().collect(),
-            _ => continue,
-        };
-        for m in ms {
-            if let Member::Entity(e) = m {
-                out.extend(e.identity.iter().map(|p| p.name.text.clone()));
-            }
-        }
-    }
-    out
 }
 
 /// The states and givens among `ms` whose result is a maybe.
@@ -85,22 +54,8 @@ fn is_maybe(e: &Expr, maybes: &BTreeSet<String>) -> bool {
     }
 }
 
-fn field(e: &Expr, ids: &BTreeSet<String>) -> Expr {
-    let e = e.map_children(&mut |c| field(c, ids));
-    match &e.kind {
-        ExprKind::Field { target, field } if ids.contains(field) => Expr {
-            span: e.span,
-            kind: ExprKind::Apply {
-                function: Box::new(Expr { kind: ExprKind::Name(field.clone()), span: e.span }),
-                args: vec![Arg { label: None, value: (**target).clone() }],
-            },
-        },
-        _ => e,
-    }
-}
-
-fn member(m: &mut Member, ids: &BTreeSet<String>, maybes: &BTreeSet<String>) {
-    let f = |e: &Expr| field(e, ids);
+fn member(m: &mut Member, maybes: &BTreeSet<String>) {
+    let f = |e: &Expr| e.clone();
     match m {
         Member::Action(a) => {
             let mut guard = Vec::new();

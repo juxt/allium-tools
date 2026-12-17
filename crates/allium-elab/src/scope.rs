@@ -61,6 +61,9 @@ struct Checker<'a> {
     /// The sequence a combinator's arguments read along (`s` in `s |> filter(...)`).
     pipe: Option<Expr>,
     sums: Sums,
+    /// Each entity identity field the file declares, with the entities declaring it: a field
+    /// (`p.key`, decided 2026-12-16), never a name of the scope.
+    identities: HashMap<String, Vec<String>>,
 }
 
 /// Check `spec` (and nothing of `libs` but their constructors) against the scoping rules.
@@ -455,7 +458,7 @@ pub fn fix_source(src: &str, libs: &[LibraryFile]) -> Result<String, String> {
 }
 
 fn checker<'a>(spec: &'a Spec, libs: &[LibraryFile], src: Option<&'a str>) -> Checker<'a> {
-    let mut c = Checker { frames: Vec::new(), ctors: HashMap::new(), excluded: HashSet::new(), errors: Vec::new(), decl: String::new(), spec, src, fixes: Vec::new(), pipe: None, sums: HashMap::new() };
+    let mut c = Checker { frames: Vec::new(), ctors: HashMap::new(), excluded: HashSet::new(), errors: Vec::new(), decl: String::new(), spec, src, fixes: Vec::new(), pipe: None, sums: HashMap::new(), identities: HashMap::new() };
     for s in std::iter::once(spec).chain(libs.iter().map(|l| &l.spec)) {
         for (k, v) in sums_of(s) {
             c.sums.entry(k).or_insert(v);
@@ -606,6 +609,10 @@ impl Checker<'_> {
         if self.excluded.contains(n) && !self.is_ctor(n) {
             self.error(span, format!("`{n}` is excluded from the core names in this file and not declared here; write `core.{n}` for the core one"));
         }
+        if let Some(es) = self.identities.get(n) {
+            let es = es.iter().map(|e| format!("`{e}`")).collect::<Vec<_>>().join(" and ");
+            self.error(span, format!("`{n}` is the identity field of {es}, read as a field of the entity: `p.{n}`, not `{n}(p)` (decided 2026-12-16: an entity's identity is read as a field)"));
+        }
     }
 
     // ---- Declarations ---------------------------------------------------------------------
@@ -687,11 +694,10 @@ impl Checker<'_> {
             Member::Dimension(d) => self.declare(&d.name, &format!("dimension `{}`", d.name.text)),
             Member::Entity(e) => {
                 self.declare(&e.name, &format!("entity `{}`", e.name.text));
-                // The identity's fields are read as functions of the entity (`key(p)`).
+                // The identity's fields are fields of the entity (`p.key`, decided 2026-12-16),
+                // not names of the scope: two entities may each declare `key`.
                 for p in &e.identity {
-                    if self.frames.last().is_some_and(|f| !f.iter().any(|b| b.name == p.name.text)) {
-                        self.declare(&p.name, &format!("the identity field of `{}`", e.name.text));
-                    }
+                    self.identities.entry(p.name.text.clone()).or_default().push(e.name.text.clone());
                 }
             }
             Member::Given(g) => self.declare(&g.name, &format!("given `{}`", g.name.text)),

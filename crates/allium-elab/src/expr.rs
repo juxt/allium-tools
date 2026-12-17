@@ -714,6 +714,13 @@ impl<'s> Elab<'s> {
         let w = self.core.whnf(&ty);
         let (head, params) = core::spine(&w);
         let ind = core::const_name(&head)?.to_string();
+        // `p.key`: an entity's identity, read by its given (decided 2026-12-16).
+        let entity = self.identity_fields.keys().map(|(e, _)| e.clone()).find(|e| self.types.get(e).is_some_and(|k| matches!(k, TypeKind::Const(c) if core::const_name(c) == Some(ind.as_str()))));
+        if let Some(en) = entity {
+            let given = self.identity_fields.get(&(en.clone(), field.to_string()))?.clone();
+            let call = Expr { kind: ExprKind::Apply { function: Box::new(Expr { kind: ExprKind::Name(given), span: e.span }), args: vec![Arg { label: None, value: target.clone() }] }, span: e.span };
+            return Some(self.expr(cx, &call));
+        }
         let info = self.ctors.values().find(|c| self.k(&c.sum) == ind).cloned()?;
         let Some(allium_kernel::env::ConstantKind::Inductive(iv)) = self.core.env.get(&allium_kernel::Name::new(&ind)).map(|c| c.kind.clone()) else { return None };
         if iv.ctors.len() != 1 || !params.is_empty() {
