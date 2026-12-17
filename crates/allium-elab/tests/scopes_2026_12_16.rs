@@ -96,14 +96,15 @@ fn alternatives_of_a_pattern_must_introduce_the_same_names() {
     assert!(es.iter().any(|e| e.contains("must introduce the same names")), "{es:?}");
 }
 
-/// Why: the comparison written as a comparison must elaborate to what the old pattern did, so
-/// every proof and verdict stands (the corpus checks the terms; this checks the reading).
+/// Why: a comparison written in a predicate is elaborated as written (scoping stock-take SC-7,
+/// the read-back to the old comparing pattern removed), so the flat form keeps the author's
+/// predicate, not a pattern the tool made up (the corpus checks that the terms prove the same).
 #[test]
-fn a_comparison_written_in_a_predicate_is_read_as_the_pattern_it_replaces() {
+fn a_comparison_written_in_a_predicate_is_kept_as_written() {
     let f = flat(&payments(), &PAYMENT_LIBRARIES);
-    assert!(f.contains("filter(entry(t, _, _, _))"), "{f}");
-    assert!(f.contains("contains(answered(t, a))"), "{f}");
-    assert!(f.contains("filter(answered(t, _) | answered(u, _))"), "{f}");
+    assert!(f.contains("filter(entry(x, _, _, _) -> x == t)"), "{f}");
+    assert!(f.contains("contains(answered(x, y) -> x == t and y == a)"), "{f}");
+    assert!(!f.contains("filter(entry(t, _, _, _))") && !f.contains("contains(answered(t, a))"), "{f}");
 }
 
 // ---- No shadowing (S-3) -----------------------------------------------------------------------
