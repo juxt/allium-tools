@@ -2,6 +2,7 @@
 -- source: https://www.postgresql.org/docs/9.0/transaction-iso.html ; https://www.postgresql.org/docs/9.0/runtime-config-wal.html
 
 library postgres-9-0
+import core exclude [Event]
 import isolation refer [Event, Transactions, ReadCommitted, SnapshotIsolation,
                        ReadCommittedStore, SnapshotStore]
 import log refer [AppendLog]

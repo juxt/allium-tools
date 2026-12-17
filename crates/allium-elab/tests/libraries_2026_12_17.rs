@@ -47,3 +47,51 @@ fn every_race_gallery_library_passes_the_scoping_checks() {
     assert!(waiting.is_empty(), "parse:\n{}", parse_errors.join("\n"));
     assert_eq!(parse_errors.len(), 1, "`isolation` reads now: drop it from the waiting list");
 }
+
+/// Every library among the tool's fixtures (`allium-pkg/tests/fixtures/library*`) that reads
+/// passes the scoping checks, each directory checked as one set of libraries (SC-6: the checks
+/// run where libraries are loaded, so a fixture that broke them would stop every spec run on it).
+/// A file that does not parse cannot be loaded at all, and is left to the tests that read it.
+#[test]
+fn every_tool_fixture_library_passes_the_scoping_checks() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures"));
+    let mut failures = Vec::new();
+    let mut dirs: Vec<_> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("library")).collect();
+    dirs.sort();
+    for set in dirs {
+        let mut libs = Vec::new();
+        for entry in std::fs::read_dir(&set).unwrap() {
+            let d = entry.unwrap().path();
+            let name = d.file_name().unwrap().to_string_lossy().to_string();
+            let Ok(text) = std::fs::read_to_string(d.join(format!("{name}.allium"))) else { continue };
+            if let Ok(spec) = allium_surface::parse(&text) {
+                libs.push(LibraryFile { path: format!("{}/{name}/{name}.allium", set.file_name().unwrap().to_string_lossy()), spec });
+            }
+        }
+        failures.extend(allium_elab::check_libraries(&libs).iter().map(|e| e.to_string()));
+    }
+    assert!(failures.is_empty(), "{} problem(s):\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Why: the checks run where a spec's libraries are loaded (SC-6 wiring), not only when asked:
+/// a library breaking S-9 stops the composition, naming its file; excluding the name first
+/// composes as before.
+#[test]
+fn a_library_breaking_a_scoping_rule_stops_the_spec_that_loads_it() {
+    let spec = allium_surface::parse("component C\n  state n : Natural := 0\nend\n").unwrap();
+    let bad = lib("counter/counter.allium", "library counter\n\ncomponent Counter\n  state count : Natural := 0\nend\n");
+    let es: Vec<String> = allium_elab::compose::compose(&spec, &[bad]).err().unwrap_or_default().iter().map(|e| e.to_string()).collect();
+    assert!(es.iter().any(|e| e.contains("in library file `counter/counter.allium`") && e.contains("`count` is a core name")), "{es:?}");
+    let good = lib("counter/counter.allium", "library counter\n\nimport core exclude [count]\n\ncomponent Counter\n  state count : Natural := 0\nend\n");
+    let es: Vec<String> = allium_elab::compose::compose(&spec, &[good]).err().unwrap_or_default().iter().map(|e| e.to_string()).collect();
+    assert!(!es.iter().any(|e| e.contains("in library file")), "{es:?}");
+}
+
+/// Why: a `match` inside a guard binds in its arms (`some(k) -> o == k`); the guard check read the
+/// arm's pattern as a comparison with an unknown `k` (Kafka's `assigned`, library 2026-12-14).
+#[test]
+fn a_match_in_a_guard_binds_in_its_arms() {
+    let ok = lib("m/m.allium", "library m\n\ncomponent M\n  state last : Natural? := none\n  state n : Natural := 0\n  action step\n    () -> when match last\n                 some(k) -> n == k\n                 none -> true\n               end\n          then n := n + 1\n          end\n  end\nend\n");
+    let es: Vec<String> = allium_elab::check_libraries(&[ok]).iter().map(|e| e.to_string()).collect();
+    assert!(es.is_empty(), "{es:?}");
+}

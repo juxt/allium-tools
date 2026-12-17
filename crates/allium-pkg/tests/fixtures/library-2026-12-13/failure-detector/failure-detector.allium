@@ -69,12 +69,12 @@ component HeartbeatDetector(
   end
 
   on heartbeats.deliver
-    b -> heard := true,
+    _ -> heard := true,
          suspect := false
   end
 
   on timer.fires
-    b -> match heard
+    _ -> match heard
       true ->
         heard := false,
         timer.set(beat)

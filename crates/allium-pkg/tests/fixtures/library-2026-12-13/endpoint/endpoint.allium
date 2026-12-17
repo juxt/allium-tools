@@ -48,7 +48,7 @@ component Http-1-1(Request : Type) satisfies Endpoint(Request)
   end
 
   on responds
-    q -> <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
+    _ -> <placeholder: responded(n) := true for the n whose identity the reply carries: an input that refers to an
           earlier event by identity, which a handler's parameters cannot bind>
   end
 

@@ -1,6 +1,7 @@
 -- LIBRARY queue: the connection between two components (PRIN-12), with capacity, full policy and delivery.
 
 library queue
+import core exclude [count]
 
 type Full = block | reject | drop-newest | drop-oldest
 type Delivery = push | pull

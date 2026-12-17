@@ -966,6 +966,13 @@ impl Checker<'_> {
                     }
                 }
             }
+            // A `match` in a guard, or a function: its arms' patterns introduce their names (read
+            // by the expression check), so only the scrutinee and the bodies are guards.
+            ExprKind::Match { scrutinee, arms } => {
+                self.guard_names(scrutinee);
+                arms.iter().for_each(|a| self.guard_names(&a.body));
+            }
+            ExprKind::ArmFn { .. } => {}
             _ => g.children().into_iter().for_each(|c| self.guard_names(c)),
         }
     }

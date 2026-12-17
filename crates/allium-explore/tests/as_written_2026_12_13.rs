@@ -388,6 +388,7 @@ end
 /// types of the contract it satisfies (`Slot`), as Kafka 3.7.1 version 4 is over `Acks`, `Group`
 /// and `OrderedLog`'s `Partition`, `Record` and `Consumer`.
 const SHELF: &str = "library shelf
+import core exclude [count]
 
 type Paint = matt | gloss
 

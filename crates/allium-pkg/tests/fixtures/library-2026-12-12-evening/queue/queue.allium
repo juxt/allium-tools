@@ -83,7 +83,7 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
   <placeholder: state granted : room granted to the producer and not yet used (full: block); zero at the start>
 
   on send
-    m -> <placeholder: capacity 0: delivered in the same event. Otherwise, with room for it, m is added at the end
+    _ -> <placeholder: capacity 0: delivered in the same event. Otherwise, with room for it, m is added at the end
           of `held`; full: block takes one room granted, and a send with none breaks `sends-only-with-room`;
           reject keeps m to reject; drop-newest loses m; drop-oldest loses the first held and adds m>
   end

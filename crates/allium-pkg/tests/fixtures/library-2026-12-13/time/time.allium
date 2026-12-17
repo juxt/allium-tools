@@ -1,6 +1,7 @@
 -- LIBRARY time: clocks and timers as providers (PRIN-8), each counting in its own unit.
 
 library time
+import core exclude [count]
 
 -- A clock read by its readers.
 contract Clock

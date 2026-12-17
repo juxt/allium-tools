@@ -181,7 +181,7 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
    start>
 
   on append
-    m -> <placeholder: m is added at the end of `waiting`>
+    _ -> <placeholder: m is added at the end of `waiting`>
   end
 
   action acknowledged

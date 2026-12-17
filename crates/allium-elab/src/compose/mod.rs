@@ -578,8 +578,10 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
         })
         .collect();
     let (spec, libs) = (&typed, &typed_libs[..]);
-    // The scoping rules (2026-12-16), on the spec as written.
-    let errs = crate::scope::check(spec, libs);
+    // The scoping rules (2026-12-16), on the spec as written, and on each library it loads (a
+    // library is a file like any other: scoping stock-take SC-6).
+    let mut errs = crate::scope::check(spec, libs);
+    errs.extend(crate::check_libraries(libs));
     if !errs.is_empty() {
         return Err(errs);
     }

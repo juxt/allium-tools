@@ -3,6 +3,7 @@
 --         https://www.postgresql.org/docs/9.1/hot-standby.html
 
 library postgres-9-1
+import core exclude [Event]
 import isolation refer [Event, Transactions, ReadCommitted, SnapshotIsolation, Serialisable,
                        ReadCommittedStore, SnapshotStore, SerialStore]
 import log refer [AppendLog]
