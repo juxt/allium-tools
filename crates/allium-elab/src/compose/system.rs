@@ -193,8 +193,9 @@ struct Inst<'a> {
     args: BTreeMap<String, Bound>,
     kind: Kind,
     /// The component it was bound as, where that extends the provider whose model runs
-    /// (`SteadyMemory extends Memory`): its `asserts` narrow what is known about the provider.
-    ext: Option<&'a Component>,
+    /// (`SteadyMemory extends Memory`), and every extension between them, outermost first: their
+    /// `asserts` narrow what is known about the provider, and what they `satisfies` it satisfies.
+    exts: Vec<&'a Component>,
 }
 
 impl Inst<'_> {
@@ -981,7 +982,7 @@ impl<'a> Design<'a> {
                         }
                     }
                     self.contracts.extend(uc.satisfies.iter().map(|s| s.name.text.clone()));
-                    self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, ext: None });
+                    self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, exts: Vec::new() });
                 }
                 Member::State(s) => self.error(s.span, &decl, "a composition holds instances and promises; its state belongs to the components it holds"),
                 Member::Action(a) => self.error(a.span, &decl, "a composition holds instances and promises; its actions belong to the components it holds"),
@@ -991,7 +992,7 @@ impl<'a> Design<'a> {
         // The composition's own parameters, for its contracts.
         self.instances.insert(
             self.system.clone(),
-            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User, ext: None },
+            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User, exts: Vec::new() },
         );
     }
 
@@ -1045,8 +1046,11 @@ impl<'a> Design<'a> {
             // A parameter typed by a contract is bound to a provider that satisfies it.
             if let (Bound::Inst(inst), Some(ty)) = (&b, &p.ty) {
                 if self.lib.contracts.contains_key(&ty.name.text) {
-                    let pc = self.instances[inst].comp;
-                    if pc.name.text != ty.name.text && !pc.satisfies.iter().any(|s| s.name.text == ty.name.text) {
+                    let bound = &self.instances[inst];
+                    let pc = bound.exts.first().copied().unwrap_or(bound.comp);
+                    // What an extension declares it satisfies counts, at every level.
+                    let satisfies = std::iter::once(bound.comp).chain(bound.exts.iter().copied()).any(|c| c.name.text == ty.name.text || c.satisfies.iter().any(|s| s.name.text == ty.name.text));
+                    if !satisfies {
                         self.error(a.value.span, decl, format!("`{}` does not satisfy `{}`, which `{}` of `{}` requires", pc.name.text, ty.name.text, p.name.text, c.name.text));
                         return None;
                     }
@@ -1080,37 +1084,44 @@ impl<'a> Design<'a> {
                             return Some(Bound::Inst(inst_name.to_string()));
                         }
                         // `SteadyMemory extends Memory`: Memory's model runs; what the extension
-                        // asserts is listed in every verdict resting on it.
-                        let (pc, library, ext) = match pc.extends.first() {
-                            Some(base) if pc.params.is_none() => match self.component(&base.text) {
-                                Some((b, lib)) => {
-                                    // An extension only adds (SEAL-2): a name the extended
-                                    // component declares, declared again, is an override.
-                                    let theirs = super::call::published_names(b);
-                                    for m in &pc.members {
-                                        let n = match m {
-                                            Member::Action(a) => &a.name,
-                                            Member::State(x) => &x.name,
-                                            Member::Claim(k) => &k.name,
-                                            Member::Given(g) => &g.name,
-                                            Member::Type(t) => &t.name,
-                                            Member::Entity(x) => &x.name,
-                                            _ => continue,
-                                        };
-                                        if theirs.contains(&n.text) {
-                                            self.error(n.span, &format!("component `{}`", pc.name.text), format!("`{}` is already declared by `{}`: an extension only adds (SEAL-2), so redefining it is an override; a library spec that is wrong is corrected upstream", n.text, b.name.text));
-                                            return None;
-                                        }
+                        // asserts is listed in every verdict resting on it. An extension of an
+                        // extension (`PromptTimer extends FaithfulTimer extends ClockTimer`) is
+                        // followed to the provider whose model runs, every level's asserts kept.
+                        let (mut pc, mut library) = (pc, library);
+                        let mut exts: Vec<&'a Component> = Vec::new();
+                        while pc.params.is_none() {
+                            let Some(base) = pc.extends.first() else { break };
+                            if exts.iter().any(|x| x.name.text == base.text) || base.text == pc.name.text {
+                                self.error(base.span, decl, format!("`{}` extends `{}`, which extends it in turn: an extension cannot extend itself", pc.name.text, base.text));
+                                return None;
+                            }
+                            let Some((b, lib)) = self.component(&base.text) else {
+                                self.error(base.span, decl, format!("`{}` extends `{}`, which no loaded library declares", pc.name.text, base.text));
+                                return None;
+                            };
+                            // An extension only adds (SEAL-2): a name the extended component
+                            // declares, declared again, is an override.
+                            let theirs = super::call::published_names(b);
+                            for x in std::iter::once(pc).chain(exts.iter().copied()) {
+                                for m in &x.members {
+                                    let n = match m {
+                                        Member::Action(a) => &a.name,
+                                        Member::State(x) => &x.name,
+                                        Member::Claim(k) => &k.name,
+                                        Member::Given(g) => &g.name,
+                                        Member::Type(t) => &t.name,
+                                        Member::Entity(x) => &x.name,
+                                        _ => continue,
+                                    };
+                                    if theirs.contains(&n.text) {
+                                        self.error(n.span, &format!("component `{}`", x.name.text), format!("`{}` is already declared by `{}`: an extension only adds (SEAL-2), so redefining it is an override; a library spec that is wrong is corrected upstream", n.text, b.name.text));
+                                        return None;
                                     }
-                                    (b, lib, Some(pc))
                                 }
-                                None => {
-                                    self.error(base.span, decl, format!("`{}` extends `{}`, which no loaded library declares", pc.name.text, base.text));
-                                    return None;
-                                }
-                            },
-                            _ => (pc, library, None),
-                        };
+                            }
+                            exts.push(pc);
+                            (pc, library) = (b, lib);
+                        }
                         let args = if pc.params.is_some() { self.bind_args(pc, e, path, decl)? } else {
                             if call_args(e).iter().any(|a| a.label.as_deref() != Some(FAILS_WITH)) {
                                 self.error(e.span, decl, format!("`{}` takes no arguments", pc.name.text));
@@ -1133,7 +1144,7 @@ impl<'a> Design<'a> {
                         } else {
                             Kind::Model
                         };
-                        self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind, ext });
+                        self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind, exts });
                         // `fails-with: desk-machine` (2026-12-14): placed on that host.
                         if let Some(h) = fails_with_of(e) {
                             match self.resolve(h, &format!("{path}.{FAILS_WITH}"), &printer::expr(h), decl) {
@@ -1534,7 +1545,7 @@ impl<'a> Design<'a> {
         let insts: Vec<Inst<'a>> = self.instances.values().cloned().collect();
         let mut reported: BTreeSet<String> = BTreeSet::new();
         for i in insts {
-            let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.ext).collect();
+            let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.exts.iter().copied()).collect();
             for c in &owners {
                 for m in &c.members {
                     let Member::Claim(k) = m else { continue };
@@ -3128,7 +3139,7 @@ impl<'a> Design<'a> {
     fn durability_promises(&self, j: &str) -> Vec<(String, String, String)> {
         let i = &self.instances[j];
         // The log names itself by its component's name, or by the extension bound in its place.
-        let names: Vec<String> = std::iter::once(i.comp.name.text.clone()).chain(i.ext.map(|x| x.name.text.clone())).collect();
+        let names: Vec<String> = std::iter::once(i.comp.name.text.clone()).chain(i.exts.iter().map(|x| x.name.text.clone())).collect();
         let is_me = |n: &String| names.contains(n);
         let view = |e: &Expr| -> Option<String> {
             match &e.kind {
@@ -3141,7 +3152,7 @@ impl<'a> Design<'a> {
             }
         };
         let mut edges: Vec<(String, String, String)> = Vec::new();
-        let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.ext).collect();
+        let owners: Vec<&Component> = std::iter::once(i.comp).chain(i.exts.iter().copied()).collect();
         for c in owners {
             for m in &c.members {
                 let Member::Claim(k) = m else { continue };
