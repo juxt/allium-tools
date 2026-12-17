@@ -566,6 +566,18 @@ struct Bind<'a> {
 
 /// Flatten every point of the design space.
 pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Errs> {
+    // Instances decided by the value's type (decided 2026-12-17), in the spec and its libraries.
+    let mut typed = spec.clone();
+    crate::scope::instances_by_type(&mut typed, libs);
+    let typed_libs: Vec<LibraryFile> = libs
+        .iter()
+        .map(|l| {
+            let mut l = l.clone();
+            crate::scope::instances_by_type(&mut l.spec, libs);
+            l
+        })
+        .collect();
+    let (spec, libs) = (&typed, &typed_libs[..]);
     // The scoping rules (2026-12-16), on the spec as written.
     let errs = crate::scope::check(spec, libs);
     if !errs.is_empty() {

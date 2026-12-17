@@ -192,11 +192,12 @@ fn def_inside_a_container_is_rejected_and_the_bare_form_reads_the_same() {
     let e = errors(&bare.replace("  has-room :", "  def has-room :"));
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("`def` heads a definition at the top level only (decided 2026-12-16, core forms Q7); inside component `C` a definition is named bare: `has-room : Boolean = n < limit`"), "{e:?}");
-    // At the top level `def` stays; a component applied is still an instance.
+    // At the top level `def` stays; `desk = Desk(...)` reads as a value named bare, whose type
+    // decides later whether it is an instance (decided 2026-12-17), never its spelling.
     assert!(errors("def production = Sys(limit := 1)\ncomponent S\n  desk = Desk(limit := 2)\nend\n").is_empty());
     let s = parse("component S\n  desk = Desk(limit := 2)\nend\n").unwrap();
     let allium_surface::ast::Item::Component(c) = &s.items[0] else { panic!() };
-    assert!(matches!(c.members[0], allium_surface::ast::Member::Instance(_)));
+    assert!(matches!(c.members[0], allium_surface::ast::Member::Definition(_)));
 }
 
 /// Q8: one-line forms read without any line rule: a number followed by an arm's pattern is not a

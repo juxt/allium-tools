@@ -76,6 +76,8 @@ fn a_placeholder_may_hold_comparisons_arrows_and_brackets() {
     }
 }
 
+/// The composition's `desk = ...` and `server = ...` are read as values named bare; that they
+/// are instances is decided by their type once the components are known (decided 2026-12-17).
 #[test]
 fn a_composition_holds_instances() {
     let s = parse(SPECIMEN).unwrap();
@@ -84,7 +86,7 @@ fn a_composition_holds_instances() {
         .members
         .iter()
         .filter_map(|m| match m {
-            Member::Instance(i) => Some(i.name.text.as_str()),
+            Member::Definition(d) if d.params.is_empty() => Some(d.name.text.as_str()),
             _ => None,
         })
         .collect();

@@ -1274,19 +1274,11 @@ impl Parser {
         Ok(Member::Definition(Definition { name, params, result, body, span: self.span_from(start) }))
     }
 
-    /// `name = value` inside a container: an instance where the value is a component applied (or
-    /// a `match` choosing one), otherwise a definition named bare (core forms Q7).
+    /// `name = value` inside a container, read as a definition named bare (core forms Q7). Whether
+    /// it is an instance of a component is decided by the value's type, once the components are
+    /// known (decided 2026-12-17: never by how it is spelt), not by the parser.
     fn named_value(&mut self) -> PResult<Member> {
         let i = self.instance()?;
-        let component = |e: &Expr| match &e.kind {
-            ExprKind::Match { .. } => true,
-            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if n.starts_with(|c: char| c.is_ascii_uppercase())),
-            ExprKind::Name(n) => n.starts_with(|c: char| c.is_ascii_uppercase()),
-            _ => false,
-        };
-        if old_forms() || component(&i.call) {
-            return Ok(Member::Instance(i));
-        }
         Ok(Member::Definition(Definition { name: i.name, params: Vec::new(), result: ResultType::Omitted, body: i.call, span: i.span }))
     }
 

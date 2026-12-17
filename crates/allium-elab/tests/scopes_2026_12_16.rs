@@ -268,3 +268,26 @@ fn a_partial_arm_in_filter_is_an_error_showing_the_total_form() {
     assert_eq!(standalone_errors(&fixed), Vec::<String>::new());
     assert_eq!(allium_elab::total_filters(&fixed, &[]).unwrap().0, fixed);
 }
+
+/// Why: inside a composition, whether `name = value` is an instance is decided by the value's
+/// type (decided 2026-12-17), never by spelling. The previous build read a capitalised call or any
+/// `match` as an instance: a `match` choosing numbers was an instance, and a definition whose
+/// value is a component was not.
+#[test]
+fn an_instance_is_decided_by_the_value_s_type() {
+    let src = "component Counter(limit : Natural)\n  state n : Natural := 0\nend\n\ndef standard = Counter(limit := 2)\n\ncomponent Sys(limit : Natural)\n  a = Counter(limit := limit)\n  b = standard\n  c = a\n  half = match limit == 0\n    true -> 0\n    false -> 1\n  end\n  twice = limit + limit\nend\n";
+    let mut spec = allium_surface::parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    allium_elab::instances_by_type(&mut spec, &[]);
+    let allium_surface::ast::Item::Component(sys) = &spec.items[2] else { panic!() };
+    let kinds: Vec<(String, &str)> = sys
+        .members
+        .iter()
+        .filter_map(|m| match m {
+            allium_surface::ast::Member::Instance(i) => Some((i.name.text.clone(), "instance")),
+            allium_surface::ast::Member::Definition(d) => Some((d.name.text.clone(), "definition")),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<(String, &str)> = [("a", "instance"), ("b", "instance"), ("c", "instance"), ("half", "definition"), ("twice", "definition")].iter().map(|(n, k)| (n.to_string(), *k)).collect();
+    assert_eq!(kinds, want);
+}

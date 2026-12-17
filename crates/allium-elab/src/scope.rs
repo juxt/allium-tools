@@ -86,6 +86,59 @@ fn all_sums(spec: &Spec, libs: &[LibraryFile]) -> Sums {
     sums
 }
 
+// ---- Instances decided by type (decided 2026-12-17) ---------------------------------------------
+
+/// Inside a component, `name = value` is an instance when the value's type is a component
+/// (decided 2026-12-17: by type, never by how it is spelt; PRIN-15): a component or contract
+/// applied or named, a top-level definition whose value is one, another instance of the same
+/// container, or a `match` every arm of which is one. Anything else stays a definition.
+pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
+    let components: HashSet<String> = std::iter::once(&*spec)
+        .chain(libs.iter().map(|l| &l.spec))
+        .flat_map(|s| s.items.iter())
+        .filter_map(|i| if let Item::Component(c) = i { Some(c.name.text.clone()) } else { None })
+        .collect();
+    let top: HashMap<String, Expr> = spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Member(Member::Definition(d)) if d.params.is_empty() => Some((d.name.text.clone(), d.body.clone())),
+            _ => None,
+        })
+        .collect();
+    fn component_valued(e: &Expr, components: &HashSet<String>, top: &HashMap<String, Expr>, local: &HashSet<String>, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let named = |n: &str| components.contains(n) || local.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, depth + 1));
+        match &e.kind {
+            ExprKind::Name(n) => named(n),
+            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if components.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, depth + 1))),
+            ExprKind::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| component_valued(&a.body, components, top, local, depth + 1)),
+            _ => false,
+        }
+    }
+    for item in &mut spec.items {
+        let Item::Component(c) = item else { continue };
+        let mut local: HashSet<String> = c.members.iter().filter_map(|m| if let Member::Instance(i) = m { Some(i.name.text.clone()) } else { None }).collect();
+        loop {
+            let mut changed = false;
+            for m in c.members.iter_mut() {
+                let Member::Definition(d) = m else { continue };
+                if !d.params.is_empty() || !matches!(d.result, ResultType::Omitted) || !component_valued(&d.body, &components, &top, &local, 0) {
+                    continue;
+                }
+                local.insert(d.name.text.clone());
+                *m = Member::Instance(Instance { name: d.name.clone(), call: d.body.clone(), span: d.span });
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+}
+
 // ---- No partial arm in `filter` (decided 2026-12-17) ---------------------------------------------
 
 /// Is `p` a pattern that does not match every value of its type: a constructor of a sum with

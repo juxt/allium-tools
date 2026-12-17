@@ -684,6 +684,7 @@ pub fn inferred_binder_types(src: &str, opts: &Options) -> Vec<(String, u32, u32
             let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref()).unwrap_or_default();
             let (mut libs, _) = parse_libraries(opts);
             libs.extend(imported);
+            allium_elab::instances_by_type(&mut spec, &libs);
             let composed = (needs_composition(&spec) || !libs.is_empty()).then(|| compose(&spec, &libs).ok()).flatten();
             match composed {
                 Some(comps) => {
@@ -787,6 +788,7 @@ fn front(src: &str, opts: &Options, req: &Request) -> Result<Front, Vec<String>>
     let (mut libs, unread) = parse_libraries(opts);
     let has_libraries = !libs.is_empty() || !imported.is_empty() || !opts.libraries.is_empty();
     libs.extend(imported);
+    allium_elab::instances_by_type(&mut spec, &libs);
     let mut elaborated: Vec<(Vec<(String, String)>, Elaborated)> = Vec::new();
     if needs_composition(&spec) || has_libraries {
         let comps = compose(&spec, &libs).map_err(|e| {

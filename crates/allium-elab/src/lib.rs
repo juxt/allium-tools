@@ -232,6 +232,12 @@ pub fn check_scopes(spec: &Spec, libs: &[compose::LibraryFile]) -> Vec<ElabError
     scope::check(spec, libs)
 }
 
+/// Inside each component, `name = value` read as an instance where the value's type is a
+/// component (decided 2026-12-17), against the spec's components and those of `libs`.
+pub fn instances_by_type(spec: &mut Spec, libs: &[compose::LibraryFile]) {
+    scope::instances_by_type(spec, libs)
+}
+
 /// `src` with every partial arm in `filter` written out as a total test (decided 2026-12-17), and
 /// the lines rewritten (a migration aid).
 pub fn total_filters(src: &str, libs: &[compose::LibraryFile]) -> Result<(String, Vec<usize>), String> {
@@ -246,6 +252,9 @@ pub fn fix_scopes(src: &str, libs: &[compose::LibraryFile]) -> Result<String, St
 
 /// Elaborate a spec of one standalone component (one that requires no providers).
 pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
+    let mut typed = spec.clone();
+    scope::instances_by_type(&mut typed, &[]);
+    let spec = &typed;
     let errs = scope::check(spec, &[]);
     if !errs.is_empty() {
         return Err(errs);
