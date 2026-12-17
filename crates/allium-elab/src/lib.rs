@@ -232,6 +232,12 @@ pub fn check_scopes(spec: &Spec, libs: &[compose::LibraryFile]) -> Vec<ElabError
     scope::check(spec, libs)
 }
 
+/// `src` with every partial arm in `filter` written out as a total test (decided 2026-12-17), and
+/// the lines rewritten (a migration aid).
+pub fn total_filters(src: &str, libs: &[compose::LibraryFile]) -> Result<(String, Vec<usize>), String> {
+    scope::total_filters(src, libs)
+}
+
 /// `src` with each pattern comparing with a name in scope rewritten as a predicate, and each
 /// unused pattern name written `_` (a migration aid for the rule of 2026-12-16).
 pub fn fix_scopes(src: &str, libs: &[compose::LibraryFile]) -> Result<String, String> {

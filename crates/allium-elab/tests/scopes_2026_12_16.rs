@@ -244,3 +244,27 @@ fn a_cycle_among_top_level_declarations_is_an_error_naming_it() {
     assert!(es.iter().any(|e| e.contains("type `A`, type `B` depend on each other in a cycle: `A` uses `B`, `B` uses `A`")), "{es:?}");
     assert!(es.iter().all(|e| !e.contains("type `L`")), "{es:?}");
 }
+
+const REPLIES: &str = "type Reply = accepted(t : Natural) | answered(t : Natural, a : Natural)\ntype Debit = debited(p : Natural, n : Natural)\n\ndef answers(h : Sequence(Reply), u : Natural) : Natural =\n  h |> filter(answered(x, _) -> x == u) |> count\n\ndef debits(h : Sequence(Debit), u : Natural) : Natural =\n  h |> filter(debited(q, _) -> q == u) |> count\n\ncomponent C\n  state n : Natural := 0\n  action step\n    () -> when n < 1\n          then n := n + 1\n          end\n  end\nend\n";
+
+/// Why: no partial arm in `filter` (decided 2026-12-17). `filter(answered(x, _) -> x == u)` over a
+/// sum with another alternative treats an `accepted` as false unseen; it is an error showing the
+/// total form. An arm over a sum of one alternative matches every message and stays. The total
+/// form reads, and the migration aid writes it, once.
+#[test]
+fn a_partial_arm_in_filter_is_an_error_showing_the_total_form() {
+    let es = standalone_errors(REPLIES);
+    assert!(
+        es.iter().any(|e| e.contains("`filter(answered(x, _) -> x == u)`: the arm does not match every message it may be given")
+            && e.contains("decided 2026-12-17: no partial arm in `filter`")
+            && e.contains("`filter(m -> match m answered(x, _) -> x == u _ -> false end)`")),
+        "{es:?}"
+    );
+    assert!(es.iter().all(|e| !e.contains("debited(q, _)")), "{es:?}");
+    let (fixed, lines) = allium_elab::total_filters(REPLIES, &[]).unwrap();
+    assert_eq!(lines, vec![5]);
+    assert!(fixed.contains("h |> filter(m -> match m answered(x, _) -> x == u _ -> false end) |> count"), "{fixed}");
+    assert!(fixed.contains("h |> filter(debited(q, _) -> q == u) |> count"), "{fixed}");
+    assert_eq!(standalone_errors(&fixed), Vec::<String>::new());
+    assert_eq!(allium_elab::total_filters(&fixed, &[]).unwrap().0, fixed);
+}

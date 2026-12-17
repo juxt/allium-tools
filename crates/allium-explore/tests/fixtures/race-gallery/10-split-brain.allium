@@ -114,7 +114,7 @@ type Msg = ask-vote(e : Natural)
 -- still paid.
 def acked-total(acks, a : Account) =
   acks |> filter(acked(_))
-       |> filter(acked(t) -> account(t) == a)
+       |> filter(v -> match v acked(t) -> account(t) == a _ -> false end)
        |> map(acked(t) -> amount(t))
        |> reduce(0, (n, m) -> n + m)
 

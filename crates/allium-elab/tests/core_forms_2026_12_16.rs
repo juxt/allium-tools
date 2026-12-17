@@ -62,7 +62,7 @@ fn payment_errors(src: &str) -> Vec<String> {
 fn a_partial_map_arm_is_rejected_unless_a_filter_of_its_shape_comes_first() {
     // As written, the filter comes first: it elaborates.
     assert!(payment_errors(PAYMENTS).is_empty(), "{:?}", payment_errors(PAYMENTS));
-    let filtered = "replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal";
+    let filtered = "replies |> filter(e -> match e answered(x, _) -> x == t or x == u _ -> false end) |> map(answered(_, a) -> a) |> all-equal";
     assert_eq!(PAYMENTS.matches(filtered).count(), 1);
     let partial = PAYMENTS.replace(filtered, "replies |> map(answered(_, a) -> a) |> all-equal");
     let es = payment_errors(&partial);

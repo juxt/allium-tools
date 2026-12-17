@@ -255,7 +255,29 @@ fn migrate(args: &[String]) -> ExitCode {
                 if m.notes.iter().any(|n| n.contains("NOT rewritten")) {
                     ok = false;
                 }
-                out.push((f.clone(), src, m.text));
+                // No partial arm in `filter` (decided 2026-12-17): each written out as a total test.
+                let libs: Vec<allium_elab::compose::LibraryFile> = opts
+                    .imports
+                    .iter()
+                    .flat_map(|l| l.libraries.iter())
+                    .filter_map(|l| allium_surface::parse(&l.text).ok().map(|spec| allium_elab::compose::LibraryFile { path: l.file.display().to_string(), spec }))
+                    .collect();
+                let mut total = Err(String::new());
+                in_surface(&mut || total = allium_elab::total_filters(&m.text, &libs));
+                let text = match total {
+                    Ok((t, lines)) => {
+                        for l in lines {
+                            println!("{f}: line {l}: a partial arm in `filter` written out as a total test (`x -> match x ... _ -> false end`)");
+                        }
+                        t
+                    }
+                    Err(e) => {
+                        eprintln!("{f}: partial arms in `filter` not rewritten: {e}");
+                        ok = false;
+                        m.text
+                    }
+                };
+                out.push((f.clone(), src, text));
             }
             Err(e) => {
                 eprintln!("{f}: {e}");

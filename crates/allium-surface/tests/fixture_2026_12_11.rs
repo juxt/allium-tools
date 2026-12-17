@@ -108,7 +108,7 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
     assert_eq!(p("lockstep"), "Transfer |> all(t -> postings |> contains(entry(x, _, _, _) -> x == t) implies answer(key(t)) == some(paid))");
     assert_eq!(
         p("same-key-same-answer"),
-        "Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))"
+        "Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies replies |> filter(e -> match e\n      answered(x, _) -> x == t or x == u\n      _ -> false\n    end) |> map(answered(_, a) -> a) |> all-equal))"
     );
     assert_eq!(
         p("paid-means-debited"),

@@ -67,7 +67,137 @@ struct Checker<'a> {
 pub(crate) fn check(spec: &Spec, libs: &[LibraryFile]) -> Vec<ElabError> {
     let mut errors = checker(spec, libs, None).errors;
     errors.extend(cycles(spec));
+    let sums = all_sums(spec, libs);
+    for (span, arm) in partial_filter_arms(spec, &sums) {
+        let x = fresh_binder(&arm, None);
+        errors.push(ElabError::at(span, None, partial_arm_message(&arm, &x)));
+    }
     errors
+}
+
+/// The sums of the spec and its libraries, the spec's first.
+fn all_sums(spec: &Spec, libs: &[LibraryFile]) -> Sums {
+    let mut sums: Sums = HashMap::new();
+    for s in std::iter::once(spec).chain(libs.iter().map(|l| &l.spec)) {
+        for (k, v) in sums_of(s) {
+            sums.entry(k).or_insert(v);
+        }
+    }
+    sums
+}
+
+// ---- No partial arm in `filter` (decided 2026-12-17) ---------------------------------------------
+
+/// Is `p` a pattern that does not match every value of its type: a constructor of a sum with
+/// other alternatives (or a core constructor: `some`, `none`, `true`, `false`)? A sum of one
+/// alternative, a name or `_` match everything.
+fn partial_pattern(p: &Expr, sums: &Sums) -> bool {
+    let head = match &p.kind {
+        ExprKind::Name(n) => n.as_str(),
+        ExprKind::Apply { function, .. } => match &function.kind {
+            ExprKind::Name(n) => n.as_str(),
+            _ => return false,
+        },
+        ExprKind::Choice(xs) => return xs.iter().any(|x| partial_pattern(x, sums)),
+        _ => return false,
+    };
+    if core_names::CORE_CONSTRUCTORS.contains(&head) {
+        return true;
+    }
+    sums.values().any(|alts| alts.len() > 1 && alts.iter().any(|(c, _)| c == head))
+}
+
+/// Every `filter(P -> body)` whose arm is partial, as written: where it is and its text.
+fn partial_filter_arms(spec: &Spec, sums: &Sums) -> Vec<(Span, Expr)> {
+    let mut out = Vec::new();
+    let mut spec = spec.clone();
+    map_spec_exprs(&mut spec, &mut |e| {
+        fn go(e: &Expr, sums: &Sums, out: &mut Vec<(Span, Expr)>) -> Expr {
+            if let ExprKind::Apply { function, args } = &e.kind {
+                if matches!(&function.kind, ExprKind::Name(n) if n == "filter") {
+                    if let Some(Arg { value: arm @ Expr { kind: ExprKind::ArmFn { pattern, .. }, .. }, .. }) = args.first() {
+                        if partial_pattern(pattern, sums) {
+                            out.push((arm.span, arm.clone()));
+                        }
+                    }
+                }
+            }
+            e.map_children(&mut |c| go(c, sums, out))
+        }
+        go(e, sums, &mut out)
+    });
+    out.sort_by_key(|(s, _)| s.start);
+    out.dedup_by_key(|(s, _)| s.start);
+    out
+}
+
+/// A name for the message a total test takes apart: the first of a few short names that is
+/// not a word anywhere in `text` (the arm, or the whole file when rewriting it).
+fn fresh_binder(arm: &Expr, src: Option<&str>) -> String {
+    let text = src.map(str::to_string).unwrap_or_else(|| printer::expr(arm));
+    let words: HashSet<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '\'')).collect();
+    for x in ["m", "x", "e", "v", "msg"] {
+        if !words.contains(x) {
+            return x.to_string();
+        }
+    }
+    (2..).map(|i| format!("m{i}")).find(|x| !words.contains(x.as_str())).unwrap()
+}
+
+fn partial_arm_message(arm: &Expr, x: &str) -> String {
+    let a = printer::expr(arm);
+    format!(
+        "`filter({a})`: the arm does not match every message it may be given, and `filter` would treat the rest as false unseen (decided 2026-12-17: no partial arm in `filter`; core forms Q6, functions are total). Write the test out, covering every case: `filter({x} -> match {x} {a} _ -> false end)`"
+    )
+}
+
+/// `src` with every partial arm in `filter` written out as a total test (decided 2026-12-17), and
+/// the lines rewritten. A migration aid; the text of each arm is kept as written.
+pub fn total_filters(src: &str, libs: &[LibraryFile]) -> Result<(String, Vec<usize>), String> {
+    // Read with recovery: a file the parser stops in (an older surface) is rewritten where read.
+    let spec = allium_surface::parse_with_recovery(src).spec;
+    let sums = all_sums(&spec, libs);
+    let arms = partial_filter_arms(&spec, &sums);
+    let mut out = src.to_string();
+    let mut lines = Vec::new();
+    for (span, arm) in arms.iter().rev() {
+        let x = fresh_binder(arm, Some(src));
+        // A parenthesised pattern's arm starts inside its `(`: take the `(` in.
+        let mut start = span.start;
+        let balance = |t: &str| t.matches('(').count() as i64 - t.matches(')').count() as i64;
+        while balance(&src[start..span.end]) < 0 {
+            match src[..start].rfind('(') {
+                Some(i) if src[i + 1..start].trim().is_empty() => start = i,
+                _ => break,
+            }
+        }
+        let text = &src[start..span.end];
+        out.replace_range(start..span.end, &format!("{x} -> match {x} {text} _ -> false end"));
+        lines.push(span.line as usize);
+    }
+    lines.reverse();
+    Ok((out, lines))
+}
+
+/// `x -> match x P -> b _ -> false end` read as the arm `P -> b` every later stage reads, so the
+/// test written out elaborates as the arm it replaces (decided 2026-12-17; the internal form,
+/// never written). A test whose body is `true` (the written-out `filter(granted(_))`, core forms
+/// Q6) keeps its own reading.
+fn total_test_as_arm(e: &Expr) -> Option<Expr> {
+    let ExprKind::ArmFn { pattern, body } = &e.kind else { return None };
+    let ExprKind::Name(x) = &pattern.kind else { return None };
+    let ExprKind::Match { scrutinee, arms } = &body.kind else { return None };
+    if !matches!(&scrutinee.kind, ExprKind::Name(y) if y == x) {
+        return None;
+    }
+    let [a, rest] = arms.as_slice() else { return None };
+    if !matches!(&rest.pattern.kind, ExprKind::Name(n) if n == "_") || !matches!(&rest.body.kind, ExprKind::Name(n) if n == "false") {
+        return None;
+    }
+    if matches!(&a.body.kind, ExprKind::Name(n) if n == "true" || n == "false") || mentions(&a.pattern, x) || mentions(&a.body, x) {
+        return None;
+    }
+    Some(Expr { kind: ExprKind::ArmFn { pattern: Box::new(a.pattern.clone()), body: Box::new(a.body.clone()) }, span: e.span })
 }
 
 /// The names an expression refers to (a superset: binders are left in, which is harmless here,
@@ -1352,7 +1482,7 @@ pub(crate) fn extension_aliases(spec: &mut Spec, libs: &mut [LibraryFile]) -> Ve
         .filter_map(|i| if let Item::Component(c) = i { Some((c.name.text.clone(), c.clone())) } else { None })
         .collect();
     let comps: HashMap<String, &Component> = comps.iter().map(|(k, v)| (k.clone(), v)).collect();
-    let mut errors = read_aliases(spec, &comps);
+    let errors = read_aliases(spec, &comps);
     for l in libs.iter_mut() {
         let _ = read_aliases(&mut l.spec, &comps);
     }
@@ -1693,6 +1823,7 @@ fn desugar_expr(e: &Expr, sums: &Sums, env: &mut Vec<(String, TypeExpr)>) -> Exp
                         .enumerate()
                         .map(|(i, a)| {
                             let v = desugar_expr(&a.value, sums, env);
+                            let v = if is_filter(function) { total_test_as_arm(&v).unwrap_or(v) } else { v };
                             Arg { label: a.label.clone(), value: if i < n { predicate_desugar(&v, Some(left), sums, env) } else { v } }
                         })
                         .collect();
@@ -1709,6 +1840,7 @@ fn desugar_expr(e: &Expr, sums: &Sums, env: &mut Vec<(String, TypeExpr)>) -> Exp
                 .enumerate()
                 .map(|(i, a)| {
                     let v = desugar_expr(&a.value, sums, env);
+                    let v = if is_filter(function) { total_test_as_arm(&v).unwrap_or(v) } else { v };
                     Arg { label: a.label.clone(), value: if i < n { predicate_desugar(&v, None, sums, env) } else { v } }
                 })
                 .collect();
@@ -1716,6 +1848,10 @@ fn desugar_expr(e: &Expr, sums: &Sums, env: &mut Vec<(String, TypeExpr)>) -> Exp
         }
         _ => e.map_children(&mut |c| desugar_expr(c, sums, env)),
     }
+}
+
+fn is_filter(f: &Expr) -> bool {
+    matches!(&f.kind, ExprKind::Name(n) if n == "filter")
 }
 
 fn is_predicate_combinator(f: &Expr) -> bool {

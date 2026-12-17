@@ -112,7 +112,7 @@ contract PaymentService(
   -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
     Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies
-      replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))
+      replies |> filter(e -> match e answered(x, _) -> x == t or x == u _ -> false end) |> map(answered(_, a) -> a) |> all-equal))
 
   -- What an account holder and an auditor rely on. An entry may be published more than once (an outbox relays
   -- at least once); readers count each transfer once, so every copy must be the same entry.

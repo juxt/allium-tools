@@ -127,7 +127,7 @@ fn a_component_may_satisfy_two_contracts() {
     let promise = "  -- What a client relies on (replaces exactly-once).
   guarantee same-key-same-answer :
     Transfer |> all(t -> Transfer |> all(u -> key(t) == key(u) implies
-      replies |> filter(answered(x, _) -> x == t or x == u) |> map(answered(_, a) -> a) |> all-equal))
+      replies |> filter(e -> match e answered(x, _) -> x == t or x == u _ -> false end) |> map(answered(_, a) -> a) |> all-equal))
 ";
     let src = variant(&spec_text(), promise, "");
     let src = variant(
