@@ -112,7 +112,7 @@ fn the_fold_proof_closes_on_the_reference_04() {
 fn the_fold_surface_elaborates() {
     let l = ledger_of(SPEC, "fast", &[("Account", 1), ("Payment", 1)], Some(1)).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let h = l.human();
-    assert!(h.contains("guarantee debited-at-most-once-within-window : window-so-far(arrived, 8).ok implies Payment |> all(p -> debits |> filter(debited(p, _, _)) |> count <= 1)"), "{h}");
+    assert!(h.contains("guarantee debited-at-most-once-within-window : window-so-far(arrived, 8).ok implies Payment |> all(p -> debits |> filter(d -> d.p == p) |> count <= 1)"), "{h}");
     // A wrong field is an error naming the fields.
     let src = SPEC.replace("window-so-far(arrived, 8).ok implies", "window-so-far(arrived, 8).okay implies");
     let e = ledger_of(&src, "fast", &[("Account", 1), ("Payment", 1)], Some(1)).err().unwrap_or_default().join("\n");

@@ -40,6 +40,10 @@ pub struct Cx {
     /// In an effect: the step's state and what earlier effects of the step set (effects are in
     /// order, core forms Q1), so a check reads the value the effect will read.
     pub after: Option<(u32, std::collections::HashMap<u32, Ex>)>,
+    /// A value taken apart where a predicate names it whole (`d -> d.p == p`, `d` of a sum of one
+    /// alternative): its local, and the local of each of its fields by name, so that `d.p` reads
+    /// the field the case split bound, as the pattern `debited(x, _, _) -> x == p` does.
+    pub fields_of: Vec<(u32, Vec<(String, u32)>)>,
 }
 
 impl Cx {
@@ -55,6 +59,7 @@ impl Cx {
             claim: None,
             truths: Vec::new(),
             after: None,
+            fields_of: Vec::new(),
         }
     }
 
@@ -697,6 +702,14 @@ impl<'s> Elab<'s> {
                 return if matches!(target.kind, ExprKind::Name(_)) { None } else { Some(Err(err)) };
             }
         };
+        if let E::Local(id) = &*t {
+            if let Some((_, fs)) = cx.fields_of.iter().rev().find(|(v, _)| v == id) {
+                if let Some((_, f)) = fs.iter().find(|(n, _)| n == field) {
+                    let fty = self.core.local_info(*f).ty.clone();
+                    return Some(Ok((core::local(*f), fty)));
+                }
+            }
+        }
         let ty = self.core.zonk(&ty);
         let w = self.core.whnf(&ty);
         let (head, params) = core::spine(&w);

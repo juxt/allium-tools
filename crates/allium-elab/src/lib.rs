@@ -317,7 +317,6 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
     if !errs.is_empty() {
         return Err(errs);
     }
-    scope::comparisons_as_patterns(&mut spec);
     elaborate_with(&spec, None)
 }
 

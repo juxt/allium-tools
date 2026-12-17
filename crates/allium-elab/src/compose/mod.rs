@@ -592,7 +592,6 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
         return Err(errs);
     }
     let libs: &[LibraryFile] = &read_libs;
-    crate::scope::comparisons_as_patterns(&mut qualified);
     let spec = &qualified;
     // The forms of 2026-12-14, read into the forms flattened below.
     let providers: HashSet<String> = libs

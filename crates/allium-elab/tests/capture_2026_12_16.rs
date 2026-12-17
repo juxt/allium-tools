@@ -104,7 +104,8 @@ fn a_contract_claim_s_binder_named_like_the_argument_does_not_capture_it() {
     let flat = allium_surface::printer::print(&designs(&src, &PAYMENT_LIBRARIES)[0].flat);
     let claim = flat.lines().skip_while(|l| !l.contains("same-key-same-answer")).take(3).collect::<Vec<_>>().join("\n");
     assert!(claim.contains("Transfer |> all(replies' -> Transfer |> all(u -> key(replies') == key(u) implies"), "{claim}");
-    assert!(claim.contains("filter(answered(replies', _) | answered(u, _))"), "{claim}");
+    // The written-out test is elaborated as written (SC-7): the renaming reaches inside it.
+    assert!(claim.contains("answered(x, _) -> x == replies' or x == u"), "{claim}");
     assert!(!claim.contains("answered(replies, _)"), "{claim}");
 }
 

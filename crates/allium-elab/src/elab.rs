@@ -206,6 +206,9 @@ pub struct Elab<'s> {
     pub(crate) offset_noted: bool,
     /// The definitions being expanded, innermost last (a definition may not refer to itself).
     pub(crate) def_stack: Vec<String>,
+    /// Inside a `match` read as a test (`m -> match m P -> b _ -> false end`): each arm's body is
+    /// a test, decided as a truth value.
+    pub(crate) arm_tests: bool,
 }
 
 /// Names the elaborator generates inside a component's namespace.
@@ -251,6 +254,7 @@ impl<'s> Elab<'s> {
             witnesses: HashMap::new(),
             offset_noted: false,
             def_stack: Vec::new(),
+            arm_tests: false,
         }
     }
 

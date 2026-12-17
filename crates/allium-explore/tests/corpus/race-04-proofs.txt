@@ -640,8 +640,8 @@ search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   goal (PaymentSystem.obligation.debits-follow-the-window.1 PaymentSystem.Settings.mk)
-  proved: 9 goals, 0 costly; proof ad0cbf9617dc0e18 (8595 chars)
-declare PaymentSystem.proof.674.180: accepted; type 098c68eec05beee2 (79 chars); value ad0cbf9617dc0e18 (8595 chars)
+  proved: 9 goals, 0 costly; proof ed6016c79703de80 (8752 chars)
+declare PaymentSystem.proof.674.180: accepted; type 098c68eec05beee2 (79 chars); value ed6016c79703de80 (8752 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -665,7 +665,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.4 PaymentSystem.Settings.mk)
-  proved: 147 goals, 199 costly; proof 55120358a0c14c27 (4706474 chars)
+  proved: 147 goals, 199 costly; proof aa6983760c5780c1 (4762213 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
   used cases on whether two `IdempotencyKey` are equal
@@ -710,7 +710,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on whether two `IdempotencyKey` are equal
   used an every-value fact at the values in scope
   used cases on a `Bool`
-declare PaymentSystem.proof.674.183: accepted; type 1c3d855f90f9b02b (79 chars); value 55120358a0c14c27 (4706474 chars)
+declare PaymentSystem.proof.674.183: accepted; type 1c3d855f90f9b02b (79 chars); value aa6983760c5780c1 (4762213 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -764,7 +764,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.12 PaymentSystem.Settings.mk)
-  proved: 224 goals, 152 costly; proof 9e0f3d5dcbddfde9 (8475842 chars)
+  proved: 226 goals, 152 costly; proof ee46adecfdce66cb (8572495 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -826,7 +826,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.191: accepted; type a4f39b982b58c3b2 (80 chars); value 9e0f3d5dcbddfde9 (8475842 chars)
+declare PaymentSystem.proof.674.191: accepted; type a4f39b982b58c3b2 (80 chars); value ee46adecfdce66cb (8572495 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -838,7 +838,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.13 PaymentSystem.Settings.mk)
-  proved: 224 goals, 152 costly; proof eeec360732e3f252 (8476034 chars)
+  proved: 226 goals, 152 costly; proof 8384d352724b3c6e (8572687 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -900,7 +900,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.192: accepted; type d47d581bca2cedef (80 chars); value eeec360732e3f252 (8476034 chars)
+declare PaymentSystem.proof.674.192: accepted; type d47d581bca2cedef (80 chars); value 8384d352724b3c6e (8572687 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -912,7 +912,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.14 PaymentSystem.Settings.mk)
-  proved: 687 goals, 1283 costly; proof 283d879b82b77a02 (17377245 chars)
+  proved: 696 goals, 1283 costly; proof 2866f78eea682258 (17803641 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1088,7 +1088,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.193: accepted; type 769f6daa967b1ad8 (80 chars); value 283d879b82b77a02 (17377245 chars)
+declare PaymentSystem.proof.674.193: accepted; type 769f6daa967b1ad8 (80 chars); value 2866f78eea682258 (17803641 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1100,7 +1100,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.15 PaymentSystem.Settings.mk)
-  proved: 687 goals, 1283 costly; proof c2a9d12fad6aca09 (17377437 chars)
+  proved: 696 goals, 1283 costly; proof 3815f8727b445323 (17803833 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1276,7 +1276,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.194: accepted; type 1de46e0831277745 (80 chars); value c2a9d12fad6aca09 (17377437 chars)
+declare PaymentSystem.proof.674.194: accepted; type 1de46e0831277745 (80 chars); value 3815f8727b445323 (17803833 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1288,7 +1288,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.16 PaymentSystem.Settings.mk)
-  proved: 560 goals, 964 costly; proof 5d697f5e02245f5f (14634939 chars)
+  proved: 566 goals, 964 costly; proof b1b3bc8257d4f645 (15030384 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1439,7 +1439,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.195: accepted; type e1a48539c207f46e (80 chars); value 5d697f5e02245f5f (14634939 chars)
+declare PaymentSystem.proof.674.195: accepted; type e1a48539c207f46e (80 chars); value b1b3bc8257d4f645 (15030384 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1451,7 +1451,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (PaymentSystem.obligation.debits-follow-the-window.17 PaymentSystem.Settings.mk)
-  proved: 560 goals, 964 costly; proof 0c6ba19d23b75e24 (14635131 chars)
+  proved: 566 goals, 964 costly; proof 6c2520b2f9000228 (15030576 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1602,7 +1602,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.196: accepted; type 85133feb9a1cd73b (80 chars); value 0c6ba19d23b75e24 (14635131 chars)
+declare PaymentSystem.proof.674.196: accepted; type 85133feb9a1cd73b (80 chars); value 6c2520b2f9000228 (15030576 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1728,12 +1728,12 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
   goal (implies (PaymentSystem.system PaymentSystem.Settings.mk) (fun ((s PaymentSystem.State)) (PaymentSystem.debits-follow-the-window PaymentSystem.Settings.mk s)) (PaymentSystem.debited-at-most-once-within-window PaymentSystem.Settings.mk))
-  proved: 19 goals, 5 costly; proof bdb9f19c7893a31c (437449 chars)
+  proved: 19 goals, 5 costly; proof e30f8371ca0da6ca (442567 chars)
   used an every-value fact at the values in scope
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `Bool`
-declare PaymentSystem.proof.674.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value bdb9f19c7893a31c (437449 chars)
+declare PaymentSystem.proof.674.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value e30f8371ca0da6ca (442567 chars)
 declare PaymentSystem.proof.674.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value fc46a3578a644903 (3190 chars)
 declare PaymentSystem.debited-at-most-once-within-window.verdict.674.by.debits-follow-the-window: accepted; type 37d79cbb23bd3c98 (134 chars); value f352583576df3f67 (192 chars)
 declare PaymentSystem.debits-follow-the-window.verdict.674: accepted; type 30103b53afe4e496 (124 chars); value 874f66bc36340f97 (1083 chars)

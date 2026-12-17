@@ -259,7 +259,7 @@ fn an_obligation_started_by_a_condition_keeps_how_far_its_frame_advanced() {
     assert_eq!(t.len, 3);
     assert!(t.steps[2].starts_with("desk.answer(j2)"), "{:?}", t.steps);
     let e = l.entries.iter().find(|e| e.name == "answers-every-ask" && !e.cells.is_empty()).unwrap();
-    assert!(e.lines.iter().any(|x| x.contains("frame: the length of `emitted(answers)`") && x.contains("starts when `emitted(asks) |> contains(ask(j))` becomes true")), "{:?}", e.lines);
+    assert!(e.lines.iter().any(|x| x.contains("frame: the length of `emitted(answers)`") && x.contains("starts when `emitted(asks) |> contains(ask(x) -> x == j)` becomes true")), "{:?}", e.lines);
     // The desk's own count of turns, a frame in state: two turns are always enough for two jobs.
     assert_eq!(safety(&l, "desk.within-two-turns").word, Word::NoViolationWithin, "{}", l.human());
     let s2 = CONDITION.replace("within(turns, 2)", "within(turns, 1)");

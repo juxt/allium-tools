@@ -2416,7 +2416,12 @@ impl<'a> Design<'a> {
         let Some((_, ctor, _)) = m.sources.iter().find(|(st, _, _)| st == &v.state) else { return bound.clone() };
         let span = frame.span;
         let inner = pat.unwrap_or_else(|| name_e("_", span));
-        let f = bin(BinaryOp::Pipe, view.clone(), apply_e("filter", vec![apply_e(ctor, vec![inner], span)], span));
+        // A predicate, `pattern -> condition`, keeps its condition: `ctor(pattern) -> condition`.
+        let wrapped = match &inner.kind {
+            ExprKind::ArmFn { pattern, body } => ex(ExprKind::ArmFn { pattern: Box::new(apply_e(ctor, vec![(**pattern).clone()], span)), body: body.clone() }, inner.span),
+            _ => apply_e(ctor, vec![inner], span),
+        };
+        let f = bin(BinaryOp::Pipe, view.clone(), apply_e("filter", vec![wrapped], span));
         ex(ExprKind::Apply { function: function.clone(), args: vec![Arg { label: None, value: f }, args[1].clone()] }, bound.span)
     }
 
@@ -2424,6 +2429,17 @@ impl<'a> Design<'a> {
     /// that of every view whose messages it builds (`answered(p, _)` from `heard`).
     fn wrap_pattern(&self, p: &Expr, m: &Merged) -> Expr {
         match &p.kind {
+            // A predicate, `pattern -> condition`: its pattern wrapped, its condition as written;
+            // a test written out, `x -> match x P -> b _ -> false end`: `P` wrapped.
+            ExprKind::ArmFn { pattern, body } => match (&pattern.kind, &body.kind) {
+                (ExprKind::Name(_), ExprKind::Match { scrutinee, arms }) if crate::sequences::test_pattern(pattern, body).is_some() => {
+                    let mut arms = arms.clone();
+                    arms[0].pattern = self.wrap_pattern(&arms[0].pattern, m);
+                    let body = ex(ExprKind::Match { scrutinee: scrutinee.clone(), arms }, body.span);
+                    ex(ExprKind::ArmFn { pattern: pattern.clone(), body: Box::new(body) }, p.span)
+                }
+                _ => ex(ExprKind::ArmFn { pattern: Box::new(self.wrap_pattern(pattern, m)), body: body.clone() }, p.span),
+            },
             ExprKind::Choice(xs) => ex(ExprKind::Choice(xs.iter().map(|x| self.wrap_pattern(x, m)).collect()), p.span),
             ExprKind::Binary { op: BinaryOp::Or, left, right } => bin(BinaryOp::Or, self.wrap_pattern(left, m), self.wrap_pattern(right, m)),
             _ => {
@@ -2576,6 +2592,9 @@ impl<'a> Design<'a> {
             None => e,
         };
         let shown = |e: &Expr| printer::expr(e);
+        // What the author wrote: a pattern of a merged view without the tool's wrapping.
+        let merged_ctors: HashSet<String> = self.merges.iter().flat_map(|m| m.sources.iter().map(|(_, k, _)| k.clone())).collect();
+        let written = |e: &Expr| printer::expr(&unwrapped(e, &merged_ctors));
         let every = is_wildcard_e(&frame.0) || shown(&frame.0) == shown(view);
         // `within(view |> filter(p), n)`: the messages of the view matching `p`.
         let frame = match &frame.0.kind {
@@ -2596,7 +2615,7 @@ impl<'a> Design<'a> {
             text.contains(&format!("contains({})", shown(trigger))) && !text.contains(&shown(view))
         });
         let foreign = self.response_pattern(trigger)
-            && (contained_elsewhere || head_name(trigger).and_then(|h| self.ctor_sum.get(h)).zip(view_message.as_ref()).is_some_and(|(sum, msg)| sum != msg));
+            && (contained_elsewhere || head_name(arm_pattern(trigger)).and_then(|h| self.ctor_sum.get(h)).zip(view_message.as_ref()).is_some_and(|(sum, msg)| sum != msg));
         if foreign && premise.is_none() {
             self.error(span, &format!("guarantee `{name}`{whose}"), format!(
                 "the trigger `{}` is not a message of the view `{}`: say where the obligation starts, `{} |> contains({}) implies ...`, or write the trigger as a condition",
@@ -2609,9 +2628,13 @@ impl<'a> Design<'a> {
             let frame_text = if every {
                 format!("every message of `{}` advances it", self.shown_view(view))
             } else {
-                format!("each message of `{}` matching `{}` advances it", self.shown_view(view), shown(&frame.0))
+                match merged_source(&frame.0, &merged_ctors) {
+                    // `within(sent |> filter(x -> x.p == p), n)` over a merge: the messages of `sent`.
+                    Some(src) => format!("each message of `{src}` matching `{}` advances it", written(&frame.0)),
+                    None => format!("each message of `{}` matching `{}` advances it", self.shown_view(view), written(&frame.0)),
+                }
             };
-            self.basis.responses.insert(name.to_string(), format!("frame: {frame_text}; bound: {} advances; an obligation starts at each message matching `{}` and is answered by a later one matching `{}`", shown(&frame.1), shown(trigger), shown(outcomes)));
+            self.basis.responses.insert(name.to_string(), format!("frame: {frame_text}; bound: {} advances; an obligation starts at each message matching `{}` and is answered by a later one matching `{}`", shown(&frame.1), written(trigger), written(outcomes)));
             let premise = with_premise(waiting.clone());
             let goal = ex(ExprKind::Not(Box::new(waiting)), span);
             self.loop_check(name, contract, owner, body, close(premise, &binders), close(goal, &binders), span);
@@ -2631,8 +2654,8 @@ impl<'a> Design<'a> {
         let starts = if foreign { premise.as_ref().map(|p| self.shown_view(p)).unwrap_or_default() } else { self.shown_view(trigger) };
         let (measure, frame_text) = if every {
             (apply_e("$measure", vec![view.clone()], span), format!("the length of `{}` (each message added advances it)", self.shown_view(view)))
-        } else if self.response_pattern(&frame.0) && head_name(&frame.0).is_some_and(|h| self.is_constructor(h)) {
-            (apply_e("$measure", vec![apply_e("filter", vec![frame.0.clone(), view.clone()], span)], span), format!("the messages of `{}` matching `{}`, counted", self.shown_view(view), shown(&frame.0)))
+        } else if self.response_pattern(&frame.0) && head_name(arm_pattern(&frame.0)).is_some_and(|h| self.is_constructor(h)) {
+            (apply_e("$measure", vec![apply_e("filter", vec![frame.0.clone(), view.clone()], span)], span), format!("the messages of `{}` matching `{}`, counted", self.shown_view(view), written(&frame.0)))
         } else {
             (apply_e("$measure", vec![frame.0.clone()], span), format!("`{}`, measured (a log's length, or a count as it stands; one that goes back advances by nothing)", self.shown_view(&frame.0)))
         };
@@ -2652,7 +2675,7 @@ impl<'a> Design<'a> {
         self.elapsed.push(Elapsed { state, binders: typed.clone(), waiting: waiting.clone(), measure, bound: frame.1.clone() });
         self.basis.responses.insert(name.to_string(), format!(
             "frame: {frame_text}; bound: {} advances; an obligation starts when `{}` becomes true and is answered when `{}` holds a message matching `{}` (the tool keeps how far the frame advanced while it waits)",
-            shown(&frame.1), starts, self.shown_view(view), shown(outcomes)
+            shown(&frame.1), starts, self.shown_view(view), written(outcomes)
         ));
         self.loop_check(name, contract, owner, body, close(waiting.clone(), &typed), close(answered, &typed), span);
         close(apply_e("$within", vec![waiting, elapsed, frame.1.clone()], span), &typed)
@@ -2749,6 +2772,8 @@ impl<'a> Design<'a> {
     /// A trigger written as a pattern of messages (as against a condition).
     fn response_pattern(&self, p: &Expr) -> bool {
         match &p.kind {
+            // A predicate, `pattern -> condition`: a pattern of messages with a condition.
+            ExprKind::ArmFn { pattern, .. } => self.response_pattern(pattern),
             ExprKind::Binary { op: BinaryOp::Or, left, right } => self.response_pattern(left) && self.response_pattern(right),
             ExprKind::Choice(xs) => xs.iter().all(|x| self.response_pattern(x)),
             ExprKind::Placeholder(_) => true,
@@ -2788,6 +2813,18 @@ impl<'a> Design<'a> {
 
     /// The type of the constructor field `x` is written in, somewhere in `e`.
     fn field_type_of(&self, x: &str, e: &Expr) -> Option<TypeExpr> {
+        // `read(y, _) -> y == x`: `x` compared with a name the pattern binds has that name's type.
+        if let ExprKind::ArmFn { pattern, body } = &e.kind {
+            let mut found = None;
+            compared_with(body, x, &mut |y| {
+                if found.is_none() {
+                    found = self.field_type_of(y, pattern);
+                }
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
         if let ExprKind::Apply { function, args } = &e.kind {
             if let Some(c) = head_name(function) {
                 if let Some(alts) = self.ctor_sum.get(c).and_then(|sum| self.sums.get(sum)) {
@@ -5186,4 +5223,47 @@ fn pattern_names(p: &Expr) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The pattern of a predicate (`P` of `P -> condition`, or of a test written out, `x -> match x
+/// P -> b _ -> false end`), or `e` itself.
+fn arm_pattern(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::ArmFn { pattern, body } => crate::sequences::test_pattern(pattern, body).unwrap_or(pattern),
+        _ => e,
+    }
+}
+
+/// Each name `x` is compared with by `==` in `e` (either side).
+fn compared_with(e: &Expr, x: &str, f: &mut dyn FnMut(&str)) {
+    if let ExprKind::Binary { op: BinaryOp::Eq, left, right } = &e.kind {
+        match (&left.kind, &right.kind) {
+            (ExprKind::Name(a), ExprKind::Name(b)) if b == x => f(a),
+            (ExprKind::Name(a), ExprKind::Name(b)) if a == x => f(b),
+            _ => {}
+        }
+    }
+    for c in e.children() {
+        compared_with(c, x, f);
+    }
+}
+
+/// `e` without the constructors of merged views the tool wraps patterns in
+/// (`sent-of-merged-1(pay(x)) -> x == p` is the author's `pay(x) -> x == p`).
+fn unwrapped(e: &Expr, merged: &HashSet<String>) -> Expr {
+    if let ExprKind::Apply { function, args } = &e.kind {
+        if let (Some(c), [a]) = (head_name(function), args.as_slice()) {
+            if merged.contains(c) {
+                return unwrapped(&a.value, merged);
+            }
+        }
+    }
+    e.map_children(&mut |c| unwrapped(c, merged))
+}
+
+/// The view a pattern of a merged view's messages is about: `sent` for `sent-of-merged-1(x) -> ...`.
+fn merged_source(e: &Expr, merged: &HashSet<String>) -> Option<String> {
+    let p = arm_pattern(e);
+    let c = head_name(p).filter(|c| merged.contains(*c) && matches!(p.kind, ExprKind::Apply { .. }))?;
+    c.split_once("-of-merged-").map(|(v, _)| v.to_string())
 }

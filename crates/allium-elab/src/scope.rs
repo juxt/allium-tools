@@ -76,6 +76,9 @@ pub(crate) fn check(spec: &Spec, libs: &[LibraryFile]) -> Vec<ElabError> {
 }
 
 /// The sums of the spec and its libraries, the spec's first.
+/// Every sum's alternatives with their fields, by the sum's name.
+type Sums = HashMap<String, Vec<(String, Vec<String>)>>;
+
 fn all_sums(spec: &Spec, libs: &[LibraryFile]) -> Sums {
     let mut sums: Sums = HashMap::new();
     for s in std::iter::once(spec).chain(libs.iter().map(|l| &l.spec)) {
@@ -236,27 +239,6 @@ pub fn total_filters(src: &str, libs: &[LibraryFile]) -> Result<(String, Vec<usi
     }
     lines.reverse();
     Ok((out, lines))
-}
-
-/// `x -> match x P -> b _ -> false end` read as the arm `P -> b` every later stage reads, so the
-/// test written out elaborates as the arm it replaces (decided 2026-12-17; the internal form,
-/// never written). A test whose body is `true` (the written-out `filter(granted(_))`, core forms
-/// Q6) keeps its own reading.
-fn total_test_as_arm(e: &Expr) -> Option<Expr> {
-    let ExprKind::ArmFn { pattern, body } = &e.kind else { return None };
-    let ExprKind::Name(x) = &pattern.kind else { return None };
-    let ExprKind::Match { scrutinee, arms } = &body.kind else { return None };
-    if !matches!(&scrutinee.kind, ExprKind::Name(y) if y == x) {
-        return None;
-    }
-    let [a, rest] = arms.as_slice() else { return None };
-    if !matches!(&rest.pattern.kind, ExprKind::Name(n) if n == "_") || !matches!(&rest.body.kind, ExprKind::Name(n) if n == "false") {
-        return None;
-    }
-    if matches!(&a.body.kind, ExprKind::Name(n) if n == "true" || n == "false") || mentions(&a.pattern, x) || mentions(&a.body, x) {
-        return None;
-    }
-    Some(Expr { kind: ExprKind::ArmFn { pattern: Box::new(a.pattern.clone()), body: Box::new(a.body.clone()) }, span: e.span })
 }
 
 /// The names an expression refers to (a superset: binders are left in, which is harmless here,
@@ -1614,36 +1596,6 @@ fn read_aliases(spec: &mut Spec, comps: &HashMap<String, &Component>) -> Vec<Ela
     errors
 }
 
-// ---- Comparisons written as comparisons, read into the internal form --------------------------
-
-/// After the check: a predicate that compares the parts a pattern takes apart with values in
-/// scope, `debited(q, _, _) -> q = p` or `d -> d.p = p`, read into the composition's and the
-/// elaborator's internal form, where a pattern's part may be a value it must equal
-/// (`debited(p, _, _)`). The author's text never contains that form (the check refuses it); the
-/// tool builds it here so that what is elaborated is the same term as before the rule
-/// (2026-12-16).
-pub(crate) fn comparisons_as_patterns(spec: &mut Spec) {
-    let sums = sums_of(spec);
-    for item in &mut spec.items {
-        match item {
-            Item::Member(m) => member_desugar(m, &sums, &mut Vec::new()),
-            Item::Component(c) => {
-                let mut env: Vec<(String, TypeExpr)> = c.header().iter().filter_map(|p| p.ty.clone().map(|t| (p.name.text.clone(), t))).collect();
-                for m in &mut c.members {
-                    member_desugar(m, &sums, &mut env);
-                }
-            }
-            Item::Proof(p) => {
-                for b in &mut p.blocks {
-                    let mut env = typed(&b.params);
-                    b.body = desugar_expr(&b.body, &sums, &mut env);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Every sum's alternatives with their fields, by the sum's name.
 fn sums_of(spec: &Spec) -> HashMap<String, Vec<(String, Vec<String>)>> {
     let mut out = HashMap::new();
@@ -1660,46 +1612,6 @@ fn sums_of(spec: &Spec) -> HashMap<String, Vec<(String, Vec<String>)>> {
         }
     }
     out
-}
-
-fn typed(ps: &[Param]) -> Vec<(String, TypeExpr)> {
-    ps.iter().filter_map(|p| p.ty.clone().map(|t| (p.name.text.clone(), t))).collect()
-}
-
-type Sums = HashMap<String, Vec<(String, Vec<String>)>>;
-
-fn member_desugar(m: &mut Member, sums: &Sums, env: &mut Vec<(String, TypeExpr)>) {
-    let mark = env.len();
-    match m {
-        Member::Claim(c) => {
-            if let Some(b) = &mut c.body {
-                *b = desugar_expr(b, sums, env);
-            }
-        }
-        Member::Definition(d) => {
-            env.extend(typed(&d.params));
-            d.body = desugar_expr(&d.body, sums, env);
-        }
-        Member::Supply(s) => {
-            env.extend(typed(&s.params));
-            s.body = desugar_expr(&s.body, sums, env);
-        }
-        Member::Given(g) => {
-            if let Some(ps) = &g.params {
-                env.extend(typed(ps));
-            }
-            g.narrowed = g.narrowed.iter().map(|x| desugar_expr(x, sums, env)).collect();
-            if let Some(w) = &mut g.where_clause {
-                *w = desugar_expr(w, sums, env);
-            }
-        }
-        _ => {}
-    }
-    env.truncate(mark);
-}
-
-fn name_expr(n: &str, span: Span) -> Expr {
-    Expr { kind: ExprKind::Name(n.to_string()), span }
 }
 
 /// The element type of a sequence written `x` (a name with a declared type `Sequence(T)` or
@@ -1720,207 +1632,5 @@ fn element_ctor(seq: &Expr, sums: &Sums, env: &[(String, TypeExpr)]) -> Option<(
             }
             _ => return None,
         }
-    }
-}
-
-/// `a or b or c` as its disjuncts.
-fn disjuncts(e: &Expr) -> Vec<&Expr> {
-    match &e.kind {
-        ExprKind::Binary { op: BinaryOp::Or, left, right } => {
-            let mut v = disjuncts(left);
-            v.extend(disjuncts(right));
-            v
-        }
-        _ => vec![e],
-    }
-}
-
-/// `a and b and c` as its conjuncts.
-fn conjuncts(e: &Expr) -> Vec<&Expr> {
-    match &e.kind {
-        ExprKind::Binary { op: BinaryOp::And, left, right } => {
-            let mut v = conjuncts(left);
-            v.extend(conjuncts(right));
-            v
-        }
-        _ => vec![e],
-    }
-}
-
-fn mentions(e: &Expr, n: &str) -> bool {
-    matches!(&e.kind, ExprKind::Name(x) if x == n) || e.children().iter().any(|c| mentions(c, n))
-}
-
-/// The names a pattern binds (not constructors: the names `ctors` does not hold).
-fn pattern_names(p: &Expr, ctors: &HashSet<String>, out: &mut Vec<String>) {
-    match &p.kind {
-        ExprKind::Name(n) if n != "_" && !ctors.contains(n) => out.push(n.clone()),
-        ExprKind::Apply { args, .. } => args.iter().for_each(|a| pattern_names(&a.value, ctors, out)),
-        ExprKind::Choice(xs) => xs.iter().for_each(|x| pattern_names(x, ctors, out)),
-        ExprKind::Binary { op: BinaryOp::Or, left, right } => {
-            pattern_names(left, ctors, out);
-            pattern_names(right, ctors, out);
-        }
-        _ => {}
-    }
-}
-
-fn replace_name(p: &Expr, n: &str, by: &Expr) -> Expr {
-    match &p.kind {
-        ExprKind::Name(x) if x == n => by.clone(),
-        _ => p.map_children(&mut |c| replace_name(c, n, by)),
-    }
-}
-
-/// A predicate in the comparison form, read into the internal pattern form, or as it was.
-fn predicate_desugar(p: &Expr, seq: Option<&Expr>, sums: &Sums, env: &[(String, TypeExpr)]) -> Expr {
-    // `not(predicate)`: the opposite of the predicate read in place.
-    if let ExprKind::Not(inner) = &p.kind {
-        let d = predicate_desugar(inner, seq, sums, env);
-        return Expr { kind: ExprKind::Not(Box::new(d)), span: p.span };
-    }
-    let ExprKind::ArmFn { pattern, body } = &p.kind else { return p.clone() };
-    let ctors: HashSet<String> = sums.values().flat_map(|a| a.iter().map(|(c, _)| c.clone())).chain(core_names::CORE_CONSTRUCTORS.iter().map(|s| s.to_string())).collect();
-    // `d -> d.f = e and ...` (or one `d.f <> e`), on a sequence of a sum with one alternative.
-    if let ExprKind::Name(d) = &pattern.kind {
-        let Some((ctor, fields)) = seq.and_then(|s| element_ctor(s, sums, env)) else { return p.clone() };
-        let cs = conjuncts(body);
-        let negated = cs.len() == 1 && matches!(&cs[0].kind, ExprKind::Binary { op: BinaryOp::NotEq, .. });
-        let mut args: Vec<Expr> = fields.iter().map(|_| name_expr("_", p.span)).collect();
-        for c in &cs {
-            let ExprKind::Binary { op: BinaryOp::Eq | BinaryOp::NotEq, left, right } = &c.kind else { return p.clone() };
-            if matches!(&c.kind, ExprKind::Binary { op: BinaryOp::NotEq, .. }) != negated {
-                return p.clone();
-            }
-            let ExprKind::Field { target, field } = &left.kind else { return p.clone() };
-            if !matches!(&target.kind, ExprKind::Name(t) if t == d) || mentions(right, d) {
-                return p.clone();
-            }
-            let Some(i) = fields.iter().position(|f| f == field) else { return p.clone() };
-            if !matches!(&args[i].kind, ExprKind::Name(n) if n == "_") {
-                return p.clone();
-            }
-            args[i] = (**right).clone();
-        }
-        let f = name_expr(&ctor, p.span);
-        let pat = if args.is_empty() { f } else { Expr { kind: ExprKind::Apply { function: Box::new(f), args: args.into_iter().map(|value| Arg { label: None, value }).collect() }, span: p.span } };
-        return if negated { Expr { kind: ExprKind::Not(Box::new(pat)), span: p.span } } else { pat };
-    }
-    // `C(q, _) -> q = e and ...`: each name the pattern binds, compared with a value that does
-    // not mention the pattern's names, put in place.
-    let mut bound = Vec::new();
-    pattern_names(pattern, &ctors, &mut bound);
-    if bound.is_empty() {
-        return p.clone();
-    }
-    // `C(x, _) -> x = t or x = u`: one pattern per disjunct, each comparison put in place.
-    let disjuncts = disjuncts(body);
-    if disjuncts.len() > 1 {
-        let mut alts = Vec::new();
-        for d in &disjuncts {
-            let mut pat = (**pattern).clone();
-            let mut left = bound.clone();
-            for c in conjuncts(d) {
-                let ExprKind::Binary { op: BinaryOp::Eq, left: l, right } = &c.kind else { return p.clone() };
-                let ExprKind::Name(q) = &l.kind else { return p.clone() };
-                if !left.contains(q) || bound.iter().any(|b| mentions(right, b)) {
-                    return p.clone();
-                }
-                pat = replace_name(&pat, q, right);
-                left.retain(|b| b != q);
-            }
-            if !left.is_empty() {
-                return p.clone();
-            }
-            alts.push(pat);
-        }
-        return Expr { kind: ExprKind::Choice(alts), span: p.span };
-    }
-    let mut pat = (**pattern).clone();
-    let mut rest = Vec::new();
-    for c in conjuncts(body) {
-        let taken = match &c.kind {
-            ExprKind::Binary { op: BinaryOp::Eq, left, right } => match &left.kind {
-                ExprKind::Name(q) if bound.contains(q) && !bound.iter().any(|b| mentions(right, b)) => {
-                    pat = replace_name(&pat, q, right);
-                    bound.retain(|b| b != q);
-                    true
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if !taken {
-            rest.push(c.clone());
-        }
-    }
-    if rest.is_empty() {
-        pat
-    } else {
-        let body = rest.into_iter().reduce(|a, b| Expr { span: a.span, kind: ExprKind::Binary { op: BinaryOp::And, left: Box::new(a), right: Box::new(b) } }).unwrap();
-        Expr { kind: ExprKind::ArmFn { pattern: Box::new(pat), body: Box::new(body) }, span: p.span }
-    }
-}
-
-fn desugar_expr(e: &Expr, sums: &Sums, env: &mut Vec<(String, TypeExpr)>) -> Expr {
-    match &e.kind {
-        ExprKind::Quantified { quantifier, binders, body } => {
-            let mark = env.len();
-            env.extend(typed(binders));
-            let body = desugar_expr(body, sums, env);
-            env.truncate(mark);
-            Expr { kind: ExprKind::Quantified { quantifier: *quantifier, binders: binders.clone(), body: Box::new(body) }, span: e.span }
-        }
-        // `s |> f(args)`: the predicates of `f` read along `s`.
-        ExprKind::Binary { op: BinaryOp::Pipe, left, right } => {
-            let left_d = desugar_expr(left, sums, env);
-            let right_d = match &right.kind {
-                ExprKind::Apply { function, args } if is_predicate_combinator(function) => {
-                    let n = predicate_args(function, args.len());
-                    let args = args
-                        .iter()
-                        .enumerate()
-                        .map(|(i, a)| {
-                            let v = desugar_expr(&a.value, sums, env);
-                            let v = if is_filter(function) { total_test_as_arm(&v).unwrap_or(v) } else { v };
-                            Arg { label: a.label.clone(), value: if i < n { predicate_desugar(&v, Some(left), sums, env) } else { v } }
-                        })
-                        .collect();
-                    Expr { kind: ExprKind::Apply { function: function.clone(), args }, span: right.span }
-                }
-                _ => desugar_expr(right, sums, env),
-            };
-            Expr { kind: ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(left_d), right: Box::new(right_d) }, span: e.span }
-        }
-        ExprKind::Apply { function, args } if is_predicate_combinator(function) => {
-            let n = predicate_args(function, args.len());
-            let args = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    let v = desugar_expr(&a.value, sums, env);
-                    let v = if is_filter(function) { total_test_as_arm(&v).unwrap_or(v) } else { v };
-                    Arg { label: a.label.clone(), value: if i < n { predicate_desugar(&v, None, sums, env) } else { v } }
-                })
-                .collect();
-            Expr { kind: ExprKind::Apply { function: function.clone(), args }, span: e.span }
-        }
-        _ => e.map_children(&mut |c| desugar_expr(c, sums, env)),
-    }
-}
-
-fn is_filter(f: &Expr) -> bool {
-    matches!(&f.kind, ExprKind::Name(n) if n == "filter")
-}
-
-fn is_predicate_combinator(f: &Expr) -> bool {
-    matches!(&f.kind, ExprKind::Name(n) if matches!(n.as_str(), "filter" | "contains" | "all" | "take-while" | "responds"))
-}
-
-/// How many leading arguments of the combinator are predicates.
-fn predicate_args(f: &Expr, n: usize) -> usize {
-    match &f.kind {
-        ExprKind::Name(h) if h == "responds" => 2.min(n),
-        _ => n,
     }
 }

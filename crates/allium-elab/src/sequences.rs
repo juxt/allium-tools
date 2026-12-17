@@ -315,7 +315,7 @@ impl<'s> Elab<'s> {
         let f = if every {
             let x = self.core.fresh_local("m", a.clone());
             self.core.lam(x, core::cnst("Bool.true"))
-        } else if self.pattern_like(frame) && head_of(frame).is_some_and(|h| self.pattern_ctor(h).is_some()) {
+        } else if self.pattern_like(frame) && head_of(predicate_pattern(frame)).is_some_and(|h| self.pattern_ctor(h).is_some()) {
             self.predicate(cx, frame, a)?
         } else {
             return Err(self.le(cx, frame.span, format!(
@@ -759,8 +759,23 @@ impl<'s> Elab<'s> {
         let mark = cx.locals.len();
         // `filter(acked(t) -> account(t) = a)` (2026-12-12): a match arm giving a truth value
         // keeps the messages its pattern matches and its condition holds for.
+        // `not(pay(x) -> x == p)`: the opposite of the predicate.
+        if let ExprKind::Not(inner) = &pat.kind {
+            if let ExprKind::ArmFn { pattern, body } = &inner.kind {
+                let body = (**body).clone();
+                let r = self.select_match(cx, core::local(x), a.clone(), pattern, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |this, cx| this.test(cx, &body));
+                cx.locals.truncate(mark);
+                return Ok(self.core.lam(x, core::app(core::cnst("Bool.not"), r?)));
+            }
+        }
         if let ExprKind::ArmFn { pattern, body } = &pat.kind {
             let body = (**body).clone();
+            // `d -> d.p == p`, `d` a message of a sum of one alternative: taken apart, as the
+            // pattern `debited(x, _, _) -> x == p` takes it, so both are one term.
+            if let Some(r) = self.whole_then_fields(cx, x, a, pattern, &body) {
+                cx.locals.truncate(mark);
+                return Ok(self.core.lam(x, r?));
+            }
             let r = self.select_match(cx, core::local(x), a.clone(), pattern, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |this, cx| this.test(cx, &body));
             cx.locals.truncate(mark);
             return Ok(self.core.lam(x, r?));
@@ -768,6 +783,30 @@ impl<'s> Elab<'s> {
         let r = self.select_match(cx, core::local(x), a.clone(), pat, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |_, _| Ok(core::cnst("Bool.true")));
         cx.locals.truncate(mark);
         Ok(self.core.lam(x, r?))
+    }
+
+    /// `d -> body` with `d` of a spec's sum of one alternative: `d` bound to the message, the
+    /// message taken apart by its one constructor, and `d.f` in `body` read as the field bound
+    /// there. None where `d` is not such a name (`_`, a constructor, or another type).
+    fn whole_then_fields(&mut self, cx: &mut Cx, x: u32, a: &Ex, pattern: &Expr, body: &Expr) -> Option<R<Ex>> {
+        let ExprKind::Name(d) = &pattern.kind else { return None };
+        if d == "_" || !self.is_unbound(cx, d) {
+            return None;
+        }
+        let (ind, params, ctors) = self.inductive_of(a)?;
+        let [c] = ctors.as_slice() else { return None };
+        let info = self.ctors.values().find(|i| i.kname == c.as_str())?.clone();
+        let d = d.clone();
+        let span = pattern.span;
+        let bool_ty = core::cnst("Bool");
+        Some(self.bind(cx, &d, &core::local(x), a, &mut |this, cx| {
+            this.case_on(cx, core::local(x), a, &ind, &params, std::slice::from_ref(c), &bool_ty, span, &mut |this, cx, _, fields| {
+                cx.fields_of.push((x, info.fields.iter().cloned().zip(fields.iter().copied()).collect()));
+                let r = this.test(cx, body);
+                cx.fields_of.pop();
+                r
+            })
+        }))
     }
 
     /// A match arm used as a function on `a`: `λ m. some(body)` where the pattern matches, else
@@ -1050,6 +1089,13 @@ impl<'s> Elab<'s> {
     }
 
     fn arm_body(&mut self, cx: &mut Cx, body: &Expr, out: &Ex) -> R<Ex> {
+        // An arm of a `match` read as a test: its body is decided as a truth value, as the
+        // body of `pattern -> condition` is.
+        if std::mem::replace(&mut self.arm_tests, false) {
+            let r = self.test(cx, body);
+            self.arm_tests = true;
+            return r;
+        }
         let (t, ty) = self.expr(cx, body)?;
         self.coerce(cx, t, &ty, out, body.span, body)
     }
@@ -1292,7 +1338,7 @@ impl<'s> Elab<'s> {
     pub(crate) fn test(&mut self, cx: &mut Cx, e: &Expr) -> R<Ex> {
         let b = |n: &str| core::cnst(n);
         match &e.kind {
-            ExprKind::Name(n) if (n == "true" || n == "false") && self.is_unbound(cx, n) => Ok(b(if n == "true" { "Bool.true" } else { "Bool.false" })),
+            ExprKind::Name(n) if (n == "true" || n == "false") && !cx.locals.iter().any(|(x, _)| x == n) => Ok(b(if n == "true" { "Bool.true" } else { "Bool.false" })),
             ExprKind::Name(n) if cx.truths.iter().any(|(t, _)| t == n) => Ok(cx.truths.iter().rev().find(|(t, _)| t == n).unwrap().1.clone()),
             ExprKind::Not(x) => Ok(core::app(b("Bool.not"), self.test(cx, x)?)),
             // `s |> contains(p)` and `s |> all(p)`, computed (2026-12-13: the condition that
@@ -1346,6 +1392,28 @@ impl<'s> Elab<'s> {
                     core::apps(core::cnst_l("Decision.rec", 1), [p, motive, yes, no, core::apps(dec, [x, y])])
                 };
                 Ok(if *op == BinaryOp::NotEq { core::app(b("Bool.not"), eq) } else { eq })
+            }
+            // `match m P -> b _ -> false end` (a test written out, decided 2026-12-17): each arm's
+            // body a test, the match deciding which applies.
+            ExprKind::Match { scrutinee, arms } => {
+                let (st, sty) = self.expr(cx, scrutinee)?;
+                let w = self.core.whnf(&sty);
+                if matches!(&*w, E::Sort(l) if l.is_zero().unwrap_or(false)) {
+                    let c = self.test(cx, scrutinee)?;
+                    let arm_for = |want: &str| arms.iter().find(|a| matches!(&a.pattern.kind, ExprKind::Name(n) if n == want || n == "_"));
+                    let (Some(t), Some(f)) = (arm_for("true"), arm_for("false")) else {
+                        return Err(self.le(cx, e.span, "a match on a truth value must cover `true` and `false`"));
+                    };
+                    let (tt, ft) = (self.test(cx, &t.body)?, self.test(cx, &f.body)?);
+                    let bv = self.core.fresh_local("_", b("Bool"));
+                    let motive = self.core.lam(bv, b("Bool"));
+                    return Ok(core::apps(core::cnst_l("Bool.rec", 1), [motive, ft, tt, c]));
+                }
+                let arms: Vec<(&Expr, &Expr)> = arms.iter().map(|a| (&a.pattern, &a.body)).collect();
+                let prev = std::mem::replace(&mut self.arm_tests, true);
+                let r = self.match_arms(cx, e, st, sty, &arms, &b("Bool"));
+                self.arm_tests = prev;
+                r
             }
             _ => Err(self.le(cx, e.span, format!(
                 "a `match` on a truth value decides it from comparisons and equalities joined by `and`, `or` and `not`; `{}` is not one of these",
@@ -1432,7 +1500,7 @@ fn filtered_by_shape(s: &Expr, pattern: &Expr) -> bool {
         match f.as_str() {
             "filter" => {
                 let pat = match &pred.kind {
-                    ExprKind::ArmFn { pattern, .. } => &**pattern,
+                    ExprKind::ArmFn { pattern, body } => test_pattern(pattern, body).unwrap_or(pattern),
                     _ => pred,
                 };
                 let alts: Vec<&Expr> = match &pat.kind {
@@ -1449,6 +1517,27 @@ fn filtered_by_shape(s: &Expr, pattern: &Expr) -> bool {
         }
     }
     false
+}
+
+/// The pattern a test written out keeps (`m -> match m P -> b _ -> false end` keeps only what
+/// `P` matches): `P`.
+pub(crate) fn test_pattern<'e>(x: &Expr, body: &'e Expr) -> Option<&'e Expr> {
+    let ExprKind::Name(x) = &x.kind else { return None };
+    let ExprKind::Match { scrutinee, arms } = &body.kind else { return None };
+    if !matches!(&scrutinee.kind, ExprKind::Name(y) if y == x) {
+        return None;
+    }
+    let [a, rest] = arms.as_slice() else { return None };
+    let falls = matches!(&rest.pattern.kind, ExprKind::Name(n) if n == "_") && matches!(&rest.body.kind, ExprKind::Name(n) if n == "false");
+    falls.then_some(&a.pattern)
+}
+
+/// The pattern of a predicate (`P -> condition`, or a test written out), or `p` itself.
+fn predicate_pattern(p: &Expr) -> &Expr {
+    match &p.kind {
+        ExprKind::ArmFn { pattern, body } => test_pattern(pattern, body).unwrap_or(pattern),
+        _ => p,
+    }
 }
 
 /// `answered(x, paid)` as the shape `answered(_, _)`.
