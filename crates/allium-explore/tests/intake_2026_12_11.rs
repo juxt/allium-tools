@@ -123,7 +123,9 @@ fn conserved_is_gone_and_one_entry_per_transfer_holds() {
             for ack in ["on-take", "on-applied"] {
                 // Proved for every size with a transactional store and the dual write, through
                 // lockstep (proof first, 2026-12-12); no violation within the scope elsewhere.
-                let want = if (store, out) == ("TransactionalStore", "payments-out") { Word::Holds } else { Word::NoViolationWithin };
+                // The proof rests on the `where` of `key` and on placeholders, so it is proved
+                // assuming them (PRIN-11 as amended 2026-12-16: weakness is contagious).
+                let want = if (store, out) == ("TransactionalStore", "payments-out") { Word::HoldsAssuming } else { Word::NoViolationWithin };
                 assert_eq!(cell(l, "same-entry-for-each-transfer", store, out, ack).word, want, "{store}, {out}, {ack}");
             }
         }
@@ -140,8 +142,12 @@ fn lockstep_one_way_holds_with_a_transactional_store() {
         for ack in ["on-take", "on-applied"] {
             // Proved for every size with the dual write (proof first, 2026-12-12); with the outbox,
             // whose relays may repeat a message, no violation within the scope.
-            let want = if out == "payments-out" { Word::Holds } else { Word::NoViolationWithin };
-            assert_eq!(cell(l, "lockstep", "TransactionalStore", out, ack).word, want, "{out}, {ack}");
+            let want = if out == "payments-out" { Word::HoldsAssuming } else { Word::NoViolationWithin };
+            let v = cell(l, "lockstep", "TransactionalStore", out, ack);
+            assert_eq!(v.word, want, "{out}, {ack}");
+            if want == Word::HoldsAssuming {
+                assert!(v.assuming.iter().any(|a| a == "the `where` of key (asserted, not proved)"), "{:?}", v.assuming);
+            }
         }
     }
     let v = cell(l, "lockstep", "VolatileStore", "payments-out", "on-applied");

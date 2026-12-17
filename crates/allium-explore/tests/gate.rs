@@ -35,8 +35,10 @@ fn the_design_space_table_matches_the_expectations() {
         // record), transactional holds for every size.
         assert_eq!(word_len(&cell(l, "exactly-once", "VolatileStore", ack)), (F, Some(6)), "{ack}");
         assert_eq!(word_len(&cell(l, "exactly-once", "DurableStore", ack)), (F, Some(6)), "{ack}");
-        assert_eq!(cell(l, "exactly-once", "TransactionalStore", ack).word, Word::Holds, "{ack}");
-        assert_eq!(cell(l, "lockstep", "TransactionalStore", ack).word, Word::Holds, "{ack}");
+        // Proved assuming the `where` of `to` (and of `key`): weakness is contagious (PRIN-11 as
+        // amended 2026-12-16).
+        assert_eq!(cell(l, "exactly-once", "TransactionalStore", ack).word, Word::HoldsAssuming, "{ack}");
+        assert_eq!(cell(l, "lockstep", "TransactionalStore", ack).word, Word::HoldsAssuming, "{ack}");
         // conserved: a volatile restart empties the balances at once; a durable restart can keep
         // the debit without the credit; transactional: no violation within the scope (no proof:
         // the kernel library has no lemmas about finite sums yet).
@@ -48,7 +50,8 @@ fn the_design_space_table_matches_the_expectations() {
             // undoes it), fails under on-take (acknowledged before it is applied).
             let a = cell(l, "acked-means-applied", store, ack);
             if ack == "on-applied" {
-                assert_eq!(a.word, Word::Holds, "{store}");
+                assert_eq!(a.word, Word::HoldsAssuming, "{store}");
+                assert!(a.assuming.iter().any(|x| x == "the `where` of to (asserted, not proved)"), "{:?}", a.assuming);
             } else {
                 assert_eq!(word_len(&a), (F, Some(3)), "{store}");
             }
@@ -183,5 +186,5 @@ fn the_json_ledger_carries_trust_and_what_would_raise_confidence() {
     for key in ["\"trust\"", "\"to_raise_confidence\"", "\"obligations_open\"", "\"scope_options\"", "\"scope_is_default\"", "\"cells_by_trust\"", "\"timing_ms\""] {
         assert!(j.contains(key), "missing {key}");
     }
-    assert!(j.contains("\"trust\": \"proof\"") && j.contains("\"trust\": \"counterexample\"") && j.contains("\"trust\": \"search-within-scope\""));
+    assert!(j.contains("\"trust\": \"proof-assuming\"") && j.contains("\"trust\": \"counterexample\"") && j.contains("\"trust\": \"search-within-scope\""));
 }
