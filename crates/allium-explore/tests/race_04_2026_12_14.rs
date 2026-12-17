@@ -123,6 +123,27 @@ fn emitted_is_an_error_pointing_to_the_published_views() {
     assert!(errs.contains("`emitted(...)` is withdrawn"), "{errs}");
 }
 
+/// Why: no silent arguments (S-12, scoping stock-take SC-2). A parameter of the contract read
+/// bare inside a claim over two runs used to be read silently as the first run's; it must be read
+/// through a run, so the reader never has to guess which.
+#[test]
+fn a_bare_parameter_in_a_claim_over_runs_is_an_error() {
+    let src = SPEC.replace("(first-arrivals(r1.arrived) == first-arrivals(r2.arrived)", "(first-arrivals(arrived) == first-arrivals(r2.arrived)");
+    assert_ne!(src, SPEC);
+    let errs = errors_of(&src);
+    assert!(errs.contains("`arrived` is a parameter of `Bank`; in a claim over runs, read it through a run (`r1.arrived`)"), "{errs}");
+}
+
+/// Why: a call uses only the labels its header declares (S-12, scoping stock-take SC-3); a
+/// misspelt label is an error, never an argument silently dropped or inferred.
+#[test]
+fn a_label_the_header_does_not_declare_is_an_error() {
+    let src = SPEC.replace("ledger := ledger, window := window,", "ledger := ledger, windw := window,");
+    assert_ne!(src, SPEC);
+    let errs = errors_of(&src);
+    assert!(errs.contains("`PaymentServer` has no parameter `windw`"), "{errs}");
+}
+
 #[test]
 fn a_view_a_provider_does_not_publish_is_an_error() {
     let src = SPEC.replace("outcomes := outcomes.appended)", "outcomes := outcomes.kept)");

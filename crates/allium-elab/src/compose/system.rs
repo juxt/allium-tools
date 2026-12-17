@@ -1897,7 +1897,7 @@ impl<'a> Design<'a> {
                     };
                     let body = &merged;
                     // A claim across runs (PRIN-13): `every r1, r2 : Run(Self). ...`.
-                    let body = &match self.two_run(&name, body, &sub, &cdecl) {
+                    let body = &match self.two_run(&name, body, &sub, &cdecl, &k.name.text) {
                         Ok(Some(b)) => {
                             self.sources.push((u.clone(), k.name.text.clone(), c.name.text.clone(), name.clone()));
                             self.claims.insert(name.clone(), ClaimOwner::Contract { contract: k.name.text.clone() });
@@ -2415,7 +2415,7 @@ impl<'a> Design<'a> {
     /// in run `r1`: the state keeping its view; `r2.x` is a second copy of that state, which the
     /// explorer fills from a second run (self-composition: every pair of runs within the scope).
     /// The steps never write the copies, so the claim is checked on pairs of runs only.
-    fn two_run(&mut self, name: &str, body: &Expr, sub: &HashMap<String, Expr>, decl: &str) -> Result<Option<Expr>, ElabError> {
+    fn two_run(&mut self, name: &str, body: &Expr, sub: &HashMap<String, Expr>, decl: &str, contract: &str) -> Result<Option<Expr>, ElabError> {
         let ExprKind::Quantified { quantifier: Quantifier::Every, binders, body: inner } = &body.kind else { return Ok(None) };
         let runs: Vec<&Param> = binders.iter().filter(|b| b.ty.as_ref().is_some_and(|t| t.name.text == "Run")).collect();
         if runs.is_empty() {
@@ -2428,7 +2428,8 @@ impl<'a> Design<'a> {
         let (r1, r2) = (runs[0].name.text.clone(), runs[1].name.text.clone());
         let mut pairs: Vec<(String, String)> = Vec::new();
         let mut failure: Option<ElabError> = None;
-        fn walk(e: &Expr, r1: &str, r2: &str, sub: &HashMap<String, Expr>, pairs: &mut Vec<(String, String)>, failure: &mut Option<ElabError>, decl: &str) -> Expr {
+        #[allow(clippy::too_many_arguments)]
+        fn walk(e: &Expr, r1: &str, r2: &str, sub: &HashMap<String, Expr>, pairs: &mut Vec<(String, String)>, failure: &mut Option<ElabError>, decl: &str, contract: &str) -> Expr {
             if let ExprKind::Field { target, field } = &e.kind {
                 if let ExprKind::Name(r) = &target.kind {
                     if r == r1 || r == r2 {
@@ -2451,14 +2452,20 @@ impl<'a> Design<'a> {
                 if n == r1 || n == r2 {
                     failure.get_or_insert(err(e.span, decl, format!("`{n}` is a run: read a parameter as it was in it, `{n}.x`")));
                 }
+                // No silent arguments (S-12): a parameter that differs between runs is read
+                // through the run it is taken from, never defaulted to the first.
+                if matches!(sub.get(n).map(|x| &x.kind), Some(ExprKind::Name(_))) {
+                    failure.get_or_insert(err(e.span, decl, format!("`{n}` is a parameter of `{contract}`; in a claim over runs, read it through a run (`{r1}.{n}`)")));
+                }
             }
-            e.map_children(&mut |c| walk(c, r1, r2, sub, pairs, failure, decl))
+            e.map_children(&mut |c| walk(c, r1, r2, sub, pairs, failure, decl, contract))
         }
-        let flat = walk(inner, &r1, &r2, sub, &mut pairs, &mut failure, decl);
+        let flat = walk(inner, &r1, &r2, sub, &mut pairs, &mut failure, decl, contract);
         if let Some(e) = failure {
             return Err(e);
         }
-        // Any parameter read without a run is the first run's.
+        // Every parameter that differs between runs was read through a run above; what is left
+        // (values computed from the component's parameters) is the same in both.
         let f = |n: &str| sub.get(n).cloned();
         let flat = self.subst_expr(&flat, &mut Vec::new(), &f);
         for (state, copy) in &pairs {
