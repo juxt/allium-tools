@@ -7,7 +7,9 @@
 //! type shown (Q2 and its follow-up); `action f(x) when ... then ...` becomes the arm `x -> when
 //! ... then ... end` of `action f ... end` (Q5); a pattern guard `some(t) <- e, c` becomes
 //! `e |> any(t -> c)` (Q9); an import list is written `[A, B]`; an entity's identity is read as a
-//! field, `p.key` for `key(p)`.
+//! field, `p.key` for `key(p)`; `on e(p) then ...` becomes the arm `p -> ...` of `on e ... end`,
+//! and a contract's `on e(x : T)` or `action f(x : T)` becomes `on e : T` (handlers are functions
+//! of their event, 2026-12-16).
 //!
 //! The rewrite is textual, so comments and layout elsewhere stay as written; a short arm stays on
 //! its line. Every rewrite is checked: the old text read in the old forms and the new text read in
@@ -103,6 +105,35 @@ pub fn migrate(src: &str, types: BinderTypes) -> Result<Migration, String> {
             notes.push(format!("line {al}: action as arms, `{pattern} -> ... end` inside `action ... end`"));
         }
     }
+    // Handlers likewise: `on e(p) then ...` becomes `on e`, its arm `p -> ...`, `end`.
+    for m in &marks {
+        if let Mark::Handler { on_start, args, pattern, then_start, then_end, last_end } = m {
+            let (ol, oc) = lines.pos(*on_start);
+            let (tl, _) = lines.pos(*then_start);
+            let (ll, _) = lines.pos(*last_end);
+            if let Some((a, b)) = args {
+                edits.push(Edit { start: *a, end: *b, text: String::new(), order: 0 });
+            }
+            let arm = format!("{pattern} ->");
+            edits.push(Edit { start: *then_start, end: *then_end, text: arm.clone(), order: 0 });
+            // The arm is wider than `then` by this much: the lines after it move right with it.
+            let by = arm.chars().count().saturating_sub("then".len());
+            if by > 0 {
+                for l in tl + 1..=ll {
+                    let at = lines.start(l);
+                    if !lines.text(src, l).trim().is_empty() {
+                        edits.push(Edit { start: at, end: at, text: " ".repeat(by), order: i64::MIN });
+                    }
+                }
+                // What follows `then` on its own line moves too (a `match` there, closed below).
+                shifts.push((*then_end, lines.end(src, ll), by));
+            }
+            let (at, end_text) = if ll == ol { (*last_end, " end".to_string()) } else { (lines.end(src, ll), format!("\n{}end", " ".repeat(oc as usize - 1))) };
+            *added.entry("`end` closing a handler").or_default() += end_text.matches('\n').count();
+            edits.push(Edit { start: at, end: at, text: end_text, order: -(*on_start as i64) });
+            notes.push(format!("line {ol}: handler as arms, `{pattern} -> ...` inside `on ... end`"));
+        }
+    }
     let shift_at = |pos: usize| shifts.iter().filter(|(a, b, _)| pos >= *a && pos <= *b).map(|(_, _, n)| *n).sum::<usize>();
     let mut guard_binds = Vec::new();
     // Where a match ending at a byte has its `end` put at the end of the line: a quantifier's `)`
@@ -189,7 +220,15 @@ pub fn migrate(src: &str, types: BinderTypes) -> Result<Migration, String> {
                 edits.push(Edit { start: at, end: at, text: closes, order: -(*start as i64) });
             }
             Mark::GuardBind { .. } => guard_binds.push(m.clone()),
-            Mark::Action { .. } => {}
+            Mark::TypedEvent { open, close_end, single } => {
+                let (l, _) = lines.pos(*open);
+                match single {
+                    Some((a, b)) => edits.push(Edit { start: *open, end: *close_end, text: format!(" : {}", &src[*a..*b]), order: 0 }),
+                    None => edits.push(Edit { start: *open, end: *open, text: " : ".into(), order: 0 }),
+                }
+                notes.push(format!("line {l}: an event stated by its type, `: ...`, not by typed names"));
+            }
+            Mark::Action { .. } | Mark::Handler { .. } => {}
         }
     }
     // An entity's identity read as a field: `key(p)` is `p.key`.
@@ -288,6 +327,8 @@ fn summarise(marks: &[Mark]) -> Vec<String> {
             Mark::ImportList { .. } => "import list",
             Mark::Action { .. } => "action as arms",
             Mark::GuardBind { .. } => "pattern guard",
+            Mark::TypedEvent { .. } => "event stated by its type",
+            Mark::Handler { .. } => "handler as arms",
         };
         *by.entry(k).or_default() += 1;
     }

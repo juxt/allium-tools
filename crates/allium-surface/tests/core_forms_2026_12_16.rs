@@ -247,3 +247,23 @@ fn the_migration_adds_no_end_to_a_match_already_closed() {
     );
     assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
 }
+
+/// The migration rewrites the handler and contract-event forms withdrawn on 2026-12-16 (handlers
+/// are functions of their event), which it used to leave by hand (12 places in allium-rnd's
+/// `store` 5, `log` 4 and `kafka-3-7-1` 5): `on e(p) then ...` becomes the arm `p -> ...` of
+/// `on e ... end`, the lines after it moved with it; a contract's `on e(x : T)` and `action
+/// f(x : T)` become `: T`, or `: (x : T, y : U)` for several names. The result reads with no
+/// error and a second run changes nothing.
+#[test]
+fn the_migration_rewrites_old_handlers_and_typed_events() {
+    let old = "contract RecordStore\n  type Slot\n  type Value(s : Slot)\n  on write(s : Slot, v : Value(s))\n  on append(r : Slot)\n  action hand(c : Slot, r : Slot)\n  action refused(r : Slot)\nend\n\ncomponent Memory satisfies RecordStore\n  state held(s : Slot) : Value(s)? = none\n  state n : Natural = 0\n\n  on write(s, v)\n    then held(s) := some(v),\n         n := n + 1\n\n  on crash\n    then every s. held(s) := none\n\n  on append(r) then ()\n\n  on hand(c, _)\n    then match held(c) = none\n           true  -> n := 0\n           false -> ()\nend\n";
+    let types = |n: &str, _: u32, _: u32| (n == "s").then(|| "Slot".to_string());
+    let m = allium_surface::migrate::migrate(old, &types).unwrap();
+    assert_eq!(
+        m.text,
+        "contract RecordStore\n  type Slot\n  type Value(s : Slot)\n  on write : (s : Slot, v : Value(s))\n  on append : Slot\n  action hand : (c : Slot, r : Slot)\n  action refused : Slot\nend\n\ncomponent Memory satisfies RecordStore\n  state held(s : Slot) : Value(s)? := none\n  state n : Natural := 0\n\n  on write\n    (s, v) -> held(s) := some(v),\n              n := n + 1\n  end\n\n  on crash\n    () -> Slot |> all(s -> held(s) := none)\n  end\n\n  on append r -> () end\n\n  on hand\n    (c, _) -> match held(c) == none\n                true  -> n := 0\n                false -> ()\n              end\n  end\nend\n"
+    );
+    assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
+    let again = allium_surface::migrate::migrate(&m.text, &types).unwrap();
+    assert_eq!(again.text, m.text);
+}

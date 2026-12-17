@@ -176,6 +176,15 @@ pub enum Mark {
     /// `action f(x, y) when ... then ...`: the parameters span `params` (none when there are
     /// none), the first clause starts at `first_clause`, the action ends at `last_end`.
     Action { action_start: usize, params: Option<(usize, usize)>, pattern: String, first_clause: usize, last_end: usize },
+    /// `on write(s : Slot, v : Value(s))` or `action deliver(m : T)` with no clauses, in a
+    /// contract: the event stated by typed names, `open..close_end` the parentheses; `single` the
+    /// type's text where there is one name (it becomes `: T`), none where there are several (they
+    /// become `: (s : Slot, v : Value(s))`).
+    TypedEvent { open: usize, close_end: usize, single: Option<(usize, usize)> },
+    /// `on e(p) then ...` (or `on e then ...`): the event's names span `args`, `then` spans
+    /// `then_start..then_end`, the handler ends at `last_end`; it becomes the arm `pattern -> ...`
+    /// of `on e ... end`.
+    Handler { on_start: usize, args: Option<(usize, usize)>, pattern: String, then_start: usize, then_end: usize, last_end: usize },
     /// `some(t) <- e` in a guard, the conditions after it to the end of the guard.
     GuardBind { start: usize, end: usize, binder: Option<String>, value: (usize, usize), rest: Vec<(usize, usize, bool)> },
 }
@@ -1813,6 +1822,20 @@ impl Parser {
         } else if with.is_some() || self.at_member_start() || self.at_container_boundary() {
             // No clauses: an action a contract publishes, by its event's type (`action deliver :
             // T`); the form with typed names is withdrawn (2026-12-16).
+            if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) && old_forms() {
+                // Read as `action f : T` or `action f : (m : T, n : N)` reads.
+                let (open, close_end) = params_span.unwrap();
+                let (params, single) = match params.as_slice() {
+                    [p] => {
+                        let ty = p.ty.clone().unwrap();
+                        let sp = (ty.span.start, ty.span.end);
+                        (vec![Param { name: Name { text: "_".into(), span: ty.span }, ty: Some(ty) }], Some(sp))
+                    }
+                    _ => (params, None),
+                };
+                mark(Mark::TypedEvent { open, close_end, single });
+                return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+            }
             if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) {
                 let ty = |p: &Param| crate::printer::type_expr(p.ty.as_ref().unwrap());
                 let shown = match params.as_slice() {
@@ -2038,7 +2061,7 @@ impl Parser {
         // `on e(m) then ...`: the withdrawn form; `(` starts an arm (`() ->`, `(s, v) ->`) when
         // `->` follows its `)` (no line break decides, core forms Q8).
         if (self.at_sym("(") && !self.paren_then_arrow()) || self.at_kw("then") {
-            return self.old_input(start, head);
+            return self.old_input(start, at, head, head_expr);
         }
         if self.at_kw("when") {
             return Err(self.fail(format!(
@@ -2220,9 +2243,10 @@ impl Parser {
 
     /// The handler form withdrawn on 2026-12-16 (`on e(m) then ...`; a contract's `on send(m :
     /// T)`): an error showing the new form, or, for the migration aid, read as it was.
-    fn old_input(&mut self, start: Span, head: Name) -> PResult<Action> {
+    fn old_input(&mut self, start: Span, at: usize, head: Name, head_expr: Expr) -> PResult<Action> {
         let d = self.decl_name();
         let at_head = self.pos;
+        let open = self.at_sym("(").then(|| self.span().start);
         let mut args = Vec::new();
         if self.eat_sym("(") && !self.eat_sym(")") {
             loop {
@@ -2245,6 +2269,60 @@ impl Parser {
             }
         }
         let typed = !args.is_empty() && args.iter().all(|(_, t)| t.is_some());
+        let args_span = open.map(|o| (o, self.prev_end()));
+        if old_forms() {
+            let call = |args: Vec<Expr>, span: Span| Expr {
+                kind: ExprKind::Apply { function: Box::new(head_expr.clone()), args: args.into_iter().map(|value| Arg { label: None, value }).collect() },
+                span,
+            };
+            if typed && !self.at_kw("then") {
+                // Read as `on e : T` (one name) or `on e : (s : S, v : V)` reads.
+                let (open, close_end) = args_span.unwrap();
+                let params: Vec<Param> = args.into_iter().map(|(_, p)| p.unwrap()).collect();
+                let (params, single) = match params.as_slice() {
+                    [p] => {
+                        let ty = p.ty.clone().unwrap();
+                        let sp = (ty.span.start, ty.span.end);
+                        (vec![Param { name: Name { text: "_".into(), span: ty.span }, ty: Some(ty) }], Some(sp))
+                    }
+                    _ => (params, None),
+                };
+                mark(Mark::TypedEvent { open, close_end, single });
+                let names = params.iter().map(|p| Expr { kind: ExprKind::Name(p.name.text.clone()), span: p.name.span }).collect();
+                let span = self.span_from(start);
+                return Ok(Action { name: head, params, on: Some(call(names, span)), with: None, guard: Vec::new(), effects: None, span });
+            }
+            if self.at_kw("then") && args.iter().all(|(_, t)| t.is_none()) {
+                // Read as the one arm `p -> effects` of `on e ... end`.
+                let then = self.advance().span;
+                let first = self.pos;
+                let effects = self.then_effects(&d)?;
+                let last = self.pos;
+                let pats: Vec<Expr> = args.into_iter().map(|(p, _)| p).collect();
+                let pattern_text = match pats.as_slice() {
+                    [] => "()".to_string(),
+                    [p] => crate::printer::expr(p),
+                    many => format!("({})", many.iter().map(crate::printer::expr).collect::<Vec<_>>().join(", ")),
+                };
+                let pattern = match pats.as_slice() {
+                    [p] => p.clone(),
+                    _ => {
+                        let f = Expr { kind: ExprKind::Name(HANDLER_PARTS.into()), span: then };
+                        Expr { kind: ExprKind::Apply { function: Box::new(f), args: pats.into_iter().map(|value| Arg { label: None, value }).collect() }, span: then }
+                    }
+                };
+                mark(Mark::Handler { on_start: start.start, args: args_span, pattern: pattern_text, then_start: then.start, then_end: then.end, last_end: self.prev_end() });
+                let span = self.span_from(start);
+                let arms = vec![Arm { pattern, effects }];
+                if arms_need_match(&arms) && matches!(&arms[0].pattern.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(n) if n == HANDLER_PARTS)) {
+                    return Err(self.fail_at(start, format!(
+                        "{d}: arms over several parts of an event (`(a, pay(p)) -> ...`) are not yet read; name the parts in one arm, `(a, x) ->`, and `match` inside"
+                    )));
+                }
+                let binder = self.payload_name(at, first, last);
+                return Ok(handler_from_arms(head, head_expr, arms, binder, span));
+            }
+        }
             let message = if typed && !self.at_kw("then") {
                 let ty = |p: &Param| p.ty.as_ref().map(crate::printer::type_expr).unwrap_or_default();
                 let shown = match args.as_slice() {
