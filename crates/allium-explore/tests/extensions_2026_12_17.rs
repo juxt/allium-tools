@@ -6,7 +6,7 @@
 //! the provider's own `satisfies` counted (05: `ClockTimer` does not satisfy `Timer`).
 
 use allium_explore::instance::Scope;
-use allium_explore::ledger::{run, Ledger, Options, Word};
+use allium_explore::ledger::{run, Ledger, LibrarySource, Options, Word};
 
 fn ledger(src: &str) -> Result<Ledger, Vec<String>> {
     let opts = Options { scope: Scope { steps: 4, numbers: 3, ..Scope::default() }, ..Options::default() };
@@ -111,4 +111,43 @@ fn an_extensions_own_satisfies_counts() {
     let l = ledger(&src).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert_ne!(word(&l, "at-most-two"), Word::Fails, "{}", l.human());
     assert_eq!(word(&l, "never-ticks"), Word::Fails, "{}", l.human());
+}
+
+/// A contract that extends another reads what that one declares, its views included, through the
+/// name it gives it (channel 6: `AtMostOnce extends Channel(...) as c` claims over
+/// `c.delivered`), at any depth. Before: "`delivered` is not a parameter of `AtMostOnce`, one of
+/// its own declarations, part of the world or a `def`".
+#[test]
+fn a_contract_reads_the_views_of_the_contracts_it_extends() {
+    let contracts = "contract Line(Message : Type)
+  action deliver : Message
+  delivered : Sequence(Event(Message)) =
+    <placeholder: every `deliver` of this line, in order>
+end
+
+contract Once(Message : Type)
+  extends Line(Message) as c
+  guarantee no-duplicates : (c.delivered |> distinct-by(id)) == c.delivered
+end
+
+contract OnceAgain(Message : Type)
+  extends Once(Message) as o
+  guarantee still-no-duplicates : (o.delivered |> distinct-by(id)) == o.delivered
+end
+
+";
+    // As a library: its contracts are checked where it is loaded.
+    let with_library = |text: &str| {
+        let libraries = vec![LibrarySource { name: "line/line.allium".into(), text: format!("library line\n\n{text}") }];
+        let opts = Options { scope: Scope { steps: 4, numbers: 3, ..Scope::default() }, libraries, ..Options::default() };
+        // The call form (one designed component, bound at the deployment), where the
+        // contracts a spec loads are checked against PRIN-9.
+        let call = SPEC[..SPEC.find("component Sys").unwrap()].to_string() + "def production = Counter(t := Damped(start := 2))\n";
+        run(&call, &opts)
+    };
+    // The call form stops later on its own rule (one component with a header); the contracts
+    // must not be among the errors.
+    let errs = with_library(contracts).err().unwrap_or_default().join("\n");
+    assert!(!errs.contains("is not a parameter of"), "{errs}");
+    assert!(errs.contains("exactly one component with a header"), "{errs}");
 }

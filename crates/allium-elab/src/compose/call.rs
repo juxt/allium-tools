@@ -247,7 +247,21 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
     let mut known: Vec<(&String, &(&Component, usize))> = lib.contracts.iter().collect();
     known.sort_by_key(|(n, (_, i))| (*i, (*n).clone()));
     for (_, (k, i)) in known {
-        errors.extend(contracts::prin9_errors(k, &contracts::world_names(lib.specs[*i])));
+        // What the contracts it extends declare (their views, actions, types) is its own too,
+        // read through the name it gives them (`c.delivered`, S-11), at any depth.
+        let mut inherited = HashSet::new();
+        let mut todo: Vec<&str> = k.extends.iter().map(|x| x.text.as_str()).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some(x) = todo.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            if let Some((e, _)) = lib.contracts.get(x) {
+                inherited.extend(contracts::declared_names(&e.members));
+                todo.extend(e.extends.iter().map(|y| y.text.as_str()));
+            }
+        }
+        errors.extend(contracts::prin9_errors(k, &contracts::world_names(lib.specs[*i]), &inherited));
     }
     let designed: Vec<&Component> = spec
         .items

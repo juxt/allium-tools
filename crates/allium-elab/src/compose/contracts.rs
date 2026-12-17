@@ -47,7 +47,7 @@ fn declared(m: &Member) -> Option<(&Name, &'static str)> {
 }
 
 /// Every name a list of members declares, with the constructors of the sums among them.
-fn declared_names(ms: &[Member]) -> HashSet<String> {
+pub(super) fn declared_names(ms: &[Member]) -> HashSet<String> {
     let mut out = HashSet::new();
     for m in ms {
         if let Some((n, _)) = declared(m) {
@@ -391,11 +391,12 @@ fn qualified_uses(m: &Member, typed: &HashMap<String, &Component>, ctors: &HashS
 
 /// A contract's guarantees and watches mention only its parameters, its own declarations, the
 /// world and `def`s (PRIN-9 by construction). `world` is what the contract's file declares
-/// outside any component.
-pub(super) fn prin9_errors(k: &Component, world: &HashSet<String>) -> Errs {
+/// outside any component; `inherited`, what the contracts it extends declare.
+pub(super) fn prin9_errors(k: &Component, world: &HashSet<String>, inherited: &HashSet<String>) -> Errs {
     let mut errors = Vec::new();
     let params: HashSet<String> = k.header().iter().map(|p| p.name.text.clone()).collect();
-    let own = declared_names(&k.members);
+    let mut own = declared_names(&k.members);
+    own.extend(inherited.iter().cloned());
     let allowed = |n: &str| params.contains(n) || own.contains(n) || world.contains(n) || is_builtin(n);
     for m in &k.members {
         let Member::Claim(c) = m else { continue };
