@@ -798,7 +798,7 @@ fn front(src: &str, opts: &Options, req: &Request) -> Result<Front, Vec<String>>
         })?;
         for c in &comps {
             let e = allium_elab::elaborate_composition(c).map_err(|errs| {
-                errors_text(&errs).into_iter().map(|x| format!("{x} (with {})", c.choice_text())).collect::<Vec<_>>()
+                errors_text(&errs).into_iter().map(|x| if c.choice_text().is_empty() { x } else { format!("{x} (with {})", c.choice_text()) }).collect::<Vec<_>>()
             })?;
             elaborated.push((c.choice.clone(), e));
         }

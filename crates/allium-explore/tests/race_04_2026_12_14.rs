@@ -144,6 +144,26 @@ fn a_label_the_header_does_not_declare_is_an_error() {
     assert!(errs.contains("`PaymentServer` has no parameter `windw`"), "{errs}");
 }
 
+/// Why: constructors resolved by the expected type (S-7; scoping stock-take SC-4). `Retry`
+/// declares its own `none`; `retry := none` at the deployment was read as the maybe's `none` and
+/// refused, so 04 could only ever pass `fixed(1)`. Now it is `Retry`'s, and the design elaborates
+/// and runs (`sends-allowed(none)` is 1).
+#[test]
+fn a_constructor_given_for_a_parameter_is_resolved_by_its_type() {
+    let src = SPEC.replace("  retry :=        fixed(1),", "  retry :=        none,");
+    assert_ne!(src, SPEC);
+    let mut req = Request { scope: Some("fast".into()), ..Request::default() };
+    req.overrides.steps = Some(3);
+    let l = run_with(&src, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(!l.human().is_empty());
+    // A value of the wrong type is still refused, and the message ends with no empty "(with )"
+    // (scoping stock-take SC-11, a defect seen in passing): a design with no choices names none.
+    let wrong = SPEC.replace("  retry :=        fixed(1),", "  retry :=        7,");
+    let errs = errors_of(&wrong);
+    assert!(errs.contains("but `Retry` is needed here"), "{errs}");
+    assert!(!errs.contains("(with )"), "{errs}");
+}
+
 #[test]
 fn a_view_a_provider_does_not_publish_is_an_error() {
     let src = SPEC.replace("outcomes := outcomes.appended)", "outcomes := outcomes.kept)");

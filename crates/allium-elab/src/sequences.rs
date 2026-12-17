@@ -167,6 +167,25 @@ impl<'s> Elab<'s> {
                 let vt = self.coerce(cx, vt, &vty, &a, v.span, v)?;
                 Ok((core::apps(core::cnst("List.snoc"), [a.clone(), lt, vt]), core::app(core::cnst("List"), a)))
             }
+            // `$typed(v, T)`: a value given for a parameter of type `T` (the composition's, never
+            // written). A constructor is resolved by that type (S-7; scoping stock-take SC-4): a
+            // value `none` where a sum declaring its own `none` is expected is that sum's.
+            ("$typed", [v, t]) => {
+                let ExprKind::Name(tn) = &t.kind else { return self.expr(cx, v) };
+                let n = self.errors.len();
+                let Ok(ty) = self.type_expr(cx, &TypeExpr::named(allium_surface::ast::Name { text: tn.clone(), span: t.span })) else {
+                    return Err(self.take_error(n, cx, t.span));
+                };
+                let w = self.core.whnf(&ty);
+                if let (ExprKind::Name(c), Some(ind)) = (&v.kind, core::const_name(&w).map(str::to_string)) {
+                    if let Some((_, kname)) = self.shared_ctor(c, &ind) {
+                        return Ok((core::cnst(&kname), ty));
+                    }
+                }
+                let (vt, vty) = self.expr(cx, v)?;
+                let vt = self.coerce(cx, vt, &vty, &ty, v.span, v)?;
+                Ok((vt, ty))
+            }
             ("$tail", [l]) => {
                 let (lt, a) = self.seq(cx, l)?;
                 Ok((core::apps(core::cnst("List.tail"), [a.clone(), lt]), core::app(core::cnst("List"), a)))

@@ -965,7 +965,7 @@ impl<'a> Design<'a> {
                             ExprKind::Placeholder(t) => Bound::Placeholder(t.clone()),
                             _ => Bound::Value(a.value.clone()),
                         };
-                        bound.insert(p.name.text.clone(), b);
+                        bound.insert(p.name.text.clone(), typed_constructor(b, p));
                     }
                     for a in &given {
                         if !a.label.as_ref().is_some_and(|l| uc.header().iter().any(|p| &p.name.text == l)) {
@@ -1044,7 +1044,7 @@ impl<'a> Design<'a> {
                     }
                 }
             }
-            out.insert(p.name.text.clone(), b);
+            out.insert(p.name.text.clone(), typed_constructor(b, p));
         }
         Some(out)
     }
@@ -5136,6 +5136,19 @@ fn is_wildcard_e(e: &Expr) -> bool {
 
 /// Is `p` a parameter of type `Order`, which a call need not give (SYNTAX-NOW: "stated in the
 /// header, inferred at the call")?
+/// A value `none` given for a parameter whose type is a sum (not a maybe): resolved by that type
+/// (S-7, constructors by expected type; scoping stock-take SC-4), through the internal
+/// `$typed(none, T)`. Other values are as written.
+fn typed_constructor(b: Bound, p: &Param) -> Bound {
+    match (b, &p.ty) {
+        (Bound::Value(v), Some(t)) if matches!(&v.kind, ExprKind::Name(n) if n == "none") && !t.maybe && t.args.is_empty() && t.to.is_none() => {
+            let span = v.span;
+            Bound::Value(apply_e("$typed", vec![v, name_e(&t.name.text, span)], span))
+        }
+        (b, _) => b,
+    }
+}
+
 /// An inferred `Order` argument, in words (S-12: the ledger reports every inferred argument).
 fn inferred_order(instance: &str, param: &str) -> String {
     format!("`{instance}`'s `{param}` (Order) is inferred: the order of the logs it is given")
