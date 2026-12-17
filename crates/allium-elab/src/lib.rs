@@ -266,6 +266,19 @@ pub fn elaborate_source(src: &str) -> Result<Elaborated, Vec<ElabError>> {
     }
 }
 
+/// The scoping rules checked on each library file as on a spec (S-1 to S-9 hold for a library as
+/// for any file; scoping stock-take SC-6), each error naming the library's file.
+pub fn check_libraries(libs: &[compose::LibraryFile]) -> Vec<ElabError> {
+    let mut out = Vec::new();
+    for l in libs {
+        for mut e in scope::check(&l.spec, libs) {
+            e.message = format!("in library file `{}`: {}", l.path, e.message);
+            out.push(e);
+        }
+    }
+    out
+}
+
 /// The scoping rules (2026-12-16) checked on `spec` as written; `libs` give their constructors.
 pub fn check_scopes(spec: &Spec, libs: &[compose::LibraryFile]) -> Vec<ElabError> {
     scope::check(spec, libs)
