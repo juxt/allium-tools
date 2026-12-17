@@ -117,6 +117,12 @@ impl<'s> Elab<'s> {
         let kind = self.types.get(n).cloned()?;
         let entity = self.members().iter().any(|m| matches!(m, Member::Entity(en) if &en.name.text == n));
         let enumeration = self.members().iter().any(|m| matches!(m, Member::Type(t) if &t.name.text == n && matches!(&t.definition, Some(TypeDef::Sum(alts)) if alts.iter().all(|a| a.payload.is_empty()))));
+        // `Boolean` is a sum of two bare alternatives, `true | false`: finite as any enumeration.
+        let kind = match kind {
+            TypeKind::Truth => TypeKind::Const(core::prop()),
+            k => k,
+        };
+        let enumeration = enumeration || n == "Boolean";
         match kind {
             TypeKind::Const(ty) if entity || enumeration => {
                 let x = self.core.fresh_local("_", ty.clone());

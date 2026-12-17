@@ -90,6 +90,16 @@ fn count_is_available_on_a_finite_type_only() {
     );
 }
 
+/// Why: `Boolean` is a sum of two bare alternatives (`true | false`), so it is `Finite` like any
+/// enumeration (decided 2026-12-16); the previous build refused `Boolean |> count`.
+#[test]
+fn boolean_is_finite() {
+    let anchor = "  guarantee lockstep :";
+    let src = PAYMENTS.replace(anchor, &format!("  guarantee two-truths : Boolean |> count == 2\n\n{anchor}"));
+    let es = payment_errors(&src);
+    assert!(es.is_empty(), "{es:?}");
+}
+
 /// Why: effects are in order (core forms Q1), so after `n := n + 1` the subtraction `n - 1` reads
 /// `(n + 1) - 1`, never negative; the check refused it, though the guard needs to show nothing.
 /// After `n := 0`, a guard about the old `n` no longer covers it.
