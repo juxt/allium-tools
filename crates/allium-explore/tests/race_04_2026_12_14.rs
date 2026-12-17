@@ -201,6 +201,12 @@ fn the_ledger_leads_with_a_summary_naming_the_versions_run() {
     assert!(h[summary..detail].contains("pairs of runs: every reachable state without symmetry"), "{h}");
     // The detail is kept in full.
     assert!(h[detail..].contains("rests on:"), "{h}");
+    // No silent arguments (S-12, scoping stock-take SC-3): every `Order` a call leaves out, which
+    // the tool supplies, is reported.
+    for x in ["`desk`'s `desk-order` (Order) is inferred", "`server`'s `order` (Order) is inferred"] {
+        assert!(l.inferred.iter().any(|i| i.starts_with(x)), "{x}: {:?}", l.inferred);
+        assert!(h.contains(&format!("inferred at a call: {x}: the order of the logs it is given")), "{h}");
+    }
 }
 
 #[test]

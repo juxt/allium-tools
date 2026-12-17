@@ -952,6 +952,7 @@ impl<'a> Design<'a> {
                             // An order is stated in the header and inferred at the call (SYNTAX-NOW).
                             if is_order(p) {
                                 bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{}.{}", i.name.text, p.name.text), i.call.span)));
+                                self.basis.inferred.push(inferred_order(&i.name.text, &p.name.text));
                                 continue;
                             }
                             self.error(i.call.span, &decl, format!("`{}` needs `{}`", head, p.name.text));
@@ -1008,6 +1009,7 @@ impl<'a> Design<'a> {
                 // An order is stated in the header and inferred at the call (SYNTAX-NOW).
                 if is_order(p) {
                     out.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{path}.{}", p.name.text), call.span)));
+                    self.basis.inferred.push(inferred_order(path, &p.name.text));
                     continue;
                 }
                 if p.name.text == "delivery" && c.name.text == "Queue" {
@@ -5108,6 +5110,11 @@ fn is_wildcard_e(e: &Expr) -> bool {
 
 /// Is `p` a parameter of type `Order`, which a call need not give (SYNTAX-NOW: "stated in the
 /// header, inferred at the call")?
+/// An inferred `Order` argument, in words (S-12: the ledger reports every inferred argument).
+fn inferred_order(instance: &str, param: &str) -> String {
+    format!("`{instance}`'s `{param}` (Order) is inferred: the order of the logs it is given")
+}
+
 fn is_order(p: &Param) -> bool {
     p.ty.as_ref().is_some_and(|t| t.name.text == "Order" && t.args.is_empty())
 }

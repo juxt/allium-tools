@@ -321,6 +321,10 @@ pub struct Basis {
     /// spec's components): the action, qualified (`requests.lose`). What a budget may bound
     /// (2026-12-15); inputs and the spec's components' actions are never among them.
     pub provided: HashMap<String, String>,
+    /// Arguments the language declares inferred, supplied where a call leaves them out (S-12:
+    /// today only an `Order`, the order of the logs it is given), in words. The ledger reports
+    /// each, so no argument is silent.
+    pub inferred: Vec<String>,
     /// Durability promises a verdict's claim was carried over by (a claim over what readers get
     /// computed from what was emitted), per claim, in words.
     pub durability: HashMap<String, Vec<String>>,

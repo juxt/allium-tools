@@ -357,6 +357,9 @@ pub struct Ledger {
     pub settings: Vec<(String, Vec<String>)>,
     /// Settings the deployment fixes, in words.
     pub fixed: Vec<String>,
+    /// Arguments a call leaves out that the language declares inferred (today only an `Order`),
+    /// in words (S-12: no silent arguments).
+    pub inferred: Vec<String>,
     /// Per design: the providers bound.
     pub providers: Vec<(String, Vec<String>)>,
     /// The claims in the table, in order.
@@ -2085,6 +2088,17 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         bindings,
         settings,
         fixed,
+        inferred: {
+            let mut xs: Vec<String> = Vec::new();
+            for d in &designs {
+                for x in d.composition().map(|c| c.basis.inferred.as_slice()).unwrap_or_default() {
+                    if !xs.contains(x) {
+                        xs.push(x.clone());
+                    }
+                }
+            }
+            xs
+        },
         providers,
         columns,
         cells: cells.into_iter().map(|(_, c, _)| c).collect(),
@@ -2642,6 +2656,9 @@ impl Ledger {
         if !self.fixed.is_empty() {
             let _ = writeln!(o, "fixed by the deployment: {}", self.fixed.join("; "));
         }
+        for x in &self.inferred {
+            let _ = writeln!(o, "inferred at a call: {x}");
+        }
         for (d, ps) in &self.providers {
             if !ps.is_empty() {
                 let _ = writeln!(o, "providers ({}): {}", if d.is_empty() { "as written" } else { d }, ps.join("; "));
@@ -3156,6 +3173,7 @@ impl Ledger {
             ("bindings", J::Obj(self.bindings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
             ("settings", J::Obj(self.settings.iter().map(|(n, a)| (n.clone(), J::strs(a.iter().cloned()))).collect())),
             ("fixed", J::strs(self.fixed.iter().cloned())),
+            ("inferred", J::strs(self.inferred.iter().cloned())),
             ("providers", J::Obj(self.providers.iter().map(|(d, ps)| (d.clone(), J::strs(ps.iter().cloned()))).collect())),
             ("entries", J::Arr(entries)),
             ("steps", J::Arr(steps)),
