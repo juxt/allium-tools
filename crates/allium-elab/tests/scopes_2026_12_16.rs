@@ -267,6 +267,11 @@ fn a_partial_arm_in_filter_is_an_error_showing_the_total_form() {
     assert!(fixed.contains("h |> filter(debited(q, _) -> q == u) |> count"), "{fixed}");
     assert_eq!(standalone_errors(&fixed), Vec::<String>::new());
     assert_eq!(allium_elab::total_filters(&fixed, &[]).unwrap().0, fixed);
+    // A parenthesised or-pattern is written bare in the match arm, which reads.
+    let or = REPLIES.replace("filter(answered(x, _) -> x == u)", "filter((answered(x, _) | accepted(x)) -> x == u)");
+    let (fixed, _) = allium_elab::total_filters(&or, &[]).unwrap();
+    assert!(fixed.contains("filter(m -> match m answered(x, _) | accepted(x) -> x == u _ -> false end)"), "{fixed}");
+    assert_eq!(standalone_errors(&fixed), Vec::<String>::new());
 }
 
 /// Why: inside a composition, whether `name = value` is an instance is decided by the value's

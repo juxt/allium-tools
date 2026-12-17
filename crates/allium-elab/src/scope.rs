@@ -224,7 +224,13 @@ pub fn total_filters(src: &str, libs: &[LibraryFile]) -> Result<(String, Vec<usi
                 _ => break,
             }
         }
-        let text = &src[start..span.end];
+        // A parenthesised or-pattern is written bare in the arm (a match arm reads `a | b ->`).
+        let text = match &arm.kind {
+            ExprKind::ArmFn { pattern, body } if matches!(pattern.kind, ExprKind::Choice(_)) && src[start..].starts_with('(') => {
+                format!("{} -> {}", printer::expr(pattern), &src[body.span.start..span.end])
+            }
+            _ => src[start..span.end].to_string(),
+        };
         out.replace_range(start..span.end, &format!("{x} -> match {x} {text} _ -> false end"));
         lines.push(span.line as usize);
     }
