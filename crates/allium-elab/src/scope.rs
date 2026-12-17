@@ -559,6 +559,12 @@ impl Checker<'_> {
         for args in &c.extends_args {
             args.iter().for_each(|e| self.expr(e));
         }
+        // `extends Queue as q`: `q` is a name of the extension's scope (S-11).
+        for (k, a) in c.extends.iter().zip(&c.extends_as) {
+            if let Some(a) = a {
+                self.declare(a, &format!("the name `{}` gives `{}`, which it extends", c.name.text, k.text));
+            }
+        }
         for m in &c.members {
             self.declare_member(m);
         }
@@ -1232,6 +1238,26 @@ fn member_decl(m: &Member) -> String {
 
 /// Apply `f` to every top expression of the spec (claims, bodies, guards, effects, calls).
 fn map_spec_exprs(spec: &mut Spec, f: &mut dyn FnMut(&Expr) -> Expr) {
+    for item in &mut spec.items {
+        match item {
+            Item::Member(m) => map_member_exprs(m, f),
+            Item::Component(c) => c.members.iter_mut().for_each(|m| map_member_exprs(m, f)),
+            Item::Reopen(r) => r.members.iter_mut().for_each(|m| map_member_exprs(m, f)),
+            Item::Proof(p) => p.blocks.iter_mut().for_each(|b| b.body = f(&b.body)),
+            Item::Deploy(d) => {
+                for m in &mut d.members {
+                    if let DeployMember::Binding(b) = m {
+                        b.alternatives.iter_mut().for_each(|x| *x = f(x));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every expression of one member, mapped by `f`.
+fn map_member_exprs(m: &mut Member, f: &mut dyn FnMut(&Expr) -> Expr) {
     fn effect(e: &mut Effect, f: &mut dyn FnMut(&Expr) -> Expr) {
         match e {
             Effect::Becomes { target, value } | Effect::Assign { target, value } => {
@@ -1282,22 +1308,121 @@ fn map_spec_exprs(spec: &mut Spec, f: &mut dyn FnMut(&Expr) -> Expr) {
             _ => {}
         }
     }
+    member(m, f)
+}
+
+// ---- `extends K as k` (decided 2026-12-13, S-11) ------------------------------------------------
+
+/// The names a component publishes to an extension: its own declarations, those of the
+/// contracts it satisfies, and those of what it extends in turn.
+fn published_to_extension(name: &str, comps: &HashMap<String, &Component>, seen: &mut HashSet<String>, out: &mut HashSet<String>) {
+    if !seen.insert(name.to_string()) {
+        return;
+    }
+    let Some(c) = comps.get(name) else { return };
+    for m in &c.members {
+        let n = match m {
+            Member::Action(a) => &a.name,
+            Member::State(x) => &x.name,
+            Member::Claim(k) => &k.name,
+            Member::Given(g) => &g.name,
+            Member::Type(t) => &t.name,
+            Member::Entity(e) => &e.name,
+            Member::Definition(d) => &d.name,
+            _ => continue,
+        };
+        out.insert(n.text.clone());
+    }
+    for k in c.satisfies.iter().map(|t| &t.name).chain(&c.extends) {
+        published_to_extension(&k.text, comps, seen, out);
+    }
+}
+
+/// `extends Queue as q` (decided 2026-12-13, S-11: an extension names what it extends): inside
+/// the extension, `Queue`'s names are used only through `q` (`never(q.deliver)`), and a bare
+/// use is an error saying to write `q.deliver`; the extension's own names stay bare. Once
+/// checked, `q.deliver` is read as the bare `deliver` every later stage reads. An extension
+/// written `extends Queue` with no name (the form before 2026-12-13) keeps the bare names.
+/// The errors are the spec's; library files are read the same way, their errors left to the
+/// library check.
+pub(crate) fn extension_aliases(spec: &mut Spec, libs: &mut [LibraryFile]) -> Vec<ElabError> {
+    let comps: HashMap<String, Component> = std::iter::once(&*spec)
+        .chain(libs.iter().map(|l| &l.spec))
+        .flat_map(|s| s.items.iter())
+        .filter_map(|i| if let Item::Component(c) = i { Some((c.name.text.clone(), c.clone())) } else { None })
+        .collect();
+    let comps: HashMap<String, &Component> = comps.iter().map(|(k, v)| (k.clone(), v)).collect();
+    let mut errors = read_aliases(spec, &comps);
+    for l in libs.iter_mut() {
+        let _ = read_aliases(&mut l.spec, &comps);
+    }
+    errors
+}
+
+fn read_aliases(spec: &mut Spec, comps: &HashMap<String, &Component>) -> Vec<ElabError> {
+    let mut errors = Vec::new();
     for item in &mut spec.items {
-        match item {
-            Item::Member(m) => member(m, f),
-            Item::Component(c) => c.members.iter_mut().for_each(|m| member(m, f)),
-            Item::Reopen(r) => r.members.iter_mut().for_each(|m| member(m, f)),
-            Item::Proof(p) => p.blocks.iter_mut().for_each(|b| b.body = f(&b.body)),
-            Item::Deploy(d) => {
-                for m in &mut d.members {
-                    if let DeployMember::Binding(b) = m {
-                        b.alternatives.iter_mut().for_each(|x| *x = f(x));
+        let Item::Component(c) = item else { continue };
+        let aliases: Vec<(String, String, HashSet<String>)> = c
+            .extends
+            .iter()
+            .zip(&c.extends_as)
+            .filter_map(|(k, a)| {
+                let a = a.as_ref()?;
+                let mut names = HashSet::new();
+                published_to_extension(&k.text, comps, &mut HashSet::new(), &mut names);
+                Some((a.text.clone(), k.text.clone(), names))
+            })
+            .collect();
+        if aliases.is_empty() {
+            continue;
+        }
+        let own: HashSet<String> = c
+            .members
+            .iter()
+            .filter_map(|m| match m {
+                Member::Action(a) => Some(a.name.text.clone()),
+                Member::State(x) => Some(x.name.text.clone()),
+                Member::Claim(k) => Some(k.name.text.clone()),
+                Member::Given(g) => Some(g.name.text.clone()),
+                Member::Type(t) => Some(t.name.text.clone()),
+                Member::Entity(e) => Some(e.name.text.clone()),
+                Member::Definition(d) => Some(d.name.text.clone()),
+                _ => None,
+            })
+            .chain(c.header().iter().map(|p| p.name.text.clone()))
+            .collect();
+        let me = c.name.text.clone();
+        let decl = format!("{} `{me}`", c.kind.keyword());
+        fn go(e: &Expr, aliases: &[(String, String, HashSet<String>)], own: &HashSet<String>, me: &str, decl: &str, errors: &mut Vec<ElabError>) -> Expr {
+            if let ExprKind::Field { target, field } = &e.kind {
+                if let ExprKind::Name(a) = &target.kind {
+                    if let Some((_, k, names)) = aliases.iter().find(|(x, _, _)| x == a) {
+                        if !names.contains(field) {
+                            errors.push(ElabError::at(e.span, Some(decl), format!("`{a}.{field}`: `{k}`, which `{me}` extends as `{a}`, has no `{field}`")));
+                        }
+                        return Expr { kind: ExprKind::Name(field.clone()), span: e.span };
                     }
                 }
             }
-            _ => {}
+            if let ExprKind::Name(n) = &e.kind {
+                if !own.contains(n) {
+                    if let Some((a, k, _)) = aliases.iter().find(|(_, _, names)| names.contains(n)) {
+                        errors.push(ElabError::at(
+                            e.span,
+                            Some(decl),
+                            format!("`{n}` is `{k}`'s, which `{me}` extends as `{a}`: write `{a}.{n}` (decided 2026-12-13, S-11: an extension names what it extends; its own names stay bare)"),
+                        ));
+                    }
+                }
+            }
+            e.map_children(&mut |x| go(x, aliases, own, me, decl, errors))
+        }
+        for m in &mut c.members {
+            map_member_exprs(m, &mut |e| go(e, &aliases, &own, &me, &decl, &mut errors));
         }
     }
+    errors
 }
 
 // ---- Comparisons written as comparisons, read into the internal form --------------------------

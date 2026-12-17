@@ -227,6 +227,11 @@ pub struct Component {
     /// The arguments written after each name `extends` lists (`extends AppendLog(Entry, order)`,
     /// 2026-12-12), one list per name, empty where none are written. Read; not yet used.
     pub extends_args: Vec<Vec<Expr>>,
+    /// The name each extended component is given, `extends Queue as q` (decided 2026-12-13, S-11:
+    /// an extension names what it extends), one per entry of `extends`; `None` where the older
+    /// form `extends Queue` gave none. With a name, the extension uses the extended component's
+    /// names only through it (`q.deliver`).
+    pub extends_as: Vec<Option<Name>>,
     pub members: Vec<Member>,
     pub span: Span,
 }

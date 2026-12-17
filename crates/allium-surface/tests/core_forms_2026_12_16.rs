@@ -210,3 +210,24 @@ fn a_number_before_an_arm_is_not_a_quantity() {
     // A unit still reads: `2 steps`.
     assert!(errors("component C\n  guarantee g : x within 2 steps\nend\n").is_empty());
 }
+
+/// Why: `extends K as k` (decided 2026-12-13, S-11; scoping stock-take SC-1) and `never(a) when c`
+/// are read, for components and contracts alike, and print back as written.
+#[test]
+fn extends_as_and_never_when_are_read_and_print_back() {
+    let src = "contract FifoQueue extends QueueIn as qi\n  guarantee in-order : true\nend\n\ncomponent Connection extends Queue as q\n  asserts loses-only-a-tail : never(q.lose(m)) when q.acknowledged(m)\nend\n";
+    let s = parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let names: Vec<(String, Option<String>)> = s
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            allium_surface::ast::Item::Component(c) => Some((c.extends[0].text.clone(), c.extends_as[0].as_ref().map(|a| a.text.clone()))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec![("QueueIn".to_string(), Some("qi".to_string())), ("Queue".to_string(), Some("q".to_string()))]);
+    let printed = allium_surface::printer::print(&s);
+    assert!(printed.contains("contract FifoQueue extends QueueIn as qi"), "{printed}");
+    assert!(printed.contains("never(q.lose(m)) when q.acknowledged(m)"), "{printed}");
+    assert_eq!(allium_surface::printer::print(&parse(&printed).unwrap_or_else(|e| panic!("{e:?}"))), printed);
+}

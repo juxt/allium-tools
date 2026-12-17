@@ -180,6 +180,9 @@ pub enum Mark {
     GuardBind { start: usize, end: usize, binder: Option<String>, value: (usize, usize), rest: Vec<(usize, usize, bool)> },
 }
 
+/// The label of the condition in `never(a) when c`, read as `never(a, $when := c)` (internal).
+pub const NEVER_WHEN: &str = "$when";
+
 /// The head of the pattern `(a, b)` over an event's parts in a handler's arm (internal).
 pub const HANDLER_PARTS: &str = "$parts";
 
@@ -982,20 +985,21 @@ impl Parser {
         let mut satisfies = Vec::new();
         let mut extends = Vec::new();
         let mut extends_args = Vec::new();
+        let mut extends_as = Vec::new();
         // `extends B` may be followed by `satisfies C` (race gallery 03; 2026-12-13).
         let (mut read_satisfies, mut read_extends) = (false, false);
         while (!read_satisfies && self.at_kw("satisfies")) || (!read_extends && self.at_kw("extends")) {
             read_satisfies |= self.at_kw("satisfies");
             read_extends |= self.at_kw("extends");
-            self.header_clause(&what, &mut satisfies, &mut extends, &mut extends_args);
+            self.header_clause(&what, &mut satisfies, &mut extends, &mut extends_args, &mut extends_as);
         }
         let members = self.members(&what);
         self.close_container(&what);
-        Component { kind, name, params, satisfies, extends, extends_args, members, span: self.span_from(start) }
+        Component { kind, name, params, satisfies, extends, extends_args, extends_as, members, span: self.span_from(start) }
     }
 
-    /// One `satisfies C, D` or `extends B(args)` clause of a component's header.
-    fn header_clause(&mut self, what: &str, satisfies: &mut Vec<TypeExpr>, extends: &mut Vec<Name>, extends_args: &mut Vec<Vec<Expr>>) {
+    /// One `satisfies C, D` or `extends B(args) as b` clause of a component's header.
+    fn header_clause(&mut self, what: &str, satisfies: &mut Vec<TypeExpr>, extends: &mut Vec<Name>, extends_args: &mut Vec<Vec<Expr>>, extends_as: &mut Vec<Option<Name>>) {
         if self.eat_kw("satisfies") {
             self.decl = Some(what.to_string());
             loop {
@@ -1016,8 +1020,21 @@ impl Parser {
             loop {
                 match self.type_expr(&format!("a component after `extends` in {what}")) {
                     Ok(t) => {
+                        // `extends Queue as q` (decided 2026-12-13, S-11).
+                        let alias = if self.eat_kw("as") {
+                            match self.name(&format!("a name for `{}` after `as`", t.name.text)) {
+                                Ok(n) => Some(n),
+                                Err(Failed) => {
+                                    self.sync_member();
+                                    break;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         extends.push(t.name);
                         extends_args.push(t.args);
+                        extends_as.push(alias);
                     }
                     Err(Failed) => {
                         self.sync_member();
@@ -2560,7 +2577,22 @@ impl Parser {
         let d = self.decl_name();
         // A provider keeps a contract's guarantee as the contract states it: `guarantee in-order`.
         let body = if self.eat_sym(":") {
-            Some(self.expr(&format!("the body of {d} after `:`"))?)
+            let b = self.expr(&format!("the body of {d} after `:`"))?;
+            // `never(k.lose(r)) when k.acknowledged(r)` (decided 2026-12-13): the action never
+            // happens where the condition holds. Read internally as `never(a, $when := c)`.
+            if kind == ClaimKind::Asserts && self.eat_kw("when") {
+                let c = self.expr(&format!("a condition after `when` in {d}"))?;
+                let span = b.span;
+                Some(match b.kind {
+                    ExprKind::Apply { function, mut args } if matches!(&function.kind, ExprKind::Name(n) if n == "never") => {
+                        args.push(Arg { label: Some(NEVER_WHEN.into()), value: c });
+                        Expr { kind: ExprKind::Apply { function, args }, span }
+                    }
+                    _ => return Err(self.fail(format!("`when` after an `asserts` narrows `never(a)`: `never(k.lose(r)) when k.acknowledged(r)`; found `{}`", crate::printer::expr(&b)))),
+                })
+            } else {
+                Some(b)
+            }
         } else if kind == ClaimKind::Guarantee && (self.at_member_start() || self.at_container_boundary()) {
             None
         } else {

@@ -246,6 +246,10 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
     }
     let mut spec = spec.clone();
     scope::qualified_core(&mut spec);
+    let errs = scope::extension_aliases(&mut spec, &mut []);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
     scope::comparisons_as_patterns(&mut spec);
     elaborate_with(&spec, None)
 }

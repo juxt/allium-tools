@@ -816,6 +816,7 @@ impl<'a> Design<'a> {
             satisfies: Vec::new(),
             extends: Vec::new(),
             extends_args: Vec::new(),
+            extends_as: Vec::new(),
             members: self.members,
             span: self.comp.span,
         })];
@@ -1074,7 +1075,27 @@ impl<'a> Design<'a> {
                         // asserts is listed in every verdict resting on it.
                         let (pc, library, ext) = match pc.extends.first() {
                             Some(base) if pc.params.is_none() => match self.component(&base.text) {
-                                Some((b, lib)) => (b, lib, Some(pc)),
+                                Some((b, lib)) => {
+                                    // An extension only adds (SEAL-2): a name the extended
+                                    // component declares, declared again, is an override.
+                                    let theirs = super::call::published_names(b);
+                                    for m in &pc.members {
+                                        let n = match m {
+                                            Member::Action(a) => &a.name,
+                                            Member::State(x) => &x.name,
+                                            Member::Claim(k) => &k.name,
+                                            Member::Given(g) => &g.name,
+                                            Member::Type(t) => &t.name,
+                                            Member::Entity(x) => &x.name,
+                                            _ => continue,
+                                        };
+                                        if theirs.contains(&n.text) {
+                                            self.error(n.span, &format!("component `{}`", pc.name.text), format!("`{}` is already declared by `{}`: an extension only adds (SEAL-2), so redefining it is an override; a library spec that is wrong is corrected upstream", n.text, b.name.text));
+                                            return None;
+                                        }
+                                    }
+                                    (b, lib, Some(pc))
+                                }
                                 None => {
                                     self.error(base.span, decl, format!("`{}` extends `{}`, which no loaded library declares", pc.name.text, base.text));
                                     return None;
@@ -1563,6 +1584,11 @@ impl<'a> Design<'a> {
     fn never_action(&self, i: &Inst<'a>, body: &Expr) -> Option<Result<String, String>> {
         let ExprKind::Apply { function, args } = &body.kind else { return None };
         if head_name(function) != Some("never") {
+            return None;
+        }
+        // `never(a) when c` (decided 2026-12-13): read, but not yet narrowed by (the model is not
+        // narrowed, and the verdicts say so).
+        if args.iter().any(|a| a.label.as_deref() == Some(allium_surface::parser::NEVER_WHEN)) {
             return None;
         }
         let [a] = args.as_slice() else {

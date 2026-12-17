@@ -573,6 +573,13 @@ pub fn compose(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Composition>, Er
     }
     let mut qualified = spec.clone();
     crate::scope::qualified_core(&mut qualified);
+    // `extends K as k` (S-11): `k.x` checked, then read as the bare `x`, in the spec and libraries.
+    let mut read_libs: Vec<LibraryFile> = libs.to_vec();
+    let errs = crate::scope::extension_aliases(&mut qualified, &mut read_libs);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let libs: &[LibraryFile] = &read_libs;
     crate::scope::comparisons_as_patterns(&mut qualified);
     let spec = &qualified;
     // The forms of 2026-12-14, read into the forms flattened below.
@@ -874,6 +881,7 @@ impl<'a> Flattener<'a> {
             satisfies: Vec::new(),
             extends: Vec::new(),
             extends_args: Vec::new(),
+            extends_as: Vec::new(),
             members: self.members,
             span: self.comp.span,
         })];

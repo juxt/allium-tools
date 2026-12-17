@@ -111,9 +111,15 @@ fn component(c: &Component, out: &mut String) {
             .extends
             .iter()
             .enumerate()
-            .map(|(i, n)| match c.extends_args.get(i) {
-                Some(args) if !args.is_empty() => format!("{}({})", n.text, args.iter().map(expr).collect::<Vec<_>>().join(", ")),
-                _ => n.text.clone(),
+            .map(|(i, n)| {
+                let head = match c.extends_args.get(i) {
+                    Some(args) if !args.is_empty() => format!("{}({})", n.text, args.iter().map(expr).collect::<Vec<_>>().join(", ")),
+                    _ => n.text.clone(),
+                };
+                match c.extends_as.get(i).and_then(|a| a.as_ref()) {
+                    Some(a) => format!("{head} as {}", a.text),
+                    None => head,
+                }
             })
             .collect();
         out.push_str(&format!(" extends {}", shown.join(", ")));
@@ -573,6 +579,11 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         // Short units sit against the number (`80ms`, `7d`); words stand apart (`2 steps`).
         ExprKind::Quantity { value, unit } if unit.len() <= 2 => format!("{value}{unit}"),
         ExprKind::Quantity { value, unit } => format!("{value} {unit}"),
+        // `never(a) when c`, kept as `never(a, $when := c)` (2026-12-13).
+        ExprKind::Apply { function, args } if args.last().is_some_and(|a| a.label.as_deref() == Some(crate::parser::NEVER_WHEN)) => {
+            let (c, rest) = args.split_last().unwrap();
+            format!("{}({}) when {}", expr(function), rest.iter().map(|a| expr(&a.value)).collect::<Vec<_>>().join(", "), expr(&c.value))
+        }
         ExprKind::Apply { function, args } => {
             let args: Vec<String> = args
                 .iter()

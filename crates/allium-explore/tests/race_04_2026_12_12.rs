@@ -171,6 +171,43 @@ fn an_extension_s_assertions_narrow_the_model_and_are_listed() {
     assert!(line.contains("asserted about `Memory` by `SteadyMemory` extending it; not proved): `desk-scratch.process-restarts` never happens, so runs that take it are not explored"), "{line}");
 }
 
+/// Why: `extends K as k` (decided 2026-12-13, S-11; scoping stock-take SC-1): an extension uses
+/// what it extends through the name it gives it. A bare use is an error naming the qualified
+/// form; the qualified form narrows the model exactly as the bare one did before; an override
+/// is still an error; `never(a) when c` is read, and listed as not yet narrowing the model rather
+/// than silently dropped or silently applied.
+#[test]
+fn an_extension_names_what_it_extends() {
+    let with = |ext: &str| SPEC.replace("    desk-scratch := Memory,", "    desk-scratch := SteadyMemory,") + ext;
+    let req = Request {
+        scope: Some("one-payment".into()),
+        cell: [("requests.duplicates", "false"), ("dedup-db", "ledger-db"), ("dedup", "keep-for(1)")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        ..Request::default()
+    };
+    let bare = with("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(process-restarts)\nend\n");
+    let errs = run_with(&bare, &options(), &req).err().unwrap_or_default().join("\n");
+    assert!(errs.contains("`process-restarts` is `Memory`'s, which `SteadyMemory` extends as `m`: write `m.process-restarts`"), "{errs}");
+    let unknown = with("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(m.restarts-twice)\nend\n");
+    let errs = run_with(&unknown, &options(), &req).err().unwrap_or_default().join("\n");
+    assert!(errs.contains("`m.restarts-twice`: `Memory`, which `SteadyMemory` extends as `m`, has no `restarts-twice`"), "{errs}");
+    let overriding = with("\ncomponent SteadyMemory extends Memory as m\n  action process-restarts\n    () -> then nothing changes\n          end\n  end\nend\n");
+    let errs = run_with(&overriding, &options(), &req).err().unwrap_or_default().join("\n");
+    assert!(errs.contains("`process-restarts` is already declared by `Memory`: an extension only adds (SEAL-2)"), "{errs}");
+    // Qualified, it narrows the model as before.
+    let qualified = with("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(m.process-restarts)\nend\n");
+    let l = run_with(&qualified, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
+    assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
+    assert!(v.rests_on.iter().any(|r| r.contains("`desk-scratch.process-restarts` never happens, so runs that take it are not explored")), "{:?}", v.rests_on);
+    // With a condition: read, listed as not narrowing the model; the restart is still explored.
+    let when = with("\ncomponent SteadyMemory extends Memory as m\n  asserts never-restarts : never(m.process-restarts) when true\nend\n");
+    let l = run_with(&when, &options(), &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = verdict(&l, "paid-once", "false", "ledger-db", "keep-for(1)");
+    assert_eq!(v.word, Word::Fails, "{}", l.human());
+    assert!(v.rests_on.iter().all(|r| !r.contains("never happens, so runs that take it are not explored")), "{:?}", v.rests_on);
+    assert!(l.human().contains("never(process-restarts) when true: written, but the tool does not yet read this form, so the model is not narrowed by it"), "{}", l.human());
+}
+
 /// Under the evening decisions a claim names its view of a log: over plain `postings` (what
 /// readers get) the tool needs Kafka's durability promise, which version 2 does not make, so
 /// the claim is not checked and the ledger says why.

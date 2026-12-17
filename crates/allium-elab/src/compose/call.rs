@@ -462,7 +462,7 @@ fn extension_errors(c: &Component, lib: &Lib) -> Errs {
 
 /// What a component publishes by name: its actions, guarantees and declarations (its sealed
 /// state is hidden, SEAL-1, but its name still clashes).
-fn published_names(c: &Component) -> Vec<String> {
+pub(crate) fn published_names(c: &Component) -> Vec<String> {
     c.members
         .iter()
         .filter_map(|m| match m {
@@ -2173,6 +2173,14 @@ const START: &str = "start-value";
 
 /// The benches of every extension in the spec that asserts something.
 pub fn benches(spec: &Spec, libs: &[LibraryFile]) -> Result<Vec<Bench>, Errs> {
+    // `extends K as k` (S-11): read as the composition reads it.
+    let mut spec = spec.clone();
+    let mut read_libs: Vec<LibraryFile> = libs.to_vec();
+    let errs = crate::scope::extension_aliases(&mut spec, &mut read_libs);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let (spec, libs) = (&spec, &read_libs[..]);
     let mut errors = Vec::new();
     let lib = Lib::new(spec, libs, &mut errors);
     let mut out = Vec::new();
@@ -2398,6 +2406,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             satisfies: Vec::new(),
             extends: Vec::new(),
             extends_args: Vec::new(),
+            extends_as: Vec::new(),
             members,
             span,
         })],
