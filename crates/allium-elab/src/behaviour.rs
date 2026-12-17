@@ -252,7 +252,7 @@ impl<'s> Elab<'s> {
                 let r = if kind == StateKind::Predicate {
                     self.truth(&mut cx, v)
                 } else {
-                    self.expr(&mut cx, v).and_then(|(x, xty)| self.coerce(&cx, x, &xty, &result, v.span, v))
+                    self.expr_at(&mut cx, v, &result)
                 };
                 match r {
                     Ok(x) if self.all_solved(&cx, &x, v.span) => Some(self.core.zonk(&x)),
@@ -544,7 +544,7 @@ impl<'s> Elab<'s> {
                 slots.push(Slot::Every(b));
                 continue;
             }
-            let r = self.expr(cx, a).and_then(|(v, vty)| self.coerce(cx, v, &vty, &pty, a.span, a));
+            let r = self.expr_at(cx, a, &pty);
             match r {
                 Ok(v) => {
                     let v = later(v);
@@ -565,7 +565,7 @@ impl<'s> Elab<'s> {
         let new = match value {
             Some(_) if literal_truth.is_some() => Update::Truth(literal_truth.unwrap()),
             Some(v) => {
-                let r = self.expr(cx, v).and_then(|(val, vty)| self.coerce(cx, val, &vty, &result, v.span, v));
+                let r = self.expr_at(cx, v, &result);
                 match r {
                     Ok(x) => Update::Value(later(x)),
                     Err(e) => {

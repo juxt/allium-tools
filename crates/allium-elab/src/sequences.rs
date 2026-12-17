@@ -869,6 +869,9 @@ impl<'s> Elab<'s> {
         match head {
             "some" => Some(("Maybe".into(), "Maybe.some".into())),
             "none" => Some(("Maybe".into(), "Maybe.none".into())),
+            // An alternative several sums declare: one of them, for the shape (which one is
+            // decided by the value matched, `shared_ctor`).
+            _ if self.shared.contains_key(head) => self.shared[head].first().and_then(|s| self.shared_ctor(head, &self.k(s))),
             _ => self.ctors.get(head).map(|c| (self.k(&c.sum), c.kname.clone())),
         }
     }
@@ -968,7 +971,7 @@ impl<'s> Elab<'s> {
             _ => (None, Vec::new()),
         };
         let shared = match (head, self.inductive_of(&vty)) {
-            (Some(h @ "none"), Some((vind, _, _))) => self.shared_ctor(h, &vind),
+            (Some(h), Some((vind, _, _))) if h == "none" || self.shared.contains_key(h) => self.shared_ctor(h, &vind),
             _ => None,
         };
         if let Some((ind, ctor)) = shared.or_else(|| head.and_then(|h| self.pattern_ctor(h))) {
@@ -1373,8 +1376,7 @@ impl<'s> Elab<'s> {
             }
             ExprKind::Binary { op: op @ (BinaryOp::Eq | BinaryOp::NotEq), left, right } => {
                 let (x, xty) = self.expr(cx, left)?;
-                let (y, yty) = self.expr(cx, right)?;
-                let y = self.coerce(cx, y, &yty, &xty, right.span, right)?;
+                let y = self.expr_at(cx, right, &xty)?;
                 let xty = self.core.zonk(&xty);
                 let eq = if self.numeric_kind(&xty).is_some() {
                     let (int, x, y) = self.comparable(cx, e, left, right)?;

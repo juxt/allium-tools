@@ -212,6 +212,9 @@ pub struct Elab<'s> {
     /// Each entity's identity fields: (the entity's type, the field) to the given that reads it
     /// (`p.key`, decided 2026-12-16).
     pub(crate) identity_fields: HashMap<(String, String), String>,
+    /// Each alternative two or more of the spec's sums declare, with those sums (S-7: resolved by
+    /// the expected type, scoping stock-take SC-4).
+    pub(crate) shared: HashMap<String, Vec<String>>,
 }
 
 /// Names the elaborator generates inside a component's namespace.
@@ -259,6 +262,7 @@ impl<'s> Elab<'s> {
             def_stack: Vec::new(),
             arm_tests: false,
             identity_fields: HashMap::new(),
+            shared: HashMap::new(),
         }
     }
 
@@ -443,7 +447,7 @@ impl<'s> Elab<'s> {
         let mut ctors = Vec::new();
         let mut infos = Vec::new();
         for a in alts {
-            if self.ctors.contains_key(&a.name.text) || self.alts.contains_key(&a.name.text) || matches!(a.name.text.as_str(), "some" | "true" | "false") {
+            if alts.iter().filter(|b| b.name.text == a.name.text).count() > 1 || self.alts.contains_key(&a.name.text) || matches!(a.name.text.as_str(), "some" | "true" | "false") {
                 self.err(a.name.span, decl, format!("the alternative `{}` is declared twice", a.name.text));
                 return;
             }
@@ -482,6 +486,22 @@ impl<'s> Elab<'s> {
                 self.aliases.insert(key.clone(), info.kname.clone());
                 self.ctors.insert(key, info);
                 self.note(NoteKind::Assumed, t.span, format!("`{}` declares `none`, which is also the maybe's: a pattern `none` matching a `{}` is this one; a value `none` is the maybe's (provisional, 2026-12-14; a question for the authority)", t.name.text, t.name.text));
+                continue;
+            }
+            // An alternative another sum declares too (S-7): each kept under its sum, and read
+            // by the type a use expects (scoping stock-take SC-4).
+            if let Some(other) = self.ctors.remove(&n) {
+                self.aliases.remove(&n);
+                let key = shared_ctor_key(&other.sum, &n);
+                self.aliases.insert(key.clone(), other.kname.clone());
+                self.shared.entry(n.clone()).or_default().push(other.sum.clone());
+                self.ctors.insert(key, other);
+            }
+            if let Some(sums) = self.shared.get_mut(&n) {
+                sums.push(t.name.text.clone());
+                let key = shared_ctor_key(&t.name.text, &n);
+                self.aliases.insert(key.clone(), info.kname.clone());
+                self.ctors.insert(key, info);
                 continue;
             }
             self.aliases.insert(n.clone(), info.kname.clone());

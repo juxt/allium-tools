@@ -665,8 +665,51 @@ impl<'s> Elab<'s> {
                 return Ok(self.core.lam(x, r?));
             }
         }
+        // An alternative several sums declare, where one of them is expected (S-7).
+        if let Some(r) = self.shared_at(cx, a, expected) {
+            return r;
+        }
         let (v, vty) = self.expr(cx, a)?;
         self.coerce(cx, v, &vty, expected, a.span, a)
+    }
+
+    /// `a`, an alternative several of the spec's sums declare (`full`, `full(n)`), read as the
+    /// alternative of the sum `expected` names. None where `a` is not one, or `expected` is none
+    /// of its sums.
+    pub(crate) fn shared_at(&mut self, cx: &mut Cx, a: &Expr, expected: &Ex) -> Option<R<Ex>> {
+        let (x, args): (&str, Vec<&Expr>) = match &a.kind {
+            ExprKind::Name(x) => (x, Vec::new()),
+            ExprKind::Apply { function, args } => match &function.kind {
+                ExprKind::Name(x) => (x, args.iter().map(|g| &g.value).collect()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !self.shared.contains_key(x) || cx.local(x).is_some() {
+            return None;
+        }
+        let w = self.core.whnf(&self.core.zonk(expected));
+        let ind = core::const_name(&w)?.to_string();
+        let sum = self.shared[x].iter().find(|s| self.k(s) == ind)?.clone();
+        let c = self.ctors.get(&crate::elab::shared_ctor_key(&sum, x))?.clone();
+        if args.len() != c.nfields {
+            return Some(Err(self.e(cx, a.span, format!("`{x}` carries {} value(s), found {}", c.nfields, args.len()))));
+        }
+        let mut t = core::cnst(&c.kname);
+        let mut ty = match self.core.infer(&t) {
+            Ok(ty) => ty,
+            Err(m) => return Some(Err(self.e(cx, a.span, m))),
+        };
+        for g in args {
+            let E::Pi(y, dom, cod) = &*ty.clone() else { return None };
+            let v = match self.ctor_arg(cx, g, dom) {
+                Ok(v) => v,
+                Err(err) => return Some(Err(err)),
+            };
+            t = core::app(t, v.clone());
+            ty = core::instantiate(y, cod, &v);
+        }
+        Some(Ok(t))
     }
 
     /// `f(args)` where `f` is a value that is a function, not a name (`a.first(p)`, 2026-12-15).
@@ -807,6 +850,12 @@ impl<'s> Elab<'s> {
                         .map(|v| (core::apps(core::cnst("Maybe.some"), [a.clone(), v]), core::app(core::cnst("Maybe"), a)))
                 }
             },
+            _ if self.shared.contains_key(x) && cx.local(x).is_none() => {
+                let sums = self.shared[x].iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(" and ");
+                Err(self.e(cx, e.span, format!(
+                    "`{x}` is an alternative of {sums}, and nothing here says which: write it where a value of one of them is expected (a parameter, a field, a state of that type, or compared with one) (S-7: constructors are resolved by the expected type; a form naming the type is not yet decided, D-1)"
+                )))
+            }
             _ => {
                 let c = self.ctors.get(x)?.clone();
                 let _ = &c.sum;
@@ -996,8 +1045,7 @@ impl<'s> Elab<'s> {
             BinaryOp::Div => self.fraction(cx, l, r),
             BinaryOp::Eq | BinaryOp::NotEq => {
                 let (a, aty) = self.expr(cx, l)?;
-                let (b, bty) = self.expr(cx, r)?;
-                let b = self.coerce(cx, b, &bty, &aty, r.span, r)?;
+                let b = self.expr_at(cx, r, &aty)?;
                 // Truth values agree (`=` between truth values); an unknown type is not taken
                 // to be one.
                 let aty = self.core.zonk(&aty);
