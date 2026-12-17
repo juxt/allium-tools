@@ -122,12 +122,14 @@ fn an_input_with_no_handler_is_a_compile_time_error() {
 
 #[test]
 fn handlers_must_cover_every_message_an_input_carries() {
-    let e = refused(&PIPELINE.replace("type Msg = order(o : Order)", "type Msg = order(o : Order) | cancel(o : Order)"));
+    let e = refused(&PIPELINE.replace("type Msg = order(o : Order)", "type Msg = order(o : Order) | cancel(o : Order)").replace("filter(order(x) -> x == o)", "filter(m -> match m order(x) -> x == o _ -> false end)"));
     // The arms of one handler cover every message, as a `match` must (2026-12-16).
     assert!(e.contains("in `on inbox.deliver` of `consumer`: its arms do not cover `cancel`: a handler's arms must cover every case of its event, as a match must"), "{e}");
     // A second arm covers it; `()` ignores it.
     let src = PIPELINE
         .replace("type Msg = order(o : Order)", "type Msg = order(o : Order) | cancel(o : Order)")
+        // With a second alternative the claim's arm is partial: written out (decided 2026-12-17).
+        .replace("filter(order(x) -> x == o)", "filter(m -> match m order(x) -> x == o _ -> false end)")
         .replace("    order(o) -> done.append(order(o))\n", "    order(o) -> done.append(order(o))\n    cancel(_) -> ()\n");
     let l = ledger(&src);
     assert!(l.steps.iter().any(|s| s.step.contains("q.deliver / consumer ignores it")), "{:?}", l.steps.iter().map(|s| &s.step).collect::<Vec<_>>());
