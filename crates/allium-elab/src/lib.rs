@@ -199,15 +199,54 @@ pub struct Elaborated {
 
 /// Elaborate one point of a composed design.
 pub fn elaborate_composition(c: &compose::Composition) -> Result<Elaborated, Vec<ElabError>> {
-    let mut e = elaborate_with(&c.flat, Some(c))?;
+    let mut e = elaborate_with(&c.flat, Some(c)).map_err(|es| state_as_written(c, es))?;
     e.pinned = c.pinned.clone();
     e.composition = Some(c.clone());
     // `promise by proof` is type-checked (2026-12-12).
     let errs = e.link_errors();
     if !errs.is_empty() {
-        return Err(errs);
+        return Err(state_as_written(c, errs));
     }
     Ok(e)
+}
+
+/// One meaning for the dot (S-8; scoping stock-take SC-10): the composition names an instance's
+/// state `desk.sends`, which reads as member `sends` of `desk`. An error about one instance's own
+/// declaration names its state as the spec does, bare.
+fn state_as_written(c: &compose::Composition, errs: Vec<ElabError>) -> Vec<ElabError> {
+    let mut by_instance: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for k in c.states.keys() {
+        if let Some((u, s)) = k.split_once('.') {
+            by_instance.entry(u).or_default().push(s);
+        }
+    }
+    let word = |ch: char| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | '\'');
+    errs.into_iter()
+        .map(|mut e| {
+            let Some(d) = e.declaration.clone() else { return e };
+            let owners: Vec<&&str> = by_instance.keys().filter(|u| d.contains(&format!("`{u}."))).collect();
+            let [u] = owners.as_slice() else { return e };
+            for s in &by_instance[**u] {
+                let from = format!("{u}.{s}");
+                let mut out = String::new();
+                let mut rest = e.message.as_str();
+                while let Some(i) = rest.find(&from) {
+                    let before = if i > 0 { rest[..i].chars().last() } else { out.chars().last() };
+                    let after = rest[i + from.len()..].chars().next();
+                    out.push_str(&rest[..i]);
+                    if before.is_some_and(word) || after.is_some_and(word) {
+                        out.push_str(&from);
+                    } else {
+                        out.push_str(s);
+                    }
+                    rest = &rest[i + from.len()..];
+                }
+                out.push_str(rest);
+                e.message = out;
+            }
+            e
+        })
+        .collect()
 }
 
 /// Parse and elaborate.

@@ -291,3 +291,16 @@ fn an_instance_is_decided_by_the_value_s_type() {
     let want: Vec<(String, &str)> = [("a", "instance"), ("b", "instance"), ("c", "instance"), ("half", "definition"), ("twice", "definition")].iter().map(|(n, k)| (n.to_string(), *k)).collect();
     assert_eq!(kinds, want);
 }
+
+/// Why: one meaning for the dot (S-8; scoping stock-take SC-10). The composition names an
+/// instance's state `pairs.n`, and an error about the instance's own action quoted it so, which
+/// reads as member `n` of `pairs`. It names the state as the spec does: `n`.
+#[test]
+fn an_error_about_a_component_s_own_state_names_it_as_the_spec_does() {
+    let src = "component Pairs(limit : Natural)\n  state n : Natural := 0\n  action tick\n    () -> when n < limit\n          then n := n - 1\n          end\n  end\nend\n\ncomponent System(limit : Natural)\n  pairs = Pairs(limit := limit)\nend\n\n@[check fast := 2]\ndef production = System(limit := 1)\n";
+    let spec = allium_surface::parse(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let ds = compose(&spec, &[]).unwrap_or_else(|es| panic!("{}", es.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")));
+    let es: Vec<String> = allium_elab::elaborate_composition(&ds[0]).err().expect("an error").iter().map(|e| e.to_string()).collect();
+    assert!(es.iter().any(|e| e.contains("`n - 1` may be negative")), "{es:?}");
+    assert!(es.iter().all(|e| !e.contains("pairs.n")), "{es:?}");
+}
