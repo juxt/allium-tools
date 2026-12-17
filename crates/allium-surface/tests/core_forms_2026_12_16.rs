@@ -232,3 +232,18 @@ fn extends_as_and_never_when_are_read_and_print_back() {
     assert!(printed.contains("never(q.lose(m)) when q.acknowledged(m)"), "{printed}");
     assert_eq!(allium_surface::printer::print(&parse(&printed).unwrap_or_else(|e| panic!("{e:?}"))), printed);
 }
+
+/// The migration on a file partly in the decided forms: a match already closed with `end` keeps
+/// its one `end` (specimen 07's `def max` gained a second one while another old form in the file
+/// was rewritten), and an unclosed match beside it is still closed.
+#[test]
+fn the_migration_adds_no_end_to_a_match_already_closed() {
+    let old = "def max(x : N, y : N) =\n  match x >= y\n    true  -> x\n    false -> y\n  end\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n\ndef g(x : N) = x <> 0\n";
+    let none = |_: &str, _: u32, _: u32| None;
+    let m = allium_surface::migrate::migrate(old, &none).unwrap();
+    assert_eq!(
+        m.text,
+        "def max(x : N, y : N) =\n  match x >= y\n    true  -> x\n    false -> y\n  end\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n  end\n\ndef g(x : N) = x != 0\n"
+    );
+    assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
+}

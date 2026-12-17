@@ -2452,6 +2452,18 @@ impl Parser {
         next.span.line > here.span.line && next.span.column < column
     }
 
+    /// In the old forms, a match already closed with `end` (a file partly in the decided forms):
+    /// an `end` on a later line at the column of its `match` is the match's own, read here, so
+    /// the migration adds no second one. Old-form blocks that close with `end` start at column 1.
+    fn eat_own_match_end(&mut self, start: Span) -> bool {
+        let here = self.span();
+        if start.column > 1 && self.at_kw("end") && !self.end_is_name() && here.line > start.line && here.column == start.column {
+            self.advance();
+            return true;
+        }
+        false
+    }
+
     /// `match e` and its arms. The arms start at one column, each on a line of its own; the
     /// match ends at the first token that is not on a new line at that column.
     fn match_effect(&mut self) -> PResult<Match> {
@@ -2496,7 +2508,9 @@ impl Parser {
                 break;
             }
         }
-        mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
+        if !self.eat_own_match_end(start) {
+            mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
+        }
         Ok(Match { scrutinee, arms, span: self.span_from(start) })
     }
 
@@ -3133,7 +3147,9 @@ impl Parser {
                 break;
             }
         }
-        mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
+        if !self.eat_own_match_end(start) {
+            mark(Mark::MatchEnd { match_start: start.start, last_end: self.prev_end() });
+        }
         Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span: self.span_from(start) })
     }
 
