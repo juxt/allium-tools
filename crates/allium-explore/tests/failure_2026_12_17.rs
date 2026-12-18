@@ -104,12 +104,13 @@ fn every_verdict_lists_the_fail_stop_simplification() {
     for r in &rests {
         assert!(r.contains(stated), "a verdict that does not list the default: {r}");
     }
-    assert!(l.contains("In the step `desk-machine.crashes` happens, each takes its own `crash`: `timer` (AnyTimeTimeout) changes nothing, `desk-scratch` (DurableStore) keeps only the landed writes of `desk.step` and `desk.sends` and `desk` (PaymentDesk) changes nothing"), "{l}");
+    assert!(l.contains("In the step `desk-machine.crashes` happens, each takes its own `crash`: `timer` (AnyTimeTimeout) changes `timer.armed` and `timer.escaped`, `desk-scratch` (DurableStore) keeps only the landed writes of `desk.step` and `desk.sends` and `desk` (PaymentDesk) changes nothing"), "{l}");
 }
 
-/// The tool reads the member's own handler: a store whose crash changes nothing gives other runs,
-/// and the outcome of the specimen as written is the one it had under the withdrawn label
-/// (27,906,840 states, the same verdicts).
+/// The tool reads the member's own handler: a store whose crash changes nothing gives other runs.
+/// The outcome of the specimen as written was the one it had under the withdrawn label (27,906,840
+/// states, the same verdicts) until the fixture's `AnyTimeTimeout` forgot its armed keys on a crash,
+/// as time 5 and later do (2026-12-18): the same verdicts over 28,319,832 states.
 #[test]
 fn the_crash_is_the_members_own_handler() {
     let written = run(SPEC, &same, None).unwrap();
@@ -121,7 +122,7 @@ fn the_crash_is_the_members_own_handler() {
             "debited-at-most-once no violation within -",
             "same-key-same-answer no violation within -",
             "answered-or-given-up: frame advances fails (model): a run ending in a loop 1",
-            "27906840 states over 72 explorations",
+            "28319832 states over 72 explorations",
         ]
     );
     let forgets_nothing = |lib: &str, t: String| if lib == "store" { t.replace("  on crash\n    () -> Slot |> all(s -> pending(s) := none)\n  end\n", "  on crash\n    () -> ()\n  end\n") } else { t };
@@ -165,5 +166,5 @@ fn crashable_through_an_extended_contract_counts() {
     };
     let l = run(SPEC, &through, Some(6)).unwrap();
     assert_eq!(outcome(&l), outcome(&run(SPEC, &same, Some(6)).unwrap()));
-    assert!(l.contains("`timer` (AnyTimeTimeout) changes nothing"), "{l}");
+    assert!(l.contains("`timer` (AnyTimeTimeout) changes `timer.armed` and `timer.escaped`"), "{l}");
 }

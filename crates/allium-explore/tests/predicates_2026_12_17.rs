@@ -55,9 +55,10 @@ fn the_ledger_quotes_each_predicate_as_written() {
     assert!(h.contains("responds(pay(x) -> x == p, (answered(x, _) | gave-up(x)) -> x == p, within(sent |> filter(x -> x.p == p), 2))"), "{h}");
     assert!(h.contains("an obligation starts at each message matching `pay(x) -> x == p` and is answered by a later one matching `(answered(x, _) | gave-up(x)) -> x == p`"), "{h}");
     assert!(!h.contains("filter(debited(p, _, _))") && !h.contains("responds(pay(p)"), "{h}");
-    // The verdicts of 2026-12-15 (refactor baseline): the response fails in 4 steps, over the
-    // same 27,906,840 states.
-    assert!(h.contains("27906840 states over 72 explorations"), "{h}");
+    // The verdicts of 2026-12-15 (refactor baseline): the response fails in 4 steps, over
+    // 28,319,832 states since the fixture's timer forgets its armed keys on a crash (2026-12-18;
+    // 27,906,840 before).
+    assert!(h.contains("28319832 states over 72 explorations"), "{h}");
     let v = verdicts(&l);
     let r = v.iter().find(|(n, c)| n.ends_with("answered-or-given-up") && !c.is_empty()).unwrap();
     assert_eq!(r.1[0], (Word::Fails, Some(4)), "{h}");

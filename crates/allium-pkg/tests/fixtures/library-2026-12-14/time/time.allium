@@ -172,9 +172,10 @@ component AnyTimeTimeout(Key : Type) satisfies Timeout(Key), Crashable
   state armed(k : Key) : Boolean := false
   state escaped(k : Key) : Boolean := false
 
-  -- A crash changes nothing here (tool fixture; time 5 forgets every armed key).
+  -- A crash forgets every armed key, as time 5 and later write it (tool fixture, aligned 2026-12-18).
   on crash
-    () -> ()
+    () -> Key |> all(k -> armed(k) := false),
+          Key |> all(k -> escaped(k) := false)
   end
 
   on set
