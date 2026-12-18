@@ -1,0 +1,67 @@
+-- LIBRARY connection: rough connections as processes placed between perfect core queues (queues as core, 2026-12-17).
+-- Every imperfection is the process's own action; the queues on either side stay perfect.
+
+library connection
+import core exclude [count]
+
+-- A buffer holding up to `capacity` items: full, it drops the newest; it may lose any item it holds, and may deliver
+-- again an item it delivered. Delivers first in first out. Items are kept at the position they arrived in; `head` is
+-- the next position to deliver, and a position emptied by a loss is passed over (`skips`).
+component RoughBuffer(T : Type, capacity : Natural, input : ReceivingEnd(T), output : SendingEnd(T))
+  state held(n : Natural) : T? := none
+  state delivered(n : Natural) : T? := none
+  state head : Natural := 0
+  state next : Natural := 0
+  state count : Natural := 0
+
+  on input.receive
+    m -> match count < capacity
+           true ->
+             held(next) := some(m),
+             next := next + 1,
+             count := count + 1
+           false ->
+             ()
+         end
+  end
+
+  action deliver
+    m -> when held(head) == some(m), count >= 1
+         then output.send(m),
+              held(head) := none,
+              delivered(head) := some(m),
+              head := head + 1,
+              count := count - 1
+         end
+  end
+
+  action skips
+    () -> when held(head) == none, head < next
+          then head := head + 1
+          end
+  end
+
+  action lose
+    (m, n) -> when held(n) == some(m), count >= 1
+              then held(n) := none,
+                   count := count - 1
+              end
+  end
+
+  action redelivers
+    (m, n) -> when delivered(n) == some(m)
+              then output.send(m),
+                   delivered(n) := none
+              end
+  end
+end
+
+-- A rough queue: a rendezvous in, the buffer, a rendezvous out. It offers the first queue's sending end and the last
+-- queue's receiving end, so a deployment can put it where a perfect queue was.
+component RoughQueue(T : Type, capacity : Natural)
+  into   = queue(T, capacity := bounded(0), delivery := push)
+  out-of = queue(T, capacity := bounded(0), delivery := push)
+  buffer = RoughBuffer(T := T, capacity := capacity, input := into, output := out-of)
+  sending-end   = into
+  receiving-end = out-of
+end

@@ -549,7 +549,10 @@ fn spread_weakness(entries: &mut [ClaimEntry]) {
                         Word::HoldsAssuming => format!("the guarantee `{g}`, itself proved assuming {}", w.assuming.join("; ")),
                         other => format!("the guarantee `{g}`, which is only {} ({})", other.text(), w.bound),
                     };
-                    if !v.assuming.contains(&piece) {
+                    // Where guarantees use each other in a cycle, a piece comes back naming the
+                    // claim itself; restating it would grow without end (found 2026-12-18).
+                    let own = format!("`{}`", e.name);
+                    if !v.assuming.contains(&piece) && !piece.contains(&own) {
                         changes.push((ei, ci, piece));
                     }
                 }

@@ -1,0 +1,13 @@
+-- tool fixture (queues-core, kept apart from library-2026-12-18 when queues-core merged into v4-open): time as queues-core read it.
+-- the manifest of library `time` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): no clock or timer holds back another component's event.
+-- version 3 (2026-12-12, evening): timer requests are inputs; `keeps-up` the clock's own promise.
+-- version 4 (2026-12-13): `Wall` has `steps-back` and `jumps`; clock jumps, cancel races and timers on another
+-- clock modelled; `WallClock(max-step)` and `ClockTimer(may-fire-late, lateness)` parameters removed; contract
+-- `Cancellable`; `ClockTimer` satisfies `Timeout` only; `SlewedWallClock`, `BoundedClock`, `LoopTimeout`,
+-- `FaithfulTimer` narrow with `never(a)`.
+-- tool fixture, 2026-12-17: time 4 with `AnyTimeTimeout` taking on `Crashable` from network 5, its crash changing
+-- nothing (written now; the tool read a timer with no failure behaviour so before). Time 5 forgets every armed key.
+library time
+version 4
+uses network 5
