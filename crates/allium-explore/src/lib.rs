@@ -62,6 +62,7 @@ pub mod model;
 pub mod pairs;
 pub mod por;
 pub mod prob;
+pub mod public_surface;
 pub mod render;
 pub mod scopes;
 pub mod seen;

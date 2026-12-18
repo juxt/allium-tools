@@ -70,6 +70,12 @@ Room for the search (the ledger says when either cut a search short):
   --state-cap N      most states in one exploration (default {state_cap})
   --time-cap SECS    wall-clock limit for the search of each design (default {time_cap})
 
+What a contract promises (a query, not a check):
+  --contract NAME [--libraries DIR] FILE...
+                     the events contract NAME publishes, with their shapes, and its guarantees,
+                     read from the files given; its state, if it declares any, is shown as a
+                     description, not a promise (`satisfies` checks only what is published)
+
 Migration (a tool, not language):
   --migrate [--libraries DIR] [--surface DATE] [--types FILE] FILE...
                      rewrite each file from the core forms withdrawn on 2026-12-16 into the decided
@@ -299,6 +305,49 @@ fn migrate(args: &[String]) -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// `allium-explore --contract NAME [--libraries DIR] FILE...`: the contract's public surface.
+fn contract(args: &[String]) -> ExitCode {
+    let Some(name) = args.first() else { return usage() };
+    let mut files: Vec<(String, allium_surface::ast::Spec)> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let texts: Vec<(String, String)> = if args[i] == "--libraries" {
+            let Some(dir) = args.get(i + 1) else { return usage() };
+            i += 2;
+            match loaded_from(std::path::Path::new(dir)) {
+                Ok(l) => l.libraries.iter().map(|x| (x.file.display().to_string(), x.text.clone())).collect(),
+                Err(e) => {
+                    eprintln!("{dir}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            let f = args[i].clone();
+            i += 1;
+            match std::fs::read_to_string(&f) {
+                Ok(t) => vec![(f, t)],
+                Err(e) => {
+                    eprintln!("cannot read {f}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        };
+        for (f, t) in texts {
+            files.push((f, allium_surface::parse_with_recovery(&t).spec));
+        }
+    }
+    match allium_explore::public_surface::contract_surface(&files, name) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The libraries in `dir`, one directory each with its `allium.library` and `NAME.allium`.
 fn loaded_from(dir: &std::path::Path) -> Result<allium_pkg::Loaded, String> {
     let mut libraries = Vec::new();
@@ -319,6 +368,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--migrate") {
         return migrate(&args[1..]);
+    }
+    // What a contract promises (decided 2026-12-17: `satisfies` means only what is published must
+    // match; the tool shows the public surface on request).
+    if args.first().map(String::as_str) == Some("--contract") {
+        return contract(&args[1..]);
     }
     // The parse errors of each file, read in the core forms withdrawn on 2026-12-16 and in the
     // decided ones (a tool for the migration, not language).
