@@ -5,5 +5,8 @@
 -- clock modelled; `WallClock(max-step)` and `ClockTimer(may-fire-late, lateness)` parameters removed; contract
 -- `Cancellable`; `ClockTimer` satisfies `Timeout` only; `SlewedWallClock`, `BoundedClock`, `LoopTimeout`,
 -- `FaithfulTimer` narrow with `never(a)`.
+-- tool fixture, 2026-12-17: time 4 with `AnyTimeTimeout` taking on `Crashable` from network 5, its crash changing
+-- nothing (written now; the tool read a timer with no failure behaviour so before). Time 5 forgets every armed key.
 library time
 version 4
+uses network 5

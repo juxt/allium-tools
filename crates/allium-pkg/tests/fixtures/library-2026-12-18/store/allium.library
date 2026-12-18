@@ -4,6 +4,9 @@
 -- version 4 (2026-12-13): for log 4; rough by default: eviction, failover write loss, torn, failed and lost disk
 -- writes, out-of-order relay modelled; `RecordStore.reads-see-writes` and `Durable.keeps-landed-writes` withdrawn;
 -- simplifications as `never(a)` extensions `KeepingCache`, `SteadyMemory`, `SoundDiskStore`, `OneRelayOutbox`.
+-- version 5 (2026-12-14): for network 4; every store and the outbox is `Crashable`, a crash taking the same effect
+-- as the store's own restart (`TransactionalStore` none); extensions name what they extend (allium-rnd store 5).
 library store
-version 4
+version 5
 uses log 4
+uses network 4

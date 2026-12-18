@@ -2,6 +2,7 @@
 
 library time
 import core exclude [count]
+import network refer [Crashable]
 
 -- A clock read by its readers.
 contract Clock
@@ -167,9 +168,14 @@ contract Prompt(Key : Type, clock : Clock, lateness : clock.Ticks)
 end
 
 -- A timeout that may fire at any point after it is set, including after a cancel it raced.
-component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
+component AnyTimeTimeout(Key : Type) satisfies Timeout(Key), Crashable
   state armed(k : Key) : Boolean := false
   state escaped(k : Key) : Boolean := false
+
+  -- A crash changes nothing here (tool fixture; time 5 forgets every armed key).
+  on crash
+    () -> ()
+  end
 
   on set
     k -> armed(k) := true

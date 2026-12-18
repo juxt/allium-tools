@@ -2,5 +2,9 @@
 -- version 2 (2026-12-12): `Link` is cuts and heals; `carries` and `Partitionable` removed.
 -- version 3 (2026-12-13): switches `may-crash`, `one-way`, `may-heal` removed (rough by default); `SteadyHost`,
 -- `SoundLink`, `LastingPartition` narrow with `never(a)`.
+-- version 4 (2026-12-14): contract `Crashable` (input `crash`) and `FailsWith(member, host)`; extensions name what they
+-- extend.
+-- version 5 (2026-12-17): `Recoverable`, `RecoversWith`, placement as library functions `fails-with(host)` and
+-- `recovers-with(host)` in place of the withdrawn `fails-with :=` label (allium-rnd race-gallery network 5).
 library network
-version 3
+version 5
