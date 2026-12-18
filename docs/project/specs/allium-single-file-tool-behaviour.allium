@@ -6,7 +6,7 @@
 --   - Argument arity and input resolution
 --   - The diagnostics channel carried in the JSON output
 --   - Exit code behavior with respect to parse diagnostics
---   - The TSV format of `plan`
+--   - The TSV format of `plan` and the Mermaid format of `model`
 --   - That the `model` and `plan` payloads are the parser library's values
 -- Excludes:
 --   - The multi-file commands `check` and `analyse` (see their own specs)
@@ -16,14 +16,14 @@ value SingleFileCommand {
     value: plan | model | parse
 }
 
-value PlanFormat {
-    value: json | tsv
+value SingleFileFormat {
+    value: json | tsv | mermaid
 }
 
 entity SingleFileRun {
     command: SingleFileCommand
     input: String
-    format: PlanFormat
+    format: SingleFileFormat
 }
 
 -- The single-file commands' external stimuli. Declared so each listener
@@ -101,6 +101,35 @@ rule PlanTsvPrintsOneObligationPerLine {
 
     ensures: OneLinePerObligation(columns: ["id", "category", "source_construct", "description", "expression"])
     ensures: DiagnosticsPrintedTo(stream: stderr)
+}
+
+-- `model --format mermaid` prints the domain model as a Mermaid class
+-- diagram, for pasting into Markdown that renders it. Entities and value
+-- types are classes with their fields and enums are `<<enumeration>>`
+-- classes. A relationship, or a field typed by another entity or value
+-- type, is an association labelled with the field name and the
+-- multiplicity its type states (`T?` is 0..1, `Set<T>` is *, a bare `T`
+-- is 1). Diagnostics go to stderr, so stdout is only the diagram. `plan`
+-- and `diff` do not offer the format. A spec with no entities, value types
+-- or enums still prints a valid diagram, with a comment saying there is
+-- nothing to draw, and exits 0: an empty model is a result, not an error.
+rule ModelMermaidPrintsAClassDiagram {
+    when: SingleFileRunCompleted(run)
+    requires: run.command = model
+    requires: run.format = mermaid
+
+    ensures: ClassDiagramEmitted(source: run.input)
+    ensures: DiagnosticsPrintedTo(stream: stderr)
+}
+
+rule ModelMermaidExplainsAnEmptyModel {
+    when: SingleFileRunCompleted(run)
+    requires: run.command = model
+    requires: run.format = mermaid
+    requires: DomainModelIsEmpty(source: run.input)
+
+    ensures: ClassDiagramEmitted(source: run.input)
+    ensures: CommentEmitted(text: "No entities, value types or enums to draw")
 }
 
 -- The positional obligations carry the text they test as `expression`, so

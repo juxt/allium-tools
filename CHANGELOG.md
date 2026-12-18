@@ -2,6 +2,10 @@
 
 Behaviour changes worth knowing before you upgrade. Releases ship from a single version tag, see `docs/releasing.md`.
 
+## Unreleased
+
+`allium model --format mermaid` prints the domain model as a Mermaid class diagram: entities and value types with their fields, enums, and an association for each relationship or field typed by another entity or value type, labelled with its multiplicity. A spec with nothing to draw prints a `%%` comment saying so, so the diagram is valid and says why it is empty. Diagnostics go to stderr, as with `plan --format tsv`. `--format json` is the default and unchanged. (#159)
+
 ## 3.10.0
 
 `allium check` reports `allium.rule.undefinedBinding` for an unbound name used only through a method call (`command_args.contains(...)`), not just through member access (`flags.size`). Six specs under `docs/project/specs/` relied on the gap and now take `command_args` as a trigger parameter. (#142)

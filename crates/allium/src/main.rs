@@ -139,12 +139,18 @@ Exit codes:
 const MODEL_HELP: &str = "\
 allium model - extract the domain model as structured data
 
-Usage: allium model <file.allium>
+Usage: allium model [--format json|mermaid] <file.allium>
 
-Prints a JSON document describing entities, value types and generators
-derived from the spec. The output carries a `diagnostics` array mirroring
-`check`, and exits non-zero if the spec carries an error-severity
-diagnostic.
+--format json (the default) prints a JSON document describing entities,
+value types and generators derived from the spec. The output carries a
+`diagnostics` array mirroring `check`.
+
+--format mermaid prints a Mermaid class diagram: entities and value types
+with their fields, enums, and the relationships between them. Diagnostics
+go to stderr.
+
+Either way the command exits non-zero if the spec carries an
+error-severity diagnostic.
 ";
 
 fn main() -> ExitCode {
@@ -784,7 +790,7 @@ fn cmd_parse(args: &[String]) -> ExitCode {
 
 fn cmd_plan(args: &[String]) -> ExitCode {
     let usage = "allium plan [--format json|tsv] <file.allium>";
-    let Some((format, files)) = parse_format(args, OutputFormat::Json) else {
+    let Some((format, files)) = parse_format(args, OutputFormat::Json, &[OutputFormat::Json, OutputFormat::Tsv]) else {
         eprintln!("Usage: {usage}");
         return ExitCode::from(2);
     };
@@ -832,11 +838,17 @@ fn cmd_plan(args: &[String]) -> ExitCode {
 enum OutputFormat {
     Json,
     Tsv,
+    Mermaid,
 }
 
-/// Splits `--format <json|tsv>` (or `--format=<value>`) from the positional
-/// arguments. None on an unknown format, a missing value or an unknown option.
-fn parse_format(args: &[String], default: OutputFormat) -> Option<(OutputFormat, Vec<String>)> {
+/// Splits `--format <name>` (or `--format=<name>`) from the positional
+/// arguments. None on a format outside `allowed`, a missing value or an
+/// unknown option.
+fn parse_format(
+    args: &[String],
+    default: OutputFormat,
+    allowed: &[OutputFormat],
+) -> Option<(OutputFormat, Vec<String>)> {
     let mut format = default;
     let mut positional = Vec::new();
     let mut rest = args.iter();
@@ -854,8 +866,12 @@ fn parse_format(args: &[String], default: OutputFormat) -> Option<(OutputFormat,
         format = match value {
             "json" => OutputFormat::Json,
             "tsv" => OutputFormat::Tsv,
+            "mermaid" => OutputFormat::Mermaid,
             _ => return None,
         };
+        if !allowed.contains(&format) {
+            return None;
+        }
     }
     Some((format, positional))
 }
@@ -929,7 +945,7 @@ struct PlanEntry {
 
 fn cmd_diff(args: &[String]) -> ExitCode {
     let usage = "allium diff [--format tsv|json] <old> <new>";
-    let Some((format, inputs)) = parse_format(args, OutputFormat::Tsv) else {
+    let Some((format, inputs)) = parse_format(args, OutputFormat::Tsv, &[OutputFormat::Json, OutputFormat::Tsv]) else {
         eprintln!("Usage: {usage}");
         return ExitCode::from(2);
     };
@@ -978,6 +994,8 @@ fn cmd_diff(args: &[String]) -> ExitCode {
             });
             println!("{}", serde_json::to_string_pretty(&output).unwrap());
         }
+        // `parse_format` above only admits json and tsv for `diff`.
+        OutputFormat::Mermaid => unreachable!("diff does not offer a mermaid format"),
     }
     if changes.is_empty() {
         ExitCode::SUCCESS
@@ -1117,10 +1135,43 @@ fn load_plan_entries(input: &str) -> Result<Vec<PlanEntry>, String> {
 }
 
 fn cmd_model(args: &[String]) -> ExitCode {
-    run_single_file("allium model <file.allium>", args, |module, source| {
-        let model = domain_model::extract_domain_model(module, source);
-        serde_json::to_value(model).unwrap()
-    })
+    let usage = "allium model [--format json|mermaid] <file.allium>";
+    let Some((format, files)) = parse_format(
+        args,
+        OutputFormat::Json,
+        &[OutputFormat::Json, OutputFormat::Mermaid],
+    ) else {
+        eprintln!("Usage: {usage}");
+        return ExitCode::from(2);
+    };
+    if format == OutputFormat::Json {
+        return run_single_file(usage, &files, |module, source| {
+            let model = domain_model::extract_domain_model(module, source);
+            serde_json::to_value(model).unwrap()
+        });
+    }
+
+    // Mermaid is not JSON, so diagnostics go to stderr, as in `plan --format tsv`.
+    if files.len() != 1 {
+        eprintln!("Usage: {usage}");
+        return ExitCode::from(2);
+    }
+    let path = Path::new(&files[0]);
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let result = allium_parser::parse(&source);
+    let model = domain_model::extract_domain_model(&result.module, &source);
+    print!("{}", model.to_mermaid());
+    let source_map = SourceMap::new(&source);
+    for d in &result.diagnostics {
+        eprintln!("{}", diagnostic_line(d, path, &source_map));
+    }
+    single_file_exit(&result.diagnostics)
 }
 
 // ---------------------------------------------------------------------------
