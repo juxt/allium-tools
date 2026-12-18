@@ -99,6 +99,16 @@ fn all_sums(spec: &Spec, libs: &[LibraryFile]) -> Sums {
 /// applied or named, a top-level definition whose value is one, another instance of the same
 /// container, or a `match` every arm of which is one. Anything else stays a definition.
 pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
+    fn head_of(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Name(n) => Some(n),
+            ExprKind::Apply { function, .. } => match &function.kind {
+                ExprKind::Name(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     let components: HashSet<String> = std::iter::once(&*spec)
         .chain(libs.iter().map(|l| &l.spec))
         .flat_map(|s| s.items.iter())
@@ -112,15 +122,28 @@ pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
             _ => None,
         })
         .collect();
-    fn component_valued(e: &Expr, components: &HashSet<String>, top: &HashMap<String, Expr>, local: &HashSet<String>, depth: usize) -> bool {
+    // A library function whose body applies a component (`def fails-with(host, member) =
+    // FailsWith(...)`) places its last argument, the value piped in (2026-12-17): its value is
+    // that argument, placed.
+    let placers: HashSet<String> = libs
+        .iter()
+        .flat_map(|l| l.spec.items.iter())
+        .filter_map(|i| match i {
+            Item::Member(Member::Definition(d)) if !d.params.is_empty() && matches!(&d.body.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(n) if components.contains(n))) => Some(d.name.text.clone()),
+            _ => None,
+        })
+        .collect();
+    fn component_valued(e: &Expr, components: &HashSet<String>, top: &HashMap<String, Expr>, local: &HashSet<String>, placers: &HashSet<String>, depth: usize) -> bool {
         if depth > 16 {
             return false;
         }
-        let named = |n: &str| components.contains(n) || local.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, depth + 1));
+        let named = |n: &str| components.contains(n) || local.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, placers, depth + 1));
         match &e.kind {
             ExprKind::Name(n) => named(n),
-            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if components.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, depth + 1))),
-            ExprKind::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| component_valued(&a.body, components, top, local, depth + 1)),
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } if head_of(right).is_some_and(|f| placers.contains(f)) => component_valued(left, components, top, local, placers, depth + 1),
+            ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if placers.contains(n)) => args.last().is_some_and(|a| component_valued(&a.value, components, top, local, placers, depth + 1)),
+            ExprKind::Apply { function, .. } => matches!(&function.kind, ExprKind::Name(n) if components.contains(n) || top.get(n).is_some_and(|b| component_valued(b, components, top, local, placers, depth + 1))),
+            ExprKind::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| component_valued(&a.body, components, top, local, placers, depth + 1)),
             _ => false,
         }
     }
@@ -131,7 +154,7 @@ pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
             let mut changed = false;
             for m in c.members.iter_mut() {
                 let Member::Definition(d) = m else { continue };
-                if !d.params.is_empty() || !matches!(d.result, ResultType::Omitted) || !component_valued(&d.body, &components, &top, &local, 0) {
+                if !d.params.is_empty() || !matches!(d.result, ResultType::Omitted) || !component_valued(&d.body, &components, &top, &local, &placers, 0) {
                     continue;
                 }
                 local.insert(d.name.text.clone());

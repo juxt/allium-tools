@@ -2555,6 +2555,15 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             }
         }
     }
+    // The failure default's simplification (decided 2026-12-17, question 2), wherever the run
+    // takes part in a host things are placed on or any of its members (every verdict of a search).
+    for (h, (members, x)) in &c.basis.fail_stop {
+        if !failing || insts.contains(h) || members.iter().any(|m| insts.contains(m)) {
+            // Listed as part of the model it simplifies, like `model:`; whether it should weaken a
+            // proof as a declared simplification does (PRIN-11's contagion) is for the authority.
+            push(&mut out, format!("failure model (the default, stated): {x}"));
+        }
+    }
     for x in &c.basis.simplifications {
         push(&mut out, format!("declared simplification: {x}"));
     }

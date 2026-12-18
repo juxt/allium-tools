@@ -3,7 +3,7 @@ import time refer [Timeout, AnyTimeTimeout]
 import store refer [RecordStore, DurableStore, TransactionalStore]
 import log refer [AppendLog]
 import kafka-3-7-1 refer [Kafka-3-7-1]
-import network refer [Site, Host, CrashingHost]
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 
 type Currency
 given minor-digits(c : Currency) : Natural
@@ -121,7 +121,8 @@ component PaymentDesk(
   satisfies Desk(
     sent     := requests.sent,
     heard    := replies.delivered,
-    outcomes := outcomes.appended)
+    outcomes := outcomes.appended),
+    Crashable
 
   state scratch.step(p : Payment)  : Step    := idle
   state scratch.sends(p : Payment) : Natural := 0
@@ -162,6 +163,11 @@ component PaymentDesk(
   on outcomes.acknowledged
     _ -> ()
   end
+
+  -- A crash loses nothing here: the desk's state is placed in `scratch`, which says what a crash does to it.
+  on crash
+    () -> ()
+  end
 end
 
 component PaymentServer(
@@ -176,7 +182,8 @@ component PaymentServer(
     answers := replies.sent),
   WindowedPaymentService(
     arrived := requests.delivered,
-    debits  := postings.appended)
+    debits  := postings.appended),
+  Crashable
 
   state ledger.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
   state ledger.answer(k : IdempotencyKey) : Answer? := none
@@ -215,6 +222,11 @@ component PaymentServer(
               recorded-at(k) := none
          end
   end
+
+  -- A crash loses nothing here: the server's state is placed in `ledger`.
+  on crash
+    () -> ()
+  end
 end
 
 component PaymentSystem(
@@ -237,9 +249,9 @@ component PaymentSystem(
     answers := replies.sent)
 
   desk   = PaymentDesk(requests := requests, replies := replies, timer := timer, scratch := desk-scratch, retry := retry,
-                       outcomes := outcomes, fails-with := desk-host)
+                       outcomes := outcomes) |> fails-with(desk-host)
   server = PaymentServer(requests := requests, replies := replies, ledger := ledger, window := window,
-                         postings := postings, fails-with := server-host)
+                         postings := postings) |> fails-with(server-host)
 end
 
 given desk-site   : Site
@@ -253,8 +265,8 @@ def server-machine = CrashingHost(server-site)
 def production = PaymentSystem(
   requests :=     Queue(Request, capacity := bounded(8), full := drop-newest, delivery := push),
   replies :=      Queue(Reply, capacity := bounded(8), full := drop-newest, delivery := push),
-  timer :=        AnyTimeTimeout(Payment, fails-with := desk-machine),
-  desk-scratch := DurableStore(fails-with := desk-machine),
+  timer :=        AnyTimeTimeout(Payment) |> fails-with(desk-machine),
+  desk-scratch := DurableStore |> fails-with(desk-machine),
   ledger :=       TransactionalStore,
   window :=       8,
   retry :=        fixed(1),

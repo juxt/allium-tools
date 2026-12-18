@@ -41,7 +41,7 @@ use crate::error::ElabError;
 use crate::subst::Substitution;
 use allium_surface::ast::*;
 use allium_surface::printer;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A library file, read.
 #[derive(Clone, Debug)]
@@ -331,6 +331,9 @@ pub struct Basis {
     /// The failure domains (hosts and what fails with each) and what fails alone, in words
     /// (2026-12-14): every verdict rests on them.
     pub failure_domains: Vec<String>,
+    /// Per host things are placed on, the default's simplification in words (decided 2026-12-17,
+    /// question 2): every verdict whose run takes the host's model lists it.
+    pub fail_stop: BTreeMap<String, (Vec<String>, String)>,
     /// Two-run claims (PRIN-13, 2026-12-14): per claim, each state the second run's copy stands
     /// for (`requests.delivered` and `$r2.requests.delivered`). Checked on pairs of runs only.
     pub two_run: HashMap<String, Vec<(String, String)>>,
@@ -497,13 +500,16 @@ struct Lib<'a> {
     specs: Vec<&'a Spec>,
     contracts: HashMap<String, (&'a Component, usize)>,
     providers: HashMap<String, (&'a Component, usize)>,
+    /// A library's top-level definitions (`def fails-with(host : Host, member : Crashable) = ...`),
+    /// read where a deployment applies one (2026-12-17).
+    defs: HashMap<String, &'a Definition>,
     versions: Vec<Option<(String, u32)>>,
     paths: Vec<String>,
 }
 
 impl<'a> Lib<'a> {
     fn new(spec: &'a Spec, libs: &'a [LibraryFile], errors: &mut Errs) -> Lib<'a> {
-        let mut lib = Lib { specs: Vec::new(), contracts: HashMap::new(), providers: HashMap::new(), versions: Vec::new(), paths: Vec::new() };
+        let mut lib = Lib { specs: Vec::new(), contracts: HashMap::new(), providers: HashMap::new(), defs: HashMap::new(), versions: Vec::new(), paths: Vec::new() };
         let files: Vec<(&str, &Spec)> = std::iter::once(("the spec", spec)).chain(libs.iter().map(|l| (l.path.as_str(), &l.spec))).collect();
         for (i, (path, s)) in files.iter().enumerate() {
             let mut version = None;
@@ -521,6 +527,9 @@ impl<'a> Lib<'a> {
                         } else {
                             table.insert(c.name.text.clone(), (c, i));
                         }
+                    }
+                    Item::Member(Member::Definition(d)) if i > 0 => {
+                        lib.defs.entry(d.name.text.clone()).or_insert(d);
                     }
                     _ => {}
                 }

@@ -125,12 +125,56 @@ fn sequence_message(t: &TypeExpr) -> Option<String> {
     }
 }
 
-/// The label placing an instance on a host (decided 2026-12-14, hosts are parameters).
-const FAILS_WITH: &str = "fails-with";
+/// The label that placed an instance on a host, withdrawn (decided 2026-12-16 and 2026-12-17,
+/// question 2): placement is a library function at the deployment. Read only to say so.
+const WITHDRAWN_PLACEMENT_LABEL: &str = "fails-with";
 
-/// The host a call places its instance on: `fails-with: desk-host`.
-fn fails_with_of(call: &Expr) -> Option<&Expr> {
-    call_args(call).into_iter().find(|a| a.label.as_deref() == Some(FAILS_WITH)).map(|a| &a.value)
+/// The message for the withdrawn label.
+fn withdrawn_placement(call: &Expr) -> String {
+    format!(
+        "`{WITHDRAWN_PLACEMENT_LABEL} :=` is withdrawn (decided 2026-12-16 and 2026-12-17, question 2): a component does not take its host as a parameter; place it with the library function, `{} |> fails-with(host)` (spelling provisional), and give the component `satisfies Crashable` with an `on crash` saying what a crash does to it",
+        head_name(call).unwrap_or("...")
+    )
+}
+
+/// The withdrawn placement label among a call's arguments, if written.
+fn withdrawn_label(call: &Expr) -> Option<&Arg> {
+    call_args(call).into_iter().find(|a| a.label.as_deref() == Some(WITHDRAWN_PLACEMENT_LABEL))
+}
+
+/// A member wired to another instance by a library function at the deployment (decided
+/// 2026-12-16 and 2026-12-17, question 2): `DurableStore |> fails-with(desk-machine)`. Read from
+/// the library, by no name: the function's body applies a library component to the function's
+/// arguments, and each handler of that component (`on host.crashes () -> member.crash`) says that
+/// in the step the other instance's event happens, the member takes its own input.
+#[derive(Clone, Debug)]
+struct Wiring {
+    /// The function applied, as written (`fails-with`).
+    function: String,
+    /// The library component its body applies (`FailsWith`).
+    component: String,
+    member: String,
+    /// The instance whose event drives the member (`desk-machine`).
+    host: String,
+    /// Its event (`crashes`).
+    event: String,
+    /// The member's input, taken in the same step (`crash`).
+    input: String,
+}
+
+/// `X |> f(a)` (or `f(a, X)`) where `f` is a library definition: the value placed, the
+/// definition, and its other arguments in order.
+struct Placed<'a> {
+    member: &'a Expr,
+    def: &'a Definition,
+    args: Vec<&'a Arg>,
+}
+
+/// Where a placement's other arguments are resolved: the deployment, or a composition's own
+/// parameters and the providers it binds itself.
+enum HostCtx<'b> {
+    Deployment { path: String },
+    Composition { args: &'b BTreeMap<String, Bound>, siblings: &'b BTreeMap<String, Bound> },
 }
 
 /// What a parameter of an instance is bound to in one design.
@@ -591,9 +635,12 @@ struct Design<'a> {
     narrowed_when: HashMap<(String, String), Vec<NarrowedWhen>>,
     /// Some write to state keyed by a number needs the scope's numbers (`$numbers`).
     needs_numbers: bool,
-    /// Each instance placed on a host by `fails-with:` (decided 2026-12-14: hosts are
-    /// parameters), and the host's instance: the member fails when the host fails.
-    fails_with: Vec<(String, String)>,
+    /// Each member wired to another instance's event by a library function at the deployment
+    /// (`|> fails-with(host)`, decided 2026-12-16 and 2026-12-17).
+    wirings: Vec<Wiring>,
+    /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
+    /// of `Crashable`): taken only where something wires them, never on their own.
+    own_inputs: Vec<(String, String, Action)>,
     /// Queues whose `delivered` view a claim reads: queue → message type (2026-12-14).
     delivered: BTreeMap<String, String>,
     /// Merged views (2026-12-14): each kept as one sequence of a sum the tool declares.
@@ -750,7 +797,8 @@ impl<'a> Design<'a> {
             narrowed: HashMap::new(),
             narrowed_when: HashMap::new(),
             needs_numbers: false,
-            fails_with: Vec::new(),
+            wirings: Vec::new(),
+            own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
             merges: Vec::new(),
             phantoms: Vec::new(),
@@ -916,7 +964,7 @@ impl<'a> Design<'a> {
         let mut siblings: BTreeMap<String, Bound> = BTreeMap::new();
         for m in &comp.members {
             let Member::Instance(i) = m else { continue };
-            let Some(head) = head_name(&i.call) else { continue };
+            let Some(head) = head_name(self.placed(&i.call).map_or(&i.call, |p| p.member)) else { continue };
             let provider = match self.local.get(head) {
                 Some(c) => c.params.is_none() && !c.members.iter().any(|m| matches!(m, Member::Instance(_))),
                 None => self.component(head).is_some(),
@@ -931,7 +979,10 @@ impl<'a> Design<'a> {
         for m in &comp.members {
             match m {
                 Member::Instance(i) => {
-                    let Some(head) = head_name(&i.call) else {
+                    // `PaymentDesk(...) |> fails-with(desk-host)`: the component, placed.
+                    let placed = self.placed(&i.call);
+                    let call: &'a Expr = placed.as_ref().map_or(&i.call, |p| p.member);
+                    let Some(head) = head_name(call) else {
                         self.error(i.span, &decl, format!("`{} = ...`: expected a component called with its parameters", i.name.text));
                         continue;
                     };
@@ -947,25 +998,20 @@ impl<'a> Design<'a> {
                         continue;
                     }
                     let mut bound = BTreeMap::new();
-                    let given: Vec<&Arg> = call_args(&i.call).into_iter().filter(|a| a.label.as_deref() != Some(FAILS_WITH)).collect();
-                    if let Some(h) = fails_with_of(&i.call) {
-                        match &h.kind {
-                            ExprKind::Name(n) => match args.get(n).or(siblings.get(n)) {
-                                Some(Bound::Inst(host)) => self.fails_with.push((i.name.text.clone(), host.clone())),
-                                _ => self.error(h.span, &decl, format!("`fails-with := {n}`: `{n}` is not a host `{}` is given", comp.name.text)),
-                            },
-                            _ => self.error(h.span, &decl, "`fails-with:` names a host the composition is given"),
-                        }
+                    if let Some(a) = withdrawn_label(call) {
+                        self.error(a.value.span, &decl, withdrawn_placement(call));
+                        continue;
                     }
+                    let given: Vec<&Arg> = call_args(call);
                     for p in uc.header() {
                         let Some(a) = given.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) else {
                             // An order is stated in the header and inferred at the call (SYNTAX-NOW).
                             if is_order(p) {
-                                bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{}.{}", i.name.text, p.name.text), i.call.span)));
+                                bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{}.{}", i.name.text, p.name.text), call.span)));
                                 self.basis.inferred.push(inferred_order(&i.name.text, &p.name.text));
                                 continue;
                             }
-                            self.error(i.call.span, &decl, format!("`{}` needs `{}`", head, p.name.text));
+                            self.error(call.span, &decl, format!("`{}` needs `{}`", head, p.name.text));
                             continue;
                         };
                         let b = match &a.value.kind {
@@ -983,6 +1029,9 @@ impl<'a> Design<'a> {
                     }
                     self.contracts.extend(uc.satisfies.iter().map(|s| s.name.text.clone()));
                     self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, exts: Vec::new() });
+                    if let Some(p) = &placed {
+                        self.wire(p, &i.name.text, HostCtx::Composition { args: &args, siblings: &siblings }, &decl);
+                    }
                 }
                 Member::State(s) => self.error(s.span, &decl, "a composition holds instances and promises; its state belongs to the components it holds"),
                 Member::Action(a) => self.error(a.span, &decl, "a composition holds instances and promises; its actions belong to the components it holds"),
@@ -999,7 +1048,11 @@ impl<'a> Design<'a> {
     /// The arguments of a call of `c`, each bound to an instance, a value or a type. Instances a
     /// call creates are named after the binding or the parameter (`requests`, `desk-scratch`).
     fn bind_args(&mut self, c: &'a Component, call: &'a Expr, path: &str, decl: &str) -> Option<BTreeMap<String, Bound>> {
-        let given: Vec<&Arg> = call_args(call).into_iter().filter(|a| a.label.as_deref() != Some(FAILS_WITH)).collect();
+        if let Some(a) = withdrawn_label(call) {
+            self.error(a.value.span, decl, withdrawn_placement(call));
+            return None;
+        }
+        let given: Vec<&Arg> = call_args(call);
         let header = c.header();
         let mut out = BTreeMap::new();
         let positional = given.iter().take_while(|a| a.label.is_none()).count();
@@ -1070,6 +1123,22 @@ impl<'a> Design<'a> {
                 self.resolve(alt, path, inst_name, decl)
             }
             ExprKind::Placeholder(t) => Some(Bound::Placeholder(t.clone())),
+            // `DurableStore |> fails-with(desk-machine)`: the store, placed (2026-12-17).
+            _ if self.placed(e).is_some() => {
+                let p = self.placed(e).unwrap();
+                let b = self.resolve(p.member, path, inst_name, decl)?;
+                match &b {
+                    Bound::Inst(m) => {
+                        let m = m.clone();
+                        self.wire(&p, &m, HostCtx::Deployment { path: path.to_string() }, decl);
+                    }
+                    _ => {
+                        self.error(e.span, decl, format!("`{}`: `{}` places a component, and `{}` is not one", printer::expr(e), p.def.name.text, printer::expr(p.member)));
+                        return None;
+                    }
+                }
+                Some(b)
+            }
             ExprKind::Name(n) if self.binds.iter().any(|(b, _, _)| &b.text == n) => {
                 let (b, alts, _) = *self.binds.iter().find(|(b, _, _)| &b.text == n).unwrap();
                 let alt = if alts.len() > 1 { self.chosen(&b.text)? } else { &alts[0] };
@@ -1123,7 +1192,11 @@ impl<'a> Design<'a> {
                             (pc, library) = (b, lib);
                         }
                         let args = if pc.params.is_some() { self.bind_args(pc, e, path, decl)? } else {
-                            if call_args(e).iter().any(|a| a.label.as_deref() != Some(FAILS_WITH)) {
+                            if let Some(a) = withdrawn_label(e) {
+                                self.error(a.value.span, decl, withdrawn_placement(e));
+                                return None;
+                            }
+                            if !call_args(e).is_empty() {
                                 self.error(e.span, decl, format!("`{}` takes no arguments", pc.name.text));
                                 return None;
                             }
@@ -1145,18 +1218,140 @@ impl<'a> Design<'a> {
                             Kind::Model
                         };
                         self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind, exts });
-                        // `fails-with: desk-machine` (2026-12-14): placed on that host.
-                        if let Some(h) = fails_with_of(e) {
-                            match self.resolve(h, &format!("{path}.{FAILS_WITH}"), &printer::expr(h), decl) {
-                                Some(Bound::Inst(host)) => self.fails_with.push((inst_name.to_string(), host)),
-                                _ => self.error(h.span, decl, format!("`fails-with: {}`: not a host", printer::expr(h))),
-                            }
-                        }
                         Some(Bound::Inst(inst_name.to_string()))
                     }
                     _ => Some(Bound::Value(e.clone())),
                 }
             }
+        }
+    }
+
+    /// `X |> f(a)`, or `f(a, X)`, where `f` is a definition of a loaded library: a placement
+    /// (decided 2026-12-16 and 2026-12-17, question 2). None for anything else.
+    fn placed(&self, e: &'a Expr) -> Option<Placed<'a>> {
+        let lib: &'a Lib<'a> = self.lib;
+        match &e.kind {
+            ExprKind::Binary { op: BinaryOp::Pipe, left, right } => {
+                let (f, args): (&str, Vec<&'a Arg>) = match &right.kind {
+                    ExprKind::Name(f) => (f, Vec::new()),
+                    ExprKind::Apply { function, args } => match &function.kind {
+                        ExprKind::Name(f) => (f, args.iter().collect()),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let def = lib.defs.get(f).copied()?;
+                Some(Placed { member: left, def, args })
+            }
+            ExprKind::Apply { function, args } => {
+                let ExprKind::Name(f) = &function.kind else { return None };
+                if self.component(f).is_some() {
+                    return None;
+                }
+                let def = lib.defs.get(f).copied()?;
+                let (last, rest) = args.split_last()?;
+                Some(Placed { member: &last.value, def, args: rest.iter().collect() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Read a placement of `member` from the library: the definition's body applies a library
+    /// component to its arguments, and each of that component's handlers wires another
+    /// instance's event to one of the member's inputs. The tool knows none of the names.
+    fn wire(&mut self, p: &Placed<'a>, member: &str, ctx: HostCtx<'_>, decl: &str) {
+        let d = p.def;
+        let f = d.name.text.clone();
+        let shown = format!("|> {f}({})", p.args.iter().map(|a| printer::expr(&a.value)).collect::<Vec<_>>().join(", "));
+        let Some((mp, others)) = d.params.split_last() else {
+            self.error(d.span, decl, format!("`{shown}`: `{f}` takes nothing to place"));
+            return;
+        };
+        if others.len() != p.args.len() {
+            self.error(p.member.span, decl, format!("`{shown}`: `{f}` takes {} argument(s) besides what it places, found {}", others.len(), p.args.len()));
+            return;
+        }
+        // What it places must take on the contract the function asks for (`Crashable`).
+        if let Some(ty) = mp.ty.as_ref().filter(|t| self.lib.contracts.contains_key(&t.name.text)) {
+            let i = &self.instances[member];
+            let ok = std::iter::once(i.comp).chain(i.exts.iter().copied()).any(|c| c.name.text == ty.name.text || c.satisfies.iter().any(|s| s.name.text == ty.name.text));
+            if !ok {
+                self.error(p.member.span, decl, format!(
+                    "`{}` does not satisfy `{}`, which `{f}` asks of what it places: give it `satisfies {}` and handle each of its inputs (decided 2026-12-16: every input is handled)",
+                    i.comp.name.text, ty.name.text, ty.name.text
+                ));
+                return;
+            }
+        }
+        // The definition's arguments, by its parameters' names.
+        let mut given: HashMap<String, Option<&'a Expr>> = HashMap::new();
+        given.insert(mp.name.text.clone(), None);
+        for (q, a) in others.iter().zip(&p.args) {
+            given.insert(q.name.text.clone(), Some(&a.value));
+        }
+        let body_err = format!("`{f}`'s body is not a library component applied to `{f}`'s parameters, so the tool cannot read what it places (read so far: `def {f}(...) = Component(param := ...)`)");
+        let ExprKind::Apply { function, args: wargs } = &d.body.kind else {
+            self.error(d.span, decl, body_err);
+            return;
+        };
+        let Some(wname) = head_name(function).map(str::to_string) else {
+            self.error(d.span, decl, body_err);
+            return;
+        };
+        let Some((w, _)) = self.lib.providers.get(&wname).copied() else {
+            self.error(d.span, decl, body_err);
+            return;
+        };
+        // Each parameter of the wiring component: the member (`None`) or an argument.
+        let mut wired: HashMap<String, Option<&'a Expr>> = HashMap::new();
+        for (k, q) in w.header().iter().enumerate() {
+            let a = wargs.iter().find(|a| a.label.as_deref() == Some(q.name.text.as_str())).or_else(|| wargs.get(k).filter(|a| a.label.is_none()));
+            let Some(ExprKind::Name(n)) = a.map(|a| &a.value.kind) else {
+                self.error(d.span, decl, body_err.clone());
+                return;
+            };
+            let Some(v) = given.get(n) else {
+                self.error(d.span, decl, body_err.clone());
+                return;
+            };
+            wired.insert(q.name.text.clone(), *v);
+        }
+        let mut any = false;
+        for m in &w.members {
+            let Member::Action(a) = m else { continue };
+            let Some((x, event, _)) = a.on.as_ref().and_then(split_call) else { continue };
+            let mut outs = Vec::new();
+            outputs_in(a.effect_list(), &mut outs);
+            let host_e = match wired.get(&x) {
+                Some(Some(h)) => *h,
+                _ => {
+                    self.error(a.span, decl, format!("`{wname}` (through `{f}`): only a handler of another instance's event that gives the member an input is read so far"));
+                    return;
+                }
+            };
+            let inputs: Vec<String> = outs.iter().filter(|(q, _)| matches!(wired.get(q), Some(None))).map(|(_, i)| i.clone()).collect();
+            if inputs.len() != outs.len() || inputs.is_empty() {
+                self.error(a.span, decl, format!("`{wname}` (through `{f}`): only a handler of another instance's event that gives the member an input is read so far"));
+                return;
+            }
+            let host = match &ctx {
+                HostCtx::Deployment { path } => self.resolve(host_e, &format!("{path}.{f}"), &printer::expr(host_e), decl),
+                HostCtx::Composition { args, siblings } => match &host_e.kind {
+                    ExprKind::Name(n) => args.get(n).or(siblings.get(n)).cloned(),
+                    _ => None,
+                },
+            };
+            let Some(Bound::Inst(host)) = host else {
+                self.error(host_e.span, decl, format!("`{shown}`: `{}` is not an instance here (a host the {} is given)", printer::expr(host_e), match ctx { HostCtx::Deployment { .. } => "deployment", HostCtx::Composition { .. } => "composition" }));
+                return;
+            };
+            for input in inputs {
+                any = true;
+                self.wirings.push(Wiring { function: f.clone(), component: wname.clone(), member: member.to_string(), host: host.clone(), event: event.clone(), input });
+            }
+        }
+        if !any {
+            self.error(d.span, decl, format!("`{wname}` (through `{f}`) handles no event, so `{shown}` places nothing"));
         }
     }
 
@@ -1171,7 +1366,7 @@ impl<'a> Design<'a> {
         // A log whose acknowledged view a claim reads runs, so its acknowledgements happen.
         received.extend(self.acked.keys().cloned());
         // A host something is placed on runs: its failure takes its members down.
-        received.extend(self.fails_with.iter().map(|(_, h)| h.clone()));
+        received.extend(self.wirings.iter().map(|w| w.host.clone()));
         let names: Vec<String> = self.instances.keys().cloned().collect();
         for n in names {
             let i = &self.instances[&n];
@@ -1256,8 +1451,39 @@ impl<'a> Design<'a> {
             }
             let mut mine: Vec<Handler> = Vec::new();
             let mut fresh = 0usize;
+            // Its own inputs: those of the contracts it satisfies (`on crash` of `Crashable`),
+            // which only something wiring them (a placement) causes.
+            let own: Vec<(String, String)> = inst.comp.satisfies.iter().flat_map(|k| {
+                let mut v: Vec<String> = self.contract_inputs(k).into_iter().collect();
+                v.sort();
+                v.into_iter().map(move |y| (y, k.name.text.clone()))
+            }).collect();
+            let mut handled_own: BTreeSet<String> = BTreeSet::new();
             for m in &inst.comp.members {
                 let Member::Action(a) = m else { continue };
+                let Some(on) = &a.on else { continue };
+                let Some(y) = own_input_name(on) else { continue };
+                let y = &y;
+                if !own.iter().any(|(x, _)| x == y) {
+                    continue;
+                }
+                if !handled_own.insert(y.clone()) {
+                    self.error(a.span, &format!("`on {y}` of `{cname}`"), format!("two handlers of `{cname}` take `{y}`: one input, one handler"));
+                }
+                self.own_inputs.push((u.clone(), y.clone(), a.clone()));
+            }
+            for (y, k) in &own {
+                if !handled_own.contains(y) {
+                    self.error(inst.comp.span, &format!("component `{cname}`"), format!(
+                        "`{cname}` satisfies `{k}`, whose input `{y}` it does not handle: every input a component accepts must be handled (decided 2026-12-12 and 2026-12-16). Write `on {y}` and its arm (`() -> ...`), with `()` where nothing changes"
+                    ));
+                }
+            }
+            for m in &inst.comp.members {
+                let Member::Action(a) = m else { continue };
+                if a.on.as_ref().and_then(own_input_name).is_some_and(|y| handled_own.contains(&y)) {
+                    continue;
+                }
                 let decl = format!("action `{}` of `{cname}`", a.name.text);
                 if a.with.is_some() {
                     self.error(a.span, &decl, "`with` is withdrawn (decided 2026-12-12): an input is handled with `on`, `on source.hand` with its arms (`r -> ...`); a component's own step is `action name when ... then ...`");
@@ -4856,52 +5082,7 @@ impl<'a> Design<'a> {
                         continue;
                     }
                 }
-                if !a.guard.is_empty() || a.with.is_some() {
-                    self.error(a.span, &decl, format!("the store action `{}` has a guard or takes part in another's action; only restarts and, in a store that lands writes, its faults (a pending write dropped, torn or a landed one lost) are read so far", a.name.text));
-                    continue;
-                }
-                let mut effects = Vec::new();
-                let mut placeholders = Vec::new();
-                let mut what = Vec::new();
-                for e in a.effect_list() {
-                    match e {
-                        Effect::Nothing(_) => {}
-                        Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
-                            self.note(NoteKind::NotYetExpressible, *span, format!("in {} `{}`: `<placeholder: {t}>` is read as no effect, never as code; every verdict whose run takes it rests on it", s.comp.name.text, a.name.text));
-                            placeholders.push(format!("in {} `{}`: <placeholder: {t}>", s.comp.name.text, a.name.text));
-                        }
-                        // `every s. held(s) := none`: every slot forgets (provisional form).
-                        // `every s. pending(s) := none` (store 4): a restart drops what has not
-                        // landed; what it keeps is added below.
-                        Effect::Every { effect, .. } if lands.is_some() && matches!(&**effect, Effect::Assign { target, value } if head_name(target) == Some("pending") && printer::expr(value) == "none") => {}
-                        Effect::Every { effect, .. } if matches!(&**effect, Effect::Assign { target, value } if head_name(target) == Some("held") && printer::expr(value) == "none") => {
-                            for f in &placed {
-                                let st = self.declared[f].clone();
-                                let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
-                                let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
-                                let assign = Effect::Assign { target: apply_e(f, args, st.span), value: st.start.clone().unwrap() };
-                                effects.push(if ps.is_empty() { assign } else { Effect::Every { binders: ps, effect: Box::new(assign) } });
-                            }
-                            what.push(format!("puts {} back to their start values", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
-                        }
-                        other => {
-                            self.error(a.span, &decl, format!("the store action `{}`: `{}` is not read yet (a restart is `Slot |> all(s -> held(s) := none)`, a placeholder, or `nothing changes`)", a.name.text, printer::effect(other)));
-                        }
-                    }
-                }
-                // A restart of a store that lands writes keeps what had landed.
-                if lands.is_some() {
-                    for f in &placed {
-                        let st = self.declared[f].clone();
-                        let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
-                        let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
-                        let landed = format!("{}.landed-{f}", s.name);
-                        let (target, kept) = if args.is_empty() { (name_e(f, st.span), name_e(&landed, st.span)) } else { (apply_e(f, args.clone(), st.span), apply_e(&landed, args, st.span)) };
-                        let assign = Effect::Assign { target, value: kept };
-                        effects.push(if ps.is_empty() { assign } else { Effect::Every { binders: ps, effect: Box::new(assign) } });
-                    }
-                    what.push(format!("keeps only the landed writes of {}", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
-                }
+                let Some((effects, placeholders, what)) = self.store_restart(&s, a, lands.is_some(), &placed, &decl) else { continue };
                 let name = format!("{}.{}", s.name, a.name.text);
                 let piece = Piece {
                     effects,
@@ -4918,6 +5099,60 @@ impl<'a> Design<'a> {
                 self.add_step(name, piece, StepRole::Provider(ProviderAction { binding: s.name.clone(), provider: s.comp.name.text.clone(), action: a.name.text.clone() }), a.span);
             }
         }
+    }
+
+    /// What a store's restart-like action or input does (`process-restarts`, or `on crash` of
+    /// `Crashable`) to the state placed in it: its effects, the placeholders read as no effect,
+    /// and what it does in words. None where it is not read (an error is recorded).
+    fn store_restart(&mut self, s: &Inst<'a>, a: &Action, lands: bool, placed: &[String], decl: &str) -> Option<(Vec<Effect>, Vec<String>, Vec<String>)> {
+        if !a.guard.is_empty() || a.with.is_some() {
+            self.error(a.span, decl, format!("the store action `{}` has a guard or takes part in another's action; only restarts and, in a store that lands writes, its faults (a pending write dropped, torn or a landed one lost) are read so far", a.name.text));
+            return None;
+        }
+        let mut effects = Vec::new();
+        let mut placeholders = Vec::new();
+        let mut what = Vec::new();
+        let mut drops_pending = false;
+        for e in a.effect_list() {
+            match e {
+                Effect::Nothing(_) => {}
+                Effect::Bare(Expr { kind: ExprKind::Placeholder(t), span }) => {
+                    self.note(NoteKind::NotYetExpressible, *span, format!("in {} `{}`: `<placeholder: {t}>` is read as no effect, never as code; every verdict whose run takes it rests on it", s.comp.name.text, a.name.text));
+                    placeholders.push(format!("in {} `{}`: <placeholder: {t}>", s.comp.name.text, a.name.text));
+                }
+                // `every s. held(s) := none`: every slot forgets (provisional form).
+                // `every s. pending(s) := none` (store 4): a restart drops what has not
+                // landed; what it keeps is added below.
+                Effect::Every { effect, .. } if lands && matches!(&**effect, Effect::Assign { target, value } if head_name(target) == Some("pending") && printer::expr(value) == "none") => drops_pending = true,
+                Effect::Every { effect, .. } if matches!(&**effect, Effect::Assign { target, value } if head_name(target) == Some("held") && printer::expr(value) == "none") => {
+                    for f in placed {
+                        let st = self.declared[f].clone();
+                        let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
+                        let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
+                        let assign = Effect::Assign { target: apply_e(f, args, st.span), value: st.start.clone().unwrap() };
+                        effects.push(if ps.is_empty() { assign } else { Effect::Every { binders: ps, effect: Box::new(assign) } });
+                    }
+                    what.push(format!("puts {} back to their start values", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
+                }
+                other => {
+                    self.error(a.span, decl, format!("the store action `{}`: `{}` is not read yet (a restart is `Slot |> all(s -> held(s) := none)`, a placeholder, or `nothing changes`)", a.name.text, printer::effect(other)));
+                }
+            }
+        }
+        // A restart of a store that lands writes, dropping what is pending, keeps what had landed.
+        if lands && drops_pending {
+            for f in placed {
+                let st = self.declared[f].clone();
+                let ps: Vec<Param> = st.params.clone().unwrap_or_default().iter().map(|p| Param { name: p.name.clone(), ty: None }).collect();
+                let args: Vec<Expr> = ps.iter().map(|p| name_e(&p.name.text, p.name.span)).collect();
+                let landed = format!("{}.landed-{f}", s.name);
+                let (target, kept) = if args.is_empty() { (name_e(f, st.span), name_e(&landed, st.span)) } else { (apply_e(f, args.clone(), st.span), apply_e(&landed, args, st.span)) };
+                let assign = Effect::Assign { target, value: kept };
+                effects.push(if ps.is_empty() { assign } else { Effect::Every { binders: ps, effect: Box::new(assign) } });
+            }
+            what.push(format!("keeps only the landed writes of {}", if placed.is_empty() { "nothing (nothing is placed there)".to_string() } else { crate::system::and_list(&placed.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>()) }));
+        }
+        Some((effects, placeholders, what))
     }
 
     /// One step per placed state for a fault of a store that lands writes (store 4), in terms of
@@ -4970,62 +5205,80 @@ impl<'a> Design<'a> {
         ));
     }
 
-    /// Failure domains (decided 2026-12-13; hosts as parameters, 2026-12-14). A member placed on a
-    /// host by `fails-with:` fails in the same step as the host, each in its own way. The reading
-    /// (provisional; the authority asked for failure effects to be defined): the host's failure is
-    /// its `crashes`; a member's own failure behaviour is its `process-restarts` (a restart of the
-    /// process it runs in), where it has one, and nothing where it has none (a component of the
-    /// spec keeps its state in its stores, a timer with no restart keeps its own). A member still
-    /// fails on its own, and keeps taking steps while its host is down (nothing in the host's model
-    /// stops it). Everything placed on no host fails alone, listed (METHOD-6).
+    /// Failure domains (decided 2026-12-13; placement as a library function, 2026-12-16 and
+    /// 2026-12-17, question 2). A member wired to a host's event by a library function takes its
+    /// own input in the same step, by its own handler (`on crash` of `Crashable`), each in its own
+    /// way. The default is stated, never silent: the members stop cleanly and together, and nothing
+    /// finer is modelled. A member still fails on its own (its own steps, where it has them), and
+    /// keeps taking steps while its host is down (no member yet promises silence until it
+    /// recovers). Everything placed on no host fails alone, listed (METHOD-6).
     fn failure_domains(&mut self) {
         let span = self.comp.span;
-        let hosts: Vec<String> = self.fails_with.iter().map(|(_, h)| h.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        let hosts: Vec<String> = self.wirings.iter().map(|w| w.host.clone()).collect::<BTreeSet<_>>().into_iter().collect();
         for h in &hosts {
-            let members: Vec<String> = self.fails_with.iter().filter(|(_, x)| x == h).map(|(m, _)| m.clone()).collect();
-            let fails = format!("{h}.crashes");
-            if !self.steps.contains_key(&fails) {
-                self.error(span, "the deployment", format!("`{h}` ({}) is a host things are placed on, and has no `crashes` step to fail with", self.instances[h].describe()));
-                continue;
-            }
-            let mut effects = Vec::new();
-            let mut how = Vec::new();
-            for m in &members {
-                let restart = format!("{m}.process-restarts");
-                let found = self.members.iter().find_map(|x| match x {
-                    Member::Action(a) if a.name.text == restart => Some(a.effect_list().to_vec()),
-                    _ => None,
-                });
-                match found {
-                    Some(es) => {
-                        effects.extend(es);
-                        how.push(format!("`{m}` ({}) takes `process-restarts`", self.instances[m].comp.name.text));
-                    }
-                    None => how.push(format!("`{m}` ({}) has no failure behaviour of its own", self.instances[m].comp.name.text)),
+            let events: Vec<String> = self.wirings.iter().filter(|w| &w.host == h).map(|w| w.event.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+            let mut said = Vec::new();
+            let mut members_all: BTreeSet<String> = BTreeSet::new();
+            let mut functions: BTreeSet<String> = BTreeSet::new();
+            for ev in &events {
+                let step = format!("{h}.{ev}");
+                let ws: Vec<Wiring> = self.wirings.iter().filter(|w| &w.host == h && &w.event == ev).cloned().collect();
+                if !self.steps.contains_key(&step) {
+                    self.error(span, "the deployment", format!(
+                        "`{h}` ({}) is a host things are placed on through `{}`, whose `{}` handles `{h}.{ev}`; `{h}` has no step `{ev}` here",
+                        self.instances[h].describe(), ws[0].function, ws[0].component
+                    ));
+                    continue;
                 }
-            }
-            for x in self.members.iter_mut() {
-                if let Member::Action(a) = x {
-                    if a.name.text == fails {
-                        a.effects.get_or_insert_with(Vec::new).extend(effects.clone());
+                let mut effects = Vec::new();
+                let mut how = Vec::new();
+                for w in &ws {
+                    functions.insert(w.function.clone());
+                    members_all.insert(w.member.clone());
+                    match self.member_input(&w.member, &w.input) {
+                        Ok((es, what)) => {
+                            effects.extend(es);
+                            how.push(format!("`{}` ({}) {what}", w.member, self.instances[&w.member].comp.name.text));
+                        }
+                        Err(e) => {
+                            self.error(span, "the deployment", e);
+                        }
                     }
                 }
-            }
-            if let Some(ps) = self.basis.participants.get_mut(&fails) {
-                ps.extend(members.iter().cloned());
+                for x in self.members.iter_mut() {
+                    if let Member::Action(a) = x {
+                        if a.name.text == step {
+                            a.effects.get_or_insert_with(Vec::new).extend(effects.clone());
+                        }
+                    }
+                }
+                if let Some(ps) = self.basis.participants.get_mut(&step) {
+                    ps.extend(ws.iter().map(|w| w.member.clone()));
+                }
+                let inputs: BTreeSet<String> = ws.iter().map(|w| format!("`{}`", w.input)).collect();
+                said.push(format!(
+                    "In the step `{step}` happens, each takes its own {}: {}",
+                    crate::system::and_list(&inputs.into_iter().collect::<Vec<_>>()),
+                    crate::system::and_list(&how)
+                ));
             }
             let line = format!(
-                "failure domain `{h}` ({}): when it crashes, in the same step {}; each member also fails on its own, and keeps taking steps while the host is down (provisional reading, 2026-12-14)",
+                "failure domain `{h}` ({}), placed with {}: components on `{h}` stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17). {}; each member also fails on its own, and keeps taking steps while the host is down (the tool's reading: no member promises silence until it recovers)",
                 self.instances[h].describe(),
-                crate::system::and_list(&how)
+                crate::system::and_list(&functions.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>()),
+                said.join("; ")
             );
+            self.basis.fail_stop.insert(h.clone(), (members_all.iter().cloned().collect(), format!(
+                "components on `{h}` ({}) stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17)",
+                crate::system::and_list(&members_all.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>())
+            )));
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
         }
         let alone: Vec<String> = self
             .instances
             .values()
-            .filter(|i| i.name != self.system && !hosts.contains(&i.name) && !self.fails_with.iter().any(|(m, _)| m == &i.name))
+            .filter(|i| i.name != self.system && !hosts.contains(&i.name) && !self.wirings.iter().any(|w| w.member == i.name))
             .filter(|i| i.kind != Kind::User || !hosts.is_empty())
             .map(|i| format!("`{}`", i.name))
             .collect();
@@ -5033,6 +5286,65 @@ impl<'a> Design<'a> {
             let line = format!("failing alone (placed on no host; METHOD-6): {}", alone.join(", "));
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
+        }
+    }
+
+    /// What a member's own input does when it is wired (`crash`), by the member's own handler:
+    /// the effects, in flat terms, and what it does in words.
+    fn member_input(&mut self, m: &str, input: &str) -> Result<(Vec<Effect>, String), String> {
+        let inst = self.instances[m].clone();
+        let decl = format!("`{m}.{input}`");
+        let no_handler = || format!(
+            "`{m}` ({}) is wired to take `{input}`, and has no `on {input}` saying what it does: every input is handled (decided 2026-12-16)",
+            inst.comp.name.text
+        );
+        let pieces = match inst.kind {
+            Kind::Store => {
+                let a = inst.comp.members.iter().find_map(|x| match x {
+                    Member::Action(a) if a.is_input() && a.name.text == input => Some(a.clone()),
+                    _ => None,
+                }).ok_or_else(no_handler)?;
+                let placed = self.placed.get(m).cloned().unwrap_or_default();
+                let lands = inst.comp.members.iter().any(|x| matches!(x, Member::Action(a) if a.effect_list().iter().any(|e| matches!(e, Effect::Assign { target, .. } if head_name(target) == Some("landed")))));
+                let a = single_unit_arm(&a);
+                let (effects, _, what) = self.store_restart(&inst, &a, lands, &placed, &decl).ok_or_else(|| format!("{decl}: not read"))?;
+                let what = if what.is_empty() { "changes nothing".to_string() } else { what.join("; ") };
+                return Ok((effects, what));
+            }
+            Kind::User => {
+                let a = self.own_inputs.iter().find(|(u, y, _)| u == m && y == input).map(|(_, _, a)| a.clone()).ok_or_else(no_handler)?;
+                self.body(m, &a, &[], &decl).map_err(|e| e.message)?
+            }
+            _ => {
+                let a = inst.action(input).filter(|a| a.is_input()).cloned().ok_or_else(no_handler)?;
+                self.provider_body(m, &a, &HashMap::new(), &[], &decl).map_err(|e| e.message)?
+            }
+        };
+        match pieces.as_slice() {
+            [p] if p.guards.is_empty() => {
+                let effects: Vec<Effect> = p.effects.iter().filter(|e| !matches!(e, Effect::Nothing(_))).cloned().collect();
+                let what = if effects.is_empty() {
+                    "changes nothing".to_string()
+                } else {
+                    let mut w: BTreeSet<String> = BTreeSet::new();
+                    for e in &effects {
+                        if let Effect::Assign { target, .. } = e {
+                            if let Some(n) = head_name(target) {
+                                w.insert(format!("`{n}`"));
+                            }
+                        } else if let Effect::Every { effect, .. } = e {
+                            if let Effect::Assign { target, .. } = &**effect {
+                                if let Some(n) = head_name(target) {
+                                    w.insert(format!("`{n}`"));
+                                }
+                            }
+                        }
+                    }
+                    format!("changes {}", if w.is_empty() { "its state".to_string() } else { crate::system::and_list(&w.into_iter().collect::<Vec<_>>()) })
+                };
+                Ok((effects, what))
+            }
+            _ => Err(format!("{decl}: a wired input with a condition or several arms is not read yet; write its handler as one arm, `() -> ...`")),
         }
     }
 
@@ -5123,6 +5435,31 @@ fn step_name(owner: &str, p: &Piece, several: bool) -> String {
 }
 
 /// `x.y(args)`: the parameter, the action and the arguments.
+/// A handler written as one arm taking nothing (`on crash () -> effects end`), read as an action
+/// whose effects are that arm's: as a store's own restart is read.
+fn single_unit_arm(a: &Action) -> Action {
+    if let [Effect::Match(m)] = a.effect_list() {
+        if let [arm] = m.arms.as_slice() {
+            if matches!(&arm.pattern.kind, ExprKind::Tuple(xs) if xs.is_empty()) || printer::expr(&arm.pattern) == "()" {
+                return Action { effects: Some(arm.effects.clone()), ..a.clone() };
+            }
+        }
+    }
+    a.clone()
+}
+
+/// `on crash`: an input named bare, not through what delivers it (`on requests.deliver`).
+fn own_input_name(on: &Expr) -> Option<String> {
+    match &on.kind {
+        ExprKind::Name(y) => Some(y.clone()),
+        ExprKind::Apply { function, .. } => match &function.kind {
+            ExprKind::Name(y) => Some(y.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn split_call(e: &Expr) -> Option<(String, String, Vec<Expr>)> {
     let (function, args) = match &e.kind {
         ExprKind::Apply { function, args } => (&**function, args.iter().map(|a| a.value.clone()).collect()),

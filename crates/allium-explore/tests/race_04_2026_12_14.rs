@@ -2,6 +2,9 @@
 //! exactly as allium-rnd wrote it (`fixtures/as-written-2026-12-14`), against the libraries of
 //! that day (`allium-pkg/tests/fixtures/library-2026-12-14`: queue 3, a tool fixture adding what
 //! the 2026-12-14 decisions name; time 4, store 4, log 4, kafka-3-7-1 4, network 3 as published).
+//! Moved on 2026-12-17 off the withdrawn `fails-with :=` (question 2): network 5 and store 5 (as
+//! allium-rnd has them), time 4 with `AnyTimeTimeout` taking on `Crashable` (its crash changes
+//! nothing, as the tool read it before); placement with `|> fails-with(host)`.
 //!
 //! One change from the spec as written, in this copy only (2026-12-15): `@[budget thorough := 1]`
 //! on the deployment, so that `thorough` runs with each provider's own action at most once per
@@ -215,7 +218,7 @@ fn the_ledger_leads_with_a_summary_naming_the_versions_run() {
     let summary = h.find("== summary ==").unwrap();
     let detail = h.find("== full detail ==").unwrap();
     assert!(summary < detail);
-    assert!(h[summary..detail].contains("library versions run: kafka-3-7-1 4, network 3, queue 3, store 4, time 4"), "{h}");
+    assert!(h[summary..detail].contains("library versions run: kafka-3-7-1 4, network 5, queue 3, store 5, time 4"), "{h}");
     assert!(h[summary..detail].contains("failure domain `desk-machine`"), "{h}");
     assert!(h[summary..detail].contains("failing alone (placed on no host; METHOD-6): `ledger`, `outcomes`, `postings`, `replies`, `requests`"), "{h}");
     assert!(h[summary..detail].contains("pairs of runs: every reachable state without symmetry"), "{h}");

@@ -1,4 +1,4 @@
--- LIBRARY network: sites, hosts that crash, and links that a partition can cut in either direction.
+-- LIBRARY network: sites, hosts that crash, what fails and recovers with them, and links that a partition can cut in either direction.
 
 library network
 
@@ -32,9 +32,45 @@ component CrashingHost(site : Site) satisfies Host(site)
 end
 
 -- A host that never crashes.
-component SteadyHost extends CrashingHost
-  asserts never-crashes : never(crashes)
+component SteadyHost extends CrashingHost as h
+  asserts never-crashes : never(h.crashes)
 end
+
+-- A component that can crash. Taking it on obliges a component to say what a crash does to it (every input is
+-- handled): a durable store loses nothing landed, a memory loses everything. The default failure (decided 2026-12-17,
+-- question 2): a component fails alone and stops cleanly (fail-stop); what fails together is said at the deployment.
+-- Every claim checked under the default rests on that simplification: no gray failure, no fail-slow, no pauses.
+contract Crashable
+  on crash
+end
+
+-- A component that can come back after a crash (decided 2026-12-17, question 2: recovery is a library contract, not a
+-- magic `on recover`). It says what it holds when it comes back.
+contract Recoverable
+  extends Crashable as c
+  on recover
+end
+
+-- A member placed on a host: it takes `crash` in the step its host crashes.
+component FailsWith(member : Crashable, host : Host)
+  on host.crashes
+    () -> member.crash
+  end
+end
+
+-- A member that recovers with its host: it takes `recover` in the step its host recovers.
+component RecoversWith(member : Recoverable, host : Host)
+  on host.recovers
+    () -> member.recover
+  end
+end
+
+-- Placement at the deployment (decided 2026-12-16; spelling provisional): `DurableStore |> fails-with(desk-machine)`
+-- is the store, placed on `desk-machine`, so it crashes when the host does.
+def fails-with(host : Host, member : Crashable) = FailsWith(member := member, host := host)
+
+-- `DurableStore |> fails-with(desk-machine) |> recovers-with(desk-machine)`: the store also recovers with the host.
+def recovers-with(host : Host, member : Recoverable) = RecoversWith(member := member, host := host)
 
 -- A link between two sites, cut and healed per direction.
 contract Link(first : Site, second : Site)
@@ -63,11 +99,11 @@ component PartitionedLink(first : Site, second : Site) satisfies Link(first, sec
 end
 
 -- A link that is never cut: two parts on one site, or a choice to ignore the network.
-component SoundLink extends PartitionedLink
-  asserts never-cut : never(cuts)
+component SoundLink extends PartitionedLink as l
+  asserts never-cut : never(l.cuts)
 end
 
 -- A partition that never heals once made.
-component LastingPartition extends PartitionedLink
-  asserts never-heals : never(heals)
+component LastingPartition extends PartitionedLink as l
+  asserts never-heals : never(l.heals)
 end
