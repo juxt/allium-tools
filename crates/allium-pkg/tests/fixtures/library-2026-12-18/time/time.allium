@@ -1,0 +1,249 @@
+-- LIBRARY time: clocks and timers as providers (PRIN-8), each counting in its own unit.
+
+library time
+import core exclude [count]
+
+-- A clock read by its readers.
+contract Clock
+  dimension Ticks of Natural
+  action ticks
+  action reads : Ticks
+end
+
+-- Readings never go backwards for any one reader.
+contract Monotonic
+  guarantee never-backwards :
+    <placeholder: for any one reader, each `reads(v)` has v at least the v of that reader's previous `reads`>
+end
+
+-- A wall clock that synchronisation may set.
+contract Wall
+  action steps-back
+  action jumps
+end
+
+-- A monotonic counter (CLOCK_MONOTONIC, a hardware counter).
+component CounterClock satisfies Clock, Monotonic
+  state count : Ticks := 0
+
+  action ticks
+    () -> then count := count + 1
+          end
+  end
+
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
+end
+
+-- A wall clock (CLOCK_REALTIME) that synchronisation or an operator may set by any amount, backwards or forwards.
+component WallClock satisfies Clock, Wall
+  state count : Ticks := 0
+
+  action ticks
+    () -> then count := count + 1
+          end
+  end
+
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
+
+  action steps-back
+    back -> when back <= count
+            then count := count - back
+            end
+  end
+
+  action jumps
+    ahead -> then count := count + ahead
+             end
+  end
+end
+
+-- A wall clock that synchronisation only slews: never set.
+component SlewedWallClock extends WallClock
+  asserts never-steps-back : never(steps-back)
+  asserts never-jumps : never(jumps)
+end
+
+-- Two clocks' advances differ by at most `ppm` of the reference's advance plus `slack`, at joint readings.
+contract DriftBound(clock : Clock, reference : Clock, ppm : Natural, slack : reference.Ticks)
+  guarantee bounded-drift :
+    <placeholder: for any two joint readings (c1, r1) and (c2, r2), with c2 >= c1 and r2 >= r1,
+     the advance c2 - c1, converted to reference ticks, lies within (r2 - r1) * (1 +/- ppm / 1000000) +/- slack.
+     The conversion between `clock.Ticks` and `reference.Ticks` has no surface>
+end
+
+-- A clock that drifts against a reference within a bound, and jumps when its virtual machine resumes.
+component DriftingClock(reference : Clock, ppm : Natural, slack : Natural)
+  satisfies Clock, Monotonic
+
+  state count : Ticks := 0
+  state seen  : Natural := 0
+
+  action ticks
+    () -> when (count + 1) * 1000000 <= seen * (1000000 + ppm) + slack * 1000000
+          then count := count + 1
+          end
+  end
+
+  on reference.ticks
+    () -> seen := seen + 1
+  end
+
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
+
+  action jumps
+    ahead -> then count := count + ahead
+             end
+  end
+
+  guarantee keeps-up :
+    <placeholder: whenever seen * (1000000 - ppm) > (count + slack) * 1000000, this clock ticks before the
+     reference ticks once more>
+end
+
+-- A drifting clock whose host never pauses it.
+component BoundedClock extends DriftingClock
+  <placeholder: satisfies DriftBound(this clock, reference, ppm, slack), the lower half resting on `keeps-up`>
+  asserts never-jumps : never(jumps)
+end
+
+-- The clock others are measured against.
+component ReferenceClock satisfies Clock, Monotonic
+  state count : Ticks := 0
+
+  action ticks
+    () -> then count := count + 1
+          end
+  end
+
+  action reads
+    v -> when v == count
+         then ()
+         end
+  end
+end
+
+-- A keyed timeout with no clock.
+contract Timeout(Key : Type)
+  on set : Key
+  on cancel : Key
+  action fires : Key
+
+  guarantee fires-only-when-set :
+    <placeholder: fires(k) happens only after a set(k), at most once per set(k)>
+end
+
+-- A firing that never follows a cancel with no set between.
+contract Cancellable(Key : Type)
+  guarantee never-fires-after-cancel :
+    <placeholder: no fires(k) comes after a cancel(k) with no set(k) or set-for(k, _) between them>
+end
+
+-- A timer tied to a clock that never fires early.
+contract Timer(Key : Type, clock : Clock)
+  extends Timeout(Key)
+  on set-for : (k : Key, d : clock.Ticks)
+
+  guarantee not-early :
+    <placeholder: fires(k) happens only once `clock` has advanced by at least d since the set-for(k, d) it answers>
+end
+
+-- A timer that fires within `lateness` of its due time.
+contract Prompt(Key : Type, clock : Clock, lateness : clock.Ticks)
+  guarantee not-late :
+    <placeholder: once `clock` has advanced by d + lateness since set-for(k, d), with no cancel(k), fires(k) has
+     happened>
+end
+
+-- A timeout that may fire at any point after it is set, including after a cancel it raced.
+component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)
+  state armed(k : Key) : Boolean := false
+  state escaped(k : Key) : Boolean := false
+
+  on set
+    k -> armed(k) := true
+  end
+
+  on cancel
+    k -> armed(k) := false
+  end
+
+  action escapes-cancel
+    k -> when armed(k) == true
+         then escaped(k) := true
+         end
+  end
+
+  action fires
+    k -> when armed(k) == true or escaped(k) == true
+         then armed(k) := false,
+              escaped(k) := false
+         end
+  end
+end
+
+-- A timeout in its user's own event loop: a cancel always stops it.
+component LoopTimeout extends AnyTimeTimeout
+  <placeholder: satisfies Cancellable(Key), by the assertion below>
+  asserts cancel-wins : never(escapes-cancel)
+end
+
+-- A timer on a clock that may fire late, may race a cancel, and may count on a clock that runs ahead of `clock`.
+component ClockTimer(Key : Type, clock : Clock) satisfies Timeout(Key)
+  state due(k : Key) : clock.Ticks? := none
+  state escaped(k : Key) : Boolean := false
+  state now : clock.Ticks := 0
+
+  on clock.reads
+    v -> now := v
+  end
+
+  on set
+    k -> due(k) := some(now)
+  end
+
+  on set-for
+    (k, d) -> due(k) := some(now + d)
+  end
+
+  on cancel
+    k -> due(k) := none
+  end
+
+  action escapes-cancel
+    k -> when due(k) != none
+         then escaped(k) := true
+         end
+  end
+
+  action own-clock-runs-ahead
+    v -> when v > now
+         then now := v
+         end
+  end
+
+  action fires
+    (k, t) -> when (due(k) == some(t) and t <= now) or escaped(k) == true
+              then due(k) := none,
+                   escaped(k) := false
+              end
+  end
+end
+
+-- A timer that reads the design's own clock and stops on cancel.
+component FaithfulTimer extends ClockTimer
+  <placeholder: satisfies Timer(Key, clock) and Cancellable(Key), by the assertions below>
+  asserts cancel-wins : never(escapes-cancel)
+  asserts reads-its-own-clock : never(own-clock-runs-ahead)
+end

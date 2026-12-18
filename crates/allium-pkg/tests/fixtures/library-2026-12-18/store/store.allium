@@ -1,0 +1,220 @@
+-- LIBRARY store: record stores by what survives a restart, and an outbox that relays to a log.
+
+library store
+import log refer [AppendLog]
+
+-- A store holding the state a component declares through it, one slot per piece of state and key.
+contract RecordStore
+  type Slot
+  type Value(s : Slot)
+  given start(s : Slot) : Value(s)
+
+  on write : (s : Slot, v : Value(s))
+end
+
+-- A store that forgets everything on its own restart.
+contract Volatile
+  action restarts
+
+  guarantee forgets-on-restart :
+    <placeholder: after restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- A cache server without persistence: restarts, evicts, and loses writes on failover.
+-- source: https://redis.io/docs/latest/develop/reference/eviction/ ; https://redis.io/docs/latest/operate/oss_and_stack/management/replication/
+component VolatileStore satisfies RecordStore, Volatile
+  state held(s : Slot) : Value(s)? := none
+  state previous(s : Slot) : Value(s)? := none
+
+  on write
+    (s, v) -> previous(s) := held(s),
+              held(s) := some(v)
+  end
+
+  action restarts
+    () -> then Slot |> all(s -> held(s) := none)
+          end
+  end
+
+  action evicts
+    s -> when held(s) != none
+         then held(s) := none
+         end
+  end
+
+  action write-lost
+    s -> when held(s) != previous(s)
+         then held(s) := previous(s)
+         end
+  end
+end
+
+-- A cache that keeps every write while it runs: no eviction, no failover loss.
+component KeepingCache extends VolatileStore
+  asserts never-evicts : never(evicts)
+  asserts never-loses-writes : never(write-lost)
+end
+
+-- A store that forgets everything when its user's process restarts.
+contract ProcessMemory
+  action process-restarts
+
+  guarantee forgets-on-restart :
+    <placeholder: after process-restarts, a read of any s returns start(s) until s is written again>
+end
+
+-- Memory inside its user's process.
+component Memory satisfies RecordStore, ProcessMemory
+  state held(s : Slot) : Value(s)? := none
+
+  on write
+    (s, v) -> held(s) := some(v)
+  end
+
+  action process-restarts
+    () -> then Slot |> all(s -> held(s) := none)
+          end
+  end
+end
+
+-- Memory whose process never restarts.
+component SteadyMemory extends Memory
+  asserts never-restarts : never(process-restarts)
+end
+
+-- A store whose writes land one at a time, so a restart can fall between them.
+contract Durable
+  action process-restarts
+
+  guarantee lands-one-at-a-time :
+    <placeholder: the writes of one action land separately, so a restart can fall between them>
+end
+
+-- A file written one record at a time, on a disk that can tear, refuse or lose writes.
+component DurableStore satisfies RecordStore, Durable
+  state landed(s : Slot)  : Value(s)? := none
+  state pending(s : Slot) : Value(s)? := none
+
+  on write
+    (s, v) -> pending(s) := some(v)
+  end
+
+  action write-lands
+    (s, v) -> when pending(s) == some(v)
+              then landed(s)  := some(v),
+                   pending(s) := none
+              end
+  end
+
+  action process-restarts
+    () -> then Slot |> all(s -> pending(s) := none)
+          end
+  end
+
+  action write-fails
+    s -> when pending(s) != none
+         then pending(s) := none
+         end
+  end
+
+  action tears
+    (s, v) -> when pending(s) != none
+              then landed(s)  := some(v),
+                   pending(s) := none
+              end
+  end
+
+  action disk-loses
+    s -> when landed(s) != none
+         then landed(s) := none
+         end
+  end
+end
+
+-- A disk that never tears, refuses or loses a write that has landed.
+component SoundDiskStore extends DurableStore
+  asserts whole-writes : never(tears)
+  asserts writes-never-fail : never(write-fails)
+  asserts landed-is-kept : never(disk-loses)
+end
+
+-- A store that lands all of one action's writes together and is untouched by its user's restart.
+contract Transactional
+  action process-restarts
+
+  guarantee keeps-every-write :
+    <placeholder: a restart of its user changes nothing a read returns>
+
+  guarantee commits-whole :
+    <placeholder: all of one action's writes to this store land together or not at all; writes the same
+     action makes to any other provider are not included>
+end
+
+-- A database server whose transaction is one action of its user.
+component TransactionalStore satisfies RecordStore, Transactional
+  state held(s : Slot) : Value(s)? := none
+
+  on write
+    (s, v) -> held(s) := some(v)
+  end
+
+  action process-restarts
+    () -> then ()
+          end
+  end
+end
+
+-- Messages that commit with a store, relayed to a log at least once.
+contract AtLeastOnceRelay(store : RecordStore, log : AppendLog)
+  guarantee commits-with-the-store :
+    <placeholder: an appended message lands exactly when the same action's writes to `store` land, and is lost
+     exactly when they are>
+
+  guarantee relays-at-least-once :
+    <placeholder: every identity in acknowledged(this outbox) appears in emitted(log) at least once>
+end
+
+-- An outbox in its user's process, whose relay may relay again and out of order.
+component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLeastOnceRelay(store, log)
+  <placeholder: state store.waiting : the messages appended and not yet marked relayed, in order; none at the start>
+  <placeholder: state relayed : the waiting message this process has relayed and not yet marked, if any; none at the
+   start>
+
+  on append
+    _ -> <placeholder: m is added at the end of `waiting`>
+  end
+
+  action acknowledged
+    m -> when <placeholder: m is in `waiting` as the store would return it after a restart, and not yet acknowledged>
+         then <placeholder: m is marked acknowledged>
+         end
+  end
+
+  action relay
+    () -> then <placeholder: where no message is relayed and one waits first, it is appended with `log.append` and is now
+                the one relayed; it stays waiting>
+          end
+  end
+
+  action relays-out-of-order
+    () -> then <placeholder: where no message is relayed and more than one waits, one that is not first is appended with
+                `log.append` and is now the one relayed; it stays waiting>
+          end
+  end
+
+  action mark-relayed
+    () -> then <placeholder: the message relayed stops waiting, where it is still waiting (the store may have lost it); no
+                message is relayed now>
+          end
+  end
+
+  action process-restarts
+    () -> then <placeholder: no message is relayed now: one relayed and not yet marked is relayed again>
+          end
+  end
+end
+
+-- An outbox with one relay worker that relays one message at a time.
+component OneRelayOutbox extends Outbox
+  asserts relays-in-order : never(relays-out-of-order)
+end
