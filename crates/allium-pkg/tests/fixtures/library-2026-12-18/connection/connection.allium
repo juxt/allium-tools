@@ -5,10 +5,12 @@ library connection
 import core exclude [count]
 
 -- A buffer holding up to `capacity` items: full, it drops the newest; it may lose any item it holds, and may deliver
--- again an item it delivered. Delivers first in first out. Items are kept by the position they arrived in.
+-- again an item it delivered. Delivers first in first out. Items are kept at the position they arrived in; `head` is
+-- the next position to deliver, and a position emptied by a loss is passed over (`skips`).
 component RoughBuffer(T : Type, capacity : Natural, input : ReceivingEnd(T), output : SendingEnd(T))
   state held(n : Natural) : T? := none
   state delivered(n : Natural) : T? := none
+  state head : Natural := 0
   state next : Natural := 0
   state count : Natural := 0
 
@@ -19,17 +21,24 @@ component RoughBuffer(T : Type, capacity : Natural, input : ReceivingEnd(T), out
              next := next + 1,
              count := count + 1
            false ->
-             next := next + 1
+             ()
          end
   end
 
   action deliver
-    (m, n) -> when held(n) == some(m), Natural |> all(k -> k < n implies held(k) == none)
-              then output.send(m),
-                   held(n) := none,
-                   delivered(n) := some(m),
-                   count := count - 1
-              end
+    m -> when held(head) == some(m), count >= 1
+         then output.send(m),
+              held(head) := none,
+              delivered(head) := some(m),
+              head := head + 1,
+              count := count - 1
+         end
+  end
+
+  action skips
+    () -> when held(head) == none, head < next
+          then head := head + 1
+          end
   end
 
   action lose
@@ -41,9 +50,8 @@ component RoughBuffer(T : Type, capacity : Natural, input : ReceivingEnd(T), out
 
   action redelivers
     (m, n) -> when delivered(n) == some(m)
-              then delivered(n) := none,
-                   held(n) := some(m),
-                   count := count + 1
+              then output.send(m),
+                   delivered(n) := none
               end
   end
 end
