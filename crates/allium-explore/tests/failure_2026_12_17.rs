@@ -151,3 +151,19 @@ fn no_name_of_the_placement_is_known_to_the_tool() {
     assert_eq!(outcome(&renamed), outcome(&written));
     assert!(renamed.contains("In the step `desk-machine.goes-down` happens, each takes its own `halt`"), "{renamed}");
 }
+
+/// A component satisfies `Crashable` through a contract that extends it (`Timeout extends
+/// Crashable`, as time 5 and later write it): placing it is accepted, and the run is the same.
+#[test]
+fn crashable_through_an_extended_contract_counts() {
+    let through = |lib: &str, t: String| {
+        if lib != "time" {
+            return t;
+        }
+        t.replace("contract Timeout(Key : Type)\n", "contract Timeout(Key : Type)\n  extends Crashable as c\n")
+            .replace("component AnyTimeTimeout(Key : Type) satisfies Timeout(Key), Crashable", "component AnyTimeTimeout(Key : Type) satisfies Timeout(Key)")
+    };
+    let l = run(SPEC, &through, Some(6)).unwrap();
+    assert_eq!(outcome(&l), outcome(&run(SPEC, &same, Some(6)).unwrap()));
+    assert!(l.contains("`timer` (AnyTimeTimeout) changes nothing"), "{l}");
+}

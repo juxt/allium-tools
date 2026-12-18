@@ -1256,6 +1256,17 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// Is contract `k` the contract `t`, or does it extend it, at any depth?
+    fn contract_reaches(&self, k: &str, t: &str, depth: usize) -> bool {
+        if k == t {
+            return true;
+        }
+        if depth > 16 {
+            return false;
+        }
+        self.lib.contracts.get(k).is_some_and(|(c, _)| c.extends.iter().any(|x| self.contract_reaches(&x.text, t, depth + 1)))
+    }
+
     /// Read a placement of `member` from the library: the definition's body applies a library
     /// component to its arguments, and each of that component's handlers wires another
     /// instance's event to one of the member's inputs. The tool knows none of the names.
@@ -1274,7 +1285,8 @@ impl<'a> Design<'a> {
         // What it places must take on the contract the function asks for (`Crashable`).
         if let Some(ty) = mp.ty.as_ref().filter(|t| self.lib.contracts.contains_key(&t.name.text)) {
             let i = &self.instances[member];
-            let ok = std::iter::once(i.comp).chain(i.exts.iter().copied()).any(|c| c.name.text == ty.name.text || c.satisfies.iter().any(|s| s.name.text == ty.name.text));
+            // Satisfied directly, or through a contract that extends it (`Timeout extends Crashable`).
+            let ok = std::iter::once(i.comp).chain(i.exts.iter().copied()).any(|c| c.name.text == ty.name.text || c.satisfies.iter().any(|s| self.contract_reaches(&s.name.text, &ty.name.text, 0)));
             if !ok {
                 self.error(p.member.span, decl, format!(
                     "`{}` does not satisfy `{}`, which `{f}` asks of what it places: give it `satisfies {}` and handle each of its inputs (decided 2026-12-16: every input is handled)",
