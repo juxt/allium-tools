@@ -111,7 +111,7 @@ rule PlanTsvPrintsOneObligationPerLine {
 -- multiplicity its type states (`T?` is 0..1, `Set<T>` is *, a bare `T`
 -- is 1). Diagnostics go to stderr, so stdout is only the diagram. `plan`
 -- and `diff` do not offer the format. A spec with no entities, value types
--- or enums still prints a valid diagram, with a comment saying there is
+-- or enums still prints a valid diagram, with a note saying there is
 -- nothing to draw, and exits 0: an empty model is a result, not an error.
 rule ModelMermaidPrintsAClassDiagram {
     when: SingleFileRunCompleted(run)
@@ -129,7 +129,7 @@ rule ModelMermaidExplainsAnEmptyModel {
     requires: DomainModelIsEmpty(source: run.input)
 
     ensures: ClassDiagramEmitted(source: run.input)
-    ensures: CommentEmitted(text: "No entities, value types or enums to draw")
+    ensures: NoteEmitted(text: "No entities, value types or enums to draw")
 }
 
 -- The positional obligations carry the text they test as `expression`, so

@@ -181,8 +181,9 @@ impl DomainModel {
 
         let mut out = String::from("classDiagram\n");
         if self.entities.is_empty() && self.value_types.is_empty() && self.enums.is_empty() {
-            // A bare `classDiagram` renders as a blank box; say why it is empty.
-            out.push_str("    %% No entities, value types or enums to draw\n");
+            // Mermaid rejects a class diagram with no statements (a comment
+            // is not one), so a note keeps it valid and says why it is empty.
+            out.push_str("    note \"No entities, value types or enums to draw\"\n");
             return out;
         }
         let mut edges = String::new();
@@ -1183,7 +1184,7 @@ entity Order {
     #[test]
     fn mermaid_empty_model_says_why_it_is_empty() {
         let m = parse_model("-- allium: 3\n").to_mermaid();
-        assert_eq!(m, "classDiagram\n    %% No entities, value types or enums to draw\n");
+        assert_eq!(m, "classDiagram\n    note \"No entities, value types or enums to draw\"\n");
     }
 
     #[test]
@@ -1192,13 +1193,13 @@ entity Order {
             "-- allium: 3\nrule Ping {\n    when: Pinged()\n    ensures: Ponged()\n}\n",
         )
         .to_mermaid();
-        assert!(m.contains("%% No entities"), "{m}");
+        assert!(m.contains("note \"No entities"), "{m}");
     }
 
     #[test]
     fn mermaid_a_lone_enum_is_enough_to_skip_the_empty_comment() {
         let m = parse_model("-- allium: 3\nenum Tier { gold | silver }\n").to_mermaid();
-        assert!(!m.contains("%%"), "{m}");
+        assert!(!m.contains("note"), "{m}");
     }
 
     #[test]

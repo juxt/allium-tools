@@ -42,13 +42,13 @@ fn mermaid_prints_a_class_diagram_and_nothing_else() {
 }
 
 #[test]
-fn mermaid_of_a_spec_with_nothing_to_draw_is_a_commented_diagram() {
+fn mermaid_of_a_spec_with_nothing_to_draw_is_a_diagram_with_a_note() {
     let s = TempFile::new("empty.allium", "-- allium: 3\nrule Ping {\n    when: Pinged()\n    ensures: Ponged()\n}\n");
     let out = run(&["model", "--format", "mermaid", &s.arg()]);
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "classDiagram\n    %% No entities, value types or enums to draw\n"
+        "classDiagram\n    note \"No entities, value types or enums to draw\"\n"
     );
 }
 
