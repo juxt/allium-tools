@@ -236,7 +236,8 @@ fn the_spec_reads_its_libraries_through_the_lock() {
     let remote = LocalRemote::create(&root.join("remote")).unwrap();
     for l in NAMES {
         remote.commit_library_from(l, &Path::new(LIBRARIES).join(l)).unwrap();
-        remote.publish(l).unwrap();
+        // Published on 2026-12-11, before a published library had to be free of placeholders.
+        remote.seed_published_before_the_placeholder_rule(l).unwrap();
     }
     let dir = root.join("project");
     let _ = std::fs::remove_dir_all(&dir);

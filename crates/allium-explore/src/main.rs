@@ -100,6 +100,9 @@ Inputs:
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
                      nearest directory, from the spec's own upwards, holding allium.project)
   --cache DIR        the package cache (default: $ALLIUM_CACHE, or ~/.allium/cache)
+  --libraries DIR    read the spec's imports from DIR, one directory per library with its
+                     allium.library and NAME.allium, drafts included, in place of a project
+                     (a draft is never published, decided 2026-12-17; its author checks against it)
 
 A spec's `import LIBRARY refer NAME` lines are read through the project's allium.lock, from the
 cache, never from the network; the lock is never changed (`allium-pkg lock` writes it).
@@ -446,6 +449,18 @@ fn main() -> ExitCode {
                 let Some(p) = value() else { return usage() };
                 project = Some(std::path::PathBuf::from(p));
             }
+            // Libraries read straight from a directory, drafts included (decided 2026-12-17,
+            // question 7: a draft is never published, but its author checks specs against it).
+            "--libraries" => {
+                let Some(p) = value() else { return usage() };
+                match loaded_from(std::path::Path::new(&p)) {
+                    Ok(l) => opts.imports = Some(l),
+                    Err(e) => {
+                        eprintln!("{p}: {e}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "--cache" => {
                 let Some(p) = value() else { return usage() };
                 cache = Some(std::path::PathBuf::from(p));
@@ -607,7 +622,7 @@ fn read_imports(
     opts: &mut Options,
 ) -> Result<(), ExitCode> {
     let parsed = allium_surface::parse_with_recovery(src);
-    if !parsed.spec.items.iter().any(|i| matches!(i, allium_surface::ast::Item::Import(x) if !x.is_core())) {
+    if opts.imports.is_some() || !parsed.spec.items.iter().any(|i| matches!(i, allium_surface::ast::Item::Import(x) if !x.is_core())) {
         return Ok(());
     }
     let here = std::path::Path::new(spec).parent().map(|p| if p.as_os_str().is_empty() { std::path::Path::new(".") } else { p }).unwrap_or(std::path::Path::new("."));

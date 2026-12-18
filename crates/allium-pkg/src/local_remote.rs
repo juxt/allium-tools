@@ -57,6 +57,13 @@ impl LocalRemote {
     pub fn publish(&self, library: &str) -> crate::Report {
         crate::publish(&self.repo_dir(library), &self.tap_dir(), None)
     }
+
+    /// Seed the tap with a version published before 2026-12-17, when a published library could
+    /// still hold placeholders (the dated test fixtures): every other check of [`crate::publish`]
+    /// applies. A version published since must pass [`LocalRemote::publish`].
+    pub fn seed_published_before_the_placeholder_rule(&self, library: &str) -> crate::Report {
+        crate::publish_checked(&self.repo_dir(library), &self.tap_dir(), None, false)
+    }
 }
 
 fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<(), String> {

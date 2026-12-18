@@ -91,6 +91,14 @@ pub fn init(project: &Path, taps: &[Tap]) -> Report {
 /// LATER: compute the refinement certificate "N refines N-1" here and record it in the entry;
 /// sign the entry; append it to the checksum log.
 pub fn publish(library_dir: &Path, tap_dir: &Path, repository: Option<&str>) -> Report {
+    publish_checked(library_dir, tap_dir, repository, true)
+}
+
+/// Publish as [`publish`] does, with `placeholders` false only for a version published before
+/// the rule that a published library contains no placeholders (2026-12-17): a published version
+/// never changes, so those stand. Only the local remote's seeding of the dated test fixtures asks
+/// for this.
+pub(crate) fn publish_checked(library_dir: &Path, tap_dir: &Path, repository: Option<&str>, placeholders: bool) -> Report {
     let library_dir = library_dir.canonicalize().map_err(|e| format!("cannot read {}: {e}", library_dir.display()))?;
     let status = git::text(Some(&library_dir), &["status", "--porcelain"])?;
     if !status.is_empty() {
@@ -107,7 +115,13 @@ pub fn publish(library_dir: &Path, tap_dir: &Path, repository: Option<&str>) -> 
         .map(|(_, b)| String::from_utf8_lossy(b).to_string())
         .ok_or_else(|| format!("the committed tree has no {LIBRARY_FILE}, the library's manifest"))?;
     let m = LibraryManifest::parse(LIBRARY_FILE, &manifest_text).map_err(|e| e.to_string())?;
-    check_library_file(&m, &files)?;
+    if m.draft {
+        return Err(format!(
+            "library `{}` version {} is marked `draft` in {LIBRARY_FILE}: a draft is never published (decided 2026-12-17, question 7: a published library contains no placeholders). Complete its placeholders, remove the `draft` line, and publish again",
+            m.name, m.version
+        ));
+    }
+    check_library_file(&m, &files, placeholders)?;
     let tag = tag_for(&m.name, m.version);
     if git::run(Some(&library_dir), &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}")]).is_ok() {
         return Err(format!(
@@ -155,7 +169,7 @@ pub fn publish(library_dir: &Path, tap_dir: &Path, repository: Option<&str>) -> 
 
 /// The library's spec file `NAME.allium` must read, say `library NAME` (without a version: that
 /// lives in the manifest), and import only libraries the manifest uses.
-fn check_library_file(m: &LibraryManifest, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+fn check_library_file(m: &LibraryManifest, files: &[(String, Vec<u8>)], placeholders: bool) -> Result<(), String> {
     use allium_surface::ast::Item;
     let file = format!("{}.allium", m.name);
     let text = files
@@ -179,6 +193,23 @@ fn check_library_file(m: &LibraryManifest, files: &[(String, Vec<u8>)]) -> Resul
         }
         Some(_) => {}
     }
+    // A published library contains no placeholders (decided 2026-12-17, question 7): others build
+    // on it knowing nothing of its internals, so its contracts must be complete.
+    let (tokens, _) = allium_surface::lexer::lex(&text);
+    let open: Vec<String> = tokens
+        .iter()
+        .filter_map(|t| match &t.tok {
+            allium_surface::lexer::Tok::Placeholder(p) => Some(format!("{}:{}: <placeholder: {}>", t.span.line, t.span.column, short(p))),
+            _ => None,
+        })
+        .collect();
+    if placeholders && !open.is_empty() {
+        return Err(format!(
+            "{file} contains {} placeholder(s), and a published library contains none (decided 2026-12-17, question 7: others build on it knowing nothing of its internals, so its contracts must be complete). Complete them, or keep the version a draft (`draft` in {LIBRARY_FILE}) and do not publish it: {}",
+            open.len(),
+            open.join("; ")
+        ));
+    }
     for item in &spec.items {
         if let Item::Import(i) = item {
             if i.is_core() {
@@ -193,6 +224,16 @@ fn check_library_file(m: &LibraryManifest, files: &[(String, Vec<u8>)]) -> Resul
         }
     }
     Ok(())
+}
+
+/// A placeholder's text, cut to its first words for a message.
+fn short(p: &str) -> String {
+    let words: Vec<&str> = p.split_whitespace().collect();
+    if words.len() <= 8 {
+        words.join(" ")
+    } else {
+        format!("{} ...", words[..8].join(" "))
+    }
 }
 
 // ── add, lock, check, fetch ─────────────────────────────────────────────────────────────────

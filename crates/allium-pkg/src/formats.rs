@@ -201,30 +201,35 @@ impl Project {
 
 pub const LIBRARY_FILE: &str = "allium.library";
 
-/// A library's manifest: `library NAME`, `version N`, and a `uses` line per dependency.
+/// A library's manifest: `library NAME`, `version N`, a `uses` line per dependency, and `draft`
+/// where the version is not to be published (decided 2026-12-17, question 7: a published library
+/// contains no placeholders; one that still does is a draft; the word is provisional).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryManifest {
     pub name: String,
     pub version: u32,
     pub uses: Vec<Uses>,
+    pub draft: bool,
 }
 
 impl LibraryManifest {
     pub fn parse(file: &str, text: &str) -> Result<LibraryManifest, FormatError> {
-        let (mut lib, mut ver, mut us) = (None, None, Vec::new());
+        let (mut lib, mut ver, mut us, mut draft) = (None, None, Vec::new(), false);
         for (n, w) in lines(text) {
             match w.as_slice() {
+                ["draft"] if !draft => draft = true,
+                ["draft", ..] => return fail(file, n, "expected one `draft` line, alone"),
                 ["library", x] if lib.is_none() => lib = Some(name(file, n, x)?),
                 ["version", v] if ver.is_none() => ver = Some(version(file, n, v)?),
                 ["library", ..] | ["version", ..] => return fail(file, n, "expected one `library NAME` line and one `version N` line"),
                 ["uses", ..] => us.push(uses(file, n, &w, false)?),
-                [other, ..] => return fail(file, n, format!("expected `library`, `version` or `uses`, found `{other}`")),
+                [other, ..] => return fail(file, n, format!("expected `library`, `version`, `uses` or `draft`, found `{other}`")),
                 [] => {}
             }
         }
         check_f1(file, &us)?;
         match (lib, ver) {
-            (Some(name), Some(version)) => Ok(LibraryManifest { name, version, uses: us }),
+            (Some(name), Some(version)) => Ok(LibraryManifest { name, version, uses: us, draft }),
             _ => fail(file, 1, "a library manifest needs a `library NAME` line and a `version N` line"),
         }
     }

@@ -44,7 +44,8 @@ impl World {
         let remote = LocalRemote::create(&root.join("remote")).unwrap();
         for l in ["log", "kafka-3-7-1", "store"] {
             remote.commit_library_from(l, &Path::new(FIXTURES).join(l)).unwrap();
-            remote.publish(l).unwrap();
+            // Published on 2026-12-11, before a published library had to be free of placeholders.
+            remote.seed_published_before_the_placeholder_rule(l).unwrap();
         }
         let project = root.join("project");
         let _ = std::fs::remove_dir_all(&project);
@@ -290,4 +291,38 @@ fn check_compares_and_never_writes_the_lock() {
     println!("load: {e:?}");
     assert_eq!(e, ["the project uses `log` 2, but version 1 is locked: allium.lock is out of date; run `allium-pkg lock`"]);
     assert_eq!(w.lock_text(), before);
+}
+
+/// Decided 2026-12-17 (question 7): a published library contains no placeholders; a library that
+/// still holds one is a draft, marked `draft` in its manifest, and is never published.
+#[test]
+fn publish_refuses_a_library_with_a_placeholder_and_a_draft() {
+    let w = World::new("publish-placeholders");
+    let open = "library open\n\ncontract Gate\n  action opens\n\n  guarantee once :\n    <placeholder: opens happens at most once>\nend\n";
+    w.remote.commit_library("open", &[("allium.library", "library open\nversion 1\n"), ("open.allium", open)], "open").unwrap();
+    let r = w.remote.publish("open");
+    show("publish open", &r);
+    let e = r.unwrap_err();
+    assert!(e.contains("open.allium contains 1 placeholder(s), and a published library contains none (decided 2026-12-17, question 7"), "{e}");
+    assert!(e.contains("7:5: <placeholder: opens happens at most once>"), "{e}");
+    // A placeholder in a comment is not one.
+    let commented = open.replace("    <placeholder: opens happens at most once>\n", "    opens |> count <= 1 -- was <placeholder: at most once>\n");
+    w.remote.commit_library("open", &[("open.allium", &commented)], "open").unwrap();
+    let r = w.remote.publish("open");
+    show("publish open, completed", &r);
+    assert!(r.is_ok(), "{r:?}");
+    // A draft is never published, whatever it holds.
+    w.remote.commit_library("open", &[("allium.library", "library open\nversion 2\ndraft\n")], "open 2 draft").unwrap();
+    let r = w.remote.publish("open");
+    show("publish open 2, a draft", &r);
+    assert!(r.unwrap_err().contains("library `open` version 2 is marked `draft` in allium.library: a draft is never published"));
+}
+
+#[test]
+fn a_draft_manifest_reads_and_says_so() {
+    let m = allium_pkg::formats::LibraryManifest::parse("allium.library", "library time\nversion 7\ndraft\nuses network 4\n").unwrap();
+    assert!(m.draft);
+    assert_eq!(m.version, 7);
+    let m = allium_pkg::formats::LibraryManifest::parse("allium.library", "library time\nversion 7\n").unwrap();
+    assert!(!m.draft);
 }
