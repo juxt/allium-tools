@@ -1930,7 +1930,51 @@ impl<'a> Design<'a> {
     fn rename(&self, inst: &str, e: &Expr, bound: &[String]) -> Expr {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        self.subst_expr(e, &mut b, &f)
+        let e = self.inline_local_defs(inst, e);
+        self.subst_expr(&e, &mut b, &f)
+    }
+
+    /// The definitions a component writes for itself (`due-by(k : Key) : Boolean = ...` in
+    /// `ClockTimer`, `late(k)` in `PromptTimer`), its own and those of what it extends: read
+    /// over its state, so each use is replaced by the body, its parameters given by the
+    /// arguments, before the component's names are renamed into the flat model.
+    fn local_defs(&self, inst: &str) -> Vec<&'a Definition> {
+        let Some(i) = self.instances.get(inst) else { return Vec::new() };
+        std::iter::once(i.comp).chain(i.exts.iter().copied()).flat_map(|c| c.members.iter().filter_map(|m| match m {
+            Member::Definition(d) => Some(d),
+            _ => None,
+        })).collect()
+    }
+
+    fn inline_local_defs(&self, inst: &str, e: &Expr) -> Expr {
+        let defs = self.local_defs(inst);
+        if defs.is_empty() {
+            return e.clone();
+        }
+        fn go(me: &Design<'_>, defs: &[&Definition], e: &Expr, depth: u32) -> Expr {
+            let find = |n: &str, arity: usize| defs.iter().find(|d| d.name.text == n && d.params.len() == arity).copied();
+            let expand = |d: &Definition, args: Vec<Expr>| -> Expr {
+                let map: HashMap<String, Expr> = d.params.iter().map(|p| p.name.text.clone()).zip(args).collect();
+                let body = me.subst_expr(&d.body, &mut Vec::new(), &|x| map.get(x).cloned());
+                if depth < 16 { go(me, defs, &body, depth + 1) } else { body }
+            };
+            match &e.kind {
+                ExprKind::Apply { function, args } => {
+                    if let ExprKind::Name(n) = &function.kind {
+                        if let Some(d) = find(n, args.len()) {
+                            return expand(d, args.iter().map(|a| go(me, defs, &a.value, depth)).collect());
+                        }
+                    }
+                    e.map_children(&mut |c| go(me, defs, c, depth))
+                }
+                ExprKind::Name(n) => match find(n, 0) {
+                    Some(d) => expand(d, Vec::new()),
+                    None => e.clone(),
+                },
+                _ => e.map_children(&mut |c| go(me, defs, c, depth)),
+            }
+        }
+        go(self, &defs, e, 0)
     }
 
     fn rename_type(&self, inst: &str, t: &TypeExpr) -> TypeExpr {

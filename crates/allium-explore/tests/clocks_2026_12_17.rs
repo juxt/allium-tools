@@ -1,6 +1,6 @@
 //! Timers in their own frame; clocks agree by default, stated (allium-rnd `DECISIONS.md`
-//! 2026-12-17, question 3), on allium-rnd's race-gallery `time` 7 (tool fixture
-//! `allium-pkg/tests/fixtures/library-2026-12-17`).
+//! 2026-12-17, question 3), on allium-rnd's race-gallery `time` 8 (tool fixture
+//! `allium-pkg/tests/fixtures/library-2026-12-18`), read as written.
 //!
 //! The default clock provider, `AgreeingClock`, is a `SkewingClock` that never gains or loses a
 //! tick: the tool reads its two assertions as it reads any extension's, so every verdict resting
@@ -13,7 +13,7 @@ use allium_pkg::formats::LibraryManifest;
 use allium_pkg::{Loaded, LoadedLibrary};
 use std::path::PathBuf;
 
-const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-17");
+const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
 
 fn loaded() -> Loaded {
     let mut libraries = Vec::new();
@@ -23,10 +23,7 @@ fn loaded() -> Loaded {
         let manifest = std::fs::read_to_string(dir.join("allium.library")).unwrap();
         let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let file = dir.join(format!("{name}.allium"));
-        // Time 7's `SkewingClock` counts what it owes in `Natural` and compares it with its own
-        // `Ticks`, a unit error the tool now reports (questions 3 and 10); here it counts in `Ticks`,
-        // as time 8 does. Nothing else is changed.
-        let text = std::fs::read_to_string(&file).unwrap().replace("  state seen  : Natural := 0\n\n  on reference.ticks", "  state seen  : Ticks := 0\n\n  on reference.ticks");
+        let text = std::fs::read_to_string(&file).unwrap();
         libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));

@@ -4,7 +4,9 @@
 //! clocks (allium-rnd `DECISIONS.md` 2026-12-17, questions 3 and 10).
 //!
 //! On race-gallery `time` 7 (tool fixture `allium-pkg/tests/fixtures/library-2026-12-17`), as
-//! written: before this, no clock there ran (`unknown type Ticks`).
+//! written: before this, no clock there ran (`unknown type Ticks`). And on `time` 8
+//! (`library-2026-12-18`): a timer's duration is counted in the timer's own ticks, so a duration
+//! in its clock's ticks is refused.
 
 use allium_explore::instance::Scope;
 use allium_explore::ledger::{run_with, Options, Request};
@@ -13,10 +15,16 @@ use allium_pkg::{Loaded, LoadedLibrary};
 use std::path::PathBuf;
 
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-17");
+const LIBRARIES_8: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
 
 fn loaded() -> Loaded {
+    loaded_from(LIBRARIES)
+}
+
+fn loaded_from(dir: &str) -> Loaded {
+    let libraries_dir = dir;
     let mut libraries = Vec::new();
-    for entry in std::fs::read_dir(LIBRARIES).unwrap() {
+    for entry in std::fs::read_dir(libraries_dir).unwrap() {
         let dir = entry.unwrap().path();
         let name = dir.file_name().unwrap().to_string_lossy().to_string();
         let manifest = std::fs::read_to_string(dir.join("allium.library")).unwrap();
@@ -26,11 +34,15 @@ fn loaded() -> Loaded {
         libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
-    Loaded { project: PathBuf::from(LIBRARIES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+    Loaded { project: PathBuf::from(libraries_dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
 }
 
 fn ledger(src: &str) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 1_000_000, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
+    ledger_with(src, loaded())
+}
+
+fn ledger_with(src: &str, imports: Loaded) -> Result<String, String> {
+    let options = Options { scope: Scope { state_cap: 1_000_000, ..Scope::default() }, imports: Some(imports), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(5), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 5".into(), "--numbers 4".into()], ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }
@@ -113,4 +125,59 @@ def production = Site(clock := CounterClock, other := CounterClock)
 ";
     let e = ledger(src).unwrap_err();
     assert!(e.contains("cannot compare `a` and `b`: `a` is `clock.Ticks` but `b` is `other.Ticks`"), "{e}");
+}
+
+/// A job waiting on a timer for a duration: `DURATION` is what it passes to `set-for`.
+const WAITER: &str = "import time refer [Clock, ReferenceClock, Timer, FaithfulTimer]
+
+type Job
+
+component Waiter(clock : Clock, timer : Timer(Job, clock))
+  state seen : clock.Ticks := 0
+  state waiting(j : Job) : Boolean := false
+
+  on clock.ticks
+    () -> ()
+  end
+
+  on clock.reads
+    v -> seen := v
+  end
+
+  action start
+    j -> when waiting(j) == false
+         then timer.set-for(j, DURATION),
+              waiting(j) := true
+         end
+  end
+
+  on timer.fires
+    j -> waiting(j) := false
+  end
+
+  guarantee fine : true
+end
+
+component Site(clock : Clock, timer : Timer(Job, clock))
+  waiter = Waiter(clock := clock, timer := timer)
+end
+
+def ist = ReferenceClock
+
+def production = Site(clock := ist, timer := FaithfulTimer(Key := Job, clock := ist))
+";
+
+/// Time 8: `set-for` takes a duration in the timer's own ticks (decided 2026-12-17, questions 3 and
+/// 10). A count written as a number is one; a reading of the clock (`clock.Ticks`) is another
+/// clock's unit and is refused: no silent conversion across clocks. On time 7, whose `set-for`
+/// took `clock.Ticks`, the clock's reading was accepted.
+#[test]
+fn a_timers_duration_is_counted_in_its_own_ticks() {
+    let own = ledger_with(&WAITER.replace("DURATION", "2"), loaded_from(LIBRARIES_8));
+    assert!(own.is_ok(), "{}", own.unwrap_err());
+    let e = ledger_with(&WAITER.replace("DURATION", "seen"), loaded_from(LIBRARIES_8)).unwrap_err();
+    assert!(e.contains("cannot add `timer.now`") && e.contains("is `timer.Ticks` but") && e.contains("is `ist.Ticks`"), "{e}");
+    // Time 7 took the clock's reading.
+    let seven = ledger_with(&WAITER.replace("DURATION", "seen"), loaded_from(LIBRARIES));
+    assert!(seven.is_ok(), "{}", seven.unwrap_err());
 }

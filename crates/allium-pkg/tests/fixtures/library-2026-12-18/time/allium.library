@@ -1,0 +1,29 @@
+-- tool fixture (2026-12-18): a copy of allium-rnd race-gallery time as of this date.
+-- the manifest of library `time` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): no clock or timer holds back another component's event.
+-- version 3 (2026-12-12, evening): timer requests are inputs; `keeps-up` the clock's own promise.
+-- version 4 (2026-12-13): `Wall` has `steps-back` and `jumps`; clock jumps, cancel races and timers on another
+-- clock modelled; `WallClock(max-step)` and `ClockTimer(may-fire-late, lateness)` parameters removed; contract
+-- `Cancellable`; `ClockTimer` satisfies `Timeout` only; `SlewedWallClock`, `BoundedClock`, `LoopTimeout`,
+-- `FaithfulTimer` narrow with `never(a)`.
+-- version 5 (2026-12-14): for network 4; every timeout is `Crashable` (a crash forgets every armed key) and publishes
+-- `heard` and `fired`; timers may be lost (`lose`); `ClockTimer` counts its clock's ticks; `Prompt.fires-in-time`
+-- and `Cancellable.never-fires-after-cancel` written; `PromptTimer` narrows `ClockTimer` to satisfy `Prompt`;
+-- extensions name what they extend.
+-- version 6 (2026-12-17): `PromptTimer` no longer holds back its clock (`on-time` and `overdue` removed; the timer
+-- decision of 2026-12-14); `Prompt.fires-in-time` written with total functions, its frame a placeholder until the
+-- authority decides how a timer's promise is counted.
+-- version 7 (2026-12-17): the timer decision (question 3). `Prompt.fires-in-time` counted in the timer's own
+-- `ticks` (`within(ticked, d + lateness)`), the frame placeholder filled; `PromptTimer` counts its own ticks and holds
+-- back only them (no longer extends `ClockTimer`); `SkewingClock` (gains, loses a tick) and the default `AgreeingClock`,
+-- whose agreement is two assertions every verdict resting on it lists; drift stays opt-in (`DriftingClock`,
+-- `DriftBound`).
+-- version 8 (2026-12-18): each timeout counts in its own unit, `Ticks`, declared on `Timeout`; `set-for` takes a
+-- duration in the timer's own ticks, not `clock.Ticks` (questions 3 and 10: no silent conversion across clocks);
+-- `ClockTimer` and `PromptTimer` count in `Ticks`; `SkewingClock` owes its ticks in its own unit (`seen : Ticks`).
+-- `DriftingClock` still compares the reference's ticks with its own through `ppm`, a conversion with no surface yet.
+-- draft (2026-12-17, question 7): the version still contains 9 placeholder(s), so it is not published.
+library time
+version 8
+draft
+uses network 4
