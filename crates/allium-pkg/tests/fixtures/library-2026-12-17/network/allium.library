@@ -1,0 +1,12 @@
+-- tool fixture (2026-12-17): a copy of allium-rnd race-gallery network as of this date.
+-- the manifest of library `network` (provisional format, 2026-12-12)
+-- version 2 (2026-12-12): `Link` is cuts and heals; `carries` and `Partitionable` removed.
+-- version 3 (2026-12-13): switches `may-crash`, `one-way`, `may-heal` removed (rough by default); `SteadyHost`,
+-- `SoundLink`, `LastingPartition` narrow with `never(a)`.
+-- version 4 (2026-12-14): contract `Crashable` (input `crash`) and `FailsWith(member, host)`, placement as wiring of
+-- the host's `crashes` to the member's `crash`; extensions name what they extend.
+-- version 5 (2026-12-17): decisions of 2026-12-16 and 2026-12-17 (question 2): contract `Recoverable` (input `recover`),
+-- `RecoversWith(member, host)`, and placement as library functions, `fails-with(host)` and `recovers-with(host)`
+-- (spellings provisional), in place of the withdrawn `fails-with :=` label; the fail-stop default stated on `Crashable`.
+library network
+version 5
