@@ -891,6 +891,17 @@ impl<'s> Elab<'s> {
         (args.len() == 1).then(|| (i, args[0].clone()))
     }
 
+    /// A dimension's type as the surface writes it: `Money(c1)`, or `clock.Ticks` for a unit
+    /// written with no index.
+    fn dim_shown(&mut self, d: usize, ix: &Ex) -> String {
+        if self.dims[d].unindexed {
+            self.dims[d].name.clone()
+        } else {
+            let n = self.dims[d].name.clone();
+            format!("{n}({})", self.render(ix))
+        }
+    }
+
     fn is_number(&mut self, ty: &Ex) -> bool {
         let w = self.core.whnf(ty);
         core::const_name(&w) == Some("Nat")
@@ -1209,22 +1220,25 @@ impl<'s> Elab<'s> {
             let bv = match self.coerce(cx, bv.clone(), &bty, &aty, be.span, be) {
                 Ok(v) => v,
                 Err(_) => {
-                    let dn = self.dims[d].name.clone();
                     let ixs = self.render(&ix);
-                    let bshown = match self.dim_of(&bty) {
-                        Some((_, jx)) => format!("`{dn}({})`", self.render(&jx)),
+                    let ashown = self.dim_shown(d, &ix);
+                    let other = self.dim_of(&bty);
+                    let bshown = match &other {
+                        Some((d2, jx)) => format!("`{}`", self.dim_shown(*d2, jx)),
                         None => shown_type(&self.render(&bty)),
                     };
-                    let jx = self.dim_of(&bty).map(|(_, j)| self.render(&j));
-                    let why = match jx {
-                        Some(j) => format!(", and nothing in the spec says `{ixs} == {j}`"),
-                        None => String::new(),
+                    // The same dimension at another index (`Money(c1)`, `Money(c2)`): say which
+                    // equality is missing. Another dimension (`clock.Ticks`, `other.Ticks`): two
+                    // units, never converted silently (decided 2026-12-17, question 10).
+                    let why = match &other {
+                        Some((d2, j)) if *d2 == d && !self.dims[d].unindexed => format!(", and nothing in the spec says `{ixs} == {}`", self.render(j)),
+                        _ => String::new(),
                     };
                     return Err(self.e(
                         cx,
                         e.span,
                         format!(
-                            "cannot {what} `{}` and `{}`: `{}` is `{dn}({ixs})` but `{}` is {bshown}{why}",
+                            "cannot {what} `{}` and `{}`: `{}` is `{ashown}` but `{}` is {bshown}{why}",
                             printer::expr(ae),
                             printer::expr(be),
                             printer::expr(ae),
@@ -1244,6 +1258,14 @@ impl<'s> Elab<'s> {
         // The left side's type is unknown: let the right side decide.
         if self.is_number(&bty) && self.core.unify(&aty, &core::cnst("Nat")) {
             return Ok(((av.clone(), av), (bv.clone(), bv)));
+        }
+        // An amount on the right (`back <= count`, `count : Ticks`): the left is one too.
+        if let Some((d, ix)) = self.dim_of(&bty) {
+            if self.core.unify(&aty, &bty) {
+                let k = self.dims[d].kname.clone();
+                let val = |x: &Ex| core::apps(core::cnst(&format!("{k}.value")), [ix.clone(), x.clone()]);
+                return Ok(((val(&av), av), (val(&bv), bv)));
+            }
         }
         let shown = self.render(&aty);
         Err(self.e(
@@ -1447,6 +1469,10 @@ impl<'s> Elab<'s> {
                 // value/add on a dimension, and setting projections, read as the surface writes them.
                 if let Some(d) = self.dims.iter().find(|d| n.starts_with(&d.kname)).cloned() {
                     let rest = &n[d.kname.len()..];
+                    // A unit of its own (`clock.Ticks`), written with no index.
+                    if rest.is_empty() && d.unindexed && args.len() == 1 {
+                        return d.name.clone();
+                    }
                     if rest == ".value" && args.len() == 2 {
                         return self.render_in(&args[1]);
                     }

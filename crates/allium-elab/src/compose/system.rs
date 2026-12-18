@@ -921,6 +921,7 @@ impl<'a> Design<'a> {
         }
         self.decide_kinds();
         self.provider_worlds();
+        self.contract_dimension_worlds();
         if !self.errors.is_empty() {
             return;
         }
@@ -1941,8 +1942,59 @@ impl<'a> Design<'a> {
         };
         if let Some(Bound::Type(n)) = i.args.get(&t.name.text) {
             out.name = nm(n, t.name.span);
+        } else if self.contract_dimensions(inst).iter().any(|d| d.name.text == t.name.text) {
+            // A dimension of a contract the instance satisfies (`Clock`'s `Ticks`): its own.
+            out.name = nm(&format!("{inst}.{}", t.name.text), t.name.span);
+        } else if let Some((p, d)) = t.name.text.split_once('.') {
+            // `clock.Ticks`: the dimension of the instance `clock` is bound to.
+            if let Some(Bound::Inst(j)) = i.args.get(p) {
+                if self.contract_dimensions(j).iter().any(|x| x.name.text == d) {
+                    out.name = nm(&format!("{j}.{d}"), t.name.span);
+                }
+            }
         }
         out
+    }
+
+    /// The dimensions declared by the contracts an instance satisfies, directly, through the
+    /// contracts they extend, or through the components it was bound as (`SkewingClock
+    /// satisfies Clock`, whose `dimension Ticks of Natural` is each clock's own unit). Each
+    /// instance has its own: `ist.Ticks` and `clock.Ticks` are different units (decided
+    /// 2026-12-17, questions 3 and 10: no silent conversion across clocks).
+    fn contract_dimensions(&self, inst: &str) -> Vec<&'a Dimension> {
+        let Some(i) = self.instances.get(inst) else { return Vec::new() };
+        let mut contracts: Vec<String> = std::iter::once(i.comp).chain(i.exts.iter().copied()).flat_map(|c| c.satisfies.iter().map(|s| s.name.text.clone())).collect();
+        let mut seen = HashSet::new();
+        let mut out: Vec<&'a Dimension> = Vec::new();
+        while let Some(c) = contracts.pop() {
+            if !seen.insert(c.clone()) {
+                continue;
+            }
+            let Some((k, _)) = self.lib.contracts.get(&c).copied() else { continue };
+            contracts.extend(k.extends.iter().map(|x| x.text.clone()));
+            for m in &k.members {
+                if let Member::Dimension(d) = m {
+                    if !out.iter().any(|x| x.name.text == d.name.text) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Each instance's own copy of the dimensions its contracts declare (`ist.Ticks`), declared
+    /// once in the flat model.
+    fn contract_dimension_worlds(&mut self) {
+        let names: Vec<String> = self.instances.keys().cloned().collect();
+        for n in names {
+            for d in self.contract_dimensions(&n) {
+                let flat = format!("{n}.{}", d.name.text);
+                if self.world_names.insert(flat.clone()) {
+                    self.members.push(Member::Dimension(Dimension { name: nm(&flat, d.name.span), ..d.clone() }));
+                }
+            }
+        }
     }
 
     fn rename_effect(&self, inst: &str, e: &Effect, bound: &[String]) -> Effect {
@@ -3608,10 +3660,17 @@ impl<'a> Design<'a> {
         // Each provider parameter is given by the handler's pattern: the step ranges over the
         // messages of that shape (other shapes are other handlers', checked to cover them all).
         let mut sub: HashMap<String, Expr> = HashMap::new();
+        // A parameter the handler ignores (`_ -> ()`) stays the provider's own, so the provider's
+        // body still fixes its type (`reads v -> when v == count`).
+        let mut wild: Vec<Param> = Vec::new();
         for (p, pat) in a.params.iter().zip(&pats) {
             if !self.pattern_shape(pat) {
                 self.error(pat.span, &bdecl, format!("`{}`: a pattern of an input is `_`, a name it binds, or a constructor applied to patterns", printer::expr(pat)));
                 return;
+            }
+            if matches!(&pat.kind, ExprKind::Name(n) if n == "_") {
+                wild.push(Param { name: p.name.clone(), ty: None });
+                continue;
             }
             sub.insert(p.name.text.clone(), self.subst_expr(pat, &mut Vec::new(), &rf));
         }
@@ -3661,7 +3720,8 @@ impl<'a> Design<'a> {
         };
         let several = combos.len() > 1;
         for mut p in combos {
-            p.params = b.params.iter().map(|x| Param { name: nm(&ren[&x.name.text], x.name.span), ty: None }).collect();
+            p.params = b.params.iter().filter(|x| x.name.text != "_").map(|x| Param { name: nm(&ren[&x.name.text], x.name.span), ty: None }).collect();
+            p.params.extend(wild.iter().cloned());
             p.parts.insert(j.to_string());
             p.parts.insert(u.clone());
             let name = step_name(&shown, &p, several);

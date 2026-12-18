@@ -23,11 +23,10 @@ fn loaded() -> Loaded {
         let manifest = std::fs::read_to_string(dir.join("allium.library")).unwrap();
         let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let file = dir.join(format!("{name}.allium"));
-        // The tool does not yet bring a dimension a contract declares (`Clock`'s `Ticks`) into the
-        // scope of a component that satisfies it (reported, 2026-12-17); the clocks' counts are read
-        // as `Natural` here, and it cannot yet type a reading (`reads : Ticks`), so readings are left
-        // out: neither changes what this test is about, which ticks a clock makes.
-        let text = std::fs::read_to_string(&file).unwrap().replace("state count : Ticks := 0", "state count : Natural := 0").replace("  action reads : Ticks\n", "").replace("  action reads\n    v -> when v == count\n         then ()\n         end\n  end\n", "");
+        // Time 7's `SkewingClock` counts what it owes in `Natural` and compares it with its own
+        // `Ticks`, a unit error the tool now reports (questions 3 and 10); here it counts in `Ticks`,
+        // as time 8 does. Nothing else is changed.
+        let text = std::fs::read_to_string(&file).unwrap().replace("  state seen  : Natural := 0\n\n  on reference.ticks", "  state seen  : Ticks := 0\n\n  on reference.ticks");
         libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -48,6 +47,14 @@ component Watcher(clock : Clock, reference : Clock)
 
   on reference.ticks
     () -> made := made + 1
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+
+  on reference.reads
+    _ -> ()
   end
 
   guarantee never-ahead : counted <= made

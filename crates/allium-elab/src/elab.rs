@@ -71,6 +71,10 @@ pub(crate) struct DimInfo {
     /// Carried by `Integer` (`dimension Balance(ccy : Currency) of Integer`, 2026-12-13): a
     /// signed whole number of minor units, with no non-negativity to keep.
     pub int: bool,
+    /// Declared with no index (`dimension Ticks of Natural` in `Clock`, a unit of its own):
+    /// elaborated as a dimension indexed by a fixed number, so it is a type apart from every
+    /// other dimension and from `Natural`, and written with no argument.
+    pub unindexed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -521,14 +525,16 @@ impl<'s> Elab<'s> {
         if !self.claim_name(&d.name, &decl) {
             return;
         }
-        if d.params.len() != 1 {
+        if d.params.len() > 1 {
             self.err(
                 d.span,
                 &decl,
-                "a dimension with other than one index is not yet supported by the elaborator",
+                "a dimension with more than one index is not yet supported by the elaborator",
             );
             return;
         }
+        let unindexed = d.params.is_empty();
+        let synthetic = Param { name: allium_surface::ast::Name { text: "unit".into(), span: d.span }, ty: Some(TypeExpr::named(allium_surface::ast::Name { text: "Natural".into(), span: d.span })) };
         // The carrier: `of Natural` (2026-12-11), or `decimal(n)` with a non-negativity
         // refinement: a natural number of minor units.
         let carrier = &d.carrier;
@@ -555,7 +561,7 @@ impl<'s> Elab<'s> {
             );
             return;
         }
-        let p = &d.params[0];
+        let p = d.params.first().unwrap_or(&synthetic);
         let Some(pty) = &p.ty else {
             self.err(p.name.span, &decl, format!("the index `{}` needs a type", p.name.text));
             return;
@@ -625,6 +631,7 @@ impl<'s> Elab<'s> {
             name: d.name.text.clone(),
             kname: k.clone(),
             int: of_integer,
+            unindexed,
         });
         self.types
             .insert(d.name.text.clone(), TypeKind::Dim(self.dims.len() - 1));
@@ -1175,6 +1182,7 @@ impl<'s> Elab<'s> {
             }
         };
         let arity = match kind {
+            TypeKind::Dim(i) if self.dims[i].unindexed => 0,
             TypeKind::Dim(_) => 1,
             _ => 0,
         };
@@ -1196,9 +1204,16 @@ impl<'s> Elab<'s> {
                 let dty = self.core.infer(&core::cnst(&k)).map_err(|_| ())?;
                 let E::Pi(_, ity, _) = &*dty else { return Err(()) };
                 let ity = ity.clone();
-                let (ix, ixty) = self.expr(cx, &t.args[0]).map_err(|e| self.errors.push(e))?;
+                let fixed;
+                let arg = if self.dims[i].unindexed {
+                    fixed = Expr { kind: ExprKind::Number("0".into()), span: t.span };
+                    &fixed
+                } else {
+                    &t.args[0]
+                };
+                let (ix, ixty) = self.expr(cx, arg).map_err(|e| self.errors.push(e))?;
                 let ix = self
-                    .coerce(cx, ix, &ixty, &ity, t.args[0].span, &t.args[0])
+                    .coerce(cx, ix, &ixty, &ity, arg.span, arg)
                     .map_err(|e| self.errors.push(e))?;
                 Ok(core::app(core::cnst(&k), ix))
             }
