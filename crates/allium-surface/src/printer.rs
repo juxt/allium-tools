@@ -392,6 +392,12 @@ fn handler(a: &Action, on: &Expr, col: usize) -> String {
         if !a.params.is_empty() && a.params.iter().all(|p| p.ty.is_some()) {
             s.push_str(&format!(" : {}", event_type(&a.params)));
         }
+        match &a.readiness {
+            Some(Readiness::Stops) => s.push_str(" stops"),
+            Some(Readiness::Starts { within: None }) => s.push_str(" starts"),
+            Some(Readiness::Starts { within: Some(w) }) => s.push_str(&format!(" starts {}", expr(w))),
+            None => {}
+        }
         return s;
     };
     let arm_col = col + 2;

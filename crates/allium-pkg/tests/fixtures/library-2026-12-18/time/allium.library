@@ -22,8 +22,9 @@
 -- duration in the timer's own ticks, not `clock.Ticks` (questions 3 and 10: no silent conversion across clocks);
 -- `ClockTimer` and `PromptTimer` count in `Ticks`; `SkewingClock` owes its ticks in its own unit (`seen : Ticks`).
 -- `DriftingClock` still compares the reference's ticks with its own through `ppm`, a conversion with no surface yet.
+-- version 9 (2026-12-18): `RestartsWithin(clock, bound)`, the opt-in restart bound (decided 2026-12-18), for network 6.
 -- draft (2026-12-17, question 7): the version still contains 9 placeholder(s), so it is not published.
 library time
-version 8
+version 9
 draft
-uses network 4
+uses network 6

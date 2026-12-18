@@ -448,7 +448,24 @@ pub struct Action {
     pub guard: Vec<Expr>,
     /// `None` when there is no `then`; `Some(vec![])` for `then nothing changes`.
     pub effects: Option<Vec<Effect>>,
+    /// `on crash stops`, `on recover starts`, in a contract (2026-12-18, downtime: provisional
+    /// spelling): what taking this input does to whether the component is ready. `None` for every
+    /// other input and action.
+    pub readiness: Option<Readiness>,
     pub span: Span,
+}
+
+/// What an input a contract declares does to its taker's readiness (decided 2026-12-18, R2: a
+/// component between its crash and its recovery is on but not ready, and takes no steps). The
+/// spelling is provisional.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// `on crash stops`: from this input on, the component takes no steps.
+    Stops,
+    /// `on recover starts`: the component takes steps again. With `within(clock, n)`, an
+    /// opt-in bound: this input comes within `n` ticks of `clock` after the component stopped,
+    /// an assumption every verdict resting on it lists.
+    Starts { within: Option<Expr> },
 }
 
 impl Action {

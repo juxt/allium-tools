@@ -58,7 +58,16 @@ pub fn contract_surface(files: &[(String, Spec)], name: &str) -> Result<String, 
         let mut lines = Vec::new();
         for m in &c.members {
             match m {
-                Member::Action(a) if a.is_input() => lines.push(format!("    on {}{}   (an input: another component's event it takes part in)", a.name.text, shape(&a.params))),
+                Member::Action(a) if a.is_input() => {
+                    // `on crash stops`: what the input does to its taker's readiness (2026-12-18).
+                    let ready = match &a.readiness {
+                        Some(allium_surface::ast::Readiness::Stops) => " stops".to_string(),
+                        Some(allium_surface::ast::Readiness::Starts { within: None }) => " starts".to_string(),
+                        Some(allium_surface::ast::Readiness::Starts { within: Some(w) }) => format!(" starts {}", allium_surface::printer::expr(w)),
+                        None => String::new(),
+                    };
+                    lines.push(format!("    on {}{}{ready}   (an input: another component's event it takes part in)", a.name.text, shape(&a.params)))
+                }
                 Member::Action(a) => lines.push(format!("    action {}{}   (its own event)", a.name.text, shape(&a.params))),
                 Member::Definition(d) if d.params.is_empty() => lines.push(format!("    view {} = {}", d.name.text, printer::expr(&d.body).split_whitespace().collect::<Vec<_>>().join(" "))),
                 Member::Dimension(d) => lines.push(format!("    dimension {}", d.name.text)),

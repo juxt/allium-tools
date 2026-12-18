@@ -57,8 +57,8 @@ fn the_ledger_quotes_each_predicate_as_written() {
     assert!(!h.contains("filter(debited(p, _, _))") && !h.contains("responds(pay(p)"), "{h}");
     // The verdicts of 2026-12-15 (refactor baseline): the response fails in 4 steps, over
     // 28,319,832 states since the fixture's timer forgets its armed keys on a crash (2026-12-18;
-    // 27,906,840 before).
-    assert!(h.contains("28319832 states over 72 explorations"), "{h}");
+    // 27,906,840 before), and 20,231,712 with downtime (2026-12-18, R2).
+    assert!(h.contains("20231712 states over 72 explorations"), "{h}");
     let v = verdicts(&l);
     let r = v.iter().find(|(n, c)| n.ends_with("answered-or-given-up") && !c.is_empty()).unwrap();
     assert_eq!(r.1[0], (Word::Fails, Some(4)), "{h}");

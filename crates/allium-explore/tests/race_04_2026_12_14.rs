@@ -3,7 +3,7 @@
 //! that day (`allium-pkg/tests/fixtures/library-2026-12-14`: queue 3, a tool fixture adding what
 //! the 2026-12-14 decisions name; time 4, store 4, log 4, kafka-3-7-1 4, network 3 as published).
 //! Moved on 2026-12-17 off the withdrawn `fails-with :=` (question 2): network 5 and store 5 (as
-//! allium-rnd has them), time 4 with `AnyTimeTimeout` taking on `Crashable` (its crash changes
+//! allium-rnd has them; network 6 from 2026-12-18, downtime), time 4 with `AnyTimeTimeout` taking on `Crashable` (its crash changes
 //! nothing, as the tool read it before; aligned on 2026-12-18 with time 5 and later: a crash forgets
 //! every armed key); placement with `|> fails-with(host)`.
 //!
@@ -198,14 +198,19 @@ fn word_and_steps(l: &Ledger, claim: &str) -> (allium_explore::ledger::Word, Opt
     (e.cells[0].word, e.cells[0].trace.as_ref().map(|t| t.len))
 }
 
+/// The desk breaks its bound in four steps. Before downtime (2026-12-18, R2) the shortest run
+/// crossed a crash of its host, after which the desk sent again at once; now a crash of the host
+/// stops the desk for the rest of the run (nothing here starts it), and the shortest run crosses
+/// its scratch store's own restart instead, which loses the desk's pending writes.
 #[test]
-fn the_desk_breaks_its_bound_in_four_steps_across_a_crash_of_its_host() {
+fn the_desk_breaks_its_bound_in_four_steps_across_a_restart_of_its_store() {
     use allium_explore::ledger::Word;
     let l = short(4);
     assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(4)), "{}", l.human());
     let e = l.entries.iter().find(|e| e.name == "answered-or-given-up").unwrap();
     let summary = &e.cells[0].trace.as_ref().unwrap().summary;
-    assert!(summary.contains("desk-machine.crashes"), "{summary}");
+    assert!(summary.contains("desk-scratch.process-restarts"), "{summary}");
+    assert!(!summary.contains("desk-machine.crashes"), "{summary}");
     // Within 4 steps nothing reaches the server's window.
     for c in ["debited-at-most-once", "same-key-same-answer", "idempotent"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}");
@@ -219,7 +224,7 @@ fn the_ledger_leads_with_a_summary_naming_the_versions_run() {
     let summary = h.find("== summary ==").unwrap();
     let detail = h.find("== full detail ==").unwrap();
     assert!(summary < detail);
-    assert!(h[summary..detail].contains("library versions run: kafka-3-7-1 4, network 5, queue 3, store 5, time 4"), "{h}");
+    assert!(h[summary..detail].contains("library versions run: kafka-3-7-1 4, network 6, queue 3, store 5, time 4"), "{h}");
     assert!(h[summary..detail].contains("failure domain `desk-machine`"), "{h}");
     assert!(h[summary..detail].contains("failing alone (placed on no host; METHOD-6): `ledger`, `outcomes`, `postings`, `replies`, `requests`"), "{h}");
     assert!(h[summary..detail].contains("pairs of runs: every reachable state without symmetry"), "{h}");

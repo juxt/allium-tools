@@ -40,15 +40,18 @@ end
 -- handled): a durable store loses nothing landed, a memory loses everything. The default failure (decided 2026-12-17,
 -- question 2): a component fails alone and stops cleanly (fail-stop); what fails together is said at the deployment.
 -- Every claim checked under the default rests on that simplification: no gray failure, no fail-slow, no pauses.
+-- A crash stops it (decided 2026-12-18, R2: a crash is not an instant restart): from then on it is on but not ready,
+-- takes no steps, and its inputs wait, until something starts it (`Recoverable`); without that, never.
 contract Crashable
-  on crash
+  on crash stops
 end
 
 -- A component that can come back after a crash (decided 2026-12-17, question 2: recovery is a library contract, not a
--- magic `on recover`). It says what it holds when it comes back.
+-- magic `on recover`). It says what it holds when it comes back. How long that takes is unknown, possibly for ever
+-- (decided 2026-12-18): a bound is opt-in (`time`'s `RestartsWithin`).
 contract Recoverable
   extends Crashable as c
-  on recover
+  on recover starts
 end
 
 -- A member placed on a host: it takes `crash` in the step its host crashes.

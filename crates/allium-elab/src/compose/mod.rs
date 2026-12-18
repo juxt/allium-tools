@@ -289,6 +289,12 @@ pub struct Basis {
     /// take `a` are not explored), in words (decided 2026-12-13). Every verdict whose run or
     /// search depends on the provider lists them as assumptions.
     pub narrowings: HashMap<String, Vec<String>>,
+    /// Assumptions the ledger re-checks each claim without (decided 2026-12-18, R1): each as
+    /// what a verdict rests on words it, and how the composition drops it.
+    pub droppable: Vec<(String, system::Dropped)>,
+    /// Opt-in restart bounds (2026-12-18), per member, in words: what every verdict of a search,
+    /// and every proof, rests on.
+    pub restart_bounds: Vec<(String, String)>,
     /// Per step: where its trailing conditions begin among its guard conditions, and what each
     /// is: a send on a pull rendezvous waiting for the consumer's take (PRIN-12, decided
     /// 2026-12-13), or a write to state keyed by a number staying within the scope's numbers.
@@ -1370,7 +1376,7 @@ impl<'a> Flattener<'a> {
             role = StepRole::Action { with: Some(ProviderAction { binding: b.to_string(), provider, action: pa.to_string() }) };
         }
         self.steps.insert(a.name.text.clone(), role);
-        self.members.push(Member::Action(Action {
+        self.members.push(Member::Action(Action { readiness: None,
             name: a.name.clone(),
             params: a.params.iter().map(|p| qualify_param(p, &boundaries)).collect(),
             on: None, with: None,
@@ -1429,7 +1435,7 @@ impl<'a> Flattener<'a> {
                 }
                 let _ = notes;
                 self.steps.insert(flat.clone(), StepRole::Provider(ProviderAction { binding: b.clone(), provider: provider.clone(), action: pact.name.text.clone() }));
-                self.members.push(Member::Action(Action {
+                self.members.push(Member::Action(Action { readiness: None,
                     name: nm(&flat, pact.name.span),
                     params: pact.params.clone(),
                     on: None, with: None,
@@ -1632,7 +1638,7 @@ impl<'a> Flattener<'a> {
                 let name = format!("{sb}.{lands}-{f}");
                 self.labels.insert(name.clone(), (format!("{sb}.{lands}"), f.clone()));
                 self.steps.insert(name.clone(), StepRole::Lands { action: ProviderAction { binding: sb.clone(), provider: provider.clone(), action: lands.clone() }, field: f.clone() });
-                self.members.push(Member::Action(Action {
+                self.members.push(Member::Action(Action { readiness: None,
                     name: nm(&name, st.span),
                     params: ps.iter().map(|p| Param { name: p.name.clone(), ty: None }).collect(),
                     on: None, with: None,
@@ -1769,7 +1775,7 @@ impl<'a> Flattener<'a> {
             let name = format!("{pname}.restarts");
             self.note(NoteKind::Assumed, b.span, format!("process `{pname}` restarts as one step `{name}`: {}", parts.join("; ")));
             self.steps.insert(name.clone(), StepRole::Restart { process: pname.clone(), parts });
-            self.members.push(Member::Action(Action { name: nm(&name, b.span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: b.span }));
+            self.members.push(Member::Action(Action { readiness: None, name: nm(&name, b.span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: b.span }));
         }
         // A store in no process restarts alone.
         for si in 0..self.stores.len() {
@@ -1782,7 +1788,7 @@ impl<'a> Flattener<'a> {
             let provider = self.stores[si].provider.clone();
             self.note(NoteKind::Assumed, Span::default(), format!("`{sb}` ({provider}) is in no process, so it restarts by itself (`{name}`)"));
             self.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: sb.clone(), provider, action: "process-restarts".into() }));
-            self.members.push(Member::Action(Action { name: nm(&name, Span::default()), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: Span::default() }));
+            self.members.push(Member::Action(Action { readiness: None, name: nm(&name, Span::default()), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span: Span::default() }));
         }
     }
 

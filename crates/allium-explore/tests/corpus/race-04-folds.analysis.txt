@@ -24,6 +24,7 @@ design as written
   environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
   environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
   environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
+  environment step `timer.fires / desk is down: misses it(p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
   environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
   environment step `desk-scratch.write-lands-desk.sends(p)` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation
   environment step `desk-scratch.process-restarts` preserves `debits-follow-the-fold`: not a log taking a pending message; remains: the whole obligation

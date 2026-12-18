@@ -3,7 +3,7 @@
 
 library time
 import core exclude [count]
-import network refer [Crashable]
+import network refer [Crashable, Recoverable]
 
 -- A clock read by its readers.
 contract Clock
@@ -181,6 +181,15 @@ end
 component AgreeingClock extends SkewingClock as a
   asserts gains-nothing : never(a.gains)
   asserts loses-nothing : never(a.loses)
+end
+
+-- An opt-in bound on how long a component takes to come back (decided 2026-12-18): its `recover` comes within `bound`
+-- of `clock`'s ticks after its crash stopped it. An assumption, kept by no one in the model: every verdict resting on
+-- it lists it, with a run that breaks the claim when restarting takes longer. A component states it by taking on this
+-- contract with its own clock. Spelling provisional.
+contract RestartsWithin(clock : Clock, bound : Natural)
+  extends Recoverable as r
+  on recover starts within(clock.ticks, bound)
 end
 
 -- A keyed timeout with no clock, which fails with what it is placed on. Each timeout counts in its own unit, `Ticks`:

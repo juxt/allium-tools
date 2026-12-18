@@ -1488,7 +1488,7 @@ impl<'a> Design<'a> {
                 let guard = bin(BinaryOp::Eq, apply_e("$first", vec![name_e(&unsent, span)], span), apply_e("some", vec![name_e("m", span)], span));
                 let step = format!("{name}.append");
                 self.f.steps.insert(step.clone(), StepRole::Provider(pa.clone()));
-                self.f.members.push(Member::Action(Action {
+                self.f.members.push(Member::Action(Action { readiness: None,
                     name: nm(&step, span),
                     params: vec![m],
                     on: None, with: None,
@@ -1606,7 +1606,7 @@ impl<'a> Design<'a> {
         let param = || vec![Param { name: nm("m", span), ty: None }];
         let action = |this: &mut Self, name: String, role: &str, guard: Vec<Expr>, effects: Vec<Effect>| {
             this.f.steps.insert(name.clone(), StepRole::Provider(pa(role)));
-            this.f.members.push(Member::Action(Action { name: nm(&name, span), params: param(), on: None, with: None, guard, effects: Some(effects), span }));
+            this.f.members.push(Member::Action(Action { readiness: None, name: nm(&name, span), params: param(), on: None, with: None, guard, effects: Some(effects), span }));
         };
         action(
             self,
@@ -1684,7 +1684,7 @@ impl<'a> Design<'a> {
                         let name = format!("{}.{lands}-{f}", s.instance);
                         self.f.labels.insert(name.clone(), (format!("{}.{lands}", s.instance), f.clone()));
                         self.f.steps.insert(name.clone(), StepRole::Lands { action: ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: lands.clone() }, field: f.clone() });
-                        self.f.members.push(Member::Action(Action {
+                        self.f.members.push(Member::Action(Action { readiness: None,
                             name: nm(&name, st.span),
                             params: ps.clone(),
                             on: None, with: None,
@@ -1716,7 +1716,7 @@ impl<'a> Design<'a> {
                     self.f.step_placeholders.entry(name.clone()).or_default().extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
                     self.note(NoteKind::Assumed, Span::default(), format!("`{}` ({}) stands alone: it restarts by itself (`{name}`), and {}'s restart leaves it untouched", s.instance, s.provider, self.process));
                     self.f.steps.insert(name.clone(), StepRole::Provider(ProviderAction { binding: s.instance.clone(), provider: s.provider.clone(), action: s.restart.clone() }));
-                    self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
+                    self.f.members.push(Member::Action(Action { readiness: None, name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
                 }
             } else if !effects.is_empty() {
                 self.restart_placeholders.extend(s.placeholders.iter().map(|t| format!("in {} `{}`: <placeholder: {t}>", s.provider, s.restart)));
@@ -1761,7 +1761,7 @@ impl<'a> Design<'a> {
         }
         self.note(NoteKind::Assumed, span, format!("process `{}` restarts as one step `{name}`: {}", self.process, parts.join("; ")));
         self.f.steps.insert(name.clone(), StepRole::Restart { process: self.process.clone(), parts });
-        self.f.members.push(Member::Action(Action { name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
+        self.f.members.push(Member::Action(Action { readiness: None, name: nm(&name, span), params: vec![], on: None, with: None, guard: vec![], effects: Some(effects), span }));
     }
 
     /// The published guarantees of the logs and outboxes, recorded.

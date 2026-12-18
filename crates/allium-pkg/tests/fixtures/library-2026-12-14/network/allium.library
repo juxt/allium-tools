@@ -6,5 +6,6 @@
 -- extend.
 -- version 5 (2026-12-17): `Recoverable`, `RecoversWith`, placement as library functions `fails-with(host)` and
 -- `recovers-with(host)` in place of the withdrawn `fails-with :=` label (allium-rnd race-gallery network 5).
+-- version 6 (2026-12-18): downtime: `on crash stops`, `on recover starts` (allium-rnd race-gallery network 6).
 library network
-version 5
+version 6

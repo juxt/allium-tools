@@ -387,7 +387,7 @@ pub(crate) fn handler_from_arms(head: Name, head_expr: Expr, arms: Vec<Arm>, bin
                     }
                 }
             }
-            return Action { name: head, params, on: Some(call(parts)), with: None, guard: Vec::new(), effects: Some(arm.effects.clone()), span };
+            return Action { name: head, params, on: Some(call(parts)), with: None, guard: Vec::new(), effects: Some(arm.effects.clone()), readiness: None, span };
         }
     }
     // The match has the handler's span, which no written match has (its keyword comes first), so
@@ -401,6 +401,7 @@ pub(crate) fn handler_from_arms(head: Name, head_expr: Expr, arms: Vec<Arm>, bin
         with: None,
         guard: Vec::new(),
         effects: Some(effects),
+        readiness: None,
         span,
     }
 }
@@ -1788,7 +1789,7 @@ impl Parser {
                 let ty = self.type_expr(&format!("the type of the event of {d} after `:`"))?;
                 vec![Param { name: Name { text: "_".into(), span: ty.span }, ty: Some(ty) }]
             };
-            return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+            return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, readiness: None, span: self.span_from(start) });
         }
         if !old_forms() {
             let at = self.pos;
@@ -1863,7 +1864,7 @@ impl Parser {
                     _ => (params, None),
                 };
                 mark(Mark::TypedEvent { open, close_end, single });
-                return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+                return Ok(Action { name, params, on: None, with: None, guard: Vec::new(), effects: None, readiness: None, span: self.span_from(start) });
             }
             if with.is_none() && guard.is_empty() && !params.is_empty() && params.iter().all(|p| p.ty.is_some()) {
                 let ty = |p: &Param| crate::printer::type_expr(p.ty.as_ref().unwrap());
@@ -1888,7 +1889,7 @@ impl Parser {
             };
             mark(Mark::Action { action_start: start.start, params: params_span, pattern, first_clause, last_end: self.prev_end() });
         }
-        Ok(Action { name, params, on: None, with, guard, effects, span: self.span_from(start) })
+        Ok(Action { name, params, on: None, with, guard, effects, readiness: None, span: self.span_from(start) })
     }
 
     /// `action forget`, its arms `k -> when ... then ... end`, `end` (decided 2026-12-16, core
@@ -1928,7 +1929,7 @@ impl Parser {
         }
         // `action suspects` alone: an action a contract publishes, with no payload (as `on take`).
         if self.at_member_start() || self.at_container_boundary() {
-            return Ok(Action { name, params: Vec::new(), on: None, with: None, guard: Vec::new(), effects: None, span: self.span_from(start) });
+            return Ok(Action { name, params: Vec::new(), on: None, with: None, guard: Vec::new(), effects: None, readiness: None, span: self.span_from(start) });
         }
         if self.at_kw("when") || self.at_kw("then") {
             return Err(self.fail(format!(
@@ -2001,7 +2002,7 @@ impl Parser {
                 return Err(self.expected(&format!("`,` or `end` closing the arm of {d} opened at {}:{} (core forms Q8: every block that opens is closed with `end`)", arm_start.line, arm_start.column)));
             }
             self.advance();
-            arms.push(Action { name: name.clone(), params, on: None, with, guard, effects, span: self.span_from(start) });
+            arms.push(Action { name: name.clone(), params, on: None, with, guard, effects, readiness: None, span: self.span_from(start) });
             if self.at_kw("end") && !self.end_is_name() {
                 self.advance();
                 break;
@@ -2107,6 +2108,22 @@ impl Parser {
             kind: ExprKind::Apply { function: Box::new(head_expr.clone()), args: args.into_iter().map(|value| Arg { label: None, value }).collect() },
             span,
         };
+        // `on crash stops`, `on recover starts`, `on recover starts within(clock, n)`: an input a
+        // contract declares, and what it does to its taker's readiness (2026-12-18, downtime;
+        // spelling provisional).
+        let word = |p: &Self, w: &str| matches!(p.tok(), Tok::Ident(s) if s == w);
+        if word(self, "stops") || word(self, "starts") {
+            let starts = word(self, "starts");
+            self.advance();
+            let readiness = if starts {
+                let within = if word(self, "within") { Some(self.expr(&format!("the bound after `starts` in {d}, `within(clock, n)`"))?) } else { None };
+                Readiness::Starts { within }
+            } else {
+                Readiness::Stops
+            };
+            let span = self.span_from(start);
+            return Ok(Action { name: head, params: Vec::new(), on: Some(call(Vec::new(), span)), with: None, guard: Vec::new(), effects: None, readiness: Some(readiness), span });
+        }
         // `on send : T`, `on write : (s : Slot, v : Value(s))`: an input a contract declares, by
         // its type (its satisfier handles it).
         if self.eat_sym(":") {
@@ -2118,7 +2135,7 @@ impl Parser {
             };
             let args = params.iter().map(|p| Expr { kind: ExprKind::Name(p.name.text.clone()), span: p.name.span }).collect();
             let span = self.span_from(start);
-            return Ok(Action { name: head, params, on: Some(call(args, span)), with: None, guard: Vec::new(), effects: None, span });
+            return Ok(Action { name: head, params, on: Some(call(args, span)), with: None, guard: Vec::new(), effects: None, readiness: None, span });
         }
         // `on take`: an input with no payload, declared.
         // `on take` alone: a declaration; arms follow otherwise, up to `end`.
@@ -2126,7 +2143,7 @@ impl Parser {
         if !arms_follow {
             if self.at_member_start() || self.at_container_boundary() {
                 let span = self.span_from(start);
-                return Ok(Action { name: head, params: Vec::new(), on: Some(call(Vec::new(), span)), with: None, guard: Vec::new(), effects: None, span });
+                return Ok(Action { name: head, params: Vec::new(), on: Some(call(Vec::new(), span)), with: None, guard: Vec::new(), effects: None, readiness: None, span });
             }
             return Err(self.expected(&format!(
                 "the arms of {d}, each `pattern -> effects` (`p -> ...`, `_ -> ()`), then `end`; {HANDLERS_DECIDED}"
@@ -2319,7 +2336,7 @@ impl Parser {
                 mark(Mark::TypedEvent { open, close_end, single });
                 let names = params.iter().map(|p| Expr { kind: ExprKind::Name(p.name.text.clone()), span: p.name.span }).collect();
                 let span = self.span_from(start);
-                return Ok(Action { name: head, params, on: Some(call(names, span)), with: None, guard: Vec::new(), effects: None, span });
+                return Ok(Action { name: head, params, on: Some(call(names, span)), with: None, guard: Vec::new(), effects: None, readiness: None, span });
             }
             if self.at_kw("then") && args.iter().all(|(_, t)| t.is_none()) {
                 // Read as the one arm `p -> effects` of `on e ... end`.

@@ -110,7 +110,9 @@ fn every_verdict_lists_the_fail_stop_simplification() {
 /// The tool reads the member's own handler: a store whose crash changes nothing gives other runs.
 /// The outcome of the specimen as written was the one it had under the withdrawn label (27,906,840
 /// states, the same verdicts) until the fixture's `AnyTimeTimeout` forgot its armed keys on a crash,
-/// as time 5 and later do (2026-12-18): the same verdicts over 28,319,832 states.
+/// as time 5 and later do (2026-12-18): the same verdicts over 28,319,832 states; and, with
+/// downtime (2026-12-18, R2: a crashed member takes no steps until something starts it, and
+/// nothing here does), over 20,231,712.
 #[test]
 fn the_crash_is_the_members_own_handler() {
     let written = run(SPEC, &same, None).unwrap();
@@ -122,7 +124,7 @@ fn the_crash_is_the_members_own_handler() {
             "debited-at-most-once no violation within -",
             "same-key-same-answer no violation within -",
             "answered-or-given-up: frame advances fails (model): a run ending in a loop 1",
-            "28319832 states over 72 explorations",
+            "20231712 states over 72 explorations",
         ]
     );
     let forgets_nothing = |lib: &str, t: String| if lib == "store" { t.replace("  on crash\n    () -> Slot |> all(s -> pending(s) := none)\n  end\n", "  on crash\n    () -> ()\n  end\n") } else { t };
@@ -140,6 +142,7 @@ fn no_name_of_the_placement_is_known_to_the_tool() {
             .replace("FailsWith", "GoesDownWith")
             .replace("Crashable", "Haltable")
             .replace("on crash\n", "on halt\n")
+            .replace("on crash stops", "on halt stops")
             .replace("member.crash", "member.halt")
             .replace("action crashes", "action goes-down")
             .replace("on host.crashes", "on host.goes-down")

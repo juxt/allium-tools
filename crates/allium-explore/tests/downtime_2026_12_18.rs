@@ -1,0 +1,351 @@
+//! Downtime (allium-rnd `DECISIONS.md` 2026-12-18, R2, and "how long restarting takes"): a crash
+//! is not an instant restart. Between its crash and its recovery a component is on but not ready:
+//! it takes no steps, while the rest of the system carries on. Messages for it wait in its queues;
+//! another component's event it would take part in still happens, and it misses it. Restart time
+//! is unknown by default, possibly for ever; a bound is an opt-in assumption.
+//!
+//! The library says what stops and what starts a component (`on crash stops`, `on recover
+//! starts`, network 6; spelling provisional), and the tool reads it by no name (PRIN-14). On
+//! race-gallery network 6 and time 9 (tool fixture `allium-pkg/tests/fixtures/library-2026-12-18`),
+//! and queue 3 with network 6 (`library-2026-12-14`).
+
+use allium_explore::instance::Scope;
+use allium_explore::ledger::{run_with, Options, Request};
+use allium_pkg::formats::LibraryManifest;
+use allium_pkg::{Loaded, LoadedLibrary};
+use std::path::PathBuf;
+
+const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
+const WITH_QUEUES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-14");
+
+fn loaded(dir: &str, edit: &dyn Fn(&str, String) -> String) -> Loaded {
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let d = entry.unwrap().path();
+        let name = d.file_name().unwrap().to_string_lossy().to_string();
+        let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
+        let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let file = d.join(format!("{name}.allium"));
+        let text = edit(&name, std::fs::read_to_string(&file).unwrap());
+        libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    Loaded { project: PathBuf::from(dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+}
+
+fn same(_: &str, t: String) -> String {
+    t
+}
+
+fn ledger_in(dir: &str, src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> String {
+    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(dir, edit)), ..Options::default() };
+    let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
+    match run_with(src, &options, &req) {
+        Ok(l) => l.human(),
+        Err(e) => panic!("{}", e.join("\n")),
+    }
+}
+
+fn ledger(src: &str, steps: u32) -> String {
+    ledger_in(LIBRARIES, src, &same, steps)
+}
+
+/// The summary line of a claim, its words single-spaced.
+fn verdict(l: &str, claim: &str) -> String {
+    let summary = l.split("the whole run rests on:").next().unwrap();
+    summary.lines().find(|x| x.split_whitespace().next() == Some(claim)).unwrap_or_else(|| panic!("no `{claim}` in\n{l}")).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A worker placed on a machine, noting whether it ever works after it crashed.
+const WORKER: &str = "import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Worker(limit : Natural) satisfies CONTRACT
+  state crashed : Boolean := false
+  state after-crash : Boolean := false
+  state worked : Natural := 0
+
+  action work
+    () -> when worked < limit
+          then worked := worked + 1,
+               after-crash := after-crash or crashed
+          end
+  end
+
+  on crash
+    () -> crashed := true
+  end
+RECOVER
+  guarantee never-after-crash : after-crash == false
+end
+
+component System(host : Host)
+  worker = Worker(limit := 2) |> PLACEMENT
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(host := machine)
+";
+
+fn worker(recoverable: bool) -> String {
+    if recoverable {
+        WORKER.replace("CONTRACT", "Recoverable").replace("RECOVER", "\n  on recover\n    () -> ()\n  end\n").replace("PLACEMENT", "fails-with(host) |> recovers-with(host)")
+    } else {
+        WORKER.replace("CONTRACT", "Crashable").replace("RECOVER", "").replace("PLACEMENT", "fails-with(host)")
+    }
+}
+
+/// A component that only takes on `Crashable` stops at its crash and is never started again: it
+/// never works after a crash (before downtime, it restarted at once and did).
+#[test]
+fn a_crash_stops_a_component_until_something_starts_it() {
+    let l = ledger(&worker(false), 6);
+    assert!(verdict(&l, "worker.never-after-crash").starts_with("worker.never-after-crash no violation within"), "{l}");
+    assert!(l.contains("`worker` is never started again (nothing wired gives it an input that starts it): after its `crash` it stays down for the rest of the run"), "{l}");
+    assert!(l.contains("from its crash until something starts it, `worker` is on but not ready: it takes no steps"), "{l}");
+}
+
+/// A recoverable component placed to recover with its host works again only after the host
+/// recovers: the run that breaks the claim passes through the recovery.
+#[test]
+fn a_recoverable_component_starts_again_when_its_host_recovers() {
+    let l = ledger(&worker(true), 6);
+    assert!(verdict(&l, "worker.never-after-crash").starts_with("worker.never-after-crash fails"), "{l}");
+    let run = l.split("shortest counterexample:").nth(1).unwrap_or_else(|| panic!("{l}"));
+    let run = run.split("in short:").nth(1).unwrap().lines().next().unwrap();
+    let crash = run.find("machine.crashes").unwrap_or_else(|| panic!("{run}"));
+    let recover = run.find("machine.recovers").unwrap_or_else(|| panic!("a run working again without a recovery: {run}"));
+    let work = run.rfind("worker.work").unwrap();
+    assert!(crash < recover && recover < work, "{run}");
+    assert!(l.contains("`worker` starts again with its `recover` when `machine.recovers` happens, after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18)"), "{l}");
+}
+
+/// PRIN-14: the tool knows no name of the stopping and starting inputs. With every name renamed
+/// in the library and the spec, the verdicts are the same.
+#[test]
+fn no_name_of_stopping_or_starting_is_known_to_the_tool() {
+    let rename = |t: &str| {
+        t.replace("  on crash\n", "  on halt\n")
+            .replace("  on crash stops", "  on halt stops")
+            .replace("member.crash", "member.halt")
+            .replace("  on recover\n", "  on resume\n")
+            .replace("  on recover starts", "  on resume starts")
+            .replace("member.recover", "member.resume")
+    };
+    let libs = |_: &str, t: String| rename(&t);
+    for recoverable in [false, true] {
+        let src = worker(recoverable);
+        assert_ne!(rename(&src), src);
+        let renamed = ledger_in(LIBRARIES, &rename(&src), &libs, 6);
+        assert!(renamed.contains("each takes its own `halt`"), "{renamed}");
+        let written = ledger(&src, 6);
+        assert_eq!(verdict(&renamed, "worker.never-after-crash"), verdict(&written, "worker.never-after-crash"));
+    }
+    // And with the markers taken away, a crash is the instant restart it was before downtime.
+    let unmarked = |_: &str, t: String| t.replace("on crash stops", "on crash").replace("on recover starts", "on recover");
+    let l = ledger_in(LIBRARIES, &worker(false), &unmarked, 6);
+    assert!(verdict(&l, "worker.never-after-crash").starts_with("worker.never-after-crash fails"), "{l}");
+}
+
+/// Messages for a stopped component wait in its queue, and the rest of the system carries on: a
+/// sender keeps sending to a receiver that crashed, and nothing sent after the crash is received
+/// (the receiver is never started again); a bounded queue fills and refuses more.
+#[test]
+fn messages_for_a_stopped_component_wait_in_its_queue() {
+    let src = "import queue refer [Queue, QueueIn, QueueOut, FifoQueue]
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+type Note = note(n : Natural)
+
+component Sender(out : QueueIn(Note))
+  state sent : Natural := 0
+
+  action send
+    () -> when sent < 3
+          then out.send(note(sent)),
+               sent := sent + 1
+          end
+  end
+end
+
+component Receiver(inbox : QueueOut(Note)) satisfies Crashable
+  state crashed : Boolean := false
+  state after-crash : Boolean := false
+
+  on inbox.deliver
+    note(_) -> after-crash := after-crash or crashed
+  end
+
+  on crash
+    () -> crashed := true
+  end
+
+  guarantee nothing-after-crash : after-crash == false
+end
+
+component System(notes : FifoQueue(Note), host : Host)
+  sender = Sender(out := notes)
+  receiver = Receiver(inbox := notes) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(notes := Queue(Note, capacity := bounded(1), full := drop-newest, delivery := push), host := machine)
+";
+    let l = ledger_in(WITH_QUEUES, src, &same, 6);
+    assert!(verdict(&l, "receiver.nothing-after-crash").starts_with("receiver.nothing-after-crash no violation within"), "{l}");
+    // The sender carried on and the full queue refused a note: that step occurs.
+    let occurs = l.split("== does every step occur? ==").nth(1).unwrap_or_else(|| panic!("{l}"));
+    let full = occurs.lines().find(|x| x.contains("sender.send") && x.contains("is full")).unwrap_or_else(|| panic!("{occurs}"));
+    assert!(full.contains("occurs in every cell"), "{full}");
+}
+
+/// A clock a stopped component listens to keeps ticking: the stopped component misses its ticks
+/// (it does not hold the clock back), and starts again hearing them.
+#[test]
+fn a_stopped_component_misses_events_and_holds_back_nobody() {
+    let src = "import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
+import time refer [Clock, ReferenceClock]
+
+component Worker(clock : Clock) satisfies Recoverable
+  state heard : Natural := 0
+
+  on clock.ticks
+    () -> heard := heard + 1
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Counter(host : Host, clock : Clock)
+  state down : Boolean := false
+  state ticked-while-down : Natural := 0
+
+  on host.crashes
+    () -> down := true
+  end
+
+  on host.recovers
+    () -> down := false
+  end
+
+  on clock.ticks
+    () -> match down
+            true  -> ticked-while-down := ticked-while-down + 1
+            false -> ()
+          end
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+
+  guarantee no-tick-while-down : ticked-while-down == 0
+end
+
+component System(host : Host, clock : Clock)
+  worker = Worker(clock := clock) |> fails-with(host) |> recovers-with(host)
+  counter = Counter(host := host, clock := clock)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(host := machine, clock := ReferenceClock)
+";
+    let l = ledger(src, 6);
+    // The clock ticks with the worker down: the counter hears it, the worker misses it.
+    let v = verdict(&l, "counter.no-tick-while-down");
+    assert!(v.starts_with("counter.no-tick-while-down fails 2"), "{l}");
+    let run = l.split("shortest counterexample:").nth(1).unwrap().split("in short:").nth(1).unwrap().lines().next().unwrap().to_string();
+    assert!(run.contains("machine.crashes / counter, clock.ticks / counter [true] / worker is down: misses it"), "{run}");
+}
+
+/// An opt-in restart bound (time 9's `RestartsWithin`, decided 2026-12-18): the component comes
+/// back within `bound` of its clock's ticks after it stopped. A monitor counting the clock's ticks
+/// while the host is down sees at most the bound; the bound is an assumption the verdict lists.
+#[test]
+fn a_restart_bound_is_opt_in_and_listed() {
+    let src = "import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
+import time refer [Clock, ReferenceClock, RestartsWithin]
+
+component Worker(clock : Clock, restart : Natural) satisfies RESTART
+  on clock.ticks
+    () -> ()
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Monitor(host : Host, clock : Clock)
+  state down : Boolean := false
+  state waited : Natural := 0
+
+  on host.crashes
+    () -> down := true,
+          waited := 0
+  end
+
+  on host.recovers
+    () -> down := false
+  end
+
+  on clock.ticks
+    () -> match down
+            true  -> waited := waited + 1
+            false -> ()
+          end
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+
+  guarantee back-in-time : waited <= 2
+end
+
+component System(host : Host, clock : Clock)
+  worker = Worker(clock := clock, restart := 2) |> fails-with(host) |> recovers-with(host)
+  monitor = Monitor(host := host, clock := clock)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(host := machine, clock := ReferenceClock)
+";
+    let bounded = ledger(&src.replace("RESTART", "RestartsWithin(clock, restart)"), 8);
+    assert!(verdict(&bounded, "monitor.back-in-time").starts_with("monitor.back-in-time no violation within"), "{bounded}");
+    assert!(bounded.contains("assumed within 2 of `clock.ticks` after it stops (an opt-in restart bound stated by `RestartsWithin`: `within(clock.ticks, bound)`)"), "{bounded}");
+    assert!(bounded.contains("restart bound (opt-in): `worker` starts again within 2 of `clock.ticks` after it stops"), "{bounded}");
+    // Unknown by default: without the bound the clock runs on while the worker is down.
+    let unbounded = ledger(&src.replace("RESTART", "Recoverable"), 8);
+    assert!(verdict(&unbounded, "monitor.back-in-time").starts_with("monitor.back-in-time fails"), "{unbounded}");
+}
+

@@ -2564,6 +2564,12 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             push(&mut out, format!("failure model (the default, stated): {x}"));
         }
     }
+    // Opt-in restart bounds (2026-12-18), wherever the run takes part in the member.
+    for (m, x) in &c.basis.restart_bounds {
+        if !failing || insts.contains(m) {
+            push(&mut out, format!("restart bound (opt-in): {x}"));
+        }
+    }
     for x in &c.basis.simplifications {
         push(&mut out, format!("declared simplification: {x}"));
     }

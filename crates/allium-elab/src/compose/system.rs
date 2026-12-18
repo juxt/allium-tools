@@ -160,6 +160,61 @@ struct Wiring {
     event: String,
     /// The member's input, taken in the same step (`crash`).
     input: String,
+    /// What the input does to the member's readiness, as the contract declaring it says
+    /// (`on crash stops`, `on recover starts`; 2026-12-18, R2 downtime). Read by no name.
+    readiness: Option<Readiness>,
+}
+
+/// An opt-in bound on how long a member takes to restart (decided 2026-12-18): its starting
+/// input comes within `bound` of `instance`'s `event` (a clock's `ticks`) after it stopped. An
+/// assumption: the tool holds back that event while the member has been down `bound` of them.
+#[derive(Clone, Debug)]
+struct RestartBound {
+    member: String,
+    instance: String,
+    event: String,
+    bound: Expr,
+    /// As written in the contract, for the ledger (`within(clock.ticks, bound)`).
+    written: String,
+    /// The contract stating it (`RestartsWithin`).
+    contract: String,
+}
+
+/// An assumption the ledger re-checks a claim without (decided 2026-12-18, R1), read by the
+/// composition while it builds the variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// The members placed on this host stop together with it: without it, each may also stop
+    /// on its own, in a step of its own (and start again on its own, where it can).
+    Together(String),
+    /// The opt-in restart bound of this member.
+    RestartBound(String),
+    /// A written `asserts` narrowing a provider's model (`never(a)`, `never(a) when c`): the
+    /// binding and the assertion (`AgreeingClock.gains-nothing`).
+    Narrowing(String, String),
+}
+
+thread_local! {
+    /// The assumption dropped while composing a variant, if any ([`with_dropped`]).
+    static DROPPED: std::cell::RefCell<Option<Dropped>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Compose with `d` dropped (R1: a claim is re-checked without each assumption it rests on).
+pub fn with_dropped<T>(d: Option<Dropped>, f: impl FnOnce() -> T) -> T {
+    let before = DROPPED.with(|x| x.replace(d));
+    let out = f();
+    DROPPED.with(|x| *x.borrow_mut() = before);
+    out
+}
+
+fn dropped() -> Option<Dropped> {
+    DROPPED.with(|x| x.borrow().clone())
+}
+
+/// The assumption dropped on this thread, if any: a helper thread building the same variant sets
+/// it again ([`with_dropped`]).
+pub fn current_dropped() -> Option<Dropped> {
+    dropped()
 }
 
 /// `X |> f(a)` (or `f(a, X)`) where `f` is a library definition: the value placed, the
@@ -638,6 +693,11 @@ struct Design<'a> {
     /// Each member wired to another instance's event by a library function at the deployment
     /// (`|> fails-with(host)`, decided 2026-12-16 and 2026-12-17).
     wirings: Vec<Wiring>,
+    /// Members some wired input stops (2026-12-18, R2): between that input and one that starts
+    /// them, they take no steps.
+    stoppable: BTreeSet<String>,
+    /// Opt-in restart bounds (2026-12-18).
+    restart_bounds: Vec<RestartBound>,
     /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
     /// of `Crashable`): taken only where something wires them, never on their own.
     own_inputs: Vec<(String, String, Action)>,
@@ -719,6 +779,9 @@ type Connection = (String, String, String, Vec<Event>);
 /// A participant's label in a step's name (as against an arm's): `requests.deliver / server`.
 const PART: char = '/';
 
+/// The label of a part of a step where a stopped component misses another's event (2026-12-18).
+const MISSED: &str = " is down: misses it";
+
 impl<'a> Design<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -798,6 +861,8 @@ impl<'a> Design<'a> {
             narrowed_when: HashMap::new(),
             needs_numbers: false,
             wirings: Vec::new(),
+            stoppable: BTreeSet::new(),
+            restart_bounds: Vec::new(),
             own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
             merges: Vec::new(),
@@ -927,6 +992,7 @@ impl<'a> Design<'a> {
         }
         self.declared_simplifications();
         self.state();
+        self.readiness_states();
         if !self.errors.is_empty() {
             return;
         }
@@ -963,26 +1029,38 @@ impl<'a> Design<'a> {
         // component of this spec with no header, `detector-a = AnyTimeSuspicion`), instantiated as a
         // deployment's are, so the components it holds can be given them by name.
         let mut siblings: BTreeMap<String, Bound> = BTreeMap::new();
+        let mut placed_siblings: Vec<(Vec<Placed<'a>>, String)> = Vec::new();
         for m in &comp.members {
             let Member::Instance(i) = m else { continue };
-            let Some(head) = head_name(self.placed(&i.call).map_or(&i.call, |p| p.member)) else { continue };
+            let (chain, member) = self.placements(&i.call);
+            let Some(head) = head_name(member) else { continue };
             let provider = match self.local.get(head) {
                 Some(c) => c.params.is_none() && !c.members.iter().any(|m| matches!(m, Member::Instance(_))),
                 None => self.component(head).is_some(),
             };
             if provider {
-                if let Some(b) = self.resolve(&i.call, &i.name.text, &i.name.text, &decl) {
+                // Placed on a host the composition is given (`Worker |> fails-with(host)`): the
+                // member here, its placement read with the composition's own names below.
+                if let Some(b) = self.resolve(member, &i.name.text, &i.name.text, &decl) {
+                    if let (false, Bound::Inst(n)) = (chain.is_empty(), &b) {
+                        placed_siblings.push((chain, n.clone()));
+                    }
                     siblings.insert(i.name.text.clone(), b);
                 }
+            }
+        }
+        for (chain, n) in placed_siblings {
+            for p in chain.iter().rev() {
+                self.wire(p, &n, HostCtx::Composition { args: &args, siblings: &siblings }, &decl);
             }
         }
         // Each instance it holds.
         for m in &comp.members {
             match m {
                 Member::Instance(i) => {
-                    // `PaymentDesk(...) |> fails-with(desk-host)`: the component, placed.
-                    let placed = self.placed(&i.call);
-                    let call: &'a Expr = placed.as_ref().map_or(&i.call, |p| p.member);
+                    // `PaymentDesk(...) |> fails-with(desk-host) |> recovers-with(desk-host)`: the
+                    // component, placed (each placement in turn).
+                    let (placed, call) = self.placements(&i.call);
                     let Some(head) = head_name(call) else {
                         self.error(i.span, &decl, format!("`{} = ...`: expected a component called with its parameters", i.name.text));
                         continue;
@@ -1030,7 +1108,7 @@ impl<'a> Design<'a> {
                     }
                     self.contracts.extend(uc.satisfies.iter().map(|s| s.name.text.clone()));
                     self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, exts: Vec::new() });
-                    if let Some(p) = &placed {
+                    for p in placed.iter().rev() {
                         self.wire(p, &i.name.text, HostCtx::Composition { args: &args, siblings: &siblings }, &decl);
                     }
                 }
@@ -1227,6 +1305,18 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// Every placement of a chain (`X |> fails-with(h) |> recovers-with(h)`), outermost first, and
+    /// the value placed.
+    fn placements(&self, e: &'a Expr) -> (Vec<Placed<'a>>, &'a Expr) {
+        let mut out = Vec::new();
+        let mut cur = e;
+        while let Some(p) = self.placed(cur) {
+            cur = p.member;
+            out.push(p);
+        }
+        (out, cur)
+    }
+
     /// `X |> f(a)`, or `f(a, X)`, where `f` is a definition of a loaded library: a placement
     /// (decided 2026-12-16 and 2026-12-17, question 2). None for anything else.
     fn placed(&self, e: &'a Expr) -> Option<Placed<'a>> {
@@ -1360,7 +1450,11 @@ impl<'a> Design<'a> {
             };
             for input in inputs {
                 any = true;
-                self.wirings.push(Wiring { function: f.clone(), component: wname.clone(), member: member.to_string(), host: host.clone(), event: event.clone(), input });
+                let readiness = self.input_readiness(member, &input, decl);
+                if matches!(readiness, Some(Readiness::Stops)) {
+                    self.stoppable.insert(member.to_string());
+                }
+                self.wirings.push(Wiring { function: f.clone(), component: wname.clone(), member: member.to_string(), host: host.clone(), event: event.clone(), input, readiness });
             }
         }
         if !any {
@@ -1812,15 +1906,24 @@ impl<'a> Design<'a> {
                     } else {
                         format!("`{}.{}` (asserted about `{}` by `{}` extending it; not proved", c.name.text, k.name.text, i.comp.name.text, c.name.text)
                     };
+                    // R1's re-check: this assertion dropped, the model is not narrowed by it.
+                    let key = Dropped::Narrowing(i.name.clone(), format!("{}.{}", c.name.text, k.name.text));
+                    if dropped() == Some(key.clone()) {
+                        continue;
+                    }
                     match self.never_action(&i, body) {
                         Some(Ok((a, Some((names, c))))) => {
                             let shown = printer::expr(&c);
                             self.narrowed_when.entry((i.name.clone(), a.clone())).or_default().push((names, c));
-                            self.basis.narrowings.entry(i.name.clone()).or_default().push(format!("{who}): `{}.{a}` never happens where `{shown}` holds, so its steps there are not explored", i.name));
+                            let text = format!("{who}): `{}.{a}` never happens where `{shown}` holds, so its steps there are not explored", i.name);
+                            self.basis.droppable.push((format!("assumption: {text}"), key));
+                            self.basis.narrowings.entry(i.name.clone()).or_default().push(text);
                         }
                         Some(Ok((a, None))) => {
                             self.narrowed.entry(i.name.clone()).or_default().insert(a.clone());
-                            self.basis.narrowings.entry(i.name.clone()).or_default().push(format!("{who}): `{}.{a}` never happens, so runs that take it are not explored", i.name));
+                            let text = format!("{who}): `{}.{a}` never happens, so runs that take it are not explored", i.name);
+                            self.basis.droppable.push((format!("assumption: {text}"), key));
+                            self.basis.narrowings.entry(i.name.clone()).or_default().push(text);
                         }
                         Some(Err(why)) => self.error(k.span, &format!("asserts `{}` of `{}`", k.name.text, c.name.text), why),
                         None if self.is_durability_promise(body, &owners) => out.push(format!("{who}; a durability promise, read where a claim names a view of the log)")),
@@ -2000,6 +2103,85 @@ impl<'a> Design<'a> {
         out
     }
 
+    /// What a member's input does to its readiness, as the contract declaring the input says
+    /// (`on crash stops`, `on recover starts`, decided 2026-12-18, R2; spelling provisional): read
+    /// from the contracts the member satisfies and those they extend, by no name. A starting input
+    /// with `within(clock.ticks, n)` is an opt-in restart bound, recorded here.
+    fn input_readiness(&mut self, member: &str, input: &str, decl: &str) -> Option<Readiness> {
+        let i = self.instances.get(member)?.clone();
+        let mut found: Option<Readiness> = None;
+        let sats: Vec<&'a TypeExpr> = std::iter::once(i.comp).chain(i.exts.iter().copied()).flat_map(|c| c.satisfies.iter()).collect();
+        for sat in sats {
+            // The contract satisfied, and those it extends: the first declares the parameters the
+            // satisfies clause gives.
+            let mut chain: Vec<(&'a Component, bool)> = Vec::new();
+            let mut todo: Vec<(String, bool)> = vec![(sat.name.text.clone(), true)];
+            let mut seen = HashSet::new();
+            while let Some((c, direct)) = todo.pop() {
+                if !seen.insert(c.clone()) {
+                    continue;
+                }
+                let Some((k, _)) = self.lib.contracts.get(&c).copied() else { continue };
+                chain.push((k, direct));
+                todo.extend(k.extends.iter().map(|x| (x.text.clone(), false)));
+            }
+            for (k, direct) in chain {
+                for m in &k.members {
+                    let Member::Action(a) = m else { continue };
+                    if !a.is_input() || a.name.text != input {
+                        continue;
+                    }
+                    let Some(r) = &a.readiness else { continue };
+                    match r {
+                        Readiness::Starts { within: Some(w) } => {
+                            // The contract's parameters, as the satisfies clause gives them.
+                            let mut map: HashMap<String, Expr> = HashMap::new();
+                            if direct {
+                                for (q, arg) in k.header().iter().zip(sat.args.iter()) {
+                                    map.insert(q.name.text.clone(), arg.clone());
+                                }
+                                for (l, arg) in &sat.labelled {
+                                    map.insert(l.text.clone(), arg.clone());
+                                }
+                            }
+                            let w2 = self.subst_expr(w, &mut Vec::new(), &|n| map.get(n).cloned());
+                            let w2 = self.rename(member, &w2, &[]);
+                            let args = call_args(&w2);
+                            let parsed = match (head_name(&w2), args.as_slice()) {
+                                (Some("within"), [frame, n]) => match &frame.value.kind {
+                                    ExprKind::Field { target, field } => match &target.kind {
+                                        ExprKind::Name(j) if self.instances.get(j).is_some_and(|x| x.action(field).is_some()) => Some((j.clone(), field.clone(), n.value.clone())),
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            match parsed {
+                                Some((instance, event, bound)) => {
+                                    if !self.restart_bounds.iter().any(|b| b.member == member) {
+                                        self.restart_bounds.push(RestartBound { member: member.to_string(), instance, event, bound, written: printer::expr(w), contract: k.name.text.clone() });
+                                    }
+                                }
+                                None => self.error(a.span, decl, format!(
+                                    "`on {input} starts {}` of `{}`: a restart bound is read as `within(clock.event, n)`, an event of an instance the member is given and a count of it (provisional, 2026-12-18); found `{}`",
+                                    printer::expr(w), k.name.text, printer::expr(&w2)
+                                )),
+                            }
+                            found = Some(r.clone());
+                        }
+                        _ => {
+                            if found.is_none() {
+                                found = Some(r.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The dimensions declared by the contracts an instance satisfies, directly, through the
     /// contracts they extend, or through the components it was bound as (`SkewingClock
     /// satisfies Clock`, whose `dimension Ticks of Natural` is each clock's own unit). Each
@@ -2025,6 +2207,40 @@ impl<'a> Design<'a> {
             }
         }
         out
+    }
+
+    /// The readiness of each member a wired input stops (decided 2026-12-18, R2), and, where it
+    /// states a restart bound, how many of the bound's events have passed while it is down.
+    fn readiness_states(&mut self) {
+        let span = self.comp.span;
+        let members: Vec<String> = self.stoppable.iter().cloned().collect();
+        for m in members {
+            let owner = self.instances.get(&m).filter(|i| i.kind == Kind::Model).map(|_| m.clone());
+            let ready = format!("{m}.$ready");
+            self.states.insert(ready.clone(), StateRole { owner: owner.clone(), ..Default::default() });
+            self.members.push(Member::State(State {
+                ghost: false,
+                store: None,
+                name: nm(&ready, span),
+                params: None,
+                result: Some(TypeExpr::named(nm("Boolean", span))),
+                start: Some(name_e("true", span)),
+                span,
+            }));
+            if self.restart_bounds.iter().any(|b| b.member == m) && dropped() != Some(Dropped::RestartBound(m.clone())) {
+                let waited = format!("{m}.$waited");
+                self.states.insert(waited.clone(), StateRole { owner, ..Default::default() });
+                self.members.push(Member::State(State {
+                    ghost: false,
+                    store: None,
+                    name: nm(&waited, span),
+                    params: None,
+                    result: Some(TypeExpr::named(nm("Natural", span))),
+                    start: Some(ex(ExprKind::Number("0".into()), span)),
+                    span,
+                }));
+            }
+        }
     }
 
     /// Each instance's own copy of the dimensions its contracts declare (`ist.Ticks`), declared
@@ -3755,6 +3971,9 @@ impl<'a> Design<'a> {
                 t.labels.insert(1, sh.clone());
             }
         }
+        if let Some(missed) = self.missed_while_down(j, &u, &shown, a.span) {
+            takes.push(missed);
+        }
         let combos = match product(vec![owner, takes], decl, a.span) {
             Ok(c) => c,
             Err(e) => {
@@ -3767,7 +3986,9 @@ impl<'a> Design<'a> {
             p.params = b.params.iter().filter(|x| x.name.text != "_").map(|x| Param { name: nm(&ren[&x.name.text], x.name.span), ty: None }).collect();
             p.params.extend(wild.iter().cloned());
             p.parts.insert(j.to_string());
-            p.parts.insert(u.clone());
+            if !p.labels.iter().any(|l| l.ends_with(MISSED)) {
+                p.parts.insert(u.clone());
+            }
             let name = step_name(&shown, &p, several);
             self.add_step(name, p, role.clone(), a.span);
         }
@@ -3857,6 +4078,9 @@ impl<'a> Design<'a> {
                 }
                 takes_of_c.extend(takes);
             }
+            if let Some(missed) = self.missed_while_down(j, c, &shown, a.span) {
+                takes_of_c.push(missed);
+            }
             lists.push(takes_of_c);
         }
         let combos = match product(lists, decl, a.span) {
@@ -3873,6 +4097,23 @@ impl<'a> Design<'a> {
             let name = step_name(&shown, &p, several);
             self.add_step(name, p, role.clone(), a.span);
         }
+    }
+
+    /// A provider's event that a stopped component would take part in (decided 2026-12-18, R2):
+    /// the event still happens, and the stopped component misses it, except a queue's delivery,
+    /// which waits in the queue until the component is started again. `None` where `c` is never
+    /// stopped or `j` is a queue.
+    fn missed_while_down(&self, j: &str, c: &str, shown: &str, span: Span) -> Option<Piece> {
+        if !self.stoppable.contains(c) || self.instances.get(j).is_some_and(|i| i.kind == Kind::Queue) {
+            return None;
+        }
+        let _ = shown;
+        Some(Piece {
+            guards: vec![bin(BinaryOp::Eq, name_e(&format!("{c}.$ready"), span), name_e("false", span))],
+            labels: vec![format!("{PART}{c}{MISSED}")],
+            reads: [format!("{c}.$ready")].into_iter().collect(),
+            ..Default::default()
+        })
     }
 
     /// Is `pat` a pattern an input may take: `_`, a name it binds, a constructor (alone or
@@ -4578,6 +4819,41 @@ impl<'a> Design<'a> {
     /// One flat step, with the kept logs' contents extended by what it appends.
     fn add_step(&mut self, name: String, p: Piece, role: StepRole, span: Span) {
         let mut p = p;
+        // Downtime (decided 2026-12-18, R2): a member a wired input has stopped takes part in no
+        // step until one starts it. Its inputs wait: a queue's delivery to it waits in the queue.
+        let mut taking: BTreeSet<String> = p.parts.clone();
+        for w in &p.writes {
+            if let Some(st) = self.states.get(w).and_then(|r| r.placed.clone()) {
+                taking.insert(st);
+            }
+        }
+        let mut ready: Vec<Expr> = taking.iter().filter(|m| self.stoppable.contains(*m)).map(|m| bin(BinaryOp::Eq, name_e(&format!("{m}.$ready"), span), name_e("true", span))).collect();
+        // An opt-in restart bound (2026-12-18): the clock's event waits while the member has been
+        // down `bound` of them, and counts them while it is down. The step is built twice: with
+        // the member up (nothing counted), and with it down (counted, while within the bound).
+        if let StepRole::Provider(pa) = &role {
+            let drop = dropped();
+            let split = self.restart_bounds.iter().find(|b| b.instance == pa.binding && b.event == pa.action && self.stoppable.contains(&b.member) && drop != Some(Dropped::RestartBound(b.member.clone())) && !p.labels.iter().any(|l| l == &format!("$bound {}", b.member))).cloned();
+            if let Some(b) = split {
+                let up = name_e(&format!("{}.$ready", b.member), span);
+                let waited = name_e(&format!("{}.$waited", b.member), span);
+                let mut when_up = p.clone();
+                when_up.labels.push(format!("$bound {}", b.member));
+                when_up.guards.insert(0, bin(BinaryOp::Eq, up.clone(), name_e("true", span)));
+                let mut when_down = p.clone();
+                when_down.labels.push(format!("$bound {}", b.member));
+                when_down.guards.insert(0, bin(BinaryOp::Lt, waited.clone(), b.bound.clone()));
+                when_down.guards.insert(0, bin(BinaryOp::Eq, up, name_e("false", span)));
+                when_down.effects.push(Effect::Assign { target: waited.clone(), value: bin(BinaryOp::Add, waited, ex(ExprKind::Number("1".into()), span)) });
+                self.add_step(format!("{name} [{} up]", b.member), when_up, role.clone(), span);
+                self.add_step(format!("{name} [{} down]", b.member), when_down, role, span);
+                return;
+            }
+        }
+        if !ready.is_empty() {
+            ready.append(&mut p.guards);
+            p.guards = ready;
+        }
         // `never(a) when c`: the step of `a` is cut where `c` holds.
         let provider = match &role {
             StepRole::Provider(pa) | StepRole::Lands { action: pa, .. } | StepRole::Action { with: Some(pa) } => Some(pa.clone()),
@@ -4675,7 +4951,7 @@ impl<'a> Design<'a> {
             }
         }
         self.steps.insert(name.clone(), role);
-        self.members.push(Member::Action(Action { name: nm(&name, span), params: p.params, on: None, with: None, guard: guards, effects: Some(effects), span }));
+        self.members.push(Member::Action(Action { readiness: None, name: nm(&name, span), params: p.params, on: None, with: None, guard: guards, effects: Some(effects), span }));
     }
 
     /// Do these conditions contradict each other on their face: one value equal to two different
@@ -5074,7 +5350,7 @@ impl<'a> Design<'a> {
         let m = || name_e("m", span);
         let param = || vec![Param { name: nm("m", span), ty: None }];
         let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
-        let mk = |name: &str, params: Vec<Param>, guard: Vec<Expr>, effects: Vec<Effect>| Action { name: nm(name, span), params, on: None, with: None, guard, effects: Some(effects), span };
+        let mk = |name: &str, params: Vec<Param>, guard: Vec<Expr>, effects: Vec<Effect>| Action { readiness: None, name: nm(name, span), params, on: None, with: None, guard, effects: Some(effects), span };
         let mut out = Vec::new();
         let held = name_e(&format!("{q}.held"), span);
         if shape.capacity != Some(0) {
@@ -5339,7 +5615,10 @@ impl<'a> Design<'a> {
             for ev in &events {
                 let step = format!("{h}.{ev}");
                 let ws: Vec<Wiring> = self.wirings.iter().filter(|w| &w.host == h && &w.event == ev).cloned().collect();
-                if !self.steps.contains_key(&step) {
+                // Every step of the host's event: one, or one per path where components handle it
+                // too (`machine.crashes / monitor`).
+                let host_steps: BTreeSet<String> = self.steps.iter().filter(|(_, r)| matches!(r, StepRole::Provider(pa) if &pa.binding == h && &pa.action == ev)).map(|(n, _)| n.clone()).collect();
+                if host_steps.is_empty() {
                     self.error(span, "the deployment", format!(
                         "`{h}` ({}) is a host things are placed on through `{}`, whose `{}` handles `{h}.{ev}`; `{h}` has no step `{ev}` here",
                         self.instances[h].describe(), ws[0].function, ws[0].component
@@ -5360,16 +5639,19 @@ impl<'a> Design<'a> {
                             self.error(span, "the deployment", e);
                         }
                     }
+                    effects.extend(self.readiness_effects(w, span));
                 }
                 for x in self.members.iter_mut() {
                     if let Member::Action(a) = x {
-                        if a.name.text == step {
+                        if host_steps.contains(&a.name.text) {
                             a.effects.get_or_insert_with(Vec::new).extend(effects.clone());
                         }
                     }
                 }
-                if let Some(ps) = self.basis.participants.get_mut(&step) {
-                    ps.extend(ws.iter().map(|w| w.member.clone()));
+                for st in &host_steps {
+                    if let Some(ps) = self.basis.participants.get_mut(st) {
+                        ps.extend(ws.iter().map(|w| w.member.clone()));
+                    }
                 }
                 let inputs: BTreeSet<String> = ws.iter().map(|w| format!("`{}`", w.input)).collect();
                 said.push(format!(
@@ -5378,18 +5660,44 @@ impl<'a> Design<'a> {
                     crate::system::and_list(&how)
                 ));
             }
+            // Downtime (decided 2026-12-18, R2): what stops each member and what starts it again.
+            let downtime = self.downtime_words(h);
+            // Without "together" (R1's re-check): each member may also stop on its own.
+            if dropped() == Some(Dropped::Together(h.clone())) {
+                self.stops_alone(h, span);
+            }
             let line = format!(
-                "failure domain `{h}` ({}), placed with {}: components on `{h}` stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17). {}; each member also fails on its own, and keeps taking steps while the host is down (the tool's reading: no member promises silence until it recovers)",
+                "failure domain `{h}` ({}), placed with {}: components on `{h}` stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17). {}; {downtime}",
                 self.instances[h].describe(),
                 crate::system::and_list(&functions.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>()),
                 said.join("; ")
             );
-            self.basis.fail_stop.insert(h.clone(), (members_all.iter().cloned().collect(), format!(
+            let x = format!(
                 "components on `{h}` ({}) stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17)",
                 crate::system::and_list(&members_all.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>())
-            )));
+            );
+            // R1: "together" can be dropped (each member may stop on its own); dropping "cleanly"
+            // or "no gray failure, no fail-slow, no pauses" needs a finer model nothing here gives.
+            if self.wirings.iter().any(|w| &w.host == h && matches!(w.readiness, Some(Readiness::Stops))) {
+                self.basis.droppable.push((format!("failure model (the default, stated): {x}"), Dropped::Together(h.clone())));
+            }
+            self.basis.fail_stop.insert(h.clone(), (members_all.iter().cloned().collect(), x));
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
+        }
+        // Opt-in restart bounds, each an assumption a verdict rests on (2026-12-18).
+        {
+            for b in self.restart_bounds.clone() {
+                if !self.stoppable.contains(&b.member) || dropped() == Some(Dropped::RestartBound(b.member.clone())) {
+                    continue;
+                }
+                let x = format!(
+                    "`{}` starts again within {} of `{}.{}` after it stops (stated by `{}`: `{}`; an assumption, not kept by anything in the model)",
+                    b.member, printer::expr(&b.bound), b.instance, b.event, b.contract, b.written
+                );
+                self.basis.droppable.push((format!("restart bound (opt-in): {x}"), Dropped::RestartBound(b.member.clone())));
+                self.basis.restart_bounds.push((b.member.clone(), x));
+            }
         }
         let alone: Vec<String> = self
             .instances
@@ -5402,6 +5710,66 @@ impl<'a> Design<'a> {
             let line = format!("failing alone (placed on no host; METHOD-6): {}", alone.join(", "));
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
+        }
+    }
+
+    /// The readiness a wired input sets (decided 2026-12-18, R2): a stopping input marks the member
+    /// not ready (and restarts its bound's count), a starting one ready again.
+    fn readiness_effects(&self, w: &Wiring, span: Span) -> Vec<Effect> {
+        let m = &w.member;
+        let ready = name_e(&format!("{m}.$ready"), span);
+        match &w.readiness {
+            Some(Readiness::Stops) => {
+                let mut out = vec![Effect::Assign { target: ready, value: name_e("false", span) }];
+                if self.restart_bounds.iter().any(|b| &b.member == m) && dropped() != Some(Dropped::RestartBound(m.clone())) {
+                    out.push(Effect::Assign { target: name_e(&format!("{m}.$waited"), span), value: ex(ExprKind::Number("0".into()), span) });
+                }
+                out
+            }
+            Some(Readiness::Starts { .. }) if self.stoppable.contains(m) => vec![Effect::Assign { target: ready, value: name_e("true", span) }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The downtime of the members placed on `h`, in words: what stops each, what starts it again
+    /// and how long that may take (decided 2026-12-18: unknown by default, possibly for ever).
+    fn downtime_words(&self, h: &str) -> String {
+        let ws: Vec<&Wiring> = self.wirings.iter().filter(|w| w.host == h).collect();
+        let members: BTreeSet<String> = ws.iter().map(|w| w.member.clone()).collect();
+        let mut stopped: Vec<String> = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
+        for m in &members {
+            let Some(stop) = self.wirings.iter().find(|w| &w.member == m && matches!(w.readiness, Some(Readiness::Stops))) else { continue };
+            stopped.push(format!("`{m}`"));
+            let start = self.wirings.iter().find(|w| &w.member == m && matches!(w.readiness, Some(Readiness::Starts { .. })));
+            let bound = self.restart_bounds.iter().find(|b| &b.member == m).filter(|_| dropped() != Some(Dropped::RestartBound(m.clone())));
+            parts.push(match (start, bound) {
+                (None, _) => format!("`{m}` is never started again (nothing wired gives it an input that starts it): after its `{}` it stays down for the rest of the run", stop.input),
+                (Some(s), None) => format!("`{m}` starts again with its `{}` when `{}.{}` happens, after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18)", s.input, s.host, s.event),
+                (Some(s), Some(b)) => format!("`{m}` starts again with its `{}` when `{}.{}` happens, assumed {} after it stops (an opt-in restart bound stated by `{}`: `{}`)", s.input, s.host, s.event, format_args!("within {} of `{}.{}`", printer::expr(&b.bound), b.instance, b.event), b.contract, b.written),
+            });
+        }
+        if stopped.is_empty() {
+            return "each member keeps taking steps while the host is down (no contract it takes on says its crash stops it)".to_string();
+        }
+        let who = if stopped.len() == 1 { stopped[0].clone() } else { format!("each of {}", crate::system::and_list(&stopped)) };
+        format!(
+            "from its crash until something starts it, {who} is on but not ready: it takes no steps, its inputs wait in their queues (or are refused when a bounded queue is full), and it misses other components' events, while the rest of the system carries on (downtime, decided 2026-12-18). {}",
+            parts.join("; ")
+        )
+    }
+
+    /// R1's re-check without "together": each member a wired input stops may also stop on its own,
+    /// in a step of its own, taking the same input by its own handler.
+    fn stops_alone(&mut self, h: &str, span: Span) {
+        let ws: Vec<Wiring> = self.wirings.iter().filter(|w| w.host == h && matches!(w.readiness, Some(Readiness::Stops))).cloned().collect();
+        for w in ws {
+            let Ok((mut effects, _)) = self.member_input(&w.member, &w.input) else { continue };
+            effects.extend(self.readiness_effects(&w, span));
+            let inst = &self.instances[&w.member];
+            let role = StepRole::Provider(ProviderAction { binding: w.member.clone(), provider: inst.comp.name.text.clone(), action: w.input.clone() });
+            let piece = Piece { effects, parts: [w.member.clone()].into_iter().collect(), ..Default::default() };
+            self.add_step(format!("{}.{} (alone)", w.member, w.input), piece, role, span);
         }
     }
 
