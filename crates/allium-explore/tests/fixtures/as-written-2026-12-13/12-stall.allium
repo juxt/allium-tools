@@ -584,7 +584,7 @@ def one-tx        = scope(sizes := { Tx: 1 }, depth := 16)
 -- Under ask-register every decision a participant records is the register's value.
 proof decisions-from-register satisfies Invariant(Settlement, same-decision)
   <placeholder: in the cells where after = ask-register>
-  holds(s) do
+  holds(s)
     Tx |> all(tx -> Decision |> all(d -> (emitted(s.results-1) |> contains(done(tx, d)) or emitted(s.results-2) |> contains(done(tx, d)))
       implies s.register.value(tx) == some(d)))
   end

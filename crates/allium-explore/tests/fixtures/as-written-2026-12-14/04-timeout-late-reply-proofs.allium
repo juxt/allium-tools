@@ -281,7 +281,7 @@ def production = PaymentSystem(
 -- Attempt 1, the naive invariant of stop 9: a key with a recorded answer `paid` has been debited once,
 -- any other key not at all. Expected not to be inductive: `forget` drops the record and keeps the debit.
 proof recorded-means-debited-once satisfies Invariant(PaymentServer, debited-at-most-once)
-  holds(s) do
+  holds(s)
     Payment |> all(p ->
       match s.answer(p.key)
         some(paid) -> s.postings.appended |> filter(debited(x, _, _) -> x == p) |> count == 1
@@ -300,7 +300,7 @@ PaymentService.debited-at-most-once by recorded-means-debited-once
 -- debit and at least `window` requests taken since it was recorded, the forget guard's own words.
 
 proof debits-follow-the-window satisfies Invariant(PaymentServer, debited-at-most-once-within-window)
-  holds(s) do
+  holds(s)
     delivered-within(s.requests.delivered, 8) implies
       (s.taken == (s.requests.delivered |> count)
         and (Payment |> all(p ->

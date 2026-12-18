@@ -262,7 +262,7 @@ end
 -- intake has appended to `replies` and the log has not yet taken (the process's unsent messages, or an outbox's
 -- waiting ones, by the design cell).
 proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer)
-  holds(s) do
+  holds(s)
     Transfer |> all(t -> Answer |> all(a -> (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x == t and y == a) implies s.answer(key(t)) == some(a)))
   end
 end

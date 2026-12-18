@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! proof replies-match-store satisfies Invariant(PaymentIntake, same-key-same-answer)
-//!   holds(s) do
+//!   holds(s)
 //!     every t, a. (s.replies ++ s.replies.unsent) |> contains(answered(t, a))
 //!       implies s.answer(key(t)) = some(a)
 //!   end
@@ -226,7 +226,7 @@ pub fn block_errors(shape: &Shape, blocks: &[Supply], decl: &str) -> Vec<(Span, 
     }
     for (o, _) in &shape.opens {
         if !seen.contains(&o.as_str()) {
-            out.push((Span::default(), format!("{decl} must supply `{o}`: what the invariant is, the creative part, is not left to automation (`{o}(s) do ... end`)")));
+            out.push((Span::default(), format!("{decl} must supply `{o}`: what the invariant is, the creative part, is not left to automation (`{o}(s) ... end`)")));
         }
     }
     out
@@ -780,7 +780,7 @@ impl Elaborated {
         })
     }
 
-    /// A supplied `step` block (`step(s, e) do match e ... end`): the events of this cell its
+    /// A supplied `step` block (`step(s, e) match e ... end end`): the events of this cell its
     /// arms do not cover, each with why, by the step's index. Arms naming no event of this cell
     /// are allowed (another cell may have it).
     fn step_block_gaps(&self, p: &ProofSpec) -> Vec<(usize, String)> {

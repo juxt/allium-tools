@@ -108,7 +108,7 @@ fn a_given_may_state_a_fact() {
 
 #[test]
 fn a_proof_may_hold_placeholders_among_its_blocks() {
-    let src = "proof p satisfies Invariant(C, g)\n  <placeholder: in the cells where check = token-check>\n  holds(s) do\n    true\n  end\nend\n";
+    let src = "proof p satisfies Invariant(C, g)\n  <placeholder: in the cells where check = token-check>\n  holds(s)\n    true\n  end\nend\n";
     let s = spec(src);
     let Item::Proof(p) = &s.items[0] else { panic!() };
     assert_eq!(p.blocks.len(), 1);

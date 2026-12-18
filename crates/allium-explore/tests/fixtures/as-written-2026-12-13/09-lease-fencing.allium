@@ -386,7 +386,7 @@ def one-date = scope(sizes := { Holder: 2, BusinessDate: 1 }, depth := 18)
 -- the store applied.
 proof date-guards-the-log satisfies Invariant(NightlyInterest, once-per-date)
   <placeholder: in the cells where check = token-and-date-check>
-  holds(s) do
+  holds(s)
     BusinessDate |> all(d -> (emitted(s.applied-log) |> filter(done(_, interest(d, _))) |> reduce(0, (n, _) -> n + 1)) <= 1
       and (emitted(s.applied-log) |> contains(done(_, interest(d, _)))) == s.store.posted(d))
   end
@@ -394,7 +394,7 @@ end
 
 proof tokens-under-highest satisfies Invariant(NightlyInterest, no-write-from-an-earlier-holder)
   <placeholder: in the cells where check is token-check or token-and-date-check>
-  holds(s) do
+  holds(s)
     emitted(s.applied-log) |> map(done(j, _) -> j) |> all(j -> j <= s.store.highest)
       and <placeholder: the log is non-decreasing, the promise itself>
   end

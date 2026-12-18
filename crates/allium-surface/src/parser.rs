@@ -487,32 +487,49 @@ impl Parser {
         }
     }
 
-    /// `name do` or `name(...) do`: a block supplying a name a contract leaves open (2026-12-12).
+    /// `name ... end` or `name(...) ... end`: a block supplying a name a contract leaves open
+    /// (2026-12-12). The block's name is its head word; `do` is withdrawn from it (decided
+    /// 2026-12-17, question 9: `do` has one meaning), and `name(...) do`, the earlier form, is
+    /// still read so that it can be refused, or rewritten by the migration aid. Told from the
+    /// other members by what follows the name and its parameters: after parameters, the start of
+    /// an expression; after a bare name, only a proof's own forms (`auto`, `match`, `true`,
+    /// `false`, a placeholder).
     fn at_supply(&self) -> bool {
         if !matches!(self.tok(), Tok::Ident(s) if !is_keyword(s)) {
             return false;
         }
-        match self.tok_at(1) {
-            Tok::Ident(s) => s == "do",
-            Tok::Sym("(") => {
-                let mut depth = 0usize;
-                let mut i = self.pos + 1;
-                while i < self.toks.len() {
-                    match &self.toks[i].tok {
-                        Tok::Sym("(") => depth += 1,
-                        Tok::Sym(")") => {
-                            depth -= 1;
-                            if depth == 0 {
-                                return matches!(self.toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(s)) if s == "do");
-                            }
+        let mut i = self.pos + 1;
+        let has_params = matches!(self.toks.get(i).map(|t| &t.tok), Some(Tok::Sym("(")));
+        if has_params {
+            let mut depth = 0usize;
+            while i < self.toks.len() {
+                match &self.toks[i].tok {
+                    Tok::Sym("(") => depth += 1,
+                    Tok::Sym(")") => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
                         }
-                        Tok::Eof => return false,
-                        _ => {}
                     }
-                    i += 1;
+                    Tok::Eof => return false,
+                    _ => {}
                 }
-                false
+                i += 1;
             }
+            i += 1;
+        }
+        // Without `do`, a block's name starts its line (so `match step(p)` is not one).
+        let starts_line = self.pos == 0 || self.toks[self.pos - 1].span.line != self.toks[self.pos].span.line;
+        match self.toks.get(i).map(|t| &t.tok) {
+            Some(Tok::Ident(s)) if s == "do" => true,
+            _ if !starts_line => false,
+            // With parameters, any expression may follow (`holds(s) s.n >= 0 end`).
+            Some(Tok::Ident(s)) if has_params => !is_keyword(s) || matches!(s.as_str(), "match" | "not" | "every" | "some" | "no"),
+            Some(Tok::Number(_)) | Some(Tok::Sym("(")) if has_params => true,
+            // Without, only a proof's own forms (`same-answer auto end`, `init true end`), so that
+            // `invariant conserved : ...` is not read as a block.
+            Some(Tok::Ident(s)) => matches!(s.as_str(), "auto" | "match" | "true" | "false"),
+            Some(Tok::Placeholder(_)) => true,
             _ => false,
         }
     }
@@ -1085,7 +1102,7 @@ impl Parser {
             }
             if !self.at_supply() {
                 self.decl = Some(what.clone());
-                self.expected(&format!("a block supplying what the contract leaves open (`holds(s) do ... end`), or `end` closing {what}"));
+                self.expected(&format!("a block supplying what the contract leaves open (`holds(s) ... end`), or `end` closing {what}"));
                 self.advance();
                 self.sync_member();
                 continue;
@@ -1099,16 +1116,28 @@ impl Parser {
         Proof { name, satisfies, blocks, placeholders, span: self.span_from(start) }
     }
 
-    /// `name(params) do body end`.
+    /// `name(params) body end`: the block's name is its head word (decided 2026-12-17, question
+    /// 9). `name(params) do body end`, the earlier form, is refused showing the decided one, and
+    /// rewritten by the migration aid.
     fn supply(&mut self) -> PResult<Supply> {
         let start = self.span();
         let name = self.name("the name a block supplies")?;
         self.decl = Some(format!("the block `{}`", name.text));
         let params = if self.at_sym("(") { self.params()? } else { Vec::new() };
-        if !self.eat_kw("do") {
-            return Err(self.expected(&format!("`do` after `{}(...)`", name.text)));
+        if self.at_kw("do") {
+            let d = self.span();
+            let prev = self.prev_end();
+            self.advance();
+            if old_forms() {
+                mark(Mark::Replace { start: prev, end: d.end, with: String::new(), what: "`do` in a proof block" });
+            } else {
+                let head = if params.is_empty() { name.text.clone() } else { format!("{}({})", name.text, params.iter().map(|p| p.name.text.clone()).collect::<Vec<_>>().join(", ")) };
+                self.fail_at(d, format!(
+                    "`do` is withdrawn from proof blocks (decided 2026-12-17, question 9: `do` has one meaning, a block of ordered steps): the block opens with its own name and closes with `end`, `{head} ... end`"
+                ));
+            }
         }
-        let body = self.expr(&format!("the body of {} after `do` (an expression, `auto`, or `match`)", self.decl_name()))?;
+        let body = self.expr(&format!("the body of {} (an expression, `auto`, or `match`)", self.decl_name()))?;
         if !self.eat_kw("end") {
             return Err(self.expected(&format!("`end` closing {}", self.decl_name())));
         }

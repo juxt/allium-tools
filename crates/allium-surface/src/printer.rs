@@ -281,12 +281,13 @@ pub fn member_bare(m: &Member) -> String {
     s.lines().next().unwrap_or_default().to_string() + if s.contains('\n') { " ..." } else { "" }
 }
 
-/// `name(params) do`, the body on its own lines two columns in, `end` (2026-12-12).
+/// `name(params)`, the body on its own lines two columns in, `end` (2026-12-12; `do` withdrawn
+/// from it 2026-12-17, question 9).
 fn supply(b: &Supply, col: usize) -> String {
     let ps = if b.params.is_empty() { String::new() } else { params(&b.params) };
     let inner = " ".repeat(col + 2);
     let body = expr(&b.body).replace('\n', &format!("\n{inner}"));
-    format!("{}{ps} do\n{inner}{body}\n{}end", b.name.text, " ".repeat(col))
+    format!("{}{ps}\n{inner}{body}\n{}end", b.name.text, " ".repeat(col))
 }
 
 fn alternatives(alts: &[Alternative]) -> String {

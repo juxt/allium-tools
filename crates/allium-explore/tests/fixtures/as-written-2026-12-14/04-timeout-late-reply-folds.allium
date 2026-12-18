@@ -296,7 +296,7 @@ def production = PaymentSystem(
 -- debit and the window has passed.
 
 proof debits-follow-the-fold satisfies Invariant(PaymentServer, debited-at-most-once-within-window)
-  holds(s) do
+  holds(s)
     window-so-far(s.requests.delivered, 8).ok implies
       (s.taken == window-so-far(s.requests.delivered, 8).n
         and (Payment |> all(p ->

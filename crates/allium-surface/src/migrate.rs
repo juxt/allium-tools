@@ -54,7 +54,7 @@ pub fn migrate(src: &str, types: BinderTypes) -> Result<Migration, String> {
     // reads with no error saying an old form is withdrawn, and no more errors than in the old forms.
     let (old_parsed, marks) = parser::marks_of_old_forms(|| parser::parse_with_recovery(src));
     let now = parser::parse_with_recovery(src);
-    if !now.errors.iter().any(|e| e.message.contains("decided 2026-12-16")) && now.errors.len() <= old_parsed.errors.len() {
+    if !now.errors.iter().any(|e| e.message.contains("decided 2026-12-16") || e.message.contains("decided 2026-12-17, question 9")) && now.errors.len() <= old_parsed.errors.len() {
         return Ok(Migration { text: src.to_string(), old_surface: false, notes: Vec::new() });
     }
     let old = old_parsed.spec.clone();

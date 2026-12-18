@@ -56,14 +56,14 @@ fn the_library_contract_leaves_holds_open_and_guarantees_three() {
 
 #[test]
 fn supplying_a_name_the_contract_does_not_have_lists_what_it_asks_for() {
-    let src = spec().replace("  holds(s) do\n", "  strengthen(s) do\n    auto\n  end\n  holds(s) do\n");
+    let src = spec().replace("  holds(s)\n", "  strengthen(s)\n    auto\n  end\n  holds(s)\n");
     let ms = messages(design(&src, DUAL));
     assert_eq!(
         ms,
         ["`strengthen` is not something `Invariant` leaves open or guarantees; it asks for `holds(_)` (left open: a definition to supply); proofs of `init`, `step` and `complete` (each `auto` unless supplied)"]
     );
     // In the component, against the contracts it satisfies.
-    let src = spec().replace("  -- ── PRIVATE: HOW THE PROMISES ARE KEPT", "  same-answer do\n    auto\n  end\n\n  -- ── PRIVATE: HOW THE PROMISES ARE KEPT");
+    let src = spec().replace("  -- ── PRIVATE: HOW THE PROMISES ARE KEPT", "  same-answer\n    auto\n  end\n\n  -- ── PRIVATE: HOW THE PROMISES ARE KEPT");
     let ms = messages(design(&src, DUAL));
     assert_eq!(
         ms,
@@ -71,11 +71,11 @@ fn supplying_a_name_the_contract_does_not_have_lists_what_it_asks_for() {
     );
     // A proof must supply `holds`.
     let src = spec().replace(
-        "  holds(s) do\n    Transfer |> all(t -> Answer |> all(a -> (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x == t and y == a) implies s.answer(key(t)) == some(a)))\n  end\n",
-        "  complete do\n    auto\n  end\n",
+        "  holds(s)\n    Transfer |> all(t -> Answer |> all(a -> (s.replies ++ s.replies.unsent) |> contains(answered(x, y) -> x == t and y == a) implies s.answer(key(t)) == some(a)))\n  end\n",
+        "  complete\n    auto\n  end\n",
     );
     let ms = messages(design(&src, DUAL));
-    assert_eq!(ms, ["proof `replies-match-store` must supply `holds`: what the invariant is, the creative part, is not left to automation (`holds(s) do ... end`)"]);
+    assert_eq!(ms, ["proof `replies-match-store` must supply `holds`: what the invariant is, the creative part, is not left to automation (`holds(s) ... end`)"]);
 }
 
 #[test]
@@ -318,11 +318,11 @@ fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
     assert_eq!(spec().matches(anchor).count(), 1);
     let with = |block: &str| spec().replace(anchor, &format!("{anchor}{block}"));
     // `auto` in each arm, `_` for the rest: the same as leaving `step` to automation.
-    let src = with("  step(s, e) do\n    match e\n      settle(_) -> auto\n      intake.restarts -> auto\n      _ -> auto\n    end\n  end\n");
+    let src = with("  step(s, e)\n    match e\n      settle(_) -> auto\n      intake.restarts -> auto\n      _ -> auto\n    end\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     assert!(prove(&mut e, &["same-key-same-answer"])[0].checked.is_some());
     // An event no arm covers stays open, with why.
-    let src = with("  step(s, e) do\n    match e\n      settle(_) -> auto\n    end\n  end\n");
+    let src = with("  step(s, e)\n    match e\n      settle(_) -> auto\n    end\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     let v = &prove(&mut e, &["same-key-same-answer"])[0];
     assert!(v.checked.is_none(), "{:?}", v.obligations);
@@ -332,13 +332,13 @@ fn a_step_block_by_cases_on_the_event_covers_every_event_of_the_cell() {
     });
     assert_eq!(why.as_deref(), Some("no arm of the `step` block's `match e` covers `commit(p)` (add one, or `_ -> auto`)"));
     // A proof by cases inside an arm is read, and said to be not yet checked.
-    let src = with("  step(s, e) do\n    match e\n      settle(t) -> match answer(key(t))\n        some(_) -> auto\n        none -> auto\n      end\n      _ -> auto\n    end\n  end\n");
+    let src = with("  step(s, e)\n    match e\n      settle(t) -> match answer(key(t))\n        some(_) -> auto\n        none -> auto\n      end\n      _ -> auto\n    end\n  end\n");
     let mut e = design(&src, DUAL).unwrap();
     let v = &prove(&mut e, &["same-key-same-answer"])[0];
     assert!(v.checked.is_none());
     assert!(v.obligations.iter().any(|(h, d)| h.starts_with("action `settle [some(a)](t)`") && matches!(d, Discharge::Open(w) if w.contains("not yet supported"))), "{:?}", v.obligations);
     // A block whose body is not a proof.
-    let src = with("  init do\n    true\n  end\n");
+    let src = with("  init\n    true\n  end\n");
     assert_eq!(messages(design(&src, DUAL)), ["`true` is not a proof: a proof is `auto`, or `match` by cases with a proof in each arm (the block `init` in proof `replies-match-store`)"]);
 }
 

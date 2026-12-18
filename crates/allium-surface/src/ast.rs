@@ -97,10 +97,10 @@ pub struct Proof {
     pub span: Span,
 }
 
-/// `name(params) do ... end` inside a `satisfies` block (a proof or a component; 2026-12-12,
-/// `do ... end` provisional): supplies a name the contract leaves open. The body is an
-/// expression for a definition (`holds(s) do ... end`), or a proof for a guarantee: `auto`, or
-/// `match` by cases with a proof in each arm (`step(s, e) do match e ... end`).
+/// `name(params) ... end` inside a `satisfies` block (a proof or a component; 2026-12-12,
+/// surface provisional): supplies a name the contract leaves open. The body is an
+/// expression for a definition (`holds(s) ... end`), or a proof for a guarantee: `auto`, or
+/// `match` by cases with a proof in each arm (`step(s, e) match e ... end end`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Supply {
     pub name: Name,
@@ -258,7 +258,8 @@ pub enum Member {
     /// provisional).
     Definition(Definition),
     Placeholder(Placeholder),
-    /// `name(params) do ... end`: supplies a name a contract the component satisfies leaves open.
+    /// `name(params) ... end`: supplies a name a contract the component satisfies leaves open (`do`
+    /// withdrawn from it, 2026-12-17, question 9).
     Supply(Supply),
     /// `promise by proof`.
     Link(Link),
