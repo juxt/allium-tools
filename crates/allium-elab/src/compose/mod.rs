@@ -187,6 +187,7 @@ impl ProviderUse {
             return format!("{} (written in this spec)", self.provider);
         }
         match &self.library {
+            None if self.provider == CORE_QUEUE => "queue (the core queue: perfect, first in first out)".to_string(),
             Some((l, v)) => format!("{} (library {l}, version {v})", self.provider),
             None => format!("{} (no library version declared)", self.provider),
         }
@@ -505,11 +506,40 @@ struct Lib<'a> {
     defs: HashMap<String, &'a Definition>,
     versions: Vec<Option<(String, u32)>>,
     paths: Vec<String>,
+    /// The core queue (2026-12-17), as a header the tool reads arguments by: `queue(T,
+    /// capacity := ..., delivery := ...)`. It has no body: the tool runs it.
+    core_queue: Component,
+}
+
+/// The core queue's name (decided 2026-12-17, evening: the core construct `queue`).
+pub const CORE_QUEUE: &str = "queue";
+/// The types of a component's parameters holding one end of a queue, and of a whole queue
+/// (provisional, 2026-12-17: "the sending end and the receiving end"; the names are the
+/// authority's to choose, `frontier/increments/provisional-names.md`).
+pub const SENDING_END: &str = "SendingEnd";
+pub const RECEIVING_END: &str = "ReceivingEnd";
+pub const WHOLE_QUEUE: &str = "Queue";
+
+fn core_queue() -> Component {
+    let span = Span::default();
+    let name = |t: &str| Name { text: t.to_string(), span };
+    let param = |n: &str, t: &str| Param { name: name(n), ty: Some(TypeExpr::named(name(t))) };
+    Component {
+        kind: ComponentKind::Component,
+        name: name(CORE_QUEUE),
+        params: Some(vec![param("T", "Type"), param("capacity", "Capacity"), param("delivery", "Delivery")]),
+        satisfies: Vec::new(),
+        extends: Vec::new(),
+        extends_args: Vec::new(),
+        extends_as: Vec::new(),
+        members: Vec::new(),
+        span,
+    }
 }
 
 impl<'a> Lib<'a> {
     fn new(spec: &'a Spec, libs: &'a [LibraryFile], errors: &mut Errs) -> Lib<'a> {
-        let mut lib = Lib { specs: Vec::new(), contracts: HashMap::new(), providers: HashMap::new(), defs: HashMap::new(), versions: Vec::new(), paths: Vec::new() };
+        let mut lib = Lib { specs: Vec::new(), contracts: HashMap::new(), providers: HashMap::new(), defs: HashMap::new(), versions: Vec::new(), paths: Vec::new(), core_queue: core_queue() };
         let files: Vec<(&str, &Spec)> = std::iter::once(("the spec", spec)).chain(libs.iter().map(|l| (l.path.as_str(), &l.spec))).collect();
         for (i, (path, s)) in files.iter().enumerate() {
             let mut version = None;

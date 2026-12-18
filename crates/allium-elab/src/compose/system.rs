@@ -63,6 +63,12 @@ pub const NUMBERS: &str = "$numbers";
 /// What a queue says about its delivery (decided 2026-12-13: push and pull are both first class).
 pub(crate) const DELIVERY: &str = "a queue states its delivery: `delivery := push` (delivery is the queue's own output; the receiver cannot refuse it) or `delivery := pull` (taking the next message is the consumer's own event, `q.take`) (PRIN-12, 2026-12-13)";
 
+/// The members of a composite naming the ends it offers as a connection (provisional,
+/// 2026-12-17: the decided words "the sending end and the receiving end"; see
+/// `frontier/increments/provisional-names.md`).
+const OFFERS_SENDING: &str = "sending-end";
+const OFFERS_RECEIVING: &str = "receiving-end";
+
 /// The error for an `asserts` whose body is a placeholder (decided 2026-12-13).
 pub(crate) const PLACEHOLDER_ASSERTS: &str =
     "this `asserts` says nothing the tool can use: its body is a placeholder. Write the claim (`never(a)` for an action that never happens), or make it a comment";
@@ -216,13 +222,16 @@ struct QueueShape {
     /// `q.take`; the queue delivers only what was asked for. Push: delivery is the queue's own
     /// output, which the receiver cannot refuse.
     pull: bool,
+    /// The core queue (2026-12-17): perfect, first in first out; full, it takes nothing more (a
+    /// send waits for room); its reader's event is `receive`.
+    core: bool,
 }
 
 impl QueueShape {
     /// Capacity 0 with pull delivery: a rendezvous (CSP's synchronous channel). A send happens
     /// only together with a take the consumer has made, and waits for one otherwise.
     fn rendezvous(&self) -> bool {
-        self.pull && self.capacity == Some(0)
+        self.pull && self.capacity == Some(0) && !self.core
     }
 }
 
@@ -244,6 +253,9 @@ struct Inst<'a> {
 
 impl Inst<'_> {
     fn describe(&self) -> String {
+        if self.comp.name.text == super::CORE_QUEUE && self.library.is_none() && !self.local {
+            return "the core queue".to_string();
+        }
         match (&self.library, self.local) {
             (_, true) => format!("{} (written in this spec)", self.comp.name.text),
             (Some((l, v)), _) => format!("{} (library {l}, version {v})", self.comp.name.text),
@@ -658,6 +670,16 @@ struct Design<'a> {
     /// composition (2026-12-15), and the promises linked to them.
     proofs: Vec<crate::invariant::ProofSpec>,
     links: Vec<crate::invariant::LinkSpec>,
+    /// The composition the deployment calls and every composite inside it (2026-12-17): they
+    /// hold instances and make promises, and take no steps of their own.
+    composites: BTreeSet<String>,
+    /// While a composite's members are instantiated: its parameters, by name, as bound.
+    env: Vec<BTreeMap<String, Bound>>,
+    /// The ends each composite offers as a connection: the queue whose sending end it hands out,
+    /// and the queue whose receiving end (provisional, 2026-12-17).
+    ends: HashMap<String, (Option<String>, Option<String>)>,
+    /// Core queues whose histories a claim reads: their law is checked (2026-12-17).
+    laws: BTreeSet<String>,
 }
 
 /// A contract parameter bound to a published view (2026-12-13; read 2026-12-14): the state
@@ -805,6 +827,10 @@ impl<'a> Design<'a> {
             sources: Vec::new(),
             proofs: Vec::new(),
             links: Vec::new(),
+            composites: BTreeSet::new(),
+            env: Vec::new(),
+            ends: HashMap::new(),
+            laws: BTreeSet::new(),
         }
     }
 
@@ -948,16 +974,56 @@ impl<'a> Design<'a> {
         if let Some(c) = self.local.get(n) {
             return Some((c, None));
         }
-        self.lib.providers.get(n).map(|(c, _)| (*c, self.lib.version_of(n)))
+        if let Some(x) = self.lib.providers.get(n).map(|(c, _)| (*c, self.lib.version_of(n))) {
+            return Some(x);
+        }
+        // The core queue (2026-12-17): no library declares it.
+        (n == super::CORE_QUEUE).then_some((&self.lib.core_queue, None))
+    }
+
+    /// Is the instance `q` a core queue (2026-12-17)?
+    fn is_core_queue(&self, q: &str) -> bool {
+        self.instances.get(q).is_some_and(|i| std::ptr::eq(i.comp, &self.lib.core_queue))
+    }
+
+    /// The queue behind `j` for the end `end` (`send` or `receive`): `j` itself where it is a
+    /// queue; the queue a connection offers as that end (`sending-end = a`) where `j` is one.
+    fn end_queue(&self, j: &str, end: &str) -> Option<String> {
+        match self.ends.get(j) {
+            Some((s, r)) => if end == "send" { s.clone() } else { r.clone() }.and_then(|q| self.end_queue(&q, end)),
+            None => Some(j.to_string()),
+        }
     }
 
     fn instantiate(&mut self, call: &'a Expr) {
         let comp = self.comp;
-        let decl = format!("component `{}`", comp.name.text);
         // The composition's parameters, bound by the deployment's call.
         let args = self.bind_args(comp, call, &self.system.clone(), "the deployment");
         let Some(args) = args else { return };
+        let system = self.system.clone();
+        self.hold(comp, &args, &system, "", 0);
+        // The composition's own parameters, for its contracts.
+        self.composites.insert(self.system.clone());
+        self.instances.insert(
+            self.system.clone(),
+            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User, exts: Vec::new() },
+        );
+    }
+
+    /// Does `c` hold instances of other components (a composite, Q-2)?
+    fn is_composite(c: &Component) -> bool {
+        c.members.iter().any(|m| matches!(m, Member::Instance(_)))
+    }
+
+    /// Every instance composite `comp` holds, its parameters bound to `args`, each named with
+    /// `prefix` (empty for the composition the deployment calls; `link/` for the members of a
+    /// composite bound as `link`). A composite inside a composite is held in turn, its members
+    /// named under it (2026-12-17: queues as core; compositions inside compositions).
+    fn hold(&mut self, comp: &'a Component, args: &BTreeMap<String, Bound>, owner: &str, prefix: &str, depth: usize) {
+        let decl = format!("component `{}`", comp.name.text);
         self.contracts.extend(comp.satisfies.iter().map(|s| s.name.text.clone()));
+        // Inside a composite, the names of its parameters are what they are bound to.
+        self.env.push(if depth == 0 { BTreeMap::new() } else { args.clone() });
         // The providers it binds itself (`requests = Queue(Debit, capacity: 8, full: block)`, or a
         // component of this spec with no header, `detector-a = AnyTimeSuspicion`), instantiated as a
         // deployment's are, so the components it holds can be given them by name.
@@ -966,18 +1032,43 @@ impl<'a> Design<'a> {
             let Member::Instance(i) = m else { continue };
             let Some(head) = head_name(self.placed(&i.call).map_or(&i.call, |p| p.member)) else { continue };
             let provider = match self.local.get(head) {
-                Some(c) => c.params.is_none() && !c.members.iter().any(|m| matches!(m, Member::Instance(_))),
-                None => self.component(head).is_some(),
+                Some(c) => c.params.is_none() && !Self::is_composite(c),
+                // A library component held by the composition the deployment calls is a provider,
+                // as before; a library composite, or a library process held inside a composite
+                // (one with parameters), is held as a component.
+                None => head == super::CORE_QUEUE || self.component(head).is_some_and(|(c, _)| !Self::is_composite(c) && (depth == 0 || c.params.is_none())),
             };
             if provider {
-                if let Some(b) = self.resolve(&i.call, &i.name.text, &i.name.text, &decl) {
+                let name = format!("{prefix}{}", i.name.text);
+                if let Some(b) = self.resolve(&i.call, &name, &name, &decl) {
                     siblings.insert(i.name.text.clone(), b);
                 }
             }
         }
+        // The ends a composite offers as a connection (provisional, 2026-12-17): `sending-end = a`
+        // and `receiving-end = b` name the queues whose sending and receiving ends it hands out.
+        for m in &comp.members {
+            let Member::Instance(i) = m else { continue };
+            let which = match i.name.text.as_str() {
+                OFFERS_SENDING => 0,
+                OFFERS_RECEIVING => 1,
+                _ => continue,
+            };
+            let ExprKind::Name(n) = &i.call.kind else {
+                self.error(i.call.span, &decl, format!("`{} = ...` names a queue `{}` holds or is given", i.name.text, comp.name.text));
+                continue;
+            };
+            let Some(Bound::Inst(q)) = siblings.get(n).or(args.get(n)).cloned() else {
+                self.error(i.call.span, &decl, format!("`{} = {n}`: `{n}` is not a queue `{}` holds or is given", i.name.text, comp.name.text));
+                continue;
+            };
+            let e = self.ends.entry(owner.to_string()).or_default();
+            if which == 0 { e.0 = Some(q) } else { e.1 = Some(q) }
+        }
         // Each instance it holds.
         for m in &comp.members {
             match m {
+                Member::Instance(i) if matches!(i.name.text.as_str(), OFFERS_SENDING | OFFERS_RECEIVING) => {}
                 Member::Instance(i) => {
                     // `PaymentDesk(...) |> fails-with(desk-host)`: the component, placed.
                     let placed = self.placed(&i.call);
@@ -989,12 +1080,19 @@ impl<'a> Design<'a> {
                     if siblings.contains_key(&i.name.text) {
                         continue;
                     }
-                    let Some(uc) = self.local.get(head).copied() else {
-                        self.error(i.call.span, &decl, format!("`{head}` is not a component of this spec"));
-                        continue;
+                    let (uc, library) = match self.local.get(head).copied() {
+                        Some(c) => (c, None),
+                        None => match self.component(head) {
+                            Some((c, l)) if depth > 0 || Self::is_composite(c) => (c, l),
+                            _ => {
+                                self.error(i.call.span, &decl, format!("`{head}` is not a component of this spec"));
+                                continue;
+                            }
+                        },
                     };
-                    if uc.members.iter().any(|m| matches!(m, Member::Instance(_))) {
-                        self.error(i.call.span, &decl, "a composition inside a composition is not yet supported");
+                    let name = format!("{prefix}{}", i.name.text);
+                    if self.instances.contains_key(&name) {
+                        self.error(i.span, &decl, format!("two instances are named `{name}`"));
                         continue;
                     }
                     let mut bound = BTreeMap::new();
@@ -1007,8 +1105,8 @@ impl<'a> Design<'a> {
                         let Some(a) = given.iter().find(|a| a.label.as_deref() == Some(p.name.text.as_str())) else {
                             // An order is stated in the header and inferred at the call (SYNTAX-NOW).
                             if is_order(p) {
-                                bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{}.{}", i.name.text, p.name.text), call.span)));
-                                self.basis.inferred.push(inferred_order(&i.name.text, &p.name.text));
+                                bound.insert(p.name.text.clone(), Bound::Value(name_e(&format!("{name}.{}", p.name.text), call.span)));
+                                self.basis.inferred.push(inferred_order(&name, &p.name.text));
                                 continue;
                             }
                             self.error(call.span, &decl, format!("`{}` needs `{}`", head, p.name.text));
@@ -1018,7 +1116,25 @@ impl<'a> Design<'a> {
                             ExprKind::Name(n) if args.contains_key(n) => args[n].clone(),
                             ExprKind::Name(n) if siblings.contains_key(n) => siblings[n].clone(),
                             ExprKind::Placeholder(t) => Bound::Placeholder(t.clone()),
+                            ExprKind::Name(n) if p.ty.as_ref().is_some_and(|t| t.name.text == "Type") => Bound::Type(n.clone()),
                             _ => Bound::Value(a.value.clone()),
+                        };
+                        // An end given a connection: the queue it offers as that end.
+                        let end = p.ty.as_ref().and_then(|t| match t.name.text.as_str() {
+                            super::SENDING_END => Some("send"),
+                            super::RECEIVING_END => Some("receive"),
+                            _ => None,
+                        });
+                        let b = match (b, end) {
+                            (Bound::Inst(j), Some(end)) if self.ends.contains_key(&j) => match self.end_queue(&j, end) {
+                                Some(q) => Bound::Inst(q),
+                                None => {
+                                    let side = if end == "send" { OFFERS_SENDING } else { OFFERS_RECEIVING };
+                                    self.error(a.value.span, &decl, format!("`{}` of `{head}` is given `{j}`, which offers no {}: it names none with `{side} = ...`", p.name.text, side.replace('-', " ")));
+                                    continue;
+                                }
+                            },
+                            (b, _) => b,
                         };
                         bound.insert(p.name.text.clone(), typed_constructor(b, p));
                     }
@@ -1027,10 +1143,27 @@ impl<'a> Design<'a> {
                             self.error(a.value.span, &decl, format!("`{head}` has no parameter `{}`", a.label.clone().unwrap_or_else(|| printer::expr(&a.value))));
                         }
                     }
+                    let local = library.is_none();
+                    if Self::is_composite(uc) {
+                        // A composite inside a composite: its members are held in turn, under its
+                        // name; it keeps its own parameters, for its contracts.
+                        let before: BTreeSet<String> = self.instances.keys().cloned().collect();
+                        self.hold(uc, &bound, &name, &format!("{name}/"), depth + 1);
+                        // Placed, it places each component it holds (`Sub(...) |> fails-with(h)`).
+                        if let Some(p) = &placed {
+                            let members: Vec<String> = self.instances.iter().filter(|(k, x)| !before.contains(*k) && !self.composites.contains(*k) && x.kind == Kind::User).map(|(k, _)| k.clone()).collect();
+                            for k in members {
+                                self.wire(p, &k, HostCtx::Composition { args, siblings: &siblings }, &decl);
+                            }
+                        }
+                        self.composites.insert(name.clone());
+                        self.instances.insert(name.clone(), Inst { name: name.clone(), comp: uc, library, local, args: bound, kind: Kind::User, exts: Vec::new() });
+                        continue;
+                    }
                     self.contracts.extend(uc.satisfies.iter().map(|s| s.name.text.clone()));
-                    self.instances.insert(i.name.text.clone(), Inst { name: i.name.text.clone(), comp: uc, library: None, local: true, args: bound, kind: Kind::User, exts: Vec::new() });
+                    self.instances.insert(name.clone(), Inst { name: name.clone(), comp: uc, library, local, args: bound, kind: Kind::User, exts: Vec::new() });
                     if let Some(p) = &placed {
-                        self.wire(p, &i.name.text, HostCtx::Composition { args: &args, siblings: &siblings }, &decl);
+                        self.wire(p, &name, HostCtx::Composition { args, siblings: &siblings }, &decl);
                     }
                 }
                 Member::State(s) => self.error(s.span, &decl, "a composition holds instances and promises; its state belongs to the components it holds"),
@@ -1038,11 +1171,7 @@ impl<'a> Design<'a> {
                 _ => {}
             }
         }
-        // The composition's own parameters, for its contracts.
-        self.instances.insert(
-            self.system.clone(),
-            Inst { name: self.system.clone(), comp, library: None, local: true, args, kind: Kind::User, exts: Vec::new() },
-        );
+        self.env.pop();
     }
 
     /// The arguments of a call of `c`, each bound to an instance, a value or a type. Instances a
@@ -1075,7 +1204,7 @@ impl<'a> Design<'a> {
                     self.basis.inferred.push(inferred_order(path, &p.name.text));
                     continue;
                 }
-                if p.name.text == "delivery" && c.name.text == "Queue" {
+                if p.name.text == "delivery" && (c.name.text == "Queue" || c.name.text == super::CORE_QUEUE) {
                     self.error(call.span, decl, format!("`{}`: {DELIVERY}", printer::expr(call)));
                     return None;
                 }
@@ -1086,7 +1215,10 @@ impl<'a> Design<'a> {
             let is_type = p.ty.as_ref().is_some_and(|t| t.name.text == "Type");
             let b = if is_type {
                 match &a.value.kind {
-                    ExprKind::Name(n) => Bound::Type(n.clone()),
+                    ExprKind::Name(n) => match self.env.last().and_then(|env| env.get(n)) {
+                        Some(Bound::Type(t)) => Bound::Type(t.clone()),
+                        _ => Bound::Type(n.clone()),
+                    },
                     _ => {
                         self.error(a.value.span, decl, format!("`{}` is a type; found `{}`", p.name.text, printer::expr(&a.value)));
                         return None;
@@ -1139,6 +1271,8 @@ impl<'a> Design<'a> {
                 }
                 Some(b)
             }
+            // Inside a composite, one of its parameters: what it is bound to.
+            ExprKind::Name(n) if self.env.last().is_some_and(|env| env.contains_key(n)) => self.env.last().unwrap().get(n).cloned(),
             ExprKind::Name(n) if self.binds.iter().any(|(b, _, _)| &b.text == n) => {
                 let (b, alts, _) = *self.binds.iter().find(|(b, _, _)| &b.text == n).unwrap();
                 let alt = if alts.len() > 1 { self.chosen(&b.text)? } else { &alts[0] };
@@ -1191,6 +1325,21 @@ impl<'a> Design<'a> {
                             exts.push(pc);
                             (pc, library) = (b, lib);
                         }
+                        if std::ptr::eq(pc, &self.lib.core_queue) {
+                            for a in call_args(e) {
+                                match a.label.as_deref() {
+                                    Some("full") => {
+                                        self.error(a.value.span, decl, "a full queue takes nothing more (decided 2026-12-17): a send into it waits for room. Dropping or rejecting when full is a library process placed in front of a queue");
+                                        return None;
+                                    }
+                                    Some(l) if !pc.header().iter().any(|p| p.name.text == l) => {
+                                        self.error(a.value.span, decl, format!("`queue` has no setting `{l}`: it takes the type it carries, `capacity` and `delivery`"));
+                                        return None;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                         let args = if pc.params.is_some() { self.bind_args(pc, e, path, decl)? } else {
                             if let Some(a) = withdrawn_label(e) {
                                 self.error(a.value.span, decl, withdrawn_placement(e));
@@ -1203,6 +1352,14 @@ impl<'a> Design<'a> {
                             BTreeMap::new()
                         };
                         let local = self.local.contains_key(&pc.name.text);
+                        // A composite given as an argument (a library connection, a component
+                        // made of components): its members are held under its name.
+                        if Self::is_composite(pc) {
+                            self.hold(pc, &args, inst_name, &format!("{inst_name}/"), self.env.len().max(1));
+                            self.composites.insert(inst_name.to_string());
+                            self.instances.insert(inst_name.to_string(), Inst { name: inst_name.to_string(), comp: pc, library, local, args, kind: Kind::User, exts });
+                            return Some(Bound::Inst(inst_name.to_string()));
+                        }
                         // A component of this spec bound in the deployment that handles inputs
                         // through its own parameters (`on requests.deliver(m)`) is run as a
                         // component, as one the composition holds is (2026-12-12).
@@ -1212,7 +1369,7 @@ impl<'a> Design<'a> {
                             Kind::User
                         } else if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") {
                             Kind::Store
-                        } else if pc.name.text == "Queue" && library.as_ref().is_some_and(|(l, _)| l == "queue") {
+                        } else if (pc.name.text == "Queue" && library.as_ref().is_some_and(|(l, _)| l == "queue")) || std::ptr::eq(pc, &self.lib.core_queue) {
                             Kind::Queue
                         } else {
                             Kind::Model
@@ -1397,7 +1554,7 @@ impl<'a> Design<'a> {
     /// are its inputs, and the handlers of each must cover every message it can carry, as a
     /// `match` must cover every case.
     fn resolve_inputs(&mut self) {
-        let users: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::User && i.name != self.system).map(|i| i.name.clone()).collect();
+        let users: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::User && !self.composites.contains(&i.name)).map(|i| i.name.clone()).collect();
         for u in users {
             let inst = self.instances[&u].clone();
             let cname = inst.comp.name.text.clone();
@@ -1408,6 +1565,22 @@ impl<'a> Design<'a> {
                 }
             }
             let emitted: HashSet<(String, String)> = emitted.into_iter().collect();
+            // The end a component holds decides what it may do there (2026-12-17): send through a
+            // sending end, receive through a receiving end.
+            for p in inst.comp.header() {
+                let Some(t) = &p.ty else { continue };
+                let x = &p.name.text;
+                if t.name.text == super::RECEIVING_END {
+                    if let Some((_, y)) = emitted.iter().find(|(px, _)| px == x) {
+                        self.error(inst.comp.span, &format!("component `{cname}`"), format!("`{x}.{y}`: `{x}` is a receiving end ({}); a component sends only through a sending end", printer::type_expr(t)));
+                    }
+                }
+                if t.name.text == super::SENDING_END {
+                    if let Some(a) = inst.comp.members.iter().find_map(|m| match m { Member::Action(a) if a.on.as_ref().and_then(split_call).is_some_and(|(px, _, _)| &px == x) => Some(a), _ => None }) {
+                        self.error(a.span, &format!("component `{cname}`"), format!("`on {x}.…`: `{x}` is a sending end ({}); a component receives only through a receiving end", printer::type_expr(t)));
+                    }
+                }
+            }
             // Each connection: the parameter, the instance, its contract's events (with the
             // types of their arguments) that the component does not emit.
             let mut accepts: Vec<Connection> = Vec::new();
@@ -1593,6 +1766,17 @@ impl<'a> Design<'a> {
     /// The events a contract publishes, its own and those of the contracts it extends, each with
     /// the types of its arguments in the terms of the use (`ChannelOut(Reply)`: `deliver(m : Reply)`).
     fn contract_events(&self, ty: &TypeExpr) -> Option<Vec<Event>> {
+        // The ends of a core queue (2026-12-17): the receiving end's input is `receive`; the
+        // sending end accepts nothing.
+        let carried = || ty.args.first().map(|a| match &a.kind {
+            ExprKind::Name(n) => TypeExpr::named(nm(n, a.span)),
+            _ => TypeExpr::named(nm(&printer::expr(a), a.span)),
+        });
+        match ty.name.text.as_str() {
+            super::RECEIVING_END => return Some(vec![("receive".to_string(), vec![carried()])]),
+            super::SENDING_END => return Some(Vec::new()),
+            _ => {}
+        }
         let (k, _) = self.lib.contracts.get(&ty.name.text).copied()?;
         let mut sub: HashMap<String, String> = HashMap::new();
         for (p, a) in k.header().iter().zip(&ty.args) {
@@ -2501,7 +2685,20 @@ impl<'a> Design<'a> {
     fn published_view(&mut self, inst: &Inst<'a>, target: &Expr, view: &str, p: &Param) -> Result<ViewOf, String> {
         let shown = format!("{}.{view}", printer::expr(target));
         let ExprKind::Name(x) = &target.kind else { return Err(format!("`{shown}`: a view is read from a queue or a log the component is given")) };
-        let Some(Bound::Inst(j)) = inst.args.get(x).cloned() else { return Err(format!("`{shown}`: `{x}` is not a queue or a log `{}` is given", inst.comp.name.text)) };
+        // A composite also reads the histories of the queues it holds (`done = queue(...)`).
+        let held = || {
+            let n = if inst.name == self.system { x.clone() } else { format!("{}/{x}", inst.name) };
+            (self.composites.contains(&inst.name) && self.instances.contains_key(&n)).then_some(Bound::Inst(n))
+        };
+        let Some(Bound::Inst(j)) = inst.args.get(x).cloned().or_else(held) else { return Err(format!("`{shown}`: `{x}` is not a queue or a log `{}` is given or holds", inst.comp.name.text)) };
+        // A connection (a composite offering ends): `sent` is its sending end's, `received` its
+        // receiving end's (Q-10: every connection reads alike).
+        let j = if self.ends.contains_key(&j) {
+            let end = if view == "sent" { "send" } else { "receive" };
+            self.end_queue(&j, end).ok_or_else(|| format!("`{shown}`: `{j}` offers no {} end", if end == "send" { "sending" } else { "receiving" }))?
+        } else {
+            j
+        };
         let ji = self.instances[&j].clone();
         let from_param = p.ty.as_ref().and_then(sequence_message);
         // The instances whose own events each view holds (PRIN-10).
@@ -2516,7 +2713,23 @@ impl<'a> Design<'a> {
                 }
             }
         }
-        let consumers: BTreeSet<String> = self.handlers.iter().filter(|h| h.inst == j && h.event == "deliver").map(|h| h.comp.clone()).collect();
+        let consumers: BTreeSet<String> = self.handlers.iter().filter(|h| h.inst == j && (h.event == "deliver" || h.event == "receive")).map(|h| h.comp.clone()).collect();
+        if ji.kind == Kind::Queue && self.is_core_queue(&j) {
+            let message = self.queue_shape(&j)?.message;
+            return match view {
+                "sent" => {
+                    self.logs.insert(j.clone(), message.clone());
+                    self.laws.insert(j.clone());
+                    Ok(ViewOf { state: format!("{j}.contents"), message, owners: producers, shown })
+                }
+                "received" => {
+                    self.delivered.insert(j.clone(), message.clone());
+                    self.laws.insert(j.clone());
+                    Ok(ViewOf { state: format!("{j}.received"), message, owners: consumers, shown })
+                }
+                _ => Err(format!("`{shown}`: a queue's histories are `sent` (every send into it, in its order) and `received` (every receive from it, in its order) (2026-12-17)")),
+            };
+        }
         if ji.kind == Kind::Queue {
             let message = self.queue_shape(&j)?.message;
             return match view {
@@ -3420,7 +3633,7 @@ impl<'a> Design<'a> {
         let list = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
         let mut kept: Vec<(String, String, Option<String>)> = Vec::new();
         for (q, msg) in self.delivered.clone() {
-            kept.push((format!("{q}.delivered"), msg, Some(q)));
+            kept.push((self.received_state(&q), msg, Some(q)));
         }
         for m in self.merges.clone() {
             kept.push((m.state.clone(), m.sum.clone(), None));
@@ -3539,6 +3752,18 @@ impl<'a> Design<'a> {
         // The handlers: inputs `on x.y(...)` of components, x bound to `j`, y this action.
         let handlers: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == j && h.event == a.name.text).cloned().collect();
         let comps: Vec<String> = handlers.iter().map(|h| h.comp.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        if self.is_core_queue(j) {
+            // A core queue's receive needs a reader; its readers compete, one receiving each item
+            // (2026-12-17), each receive recording which in the step.
+            for c in &comps {
+                let mine: Vec<Handler> = handlers.iter().filter(|h| &h.comp == c).cloned().collect();
+                let many = mine.len() > 1;
+                for h in mine {
+                    self.handled_event(j, a, &h, many, &role, &decl);
+                }
+            }
+            return;
+        }
         if comps.len() > 1 {
             // Every component that handles it takes part (I/O automata: an output reaches every
             // component it is an input of), each through one of its handlers.
@@ -3822,11 +4047,13 @@ impl<'a> Design<'a> {
             }
         }
         // A queue whose `delivered` view a claim reads keeps each delivery, in order (2026-12-14).
-        if a.name.text == "deliver" && self.delivered.contains_key(j) && self.instances[j].kind == Kind::Queue {
+        let take = if self.is_core_queue(j) { "receive" } else { "deliver" };
+        if a.name.text == take && self.delivered.contains_key(j) && self.instances[j].kind == Kind::Queue {
             if let Some(p0) = a.params.first() {
                 let m = sub.get(&p0.name.text).cloned().unwrap_or_else(|| name_e(&p0.name.text, a.span));
+                let state = self.received_state(j);
                 for p in pieces.iter_mut() {
-                    p.appended.push((format!("{j}.delivered"), m.clone()));
+                    p.appended.push((state.clone(), m.clone()));
                 }
             }
         }
@@ -4293,6 +4520,9 @@ impl<'a> Design<'a> {
         let base = Piece { appended, parts: [j.clone()].into_iter().collect(), ..Default::default() };
         if ji.kind == Kind::Queue {
             let shape = self.queue_shape(&j).map_err(|x| err(span, decl, x))?;
+            if shape.core && action != "send" {
+                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`, and receives from it with `on {target}.receive`; under pull the receive is the reader's own event (2026-12-17)")));
+            }
             // Pull: the consumer takes the next message as its own event (decided 2026-12-13).
             if action == "take" {
                 if !shape.pull {
@@ -4672,7 +4902,7 @@ impl<'a> Design<'a> {
         let i = &self.instances[q];
         let message = match i.args.get("T") {
             Some(Bound::Type(t)) => t.clone(),
-            _ => return Err(format!("`{q}`: a queue names the type of message it carries (`Queue(Request, capacity: 8, full: block)`)")),
+            _ => return Err(format!("`{q}`: a queue names the type of message it carries (`queue(Request, capacity := bounded(8), delivery := push)`)")),
         };
         let capacity = match i.args.get("capacity") {
             Some(Bound::Value(Expr { kind: ExprKind::Number(n), .. })) => Some(n.parse::<u64>().map_err(|_| format!("`{q}`: capacity `{n}` is not a whole number"))?),
@@ -4686,7 +4916,9 @@ impl<'a> Design<'a> {
             Some(_) => return Err(format!("`{q}`: capacity is `bounded(n)` or `unbounded`")),
             None => return Err(format!("`{q}`: a queue states its capacity (PRIN-12)")),
         };
+        let core = std::ptr::eq(i.comp, &self.lib.core_queue);
         let full = match i.args.get("full") {
+            _ if core => "wait".to_string(),
             Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if matches!(n.as_str(), "block" | "reject" | "drop-newest" | "drop-oldest") => n.clone(),
             _ => return Err(format!("`{q}`: a queue states its full policy: `block`, `reject`, `drop-newest` or `drop-oldest` (PRIN-12)")),
         };
@@ -4698,7 +4930,7 @@ impl<'a> Design<'a> {
         if pull && capacity == Some(0) && full != "block" {
             return Err(format!("`{q}`: a pull rendezvous (capacity 0, delivery: pull) holds nothing, so a send waits for the consumer's take; its full policy is `block`, not `{full}`"));
         }
-        Ok(QueueShape { message, capacity, full, pull })
+        Ok(QueueShape { message, capacity, full, pull, core })
     }
 
     /// Each queue's state, its guarantee, and what it rests on.
@@ -4726,8 +4958,12 @@ impl<'a> Design<'a> {
                     add(self, "redeliverable", seq(&shape.message), name_e("$nil", span), false);
                 }
             }
-            if shape.pull {
+            if shape.pull && !shape.core {
                 add(self, "asked", TypeExpr::named(nm("Natural", span)), ex(ExprKind::Number("0".into()), span), false);
+            }
+            if shape.core {
+                self.core_queue_states(&q, &shape);
+                continue;
             }
             if shape.full == "block" && !shape.rendezvous() {
                 add(self, "granted", TypeExpr::named(nm("Natural", span)), ex(ExprKind::Number("0".into()), span), false);
@@ -4762,9 +4998,151 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// A core queue's own state, the check of its law where a claim reads its histories, and what
+    /// every verdict resting on it rests on (2026-12-17).
+    fn core_queue_states(&mut self, q: &str, shape: &QueueShape) {
+        let span = self.comp.span;
+        let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
+        let add = |this: &mut Self, name: &str, ty: TypeExpr, start: Expr, ghost: bool| {
+            let flat = format!("{q}.{name}");
+            this.states.insert(flat.clone(), StateRole { owner: Some(q.to_string()), ghost, ..Default::default() });
+            this.members.push(Member::State(State { ghost, store: None, name: nm(&flat, span), params: None, result: Some(ty), start: Some(start), span }));
+        };
+        // What it holds is kept by `queues` (`held`), as for every queue.
+        // The law (2026-12-17): the items received are a prefix of the items sent, with the same
+        // content. Checked, never assumed: the queue keeps, apart from what it holds, what was sent
+        // and not yet received, and each receive must take the first of those.
+        if self.laws.contains(q) {
+            add(self, "unreceived", seq(&shape.message), name_e("$nil", span), true);
+            add(self, "out-of-order", TypeExpr::named(nm("Boolean", span)), name_e("false", span), true);
+            let name = format!("{q}.received-is-a-prefix-of-sent");
+            self.claims.insert(name.clone(), ClaimOwner::Provider { binding: q.to_string(), provider: super::CORE_QUEUE.into() });
+            self.claim_texts.insert(name.clone(), format!("the items `{q}` received are a prefix of the items sent into it, with the same content (the core queue's law, 2026-12-17)"));
+            self.members.push(Member::Claim(Claim {
+                kind: ClaimKind::Guarantee,
+                name: nm(&name, span),
+                body: Some(bin(BinaryOp::Eq, name_e(&format!("{q}.out-of-order"), span), name_e("false", span))),
+                by: Vec::new(),
+                span,
+            }));
+        }
+        let cap = match shape.capacity {
+            Some(0) => "capacity 0 (a rendezvous: a send happens together with its receive, and waits for a reader otherwise; it holds nothing)".to_string(),
+            Some(n) => format!("capacity {n} (full, it takes nothing more: a send waits for room)"),
+            None => "unbounded".to_string(),
+        };
+        if shape.capacity.is_none() {
+            self.basis.provider_asserts.entry(q.to_string()).or_default().push(format!("`{q}` is an unbounded queue (PRIN-12: unbounded is a declared simplification)"));
+        }
+        // A perfect queue whose ends are in different failure domains is a stated simplification.
+        let host = |this: &Self, u: &str| this.wirings.iter().find(|w| w.member == u).map(|w| w.host.clone());
+        let mut ends: Vec<(String, Option<String>)> = Vec::new();
+        for u in self.instances.values().filter(|i| i.kind == Kind::User && !self.composites.contains(&i.name)) {
+            if u.args.values().any(|b| matches!(b, Bound::Inst(j) if j == q)) {
+                ends.push((u.name.clone(), host(self, &u.name)));
+            }
+        }
+        let domains: BTreeSet<Option<String>> = ends.iter().map(|(_, h)| h.clone()).collect();
+        if domains.len() > 1 {
+            let shown: Vec<String> = ends.iter().map(|(u, h)| match h {
+                Some(h) => format!("`{u}` (on `{h}`)"),
+                None => format!("`{u}` (on no host)"),
+            }).collect();
+            self.basis.provider_asserts.entry(q.to_string()).or_default().push(format!(
+                "`{q}` is a perfect queue between {}, in different failure domains: it never loses, duplicates, reorders or corrupts what crosses between them (a stated simplification, 2026-12-17; a rough connection is a library process between queues)",
+                crate::system::and_list(&shown)
+            ));
+        }
+        self.note(NoteKind::Assumed, span, format!(
+            "`{q}` (the core queue): a queue of `{}`, {cap}, delivery: {}; perfect: it never loses, duplicates, reorders, corrupts or invents (2026-12-17)",
+            shape.message,
+            if shape.pull { "pull" } else { "push" }
+        ));
+    }
+
+    /// The name of the state keeping what queue `q` delivered (a library queue's `delivered`) or
+    /// received (a core queue's `received`).
+    fn received_state(&self, q: &str) -> String {
+        if self.is_core_queue(q) { format!("{q}.received") } else { format!("{q}.delivered") }
+    }
+
+    /// What a send into a core queue does, as the queue's part of the sender's step: a send into
+    /// a full queue waits (it is not enabled); a rendezvous is the reader's receive, in the same
+    /// step, by one of its readers.
+    fn core_send(&mut self, q: &str, m: &Expr, shape: &QueueShape, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
+        let held = || name_e(&format!("{q}.held"), span);
+        let snoc = |l: Expr, x: &Expr| apply_e("$snoc", vec![l, x.clone()], span);
+        let law = self.laws.contains(q);
+        let unreceived = || name_e(&format!("{q}.unreceived"), span);
+        let piece = |effects: Vec<Effect>, label: &str| {
+            let mut reads = BTreeSet::new();
+            let mut writes = BTreeSet::new();
+            for e in &effects {
+                if let Effect::Assign { target, value } = e {
+                    if let Some(h) = head_name(target) {
+                        writes.insert(h.to_string());
+                    }
+                    for n in names_in(value) {
+                        if n.starts_with(&format!("{q}.")) {
+                            reads.insert(n);
+                        }
+                    }
+                }
+            }
+            Piece { effects, labels: vec![format!("{PART}{q} {label}")], reads, writes, parts: [q.to_string()].into_iter().collect(), ..Default::default() }
+        };
+        let mut out = Vec::new();
+        match shape.capacity {
+            Some(0) => {
+                let mut effects = Vec::new();
+                if law {
+                    // Sent and received in one event: the item received must be the first unreceived.
+                    let after = snoc(unreceived(), m);
+                    effects.push(assign(name_e(&format!("{q}.out-of-order"), span), bin(BinaryOp::Or, name_e(&format!("{q}.out-of-order"), span), bin(BinaryOp::NotEq, apply_e("$first", vec![after.clone()], span), apply_e("some", vec![m.clone()], span)))));
+                    effects.push(assign(unreceived(), apply_e("$tail", vec![after], span)));
+                }
+                let takes = self.delivered_now(q, m, decl, span)?;
+                if takes.is_empty() {
+                    // No reader: the send waits for ever.
+                    let mut p = piece(Vec::new(), "waits for a reader");
+                    p.waits.push((name_e("false", span), Trailing::Wait(q.to_string())));
+                    out.push(p);
+                }
+                for t in takes {
+                    let mut p = piece(effects.clone(), "hands it over");
+                    if self.delivered.contains_key(q) {
+                        p.appended.push((self.received_state(q), m.clone()));
+                    }
+                    out.push(p.join(&t));
+                }
+            }
+            None => {
+                let mut effects = vec![assign(held(), snoc(held(), m))];
+                if law {
+                    effects.push(assign(unreceived(), snoc(unreceived(), m)));
+                }
+                out.push(piece(effects, "takes it"));
+            }
+            Some(n) => {
+                let mut effects = vec![assign(held(), snoc(held(), m))];
+                if law {
+                    effects.push(assign(unreceived(), snoc(unreceived(), m)));
+                }
+                let mut p = piece(effects, "takes it");
+                p.reads.insert(format!("{q}.held"));
+                p.waits.push((bin(BinaryOp::Lt, apply_e("$length", vec![held()], span), ex(ExprKind::Number(n.to_string()), span)), Trailing::Wait(q.to_string())));
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+
     /// What a send into queue `q` does, as the queue's part of the producer's step.
     fn queue_send(&mut self, q: &str, m: &Expr, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
         let shape = self.queue_shape(q).map_err(|x| err(span, decl, x))?;
+        if shape.core {
+            return self.core_send(q, m, &shape, decl, span);
+        }
         let held = || name_e(&format!("{q}.held"), span);
         let granted = || name_e(&format!("{q}.granted"), span);
         let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
@@ -4894,9 +5272,12 @@ impl<'a> Design<'a> {
     /// A rendezvous: the consumer's handler of `q.deliver` for message `m`, as part of the
     /// producer's step. The message's shape must decide which handler takes it.
     fn delivered_now(&mut self, q: &str, m: &Expr, decl: &str, span: Span) -> Result<Vec<Piece>, ElabError> {
-        let hs: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == q && h.event == "deliver").cloned().collect();
+        let core = self.is_core_queue(q);
+        let event = if core { "receive" } else { "deliver" };
+        let hs: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == q && h.event == event).cloned().collect();
         if hs.is_empty() {
-            return Ok(vec![Piece::default()]);
+            // A core rendezvous with no reader: nothing takes the item, so the send waits.
+            return Ok(if core { Vec::new() } else { vec![Piece::default()] });
         }
         // Every component that handles the queue's deliveries takes part (I/O automata: an
         // output reaches every component it is an input of), each through its first handler
@@ -4923,13 +5304,13 @@ impl<'a> Design<'a> {
             let f = |n: &str| binds.get(n).cloned();
             let effects: Vec<Effect> = h.action.effect_list().iter().map(|e| self.subst_effect(e, &mut Vec::new(), &f)).collect();
             let a = Action { params: Vec::new(), effects: Some(effects), on: None, with: None, guard: Vec::new(), ..h.action.clone() };
-            let bdecl = format!("`on {}.deliver` of `{}`", h.via, h.comp);
+            let bdecl = format!("`on {}.{event}` of `{}`", h.via, h.comp);
             let mut takes = self.body(&h.comp, &a, &[], &bdecl)?;
             for t in takes.iter_mut() {
                 t.parts.insert(h.comp.clone());
                 if t.nothing {
                     t.labels.insert(0, format!("{PART}{} ignores it", h.comp));
-                    t.ignored.push(format!("`{}` ignores `{q}.deliver` where its handler takes a `()` arm", h.comp));
+                    t.ignored.push(format!("`{}` ignores `{q}.{event}` where its handler takes a `()` arm", h.comp));
                 } else {
                     t.labels.insert(0, format!("{PART}{}", h.comp));
                 }
@@ -4937,7 +5318,8 @@ impl<'a> Design<'a> {
             lists.push(takes);
         }
         // A receiver ignoring the message does not make the sender's step one that does nothing.
-        let mut out = product(lists, decl, span)?;
+        // A core queue's readers compete (2026-12-17): one of them receives each item.
+        let mut out = if core { lists.into_iter().flatten().collect() } else { product(lists, decl, span)? };
         for p in out.iter_mut() {
             p.nothing = false;
         }
@@ -4961,6 +5343,20 @@ impl<'a> Design<'a> {
         let mk = |name: &str, params: Vec<Param>, guard: Vec<Expr>, effects: Vec<Effect>| Action { name: nm(name, span), params, on: None, with: None, guard, effects: Some(effects), span };
         let mut out = Vec::new();
         let held = name_e(&format!("{q}.held"), span);
+        if shape.core {
+            if shape.capacity != Some(0) {
+                let guard = vec![bin(BinaryOp::Eq, apply_e("$first", vec![held.clone()], span), apply_e("some", vec![m()], span))];
+                let mut effects = vec![assign(held.clone(), apply_e("$tail", vec![held.clone()], span))];
+                if self.laws.contains(q) {
+                    let un = name_e(&format!("{q}.unreceived"), span);
+                    let ooo = name_e(&format!("{q}.out-of-order"), span);
+                    effects.push(assign(ooo.clone(), bin(BinaryOp::Or, ooo, bin(BinaryOp::NotEq, apply_e("$first", vec![un.clone()], span), apply_e("some", vec![m()], span)))));
+                    effects.push(assign(un.clone(), apply_e("$tail", vec![un], span)));
+                }
+                out.push(mk("receive", param(), guard, effects));
+            }
+            return out;
+        }
         if shape.capacity != Some(0) {
             let mut guard = vec![bin(BinaryOp::Eq, apply_e("$first", vec![held.clone()], span), apply_e("some", vec![m()], span))];
             let mut effects = vec![assign(held.clone(), apply_e("$tail", vec![held.clone()], span))];
@@ -5278,7 +5674,7 @@ impl<'a> Design<'a> {
         let alone: Vec<String> = self
             .instances
             .values()
-            .filter(|i| i.name != self.system && !hosts.contains(&i.name) && !self.wirings.iter().any(|w| w.member == i.name))
+            .filter(|i| !self.composites.contains(&i.name) && !self.is_core_queue(&i.name) && !hosts.contains(&i.name) && !self.wirings.iter().any(|w| w.member == i.name))
             .filter(|i| i.kind != Kind::User || !hosts.is_empty())
             .map(|i| format!("`{}`", i.name))
             .collect();

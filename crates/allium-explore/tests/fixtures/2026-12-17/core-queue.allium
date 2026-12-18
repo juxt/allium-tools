@@ -1,0 +1,77 @@
+-- FIXTURE (allium-tools), 2026-12-17: the core queue (decided 2026-12-17: one-way, perfect, first in first out;
+-- operations `send` and `receive`, histories `sent` and `received`). A producer sends each item once into `q`; a
+-- consumer receives. The pipeline promises, over the queue's two histories, that nothing is invented and that what
+-- arrives arrives in order with nothing lost before it. The tests vary the queue and put library-style processes
+-- between perfect queues. Ends and the connection form are provisional (`frontier/increments/provisional-names.md`).
+@[check small := 2]
+@[check small := 2]
+entity Item
+type Msg = item(i : Item)
+
+contract Delivery(sent : Sequence(Event(Msg)), got : Sequence(Event(Msg)))
+  guarantee nothing-invented :
+    got |> all(e -> sent |> contains(x -> x == e))
+
+  guarantee in-order-without-loss :
+    got |> all(e -> sent |> take-while(x -> x != e) |> all(x -> got |> contains(y -> y == x)))
+end
+
+component Producer(out : SendingEnd(Msg))
+  state done(i : Item) : Boolean := false
+
+  action send
+    i -> when done(i) == false
+         then out.send(item(i)),
+              done(i) := true
+         end
+  end
+end
+
+component Consumer(inbox : ReceivingEnd(Msg))
+  state got : Natural := 0
+
+  on inbox.receive
+    item(_) -> got := 1
+  end
+end
+
+-- A process that may lose what it holds: between two perfect queues it makes a lossy connection.
+component Lossy(input : ReceivingEnd(Msg), output : SendingEnd(Msg))
+  state holding : Msg? := none
+
+  on input.receive
+    m -> holding := some(m)
+  end
+
+  action forward
+    m -> when holding == some(m)
+         then output.send(m),
+              holding := none
+         end
+  end
+
+  action lose
+    m -> when holding == some(m)
+         then holding := none
+         end
+  end
+end
+
+-- A connection made of a process between two rendezvous queues; it offers `a`'s sending end and `b`'s receiving end.
+component LossyLink
+  a = queue(Msg, capacity := bounded(0), delivery := push)
+  b = queue(Msg, capacity := bounded(0), delivery := push)
+  medium = Lossy(input := a, output := b)
+  sending-end = a
+  receiving-end = b
+end
+
+component Pipeline(q : Queue(Msg))
+  satisfies Delivery(sent := q.sent, got := q.received)
+
+  producer = Producer(out := q)
+  consumer = Consumer(inbox := q)
+end
+
+@[check small := 6]
+def production = Pipeline(q := queue(Msg, capacity := bounded(1), delivery := push))

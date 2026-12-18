@@ -109,11 +109,13 @@ pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
             _ => None,
         }
     }
-    let components: HashSet<String> = std::iter::once(&*spec)
+    let mut components: HashSet<String> = std::iter::once(&*spec)
         .chain(libs.iter().map(|l| &l.spec))
         .flat_map(|s| s.items.iter())
         .filter_map(|i| if let Item::Component(c) = i { Some(c.name.text.clone()) } else { None })
         .collect();
+    // The core queue (2026-12-17) is a component the tool runs.
+    components.insert(crate::compose::CORE_QUEUE.to_string());
     let top: HashMap<String, Expr> = spec
         .items
         .iter()

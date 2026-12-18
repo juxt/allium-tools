@@ -1,0 +1,47 @@
+-- FIXTURE (allium-tools), 2026-12-17: a composition inside a composition. `Stage` holds a producer and a consumer
+-- joined by the queue it is given, and promises `Once` over what the queue delivered; `Pipeline` holds a `Stage`.
+-- The stage's promise is checked against its members, which are named under it (`stage/producer`).
+import queue refer [SteadyQueue, QueueIn, QueueOut, FifoQueue]
+
+@[check small := 2]
+@[check small := 2]
+entity Item
+type Msg = order(o : Item)
+
+contract Once(got : Sequence(Event(Msg)))
+  guarantee each-at-most-once :
+    Item |> all(o -> got |> filter(x -> x.o == o) |> count <= 1)
+end
+
+component Producer(out : QueueIn(Msg))
+  state sent(o : Item) : Boolean := false
+
+  action send
+    o -> when sent(o) == false
+         then out.send(order(o)),
+              sent(o) := true
+         end
+  end
+end
+
+component Consumer(inbox : QueueOut(Msg))
+  state seen : Natural := 0
+
+  on inbox.deliver
+    order(_) -> seen := 1
+  end
+end
+
+component Stage(q : FifoQueue(Msg))
+  satisfies Once(got := q.delivered)
+
+  producer = Producer(out := q)
+  consumer = Consumer(inbox := q)
+end
+
+component Pipeline(q : FifoQueue(Msg))
+  stage = Stage(q := q)
+end
+
+@[check small := 8]
+def production = Pipeline(q := SteadyQueue(Msg, capacity := bounded(1), full := drop-newest, delivery := push))
