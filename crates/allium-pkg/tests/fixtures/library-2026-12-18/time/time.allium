@@ -183,10 +183,11 @@ component AgreeingClock extends SkewingClock as a
   asserts loses-nothing : never(a.loses)
 end
 
--- An opt-in bound on how long a component takes to come back (decided 2026-12-18): its `recover` comes within `bound`
--- of `clock`'s ticks after its crash stopped it. An assumption, kept by no one in the model: every verdict resting on
--- it lists it, with a run that breaks the claim when restarting takes longer. A component states it by taking on this
--- contract with its own clock. Spelling provisional.
+-- An opt-in bound on how long a component takes to come back (decided 2026-12-18): it restarts by itself within
+-- `bound` of `clock`'s ticks once its machine runs again, its own promise assuming a perfect environment. The machine
+-- interferes from outside: while it is down nothing is counted, so it delays or prevents the restart. An assumption,
+-- kept by no one in the model: every verdict resting on it lists it, with a run that breaks the claim when restarting
+-- takes longer. A component states it by taking on this contract with its own clock. Spelling provisional.
 contract RestartsWithin(clock : Clock, bound : Natural)
   extends Recoverable as r
   on recover starts within(clock.ticks, bound)

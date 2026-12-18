@@ -1,5 +1,5 @@
-//! Specimen 04 with downtime (allium-rnd `DECISIONS.md` 2026-12-18, R2), on the libraries of
-//! `race_04_2026_12_14.rs` (network 6).
+//! Specimen 04 with downtime (allium-rnd `DECISIONS.md` 2026-12-18, R2) and its assumptions shown
+//! with what breaks them (R1), on the libraries of `race_04_2026_12_14.rs` (network 6).
 //!
 //! As written, the desk, its scratch store and its timer take on `Crashable` only: a crash of
 //! `desk-machine` stops them for the rest of the run. A variant here makes each of them
@@ -114,13 +114,37 @@ fn as_written_the_desk_stays_down_after_its_host_crashes() {
     }
 }
 
-/// With the desk recoverable, it sends again only after its host recovers: the bound breaks
-/// across a crash and a recovery, a run one step longer than the one through an instant restart.
+/// With the desk recoverable, it restarts by itself once its host runs again, and only then.
 #[test]
 fn recoverable_the_desk_sends_again_only_after_its_host_recovers() {
     let l = ledger(&recoverable_spec(), &recoverable_libraries, "fast", Some(6));
     let h = l.human();
-    assert!(h.contains("`desk` starts again with its `recover` when `desk-machine.recovers` happens, after an unknown time, possibly never"), "{h}");
+    assert!(h.contains("`desk` restarts by itself with its `recover` once `desk-machine` runs again (`desk-machine.recovers`), after an unknown time, possibly never"), "{h}");
     let e = l.entries.iter().find(|e| e.name == "answered-or-given-up" && !e.cells.is_empty()).unwrap();
     assert_eq!(e.cells[0].word, Word::Fails, "{h}");
+}
+
+/// R1: each claim that does not fail rests on the default failure model; re-checked with members
+/// stopping on their own as well, and each verdict says what breaks without it, or that it holds
+/// without it (and then does not list it).
+#[test]
+fn every_search_verdict_shows_what_breaks_without_the_failure_model() {
+    let l = ledger(SPEC, &same, "fast", Some(6));
+    let h = l.human();
+    assert!(h.contains("assumptions re-checked without each (decided 2026-12-18, R1)"), "{h}");
+    for name in ["debited-at-most-once", "same-key-same-answer", "idempotent"] {
+        let e = l.entries.iter().find(|e| e.name == name && !e.cells.is_empty()).unwrap();
+        for c in &e.cells {
+            assert!(!c.breaking.is_empty(), "{name}: no re-check shown\n{h}");
+            for b in &c.breaking {
+                assert!(b.assumption.contains("\"together\" on `"), "{name}: {}", b.assumption);
+                match &b.run {
+                    // A run that breaks the claim: it takes a member's stop on its own.
+                    Some(t) => assert!(t.summary.contains(" (alone)"), "{name}: {}", t.summary),
+                    // It holds without it: not listed among what the verdict rests on.
+                    None => assert!(!c.rests_on.iter().any(|r| r.starts_with("failure model") && b.assumption.contains(r.split('`').nth(1).unwrap_or("-"))), "{name}: {:?}", c.rests_on),
+                }
+            }
+        }
+    }
 }

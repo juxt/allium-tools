@@ -2213,6 +2213,20 @@ impl<'a> Design<'a> {
     /// states a restart bound, how many of the bound's events have passed while it is down.
     fn readiness_states(&mut self) {
         let span = self.comp.span;
+        let machines: BTreeSet<String> = self.wirings.iter().filter(|w| matches!(w.readiness, Some(Readiness::Starts { .. })) && self.stoppable.contains(&w.member)).map(|w| w.host.clone()).collect();
+        for h in machines {
+            let running = format!("{h}.$running");
+            self.states.insert(running.clone(), StateRole { owner: Some(h.clone()), ..Default::default() });
+            self.members.push(Member::State(State {
+                ghost: false,
+                store: None,
+                name: nm(&running, span),
+                params: None,
+                result: Some(TypeExpr::named(nm("Boolean", span))),
+                start: Some(name_e("true", span)),
+                span,
+            }));
+        }
         let members: Vec<String> = self.stoppable.iter().cloned().collect();
         for m in members {
             let owner = self.instances.get(&m).filter(|i| i.kind == Kind::Model).map(|_| m.clone());
@@ -4835,17 +4849,32 @@ impl<'a> Design<'a> {
             let drop = dropped();
             let split = self.restart_bounds.iter().find(|b| b.instance == pa.binding && b.event == pa.action && self.stoppable.contains(&b.member) && drop != Some(Dropped::RestartBound(b.member.clone())) && !p.labels.iter().any(|l| l == &format!("$bound {}", b.member))).cloned();
             if let Some(b) = split {
+                // The member's promise, kept while its machine runs (a perfect environment); a
+                // machine that is down interferes: then nothing is counted and nothing waits.
                 let up = name_e(&format!("{}.$ready", b.member), span);
                 let waited = name_e(&format!("{}.$waited", b.member), span);
+                let machines: BTreeSet<String> = self.wirings.iter().filter(|w| w.member == b.member && matches!(w.readiness, Some(Readiness::Starts { .. }))).map(|w| w.host.clone()).collect();
+                let running = |v: bool| -> Vec<Expr> { machines.iter().map(|h| bin(BinaryOp::Eq, name_e(&format!("{h}.$running"), span), name_e(if v { "true" } else { "false" }, span))).collect() };
+                let tag = format!("$bound {}", b.member);
                 let mut when_up = p.clone();
-                when_up.labels.push(format!("$bound {}", b.member));
+                when_up.labels.push(tag.clone());
                 when_up.guards.insert(0, bin(BinaryOp::Eq, up.clone(), name_e("true", span)));
+                self.add_step(format!("{name} [{} up]", b.member), when_up, role.clone(), span);
+                for h in &machines {
+                    let mut machine_down = p.clone();
+                    machine_down.labels.push(tag.clone());
+                    machine_down.guards.insert(0, bin(BinaryOp::Eq, name_e(&format!("{h}.$running"), span), name_e("false", span)));
+                    machine_down.guards.insert(0, bin(BinaryOp::Eq, up.clone(), name_e("false", span)));
+                    self.add_step(format!("{name} [{} down, `{h}` down]", b.member), machine_down, role.clone(), span);
+                }
                 let mut when_down = p.clone();
-                when_down.labels.push(format!("$bound {}", b.member));
+                when_down.labels.push(tag);
                 when_down.guards.insert(0, bin(BinaryOp::Lt, waited.clone(), b.bound.clone()));
+                for g in running(true) {
+                    when_down.guards.insert(0, g);
+                }
                 when_down.guards.insert(0, bin(BinaryOp::Eq, up, name_e("false", span)));
                 when_down.effects.push(Effect::Assign { target: waited.clone(), value: bin(BinaryOp::Add, waited, ex(ExprKind::Number("1".into()), span)) });
-                self.add_step(format!("{name} [{} up]", b.member), when_up, role.clone(), span);
                 self.add_step(format!("{name} [{} down]", b.member), when_down, role, span);
                 return;
             }
@@ -5630,6 +5659,13 @@ impl<'a> Design<'a> {
                 for w in &ws {
                     functions.insert(w.function.clone());
                     members_all.insert(w.member.clone());
+                    // The machine running again (decided 2026-12-18, "the component promises, the
+                    // world interferes"): the member restarts by itself, in a step of its own.
+                    if matches!(w.readiness, Some(Readiness::Starts { .. })) && self.stoppable.contains(&w.member) {
+                        effects.extend(self.readiness_effects(w, span));
+                        how.push(format!("`{}` ({}) may restart by itself from then on", w.member, self.instances[&w.member].comp.name.text));
+                        continue;
+                    }
                     match self.member_input(&w.member, &w.input) {
                         Ok((es, what)) => {
                             effects.extend(es);
@@ -5685,6 +5721,7 @@ impl<'a> Design<'a> {
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
         }
+        self.restarts_by_themselves(span);
         // Opt-in restart bounds, each an assumption a verdict rests on (2026-12-18).
         {
             for b in self.restart_bounds.clone() {
@@ -5692,7 +5729,7 @@ impl<'a> Design<'a> {
                     continue;
                 }
                 let x = format!(
-                    "`{}` starts again within {} of `{}.{}` after it stops (stated by `{}`: `{}`; an assumption, not kept by anything in the model)",
+                    "`{}` restarts within {} of `{}.{}` while its machine runs (its own promise, assuming a perfect environment; stated by `{}`: `{}`; not kept by anything in the model)",
                     b.member, printer::expr(&b.bound), b.instance, b.event, b.contract, b.written
                 );
                 self.basis.droppable.push((format!("restart bound (opt-in): {x}"), Dropped::RestartBound(b.member.clone())));
@@ -5718,15 +5755,27 @@ impl<'a> Design<'a> {
     fn readiness_effects(&self, w: &Wiring, span: Span) -> Vec<Effect> {
         let m = &w.member;
         let ready = name_e(&format!("{m}.$ready"), span);
+        let running = name_e(&format!("{}.$running", w.host), span);
+        let machine_restarts = self.wirings.iter().any(|x| x.host == w.host && matches!(x.readiness, Some(Readiness::Starts { .. })) && self.stoppable.contains(&x.member));
         match &w.readiness {
             Some(Readiness::Stops) => {
                 let mut out = vec![Effect::Assign { target: ready, value: name_e("false", span) }];
+                if machine_restarts {
+                    out.push(Effect::Assign { target: running, value: name_e("false", span) });
+                }
                 if self.restart_bounds.iter().any(|b| &b.member == m) && dropped() != Some(Dropped::RestartBound(m.clone())) {
                     out.push(Effect::Assign { target: name_e(&format!("{m}.$waited"), span), value: ex(ExprKind::Number("0".into()), span) });
                 }
                 out
             }
-            Some(Readiness::Starts { .. }) if self.stoppable.contains(m) => vec![Effect::Assign { target: ready, value: name_e("true", span) }],
+            // The machine runs again; the bound's count starts again from here.
+            Some(Readiness::Starts { .. }) if self.stoppable.contains(m) => {
+                let mut out = vec![Effect::Assign { target: running, value: name_e("true", span) }];
+                if self.restart_bounds.iter().any(|b| &b.member == m) && dropped() != Some(Dropped::RestartBound(m.clone())) {
+                    out.push(Effect::Assign { target: name_e(&format!("{m}.$waited"), span), value: ex(ExprKind::Number("0".into()), span) });
+                }
+                out
+            }
             _ => Vec::new(),
         }
     }
@@ -5745,8 +5794,8 @@ impl<'a> Design<'a> {
             let bound = self.restart_bounds.iter().find(|b| &b.member == m).filter(|_| dropped() != Some(Dropped::RestartBound(m.clone())));
             parts.push(match (start, bound) {
                 (None, _) => format!("`{m}` is never started again (nothing wired gives it an input that starts it): after its `{}` it stays down for the rest of the run", stop.input),
-                (Some(s), None) => format!("`{m}` starts again with its `{}` when `{}.{}` happens, after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18)", s.input, s.host, s.event),
-                (Some(s), Some(b)) => format!("`{m}` starts again with its `{}` when `{}.{}` happens, assumed {} after it stops (an opt-in restart bound stated by `{}`: `{}`)", s.input, s.host, s.event, format_args!("within {} of `{}.{}`", printer::expr(&b.bound), b.instance, b.event), b.contract, b.written),
+                (Some(s), None) => format!("`{m}` restarts by itself with its `{}` once `{}` runs again (`{}.{}`), after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18); while `{}` is down it cannot", s.input, s.host, s.host, s.event, s.host),
+                (Some(s), Some(b)) => format!("`{m}` restarts by itself with its `{}` within {} of `{}.{}` once `{}` runs again (`{}.{}`): its own promise, assuming a perfect environment (an opt-in restart bound stated by `{}`: `{}`); `{}` interferes from outside, delaying the restart while it is down, or preventing it", s.input, printer::expr(&b.bound), b.instance, b.event, s.host, s.host, s.event, b.contract, b.written, s.host),
             });
         }
         if stopped.is_empty() {
@@ -5757,6 +5806,33 @@ impl<'a> Design<'a> {
             "from its crash until something starts it, {who} is on but not ready: it takes no steps, its inputs wait in their queues (or are refused when a bounded queue is full), and it misses other components' events, while the rest of the system carries on (downtime, decided 2026-12-18). {}",
             parts.join("; ")
         )
+    }
+
+    /// Each stopped member with an input that starts it restarts by itself (decided 2026-12-18:
+    /// "the component promises, the world interferes"), in a step of its own, while every machine
+    /// it is placed to restart with runs: a machine that stays down delays the restart, or prevents
+    /// it. When, it does not say (unknown by default, possibly never), unless it states a bound.
+    fn restarts_by_themselves(&mut self, span: Span) {
+        let starts: Vec<Wiring> = self.wirings.iter().filter(|w| matches!(w.readiness, Some(Readiness::Starts { .. })) && self.stoppable.contains(&w.member)).cloned().collect();
+        let members: BTreeSet<String> = starts.iter().map(|w| w.member.clone()).collect();
+        for m in members {
+            let ws: Vec<&Wiring> = starts.iter().filter(|w| w.member == m).collect();
+            let input = ws[0].input.clone();
+            let Ok((mut effects, _)) = self.member_input(&m, &input) else { continue };
+            effects.push(Effect::Assign { target: name_e(&format!("{m}.$ready"), span), value: name_e("true", span) });
+            let mut guards = vec![bin(BinaryOp::Eq, name_e(&format!("{m}.$ready"), span), name_e("false", span))];
+            for h in ws.iter().map(|w| w.host.clone()).collect::<BTreeSet<_>>() {
+                guards.push(bin(BinaryOp::Eq, name_e(&format!("{h}.$running"), span), name_e("true", span)));
+            }
+            let inst = &self.instances[&m];
+            let role = StepRole::Provider(ProviderAction { binding: m.clone(), provider: inst.comp.name.text.clone(), action: input.clone() });
+            let name = format!("{m}.{input} (restarts)");
+            let piece = Piece { guards, effects, ..Default::default() };
+            self.add_step(name.clone(), piece, role, span);
+            if let Some(ps) = self.basis.participants.get_mut(&name) {
+                ps.push(m.clone());
+            }
+        }
     }
 
     /// R1's re-check without "together": each member a wired input stops may also stop on its own,

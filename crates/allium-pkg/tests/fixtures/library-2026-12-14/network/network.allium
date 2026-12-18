@@ -47,8 +47,10 @@ contract Crashable
 end
 
 -- A component that can come back after a crash (decided 2026-12-17, question 2: recovery is a library contract, not a
--- magic `on recover`). It says what it holds when it comes back. How long that takes is unknown, possibly for ever
--- (decided 2026-12-18): a bound is opt-in (`time`'s `RestartsWithin`).
+-- magic `on recover`). It says what it holds when it comes back. It restarts by itself, once the machine it is placed
+-- to recover with runs again; the machine interferes from outside, delaying or preventing the restart. How long the
+-- component takes is unknown, possibly for ever (decided 2026-12-18): a bound is its own opt-in promise (`time`'s
+-- `RestartsWithin`).
 contract Recoverable
   extends Crashable as c
   on recover starts
@@ -61,7 +63,7 @@ component FailsWith(member : Crashable, host : Host)
   end
 end
 
--- A member that recovers with its host: it takes `recover` in the step its host recovers.
+-- A member that recovers with its host: once its host recovers, it may restart by itself (taking `recover`).
 component RecoversWith(member : Recoverable, host : Host)
   on host.recovers
     () -> member.recover
