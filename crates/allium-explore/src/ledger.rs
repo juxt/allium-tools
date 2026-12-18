@@ -907,6 +907,10 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
                 let wanted = |c: &crate::model::ClaimModel| t.contains(&c.name);
                 let proved: crate::explore::Proved = search_everything(&model).into_iter().map(|(a, v)| (a, v.iter().zip(&model.claims).map(|(_, c)| !wanted(c)).collect())).collect();
                 let mut scope = opts.scope.clone();
+                // The re-checks share one deadline across every design (their cost stays practical).
+                if let Some(end) = RECHECK_DEADLINE.with(|x| x.get()) {
+                    scope.time_cap = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+                }
                 scope.stop_when_found = model.live.is_empty()
                     && model.probs.is_empty()
                     && model.claims.iter().filter(|c| wanted(c)).all(|c| c.after.is_none() && c.pairs.is_empty() && !matches!(c.role, allium_elab::ClaimRole::Liveness | allium_elab::ClaimRole::TwoRun));
@@ -990,6 +994,8 @@ thread_local! {
     static RECHECKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The claims a re-check searches (those resting on the dropped assumption).
     static RECHECK_TARGETS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// When the re-check of one assumption must end, across every design it searches.
+    static RECHECK_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// The assumption a re-check drops, in a few words, for "without ...".
@@ -1036,7 +1042,9 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
         let targets: Vec<String> = ledger.entries.iter().filter(|e| e.cells.iter().any(|v| v.rests_on.contains(text) && !matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted))).map(|e| e.name.clone()).collect();
         RECHECKING.with(|x| x.set(true));
         RECHECK_TARGETS.with(|x| *x.borrow_mut() = Some(targets));
+        RECHECK_DEADLINE.with(|x| x.set(Some(Instant::now() + cap)));
         let variant = with_dropped(Some(d.clone()), || run_with_engine(src, &capped, req, engine));
+        RECHECK_DEADLINE.with(|x| x.set(None));
         RECHECK_TARGETS.with(|x| *x.borrow_mut() = None);
         RECHECKING.with(|x| x.set(false));
         let variant = match variant {
