@@ -44,7 +44,7 @@ fn run(src: &str) -> Result<Ledger, Vec<String>> {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None };
+    let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false };
     let req = Request { scope: Some("fast".into()), ..Request::default() };
     run_with(src, &opts, &req)
 }
@@ -108,7 +108,7 @@ fn pipeline(src: &str) -> Result<Ledger, Vec<String>> {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None };
+    let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false };
     run_with(src, &opts, &Request { scope: Some("small".into()), ..Request::default() })
 }
 

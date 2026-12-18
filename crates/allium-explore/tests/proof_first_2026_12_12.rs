@@ -29,7 +29,7 @@ fn quick() -> &'static Ledger {
     static L: OnceLock<Ledger> = OnceLock::new();
     L.get_or_init(|| {
         let src: String = SPEC.lines().filter(|l| !l.starts_with("import ")).collect::<Vec<_>>().join("\n");
-        let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None, record: None };
+        let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None, record: None, no_recheck: false };
         let req = Request { scope: Some("quick".into()), ..Request::default() };
         run_with(&src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
     })

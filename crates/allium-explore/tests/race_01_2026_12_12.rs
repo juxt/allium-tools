@@ -37,7 +37,7 @@ fn options() -> Options {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    Options { scope, proofs: vec![], libraries, imports: None, record: None }
+    Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false }
 }
 
 fn ledger(src: &str, db: Option<&str>, steps: Option<u32>) -> Ledger {
@@ -183,6 +183,9 @@ fn how_the_search_runs_changes_nothing_it_finds() {
     let run = |how: &dyn Fn(&mut Scope)| {
         let mut opts = options();
         how(&mut opts.scope);
+        // What is compared is how the search runs; the re-check without each assumption (R1) has a
+        // time limit of its own, so it is left out here.
+        opts.no_recheck = true;
         let req = Request { scope: Some("two-tellers".into()), ..Request::default() };
         let l = run_with(SPEC, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
         let h = l.human();

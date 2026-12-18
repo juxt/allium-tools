@@ -63,6 +63,10 @@ pub struct Scope {
     /// of pairs of runs, where nothing tells the two apart ([`crate::explore`]; on by default,
     /// off only to check it).
     pub walk_graph: bool,
+    /// Stop an exploration once every claim it checks has a violation (R1's re-check without an
+    /// assumption: a hunt for one breaking run). Off by default; set only where no claim checked
+    /// needs the whole graph (no runs ending in a loop, no pairs of runs, no probabilities).
+    pub stop_when_found: bool,
     /// Threads exploring instances at once (`--jobs`); `None` is one per core, up to
     /// [`MAX_JOBS`]. The ledger is the same whatever the number.
     pub jobs: Option<usize>,
@@ -96,6 +100,7 @@ impl Default for Scope {
             memo: crate::memo::MemoMode::On,
             merge_unread: true,
             walk_graph: true,
+            stop_when_found: false,
             jobs: None,
             spike: crate::spike::Spike::default(),
         }

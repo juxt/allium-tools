@@ -1470,6 +1470,11 @@ fn bfs(
     let run_limit = crate::por::RUN as u8;
     while let Some((label, id)) = frontier.pop() {
         popped = popped.wrapping_add(1);
+        // A hunt for one breaking run (R1): every claim checked here has one.
+        if scope.stop_when_found && claimed.iter().any(|c| *c) && claimed.iter().zip(&found).all(|(c, f)| !*c || *f) {
+            count_states(cell, pass, nodes.len());
+            return Ok(());
+        }
         if popped.is_multiple_of(256) && Instant::now() > pass.deadline {
             let msg = format!("the time cap ({} s) was hit within an exploration", scope.time_cap.as_secs());
             if !cell.capped.contains(&msg) {

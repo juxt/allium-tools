@@ -22,7 +22,7 @@ fn options() -> Options {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None }
+    Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false }
 }
 
 fn run(src: &str, scope: &str) -> Result<Ledger, Vec<String>> {

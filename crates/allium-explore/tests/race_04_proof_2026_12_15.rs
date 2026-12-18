@@ -115,7 +115,8 @@ struct Expect;
 const WINDOWED_EXPECT: Expect = Expect;
 impl Expect {
     fn check(&self, proof: &str, h: &str) {
-        assert!(proof.contains("proved for every size by the proof `debits-follow-the-window`, which satisfies `Invariant(PaymentServer, debited-at-most-once-within-window)`"), "{proof}\n{h}");
+        // "proved, assuming": the default failure model is an assumption (decided 2026-12-18, R1).
+        assert!(proof.contains("proved, assuming what the verdict lists, for every size by the proof `debits-follow-the-window`, which satisfies `Invariant(PaymentServer, debited-at-most-once-within-window)`"), "{proof}\n{h}");
         assert!(proof.contains("`init`, `step` and `complete` each proved, and the proof's value checked by the proof kernel"), "{proof}");
         assert!(!h.contains("SOUNDNESS BUG"), "{h}");
     }

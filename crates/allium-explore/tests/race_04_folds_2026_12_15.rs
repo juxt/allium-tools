@@ -91,13 +91,16 @@ fn the_fold_proof_closes_on_the_reference_04() {
     let h = l.human();
     for claim in ["debited-at-most-once-within-window", "debits-follow-the-fold"] {
         let e = claim_entry(&l, claim);
+        // Proved, assuming the default failure model the proof's model rests on (decided
+        // 2026-12-18, R1: the fail-stop default is an assumption like any other).
         for c in &e.cells {
-            assert_eq!(c.word, Word::Holds, "{claim}: {}\n{h}", c.proof);
+            assert_eq!(c.word, Word::HoldsAssuming, "{claim}: {}\n{h}", c.proof);
+            assert!(c.assuming.iter().any(|a| a.starts_with("the failure model: components on `desk-machine`")), "{claim}: {:?}", c.assuming);
         }
     }
     let promise = claim_entry(&l, "debited-at-most-once-within-window");
     let proof = &promise.cells[0].proof;
-    assert!(proof.contains("proved for every size by the proof `debits-follow-the-fold`, which satisfies `Invariant(PaymentServer, debited-at-most-once-within-window)`"), "{proof}");
+    assert!(proof.contains("proved, assuming what the verdict lists, for every size by the proof `debits-follow-the-fold`, which satisfies `Invariant(PaymentServer, debited-at-most-once-within-window)`"), "{proof}");
     assert!(proof.contains("`init`, `step` and `complete` each proved, and the proof's value checked by the proof kernel"), "{proof}");
     // The fold's induction principle is what makes each delivery local.
     assert!(h.contains("a step of a fold (fact `List.reduce-snoc`)"), "{h}");

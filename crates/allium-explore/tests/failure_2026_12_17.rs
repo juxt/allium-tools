@@ -93,17 +93,26 @@ fn placing_a_component_that_is_not_crashable_is_refused() {
     assert!(e.contains("`PaymentServer` does not satisfy `Crashable`, which `fails-with` asks of what it places"), "{e}");
 }
 
-/// Every claim's verdict lists the default's simplification among what it rests on, and the run
-/// says what each member's crash does, read from the member's own `on crash`.
+/// Every claim's verdict lists the default's simplification among what it rests on, or shows it
+/// re-checked without it and holding there (decided 2026-12-18, R1: then it is not an assumption
+/// of that claim), and the run says what each member's crash does, read from the member's own
+/// `on crash`.
 #[test]
-fn every_verdict_lists_the_fail_stop_simplification() {
+fn every_verdict_lists_the_fail_stop_simplification_or_holds_without_it() {
     let l = run(SPEC, &same, Some(4)).unwrap();
     let stated = "failure model (the default, stated): components on `desk-machine` (`desk`, `desk-scratch` and `timer`) stop cleanly and together; no gray failure, no fail-slow, no pauses (the fail-stop default, decided 2026-12-17)";
-    let rests: Vec<&str> = l.lines().filter(|x| x.trim_start().starts_with("rests on:")).collect();
-    assert!(!rests.is_empty(), "{l}");
-    for r in &rests {
-        assert!(r.contains(stated), "a verdict that does not list the default: {r}");
+    let without = "without the failure model's \"together\" on `desk-machine` (each member may also stop on its own): no violation within (the same scope): unused by this claim, so it is not listed";
+    let lines: Vec<&str> = l.lines().collect();
+    let mut seen = 0;
+    for (i, r) in lines.iter().enumerate() {
+        if !r.trim_start().starts_with("rests on:") {
+            continue;
+        }
+        seen += 1;
+        let next: Vec<&str> = lines[i + 1..].iter().take_while(|x| x.trim_start().starts_with("without ")).copied().collect();
+        assert!(r.contains(stated) || next.iter().any(|x| x.trim_start() == without), "a verdict that neither lists the default nor holds without it: {r}\n{next:?}");
     }
+    assert!(seen > 0, "{l}");
     assert!(l.contains("In the step `desk-machine.crashes` happens, each takes its own `crash`: `timer` (AnyTimeTimeout) changes `timer.armed` and `timer.escaped`, `desk-scratch` (DurableStore) keeps only the landed writes of `desk.step` and `desk.sends` and `desk` (PaymentDesk) changes nothing"), "{l}");
 }
 

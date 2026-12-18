@@ -198,6 +198,9 @@ pub struct Options {
     pub imports: Option<allium_pkg::Loaded>,
     /// The proof record (2026-12-12; allium-elab src/record.rs): `None` keeps none.
     pub record: Option<RecordOptions>,
+    /// Leave out the re-check of each claim without each assumption it rests on (R1), for runs
+    /// that compare how the search runs and must not depend on the re-check's time limit.
+    pub no_recheck: bool,
 }
 
 /// The proof record a run reads and updates.
@@ -280,6 +283,9 @@ pub struct CellVerdict {
     /// For a proof that rests on something weaker (PRIN-11 as amended 2026-12-16): each such
     /// piece with its own strength, in words. Empty for a proof that rests on proofs alone.
     pub assuming: Vec<String>,
+    /// Each assumption this verdict rests on, with the run that breaks the claim when the
+    /// assumption is dropped (decided 2026-12-18, R1), or why none is shown.
+    pub breaking: Vec<Breaking>,
     /// The guarantees of other components a proof used (through `by`): the verdict is no stronger
     /// than theirs in the same cell.
     pub uses: Vec<String>,
@@ -465,6 +471,17 @@ fn world_word(n: &str) -> String {
     }
 }
 
+/// An assumption a verdict rests on, re-checked without it (decided 2026-12-18, R1).
+#[derive(Clone, Debug)]
+pub struct Breaking {
+    /// As the verdict's "rests on" words it.
+    pub assumption: String,
+    /// The run that breaks the claim without it, where one is found.
+    pub run: Option<Trace>,
+    /// The verdict without it, in words.
+    pub without: String,
+}
+
 /// What a proof rests on that is weaker than a proof (PRIN-11 as amended 2026-12-16), each with
 /// its own strength: the named assumptions and `where` conditions the kernel's proof used (its
 /// axioms), and the model's placeholders, declared simplifications and narrowing assumptions
@@ -485,6 +502,11 @@ fn weaker_pieces(axioms: &[String], rests_on: &[String]) -> Vec<String> {
             format!("the declared simplification {x} (declared, not proved)")
         } else if let Some(x) = r.strip_prefix("assumption: ") {
             format!("the narrowing {x}")
+        } else if let Some(x) = r.strip_prefix("failure model (the default, stated): ") {
+            // The default failure model is an assumption like any other (decided 2026-12-18, R1).
+            format!("the failure model: {x} (stated, not proved)")
+        } else if let Some(x) = r.strip_prefix("restart bound (opt-in): ") {
+            format!("the restart bound: {x}")
         } else {
             continue;
         };
@@ -861,7 +883,9 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         let computed = e.compute_claims();
         let tc = tc.elapsed();
         let tr = Instant::now();
-        let runs = run_proofs(&mut e, &model, &opts, &mut tool, &tag, &computed.iter().map(|c| c.claim.clone()).collect::<Vec<_>>());
+        // R1's re-check hunts for breaking runs only: no proofs.
+        let targets = RECHECK_TARGETS.with(|x| x.borrow().clone());
+        let runs = if targets.is_some() { Vec::new() } else { run_proofs(&mut e, &model, &opts, &mut tool, &tag, &computed.iter().map(|c| c.claim.clone()).collect::<Vec<_>>()) };
         if std::env::var("ALLIUM_TIMING").is_ok() {
             eprintln!("{tag}: computed {:?}, proof search {:?}", tc, tr.elapsed());
         }
@@ -872,9 +896,24 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         let t = Instant::now();
         // Helper threads rebuild this design's model from the spec as given, which takes about
         // what elaborating took.
-        let rebuild_choice = || rebuild(src, given, req, &choice);
+        // The helpers build the same variant (R1's re-check drops an assumption while composing).
+        let dropped_now = allium_elab::compose::system::current_dropped();
+        let rebuild_choice = || allium_elab::compose::system::with_dropped(dropped_now.clone(), || rebuild(src, given, req, &choice));
         let helpers = crate::explore::Helpers { rebuild: &rebuild_choice, cost: elaborating };
-        let exploration = crate::explore::explore_with(&model, &opts.scope, &search_everything(&model), Some(&helpers));
+        let exploration = match &targets {
+            // R1's re-check: only the claims resting on the dropped assumption are searched, and
+            // an exploration stops at their first violations where nothing needs the whole graph.
+            Some(t) => {
+                let wanted = |c: &crate::model::ClaimModel| t.contains(&c.name);
+                let proved: crate::explore::Proved = search_everything(&model).into_iter().map(|(a, v)| (a, v.iter().zip(&model.claims).map(|(_, c)| !wanted(c)).collect())).collect();
+                let mut scope = opts.scope.clone();
+                scope.stop_when_found = model.live.is_empty()
+                    && model.probs.is_empty()
+                    && model.claims.iter().filter(|c| wanted(c)).all(|c| c.after.is_none() && c.pairs.is_empty() && !matches!(c.role, allium_elab::ClaimRole::Liveness | allium_elab::ClaimRole::TwoRun));
+                crate::explore::explore_with(&model, &scope, &proved, Some(&helpers))
+            }
+            None => crate::explore::explore_with(&model, &opts.scope, &search_everything(&model), Some(&helpers)),
+        };
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, computed, exploration, e });
     }
@@ -887,6 +926,15 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         if let Some(line) = opts.scope.budget.resolve(&d.model).map(|b| opts.scope.budget.rests_on(&b)) {
             if !budget_lines.contains(&line) {
                 budget_lines.push(line);
+            }
+        }
+    }
+    // The assumptions the verdicts may rest on that the ledger can drop (decided 2026-12-18, R1).
+    let mut droppable: Vec<(String, allium_elab::compose::system::Dropped)> = Vec::new();
+    for d in &designs {
+        for x in d.composition().map(|c| c.basis.droppable.clone()).unwrap_or_default() {
+            if !droppable.contains(&x) {
+                droppable.push(x);
             }
         }
     }
@@ -929,7 +977,121 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
             ledger.record_text = Some(book.text(&r.spec_name));
         }
     }
+    if !droppable.is_empty() && !given.no_recheck && !RECHECKING.with(|x| x.get()) {
+        let t = Instant::now();
+        recheck_without_assumptions(&mut ledger, &droppable, src, given, req, engine, searching);
+        ledger.timing.push(("re-checking each claim without each assumption it rests on (R1)", t.elapsed()));
+    }
     Ok(ledger)
+}
+
+thread_local! {
+    /// Set while a claim is re-checked without an assumption, so the re-check does not re-check.
+    static RECHECKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The claims a re-check searches (those resting on the dropped assumption).
+    static RECHECK_TARGETS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The assumption a re-check drops, in a few words, for "without ...".
+fn dropped_words(d: &allium_elab::compose::system::Dropped) -> String {
+    use allium_elab::compose::system::Dropped;
+    match d {
+        Dropped::Together(h) => format!("the failure model's \"together\" on `{h}` (each member may also stop on its own)"),
+        Dropped::RestartBound(m) => format!("the restart bound of `{m}` (restarting takes an unknown time, possibly for ever)"),
+        Dropped::Narrowing(b, k) => format!("the assertion `{k}` about `{b}`"),
+    }
+}
+
+/// Assumptions shown with what breaks them (decided 2026-12-18, R1). For each assumption the
+/// verdicts rest on, the spec is checked again without it, and each verdict that rests on it
+/// gains the run that breaks the claim there. Where the claim holds without it, a search verdict
+/// does not list it; a proof keeps it (the proof was not redone without it) and says so.
+fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium_elab::compose::system::Dropped)], src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings, searching: Duration) {
+    use allium_elab::compose::system::with_dropped;
+    let mut lines: Vec<String> = Vec::new();
+    // The cost stays practical (decided 2026-12-18): the re-checks together take about what the
+    // search itself took (at least 2 s); a re-check beyond that is not made, and the report says so.
+    let budget = searching.max(Duration::from_secs(2));
+    let started = Instant::now();
+    for (text, d) in droppable {
+        let rests = ledger.entries.iter().flat_map(|e| &e.cells).any(|v| v.rests_on.contains(text));
+        if !rests {
+            continue;
+        }
+        let words = dropped_words(d);
+        let spent = started.elapsed();
+        if spent >= budget {
+            let why = format!("not made: too costly (the re-checks are limited to the time the search itself took, {:.1} s)", budget.as_secs_f64());
+            for v in ledger.entries.iter_mut().flat_map(|e| e.cells.iter_mut()) {
+                if v.rests_on.contains(text) && !matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted) {
+                    v.breaking.push(Breaking { assumption: words.clone(), run: None, without: why.clone() });
+                }
+            }
+            lines.push(format!("without {words}: {why}"));
+            continue;
+        }
+        let mut capped = opts.clone();
+        let cap = capped.scope.time_cap.min(budget - spent);
+        capped.scope.time_cap = cap;
+        let targets: Vec<String> = ledger.entries.iter().filter(|e| e.cells.iter().any(|v| v.rests_on.contains(text) && !matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted))).map(|e| e.name.clone()).collect();
+        RECHECKING.with(|x| x.set(true));
+        RECHECK_TARGETS.with(|x| *x.borrow_mut() = Some(targets));
+        let variant = with_dropped(Some(d.clone()), || run_with_engine(src, &capped, req, engine));
+        RECHECK_TARGETS.with(|x| *x.borrow_mut() = None);
+        RECHECKING.with(|x| x.set(false));
+        let variant = match variant {
+            Ok(v) => v,
+            Err(errs) => {
+                lines.push(format!("without {words}: not re-checked: {}", errs.join("; ")));
+                continue;
+            }
+        };
+        let mut broken = 0usize;
+        for e in ledger.entries.iter_mut() {
+            let ve = variant.entries.iter().find(|x| x.name == e.name);
+            for v in e.cells.iter_mut() {
+                if !v.rests_on.contains(text) || matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted) {
+                    continue;
+                }
+                let w = ve.and_then(|x| x.cells.iter().find(|c| c.cell == v.cell));
+                let proof = matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed);
+                match w {
+                    Some(w) if matches!(w.word, Word::Fails | Word::FailsLoop) && w.trace.is_some() => {
+                        broken += 1;
+                        v.breaking.push(Breaking { assumption: words.clone(), run: w.trace.clone(), without: format!("{}, with this run", w.word.text()) });
+                        if !proof {
+                            let piece = format!("{words} (an assumption; a run without it breaks the claim)");
+                            if !v.assuming.contains(&piece) {
+                                v.assuming.push(piece);
+                            }
+                        }
+                    }
+                    Some(w) if !matches!(w.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::ProvedComputed) => {
+                        // Not settled without it (the search was cut short): it stays listed.
+                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("no breaking run found within the re-check's limits ({:.1} s, the scope's state cap): {}; not settled, so it stays listed", cap.as_secs_f64(), w.word.text()) });
+                    }
+                    Some(w) if proof => {
+                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("{} (the search, in the same scope): no run breaks the claim without it, but the proof was not redone without it, so it stays listed", w.word.text()) });
+                    }
+                    Some(w) => {
+                        // It holds without it: not an assumption of this claim (R1).
+                        v.rests_on.retain(|r| r != text);
+                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("{} (the same scope): unused by this claim, so it is not listed", w.word.text()) });
+                    }
+                    None => {
+                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: "the claim is not checked in this cell without it".into() });
+                    }
+                }
+            }
+        }
+        lines.push(format!("without {words}: re-checked; {broken} verdict(s) broken by a run"));
+    }
+    if !lines.is_empty() {
+        ledger.run_rests_on.push(format!(
+            "assumptions re-checked without each (decided 2026-12-18, R1): {}. Not dropped: the fail-stop default's \"cleanly\" and \"no gray failure, no fail-slow, no pauses\" (no finer failure model is given to check against; a pause of a component, or its slowness, is already among the runs of a search, as any component may wait), and perfect queues (core queues never lose or change a message: decided 2026-12-17)",
+            lines.join("; ")
+        ));
+    }
 }
 
 /// What proving gave in one design, without the search: for the proof engine's regression corpus
@@ -1815,6 +1977,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 depends_on,
                 rests_on,
                 assuming,
+                breaking: Vec::new(),
                 uses,
                 fails_under: fails,
                 proof: proof_text,
@@ -1931,6 +2094,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 depends_on: Vec::new(),
                 rests_on: rests,
                 assuming: Vec::new(),
+                breaking: Vec::new(),
                 uses: Vec::new(),
                 fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
                 proof: "none: that a frame advances is checked by the search for a run ending in a loop; no proof route yet (a measure that falls, as Event-B's variants, is for the authority)".into(),
@@ -2014,6 +2178,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 depends_on: vec!["the weights of every distribution drawn from, each summing to one (checked in every state)".into()],
                 rests_on: rests,
                 assuming: Vec::new(),
+                breaking: Vec::new(),
                 uses: Vec::new(),
                 fails_under: Vec::new(),
                 proof: "none: a probability over runs is computed within the scope; no proof route yet".into(),
@@ -2060,6 +2225,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 depends_on: Vec::new(),
                 rests_on,
                 assuming: Vec::new(),
+                breaking: Vec::new(),
                 uses: Vec::new(),
                 fails_under: trace.as_ref().map(|t| fails_under(&d.model, t)).unwrap_or_default(),
                 proof: "none: the tool checks for deadlock by search only".into(),
@@ -2559,8 +2725,8 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
     // takes part in a host things are placed on or any of its members (every verdict of a search).
     for (h, (members, x)) in &c.basis.fail_stop {
         if !failing || insts.contains(h) || members.iter().any(|m| insts.contains(m)) {
-            // Listed as part of the model it simplifies, like `model:`; whether it should weaken a
-            // proof as a declared simplification does (PRIN-11's contagion) is for the authority.
+            // An assumption: a proof resting on it reads "proved, assuming" (decided 2026-12-18,
+            // R1), and the ledger re-checks the claim without it.
             push(&mut out, format!("failure model (the default, stated): {x}"));
         }
     }
@@ -3012,7 +3178,9 @@ impl Ledger {
             for v in &e.cells {
                 let name = if self.cells.len() > 1 { format!("{} ({})", e.name, v.cell.values().join(", ")) } else { e.name.clone() };
                 let steps = v.trace.as_ref().map(|t| t.len.to_string()).unwrap_or_else(|| "-".into());
-                rows.push([name, v.word.text().to_string(), steps]);
+                // A search verdict an assumption carries (R1): "no violation within, assuming".
+                let word = if !matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed) && v.breaking.iter().any(|b| b.run.is_some()) { format!("{}, assuming", v.word.text()) } else { v.word.text().to_string() };
+                rows.push([name, word, steps]);
             }
         }
         let w: Vec<usize> = (0..3).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0)).collect();
@@ -3158,6 +3326,16 @@ impl Ledger {
         let _ = writeln!(o, "    {}  {}", v.word.text(), v.bound);
         if !v.rests_on.is_empty() {
             let _ = writeln!(o, "      rests on: {}", v.rests_on.join("; "));
+        }
+        for b in &v.breaking {
+            match &b.run {
+                Some(t) => {
+                    let _ = writeln!(o, "      without {}: {} ({} steps): {}", b.assumption, b.without, t.len, t.summary);
+                }
+                None => {
+                    let _ = writeln!(o, "      without {}: {}", b.assumption, b.without);
+                }
+            }
         }
         if !v.depends_on.is_empty() {
             let _ = writeln!(o, "      depends on: {}", v.depends_on.join("; "));

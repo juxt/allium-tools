@@ -67,8 +67,12 @@ def production = Site(clock := CLOCK, reference := ist)
 ";
 
 fn ledger(clock: &str) -> String {
+    ledger_capped(clock, 1_000_000)
+}
+
+fn ledger_capped(clock: &str, state_cap: usize) -> String {
     let src = SPEC.replace("CLOCK", clock);
-    let options = Options { scope: Scope { state_cap: 1_000_000, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
+    let options = Options { scope: Scope { state_cap, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(4), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 4".into(), "--numbers 4".into()], ..Request::default() };
     match run_with(&src, &options, &req) {
         Ok(l) => l.human(),
@@ -76,18 +80,25 @@ fn ledger(clock: &str) -> String {
     }
 }
 
+/// The default clock's agreement is two assertions. The claim rests on one of them, shown with
+/// the run that breaks it without it (decided 2026-12-18, R1): a clock that gains a tick runs
+/// ahead. It holds without the other (a clock that loses a tick never runs ahead), so that one is
+/// not listed for it.
 #[test]
-fn the_default_clock_states_its_agreement_in_every_verdict() {
+fn the_default_clock_states_its_agreement_where_a_verdict_rests_on_it() {
     let l = ledger("AgreeingClock(reference := ist)");
     let rests: Vec<&str> = l.lines().filter(|x| x.trim_start().starts_with("rests on:")).collect();
     assert!(!rests.is_empty(), "{l}");
     for r in &rests {
         assert!(r.contains("`AgreeingClock.gains-nothing` (asserted about `SkewingClock` by `AgreeingClock` extending it; not proved)"), "{r}");
-        assert!(r.contains("`AgreeingClock.loses-nothing` (asserted about `SkewingClock` by `AgreeingClock` extending it; not proved)"), "{r}");
+        assert!(!r.contains("`AgreeingClock.loses-nothing`"), "{r}");
     }
+    let gains = l.lines().find(|x| x.trim_start().starts_with("without the assertion `AgreeingClock.gains-nothing` about `clock`: fails, with this run")).unwrap_or_else(|| panic!("{l}"));
+    assert!(gains.contains("clock.gains"), "{gains}");
+    assert!(l.contains("without the assertion `AgreeingClock.loses-nothing` about `clock`: no violation within (the same scope): unused by this claim, so it is not listed"), "{l}");
     let summary = l.split("the whole run rests on:").next().unwrap();
     let line = summary.lines().find(|x| x.contains("never-ahead")).unwrap_or_else(|| panic!("{l}"));
-    assert!(!line.contains("fails"), "{line}");
+    assert!(line.contains("no violation within, assuming"), "{line}");
 }
 
 #[test]
@@ -97,4 +108,20 @@ fn a_skewing_clock_is_opted_into_and_its_gain_is_found() {
     let summary = l.split("the whole run rests on:").next().unwrap();
     let line = summary.lines().find(|x| x.contains("never-ahead")).unwrap_or_else(|| panic!("{l}"));
     assert!(line.contains("fails"), "{line}");
+}
+
+/// A re-check cut short is not settled (the race_01 bug of 2026-12-18): where the search without
+/// an assumption stops at its state cap before finding a breaking run, the assumption stays listed
+/// and the ledger says no breaking run was found, never that the claim holds without it.
+#[test]
+fn a_recheck_cut_short_keeps_the_assumption_listed() {
+    let l = ledger_capped("AgreeingClock(reference := ist)", 4);
+    let summary = l.split("the whole run rests on:").next().unwrap();
+    let line = summary.lines().find(|x| x.contains("never-ahead")).unwrap_or_else(|| panic!("{l}"));
+    assert!(!line.contains(" fails"), "{line}");
+    let rests = l.lines().find(|x| x.trim_start().starts_with("rests on:")).unwrap_or_else(|| panic!("{l}"));
+    assert!(rests.contains("`AgreeingClock.loses-nothing`"), "{rests}");
+    let without = l.lines().find(|x| x.trim_start().starts_with("without the assertion `AgreeingClock.loses-nothing`")).unwrap_or_else(|| panic!("{l}"));
+    assert!(without.contains("no breaking run found within") && without.contains("not settled, so it stays listed"), "{without}");
+    assert!(!l.contains("unused by this claim"), "{l}");
 }

@@ -281,6 +281,9 @@ fn short_with(steps: u32, how: impl Fn(&mut Scope)) -> Ledger {
     req.overrides.steps = Some(steps);
     let mut opts = options();
     how(&mut opts.scope);
+    // These runs compare how the search runs; the re-check without each assumption (R1) has a
+    // time limit of its own, so it is left out of them.
+    opts.no_recheck = true;
     run_with(SPEC, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }
 
