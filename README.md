@@ -88,7 +88,7 @@ Pre-built binaries for Linux, macOS and Windows (not yet signed) are available o
 - `allium parse` — parse a file and output the syntax tree.
 - `allium plan` — derive test obligations from a specification, as JSON or one obligation per line (`--format tsv`).
 - `allium diff` — compare the test obligations of two specifications or plans.
-- `allium model` — extract the domain model as structured data.
+- `allium model` — extract the domain model as structured data, or draw it as a Mermaid class diagram (`--format mermaid`).
 
 With the CLI installed, your LLM validates every `.allium` file after writing or editing it, catching structural errors before they accumulate.
 

@@ -162,6 +162,155 @@ pub struct ConfigParam {
     pub default_expr: Option<String>,
 }
 
+impl DomainModel {
+    /// Renders the model as a Mermaid class diagram.
+    ///
+    /// Entities and value types become classes with their fields; enums become
+    /// `<<enumeration>>` classes. Relationships, and fields whose type is
+    /// another entity or value type, become labelled associations. Fields that
+    /// became an association are not repeated as attributes. A model with
+    /// none of these still yields a valid diagram, holding a comment that
+    /// says so.
+    pub fn to_mermaid(&self) -> String {
+        let known: std::collections::HashSet<&str> = self
+            .entities
+            .iter()
+            .map(|e| e.name.as_str())
+            .chain(self.value_types.iter().map(|v| v.name.as_str()))
+            .collect();
+
+        let mut out = String::from("classDiagram\n");
+        if self.entities.is_empty() && self.value_types.is_empty() && self.enums.is_empty() {
+            // Mermaid rejects a class diagram with no statements (a comment
+            // is not one), so a note keeps it valid and says why it is empty.
+            out.push_str("    note \"No entities, value types or enums to draw\"\n");
+            return out;
+        }
+        let mut edges = String::new();
+
+        for entity in &self.entities {
+            let stereotype = match entity.kind {
+                EntityKind::External => Some("external"),
+                EntityKind::Internal => None,
+            };
+            mermaid_class(&mut out, &mermaid_id(&entity.name), stereotype, &entity.fields, &known);
+            for rel in &entity.relationships {
+                let label = match rel.cardinality {
+                    "at_most_one" => " \"0..1\"",
+                    "many" => " \"*\"",
+                    _ => "",
+                };
+                edges.push_str(&format!(
+                    "    {} -->{} {} : {}\n",
+                    mermaid_id(&entity.name),
+                    label,
+                    mermaid_id(&rel.target),
+                    mermaid_label(&rel.name),
+                ));
+            }
+            mermaid_field_edges(&mut edges, &entity.name, &entity.fields, &known);
+        }
+        for value in &self.value_types {
+            mermaid_class(&mut out, &mermaid_id(&value.name), Some("value"), &value.fields, &known);
+            mermaid_field_edges(&mut edges, &value.name, &value.fields, &known);
+        }
+        for e in &self.enums {
+            out.push_str(&format!("    class {} {{\n        <<enumeration>>\n", mermaid_id(&e.name)));
+            for v in &e.values {
+                out.push_str(&format!("        {}\n", mermaid_id(v)));
+            }
+            out.push_str("    }\n");
+        }
+        out.push_str(&edges);
+        out
+    }
+}
+
+/// The type a field refers to, if it names a known entity or value type, with
+/// the multiplicity the field's type spells out (`T?`, `Set<T>`, bare `T`).
+fn association_target<'a>(
+    type_expr: &'a str,
+    known: &std::collections::HashSet<&str>,
+) -> Option<(&'a str, &'static str)> {
+    let t = type_expr.trim();
+    let (name, multiplicity) = if let Some(inner) = t.strip_suffix('?') {
+        (inner.trim(), "0..1")
+    } else if let Some(inner) = t.strip_prefix("Set<").and_then(|r| r.strip_suffix('>')) {
+        (inner.trim(), "*")
+    } else {
+        (t, "1")
+    };
+    known.contains(name).then_some((name, multiplicity))
+}
+
+fn mermaid_class(
+    out: &mut String,
+    id: &str,
+    stereotype: Option<&str>,
+    fields: &[FieldGen],
+    known: &std::collections::HashSet<&str>,
+) {
+    out.push_str(&format!("    class {id} {{\n"));
+    if let Some(s) = stereotype {
+        out.push_str(&format!("        <<{s}>>\n"));
+    }
+    for f in fields {
+        if association_target(&f.type_expr, known).is_some() {
+            continue;
+        }
+        let ty = if f.enum_values.is_empty() {
+            mermaid_type(&f.type_expr)
+        } else {
+            "enum".to_string()
+        };
+        out.push_str(&format!("        +{} {}\n", ty, mermaid_id(&f.name)));
+    }
+    out.push_str("    }\n");
+}
+
+fn mermaid_field_edges(
+    edges: &mut String,
+    owner: &str,
+    fields: &[FieldGen],
+    known: &std::collections::HashSet<&str>,
+) {
+    for f in fields {
+        if let Some((target, multiplicity)) = association_target(&f.type_expr, known) {
+            edges.push_str(&format!(
+                "    {} --> \"{}\" {} : {}\n",
+                mermaid_id(owner),
+                multiplicity,
+                mermaid_id(target),
+                mermaid_label(&f.name),
+            ));
+        }
+    }
+}
+
+/// Mermaid class names and members are identifiers: anything else becomes `_`.
+fn mermaid_id(s: &str) -> String {
+    let id: String = s.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if id.is_empty() { "_".to_string() } else { id }
+}
+
+/// Edge labels are free text, but a colon or newline would end the label.
+fn mermaid_label(s: &str) -> String {
+    s.chars().map(|c| if c == ':' || c.is_control() { ' ' } else { c }).collect()
+}
+
+/// A field type in Mermaid's attribute syntax: generics use `~`, and anything
+/// that is not a plain type (unions, inline enums, calls) is flattened.
+fn mermaid_type(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' => '~',
+            c if c.is_alphanumeric() || c == '_' || c == '?' => c,
+            _ => '_',
+        })
+        .collect()
+}
+
 pub fn extract_domain_model(module: &Module, source: &str) -> DomainModel {
     let mut spec = DomainModel {
         version: module.version,
@@ -1029,5 +1178,81 @@ entity Order {
         assert_eq!(e.invariants[0].expression, "this.total >= 0");
         let total = find_field(e, "total");
         assert_eq!(total.constraints[0].bound, ">= 0");
+    }
+    // --- Mermaid class diagram ---
+
+    #[test]
+    fn mermaid_empty_model_says_why_it_is_empty() {
+        let m = parse_model("-- allium: 3\n").to_mermaid();
+        assert_eq!(m, "classDiagram\n    note \"No entities, value types or enums to draw\"\n");
+    }
+
+    #[test]
+    fn mermaid_model_with_only_rules_and_surfaces_is_empty() {
+        let m = parse_model(
+            "-- allium: 3\nrule Ping {\n    when: Pinged()\n    ensures: Ponged()\n}\n",
+        )
+        .to_mermaid();
+        assert!(m.contains("note \"No entities"), "{m}");
+    }
+
+    #[test]
+    fn mermaid_a_lone_enum_is_enough_to_skip_the_empty_comment() {
+        let m = parse_model("-- allium: 3\nenum Tier { gold | silver }\n").to_mermaid();
+        assert!(!m.contains("note"), "{m}");
+    }
+
+    #[test]
+    fn mermaid_draws_entities_value_types_and_enums() {
+        let m = parse_model(
+            "-- allium: 3\n\
+             external entity Customer { email: String }\n\
+             value Address { street: String, zip: String? }\n\
+             enum Tier { gold | silver }\n",
+        )
+        .to_mermaid();
+        assert!(m.starts_with("classDiagram\n"));
+        assert!(m.contains("    class Customer {\n        <<external>>\n        +String email\n    }\n"));
+        assert!(m.contains("    class Address {\n        <<value>>\n        +String street\n        +String? zip\n    }\n"));
+        assert!(m.contains("    class Tier {\n        <<enumeration>>\n        gold\n        silver\n    }\n"));
+    }
+
+    #[test]
+    fn mermaid_draws_relationships_with_cardinality() {
+        let m = parse_model(
+            "-- allium: 3\n\
+             entity Order {\n  lines: Set<Line> with order = this\n  coupon: Coupon? with order = this\n}\n\
+             entity Line { qty: Integer }\n\
+             entity Coupon { code: String }\n",
+        )
+        .to_mermaid();
+        assert!(m.contains("    Order --> \"*\" Line : lines\n"), "{m}");
+        assert!(m.contains("    Order --> \"0..1\" Coupon : coupon\n"), "{m}");
+    }
+
+    #[test]
+    fn mermaid_draws_fields_typed_by_known_types_as_associations() {
+        let m = parse_model(
+            "-- allium: 3\n\
+             entity Customer { email: String }\n\
+             value Address { street: String }\n\
+             entity Order { customer: Customer, ship_to: Address, backup: Customer?, total: Integer }\n",
+        )
+        .to_mermaid();
+        assert!(m.contains("    Order --> \"1\" Customer : customer\n"), "{m}");
+        assert!(m.contains("    Order --> \"1\" Address : ship_to\n"), "{m}");
+        assert!(m.contains("    Order --> \"0..1\" Customer : backup\n"), "{m}");
+        // An association is not repeated as an attribute.
+        assert!(m.contains("    class Order {\n        +Integer total\n    }\n"), "{m}");
+    }
+
+    #[test]
+    fn mermaid_flattens_inline_enums_and_generics() {
+        let m = parse_model(
+            "-- allium: 3\nentity Order { status: pending | shipped, tags: List<String> }",
+        )
+        .to_mermaid();
+        assert!(m.contains("        +enum status\n"), "{m}");
+        assert!(m.contains("        +List~String~ tags\n"), "{m}");
     }
 }
