@@ -374,6 +374,68 @@ fn a_deadline_in_the_promisers_own_events_is_an_assumption_of_the_claim() {
     assert!(watch.contains("the frame of `answered-or-given-up` advances"), "{l}");
 }
 
+/// The desk of gallery pair 08: it pays in one step and logs in the next.
+const PAY_THEN_LOG: &str = r#"-- Bug: the desk pays in one step and logs in the next, counting its deadline in its own sends: a crash between them stops the count, and the log never comes.
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+entity Payment
+
+type Request = pay(p : Payment)
+type Entry   = logged(p : Payment)
+
+contract Audited(sent : Sequence(Event(Request)), logged : Sequence(Event(Entry)))
+  guarantee every-payment-logged :
+    Payment |> all(p -> merge([sent, logged])
+      |> responds(pay(x) -> x == p, logged(x) -> x == p, within(_, 2)))
+end
+
+component Desk(requests : Outgoing(Request), audit : Outgoing(Entry))
+  satisfies Audited(sent := requests.sent, logged := audit.sent), Crashable
+
+  state stage(p : Payment) : Natural := 0
+
+  action pay
+    p -> when stage(p) == 0
+         then requests.send(pay(p))
+              stage(p) := 1
+         end
+  end
+
+  action log
+    p -> when stage(p) == 1
+         then audit.send(logged(p))
+              stage(p) := 2
+         end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component Bank(host : Host)
+  requests = queue(Request, capacity := unbounded)
+  audit    = queue(Entry, capacity := unbounded)
+  desk     = Desk(requests := requests, audit := audit) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 6]
+def production = Bank(host := machine)
+"#;
+
+/// The frame-advance assumption names the view as the spec wrote it, `merge([sent, logged])`,
+/// never the merged view's kept state (gallery pair 08, 2026-12-19).
+#[test]
+fn the_frame_assumption_names_the_merge_as_written() {
+    let l = ledger(PAY_THEN_LOG, 6);
+    assert!(l.contains("every message of `merge([sent, logged])` advances it"), "{l}");
+    assert!(!l.contains("every message of `desk.$merged"), "{l}");
+}
+
 // ---- Rule 5, queues: a queue with both ends on one machine is lost with it ---------------------
 
 /// A sender and a receiver that crash and restart, each placed on a machine.

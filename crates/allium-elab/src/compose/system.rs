@@ -3966,6 +3966,13 @@ impl<'a> Design<'a> {
         for log in self.logs.keys() {
             text = text.replace(&format!("{log}.contents"), &format!("emitted({log})"));
         }
+        // A merged view as the spec wrote it, `merge([sent, logged])`, never its kept state's name.
+        for m in &self.merges {
+            if text.contains(&m.state) {
+                let names: Vec<String> = m.sources.iter().map(|(_, c, _)| c.split("-of-merged-").next().unwrap_or(c).to_string()).collect();
+                text = text.replace(&m.state, &format!("merge([{}])", names.join(", ")));
+            }
+        }
         text
     }
 
