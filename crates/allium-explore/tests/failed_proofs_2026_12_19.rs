@@ -49,7 +49,7 @@ fn a_rerun_skips_the_failed_searches_and_reports_the_same() {
     assert!(!findings(&first).contains(reuse), "{}", findings(&first));
     assert!(findings(&second).contains(reuse), "{}", findings(&second));
     assert!(!second.clean() && findings(&second).contains("not clean: taken from outside the run:"), "{}", findings(&second));
-    let without_reuse = |l: &Ledger| findings(l).lines().filter(|x| !x.starts_with(reuse)).collect::<Vec<_>>().join("\n");
+    let without_reuse = |l: &Ledger| findings(l).lines().filter(|x| !x.starts_with(reuse) && !x.starts_with("clean: ") && !x.starts_with("not clean: ")).collect::<Vec<_>>().join("\n");
     assert_eq!(without_reuse(&first), without_reuse(&second));
     // Proving takes less the second time.
     let proving = |l: &Ledger| l.timing.iter().find(|(p, _)| p.starts_with("proving")).unwrap().1;
