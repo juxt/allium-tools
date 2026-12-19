@@ -1080,6 +1080,7 @@ fn unused_givens(spec: &Spec) -> Vec<String> {
     for g in &givens {
         let rest = Spec {
             items: spec.items.iter().filter(|i| !assumption(i) && !matches!(i, Item::Member(Member::Given(x)) if &x.name.text == g)).cloned().collect(),
+            surface: spec.surface,
         };
         if !words(&allium_surface::printer::print(&rest)).contains(g) {
             unread.insert(g.clone());

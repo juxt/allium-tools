@@ -147,7 +147,7 @@ contract Seen(notes : Sequence(Event(Note)))
   guarantee few : notes |> map(paid(x) -> x) |> count <= 3
 end
 
-component Writer(out : SendingEnd(Note))
+component Writer(out : Outgoing(Note))
   satisfies Seen(notes := out.sent)
   state written : Natural := 0
 
@@ -163,7 +163,7 @@ component System(out : Queue(Note))
   writer = Writer(out := out)
 end
 
-def production = System(out := queue(Note, capacity := unbounded, delivery := push))
+def production = System(out := queue(Note, capacity := unbounded))
 ";
     let e = run_04(src, 3).err().expect("an error");
     assert!(e.contains("the arm `paid(x) -> ...` does not match every message it may be given (not covered: `refused`)"), "{e}");
