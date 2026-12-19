@@ -11,6 +11,8 @@
 -- version 6 (2026-12-18): downtime (R2): `Crashable`'s `crash` stops a component and `Recoverable`'s `recover` starts
 -- it (`on crash stops`, `on recover starts`; spelling provisional); between them it takes no steps.
 -- draft (2026-12-17, question 7): the version still contains 2 placeholder(s), so it is not published.
+-- tool fixture, 2026-12-19: network 6 with `Crash` (stopped | lost-power | restarted); `FailsWith` passes `stopped` to
+-- `on crash` (night plan item 5).
 library network
 version 6
 draft

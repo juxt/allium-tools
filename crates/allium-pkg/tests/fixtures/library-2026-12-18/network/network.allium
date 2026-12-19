@@ -5,6 +5,10 @@ library network
 type Site
 type Direction = forwards | backwards
 
+-- The kind of a crash (decided 2026-12-18, provisional names): a clean stop, a loss of power (unflushed writes lost,
+-- with a power model), or the machine starting again. A crashed component's `on crash` receives it and may match on it.
+type Crash = stopped | lost-power | restarted
+
 -- A site whose processes stop together.
 contract Host(site : Site)
   action crashes
@@ -57,9 +61,10 @@ contract Recoverable
 end
 
 -- A member placed on a host: it takes `crash` in the step its host crashes.
+-- With no power model, every crash is a clean stop.
 component FailsWith(member : Crashable, host : Host)
   on host.crashes
-    () -> member.crash
+    () -> member.crash(stopped)
   end
 end
 

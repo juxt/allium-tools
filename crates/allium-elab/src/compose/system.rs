@@ -216,6 +216,9 @@ struct Wiring {
     event: String,
     /// The member's input, taken in the same step (`crash`).
     input: String,
+    /// What the input is given, where the library passes a value (`member.crash(stopped)`: the
+    /// kind of crash, decided 2026-12-18; the member's `on crash` may match on it).
+    arg: Option<Expr>,
     /// What the input does to the member's readiness, as the contract declaring it says
     /// (`on crash stops`, `on recover starts`; 2026-12-18, R2 downtime). Read by no name.
     readiness: Option<Readiness>,
@@ -1838,6 +1841,8 @@ impl<'a> Design<'a> {
                 }
             };
             let inputs: Vec<String> = outs.iter().filter(|(q, _)| matches!(wired.get(q), Some(None))).map(|(_, i)| i.clone()).collect();
+            let mut with_args = Vec::new();
+            outputs_with_args(a.effect_list(), &mut with_args);
             if inputs.len() != outs.len() || inputs.is_empty() {
                 self.error(a.span, decl, format!("`{wname}` (through `{f}`): only a handler of another instance's event that gives the member an input is read so far"));
                 return;
@@ -1859,7 +1864,11 @@ impl<'a> Design<'a> {
                 if matches!(readiness, Some(Readiness::Stops)) {
                     self.stoppable.insert(member.to_string());
                 }
-                self.wirings.push(Wiring { function: f.clone(), component: wname.clone(), member: member.to_string(), host: host.clone(), event: event.clone(), input, readiness });
+                let arg = with_args.iter().find(|(_, i, _)| i == &input).and_then(|(_, _, xs)| match xs.as_slice() {
+                    [x] => Some(x.clone()),
+                    _ => None,
+                });
+                self.wirings.push(Wiring { function: f.clone(), component: wname.clone(), member: member.to_string(), host: host.clone(), event: event.clone(), input, arg, readiness });
             }
         }
         if !any {
@@ -2776,6 +2785,15 @@ impl<'a> Design<'a> {
                     _ => continue,
                 };
                 if self.world_names.contains(name) {
+                    // A type the spec names through an import (`refer [Crash]`): its constructors
+                    // are still the library's, and known as constructors.
+                    if let Member::Type(t) = m {
+                        if let Some(TypeDef::Sum(alts)) = &t.definition {
+                            for a in alts {
+                                self.ctor_sum.entry(a.name.text.clone()).or_insert_with(|| t.name.text.clone());
+                            }
+                        }
+                    }
                     continue;
                 }
                 self.world_names.insert(name.clone());
@@ -6446,7 +6464,7 @@ impl<'a> Design<'a> {
                         how.push(format!("`{}` ({}) may restart by itself from then on", w.member, self.instances[&w.member].comp.name.text));
                         continue;
                     }
-                    match self.member_input(&w.member, &w.input) {
+                    match self.member_input(&w.member, &w.input, w.arg.as_ref()) {
                         Ok((es, what)) => {
                             effects.extend(es);
                             how.push(format!("`{}` ({}) {what}", w.member, self.instances[&w.member].comp.name.text));
@@ -6665,7 +6683,8 @@ impl<'a> Design<'a> {
         for m in members {
             let ws: Vec<&Wiring> = starts.iter().filter(|w| w.member == m).collect();
             let input = ws[0].input.clone();
-            let Ok((mut effects, _)) = self.member_input(&m, &input) else { continue };
+            let arg = ws[0].arg.clone();
+            let Ok((mut effects, _)) = self.member_input(&m, &input, arg.as_ref()) else { continue };
             effects.push(Effect::Assign { target: name_e(&format!("{m}.$ready"), span), value: name_e("true", span) });
             let mut guards = vec![bin(BinaryOp::Eq, name_e(&format!("{m}.$ready"), span), name_e("false", span))];
             for h in ws.iter().map(|w| w.host.clone()).collect::<BTreeSet<_>>() {
@@ -6687,7 +6706,7 @@ impl<'a> Design<'a> {
     fn stops_alone(&mut self, h: &str, span: Span) {
         let ws: Vec<Wiring> = self.wirings.iter().filter(|w| w.host == h && matches!(w.readiness, Some(Readiness::Stops))).cloned().collect();
         for w in ws {
-            let Ok((mut effects, _)) = self.member_input(&w.member, &w.input) else { continue };
+            let Ok((mut effects, _)) = self.member_input(&w.member, &w.input, w.arg.as_ref()) else { continue };
             effects.extend(self.readiness_effects(&w, span));
             let inst = &self.instances[&w.member];
             let role = StepRole::Provider(ProviderAction { binding: w.member.clone(), provider: inst.comp.name.text.clone(), action: w.input.clone() });
@@ -6698,7 +6717,7 @@ impl<'a> Design<'a> {
 
     /// What a member's own input does when it is wired (`crash`), by the member's own handler:
     /// the effects, in flat terms, and what it does in words.
-    fn member_input(&mut self, m: &str, input: &str) -> Result<(Vec<Effect>, String), String> {
+    fn member_input(&mut self, m: &str, input: &str, arg: Option<&Expr>) -> Result<(Vec<Effect>, String), String> {
         let inst = self.instances[m].clone();
         let decl = format!("`{m}.{input}`");
         let no_handler = || format!(
@@ -6713,17 +6732,28 @@ impl<'a> Design<'a> {
                 }).ok_or_else(no_handler)?;
                 let placed = self.placed.get(m).cloned().unwrap_or_default();
                 let lands = inst.comp.members.iter().any(|x| matches!(x, Member::Action(a) if a.effect_list().iter().any(|e| matches!(e, Effect::Assign { target, .. } if head_name(target) == Some("landed")))));
-                let a = single_unit_arm(&a);
+                let a = match arg {
+                    Some(v) => self.arm_for(&a, v, m)?,
+                    None => single_unit_arm(&a),
+                };
                 let (effects, _, what) = self.store_restart(&inst, &a, lands, &placed, &decl).ok_or_else(|| format!("{decl}: not read"))?;
                 let what = if what.is_empty() { "changes nothing".to_string() } else { what.join("; ") };
                 return Ok((effects, what));
             }
             Kind::User => {
                 let a = self.own_inputs.iter().find(|(u, y, _)| u == m && y == input).map(|(_, _, a)| a.clone()).ok_or_else(no_handler)?;
+                let a = match arg {
+                    Some(v) => self.arm_for(&a, v, m)?,
+                    None => a,
+                };
                 self.body(m, &a, &[], &decl).map_err(|e| e.message)?
             }
             _ => {
                 let a = inst.action(input).filter(|a| a.is_input()).cloned().ok_or_else(no_handler)?;
+                let a = match arg {
+                    Some(v) => self.arm_for(&a, v, m)?,
+                    None => a,
+                };
                 self.provider_body(m, &a, &HashMap::new(), &[], &decl).map_err(|e| e.message)?
             }
         };
@@ -6753,6 +6783,43 @@ impl<'a> Design<'a> {
             }
             _ => Err(format!("{decl}: a wired input with a condition or several arms is not read yet; write its handler as one arm, `() -> ...`")),
         }
+    }
+
+    /// The arm of a wired input's handler that takes the value the library passes (the kind of
+    /// crash, decided 2026-12-18: `on crash` receives it and may match on it): the arm whose
+    /// pattern matches, its names bound; a handler written `() -> ...` takes any value and
+    /// ignores it.
+    fn arm_for(&self, a: &Action, v: &Expr, m: &str) -> Result<Action, String> {
+        let no_arm = || format!(
+            "`{m}`'s `{}` has no arm for `{}`, which it is given: every input is handled (decided 2026-12-16)",
+            printer::expr(a.on.as_ref().unwrap_or(&ex(ExprKind::Name(a.name.text.clone()), a.span))),
+            printer::expr(v)
+        );
+        // One arm is read into the handler itself, its pattern a name among its parameters.
+        let [Effect::Match(mm)] = a.effect_list() else {
+            return match a.params.as_slice() {
+                [p] if self.ctor_sum.contains_key(&p.name.text) => match self.match_static(v, &name_e(&p.name.text, p.name.span)) {
+                    Some(_) => Ok(Action { params: Vec::new(), ..a.clone() }),
+                    None => Err(no_arm()),
+                },
+                [p] => {
+                    let n = p.name.text.clone();
+                    let effects = a.effect_list().iter().map(|e| self.subst_effect(e, &mut Vec::new(), &|x: &str| (x == n).then(|| v.clone()))).collect();
+                    Ok(Action { params: Vec::new(), effects: Some(effects), ..a.clone() })
+                }
+                _ => Ok(a.clone()),
+            };
+        };
+        for arm in &mm.arms {
+            if matches!(&arm.pattern.kind, ExprKind::Tuple(xs) if xs.is_empty()) || printer::expr(&arm.pattern) == "()" {
+                return Ok(Action { effects: Some(arm.effects.clone()), ..a.clone() });
+            }
+            if let Some(binds) = self.match_static(v, &arm.pattern) {
+                let effects = arm.effects.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &|n: &str| binds.get(n).cloned())).collect();
+                return Ok(Action { effects: Some(effects), ..a.clone() });
+            }
+        }
+        Err(no_arm())
     }
 
     /// The providers' guarantees: placeholders are recorded as not yet expressible; the rest are
@@ -6924,6 +6991,26 @@ fn every_as_assigns(e: &Effect) -> Option<Vec<(Expr, Expr)>> {
 /// An output among effects: `requests.append(pay(p))`.
 fn output_of(e: &Expr) -> Option<(String, String, Vec<Expr>)> {
     split_call(e)
+}
+
+/// The outputs an action's effects make, through every arm, each with its arguments.
+fn outputs_with_args(effects: &[Effect], out: &mut Vec<(String, String, Vec<Expr>)>) {
+    for e in effects {
+        match e {
+            Effect::Bare(x) => {
+                if let Some(o) = output_of(x) {
+                    out.push(o);
+                }
+            }
+            Effect::Match(m) => {
+                for arm in &m.arms {
+                    outputs_with_args(&arm.effects, out);
+                }
+            }
+            Effect::Every { effect, .. } => outputs_with_args(std::slice::from_ref(&**effect), out),
+            _ => {}
+        }
+    }
 }
 
 /// The outputs an action's effects make, through every arm.
