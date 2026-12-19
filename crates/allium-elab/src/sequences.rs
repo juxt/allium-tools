@@ -444,13 +444,17 @@ impl<'s> Elab<'s> {
                 let ExprKind::ArmFn { pattern, body } = &args[0].kind else {
                     return Err(self.le(cx, args[0].span, format!("`{x}` takes a match arm used as a function: {usage}")));
                 };
-                if x == "map" && !self.irrefutable(pattern, &a) && !filtered_by_shape(args[1], pattern) {
+                if !self.irrefutable(pattern, &a) && !filtered_by_shape(args[1], pattern) {
                     // Functions are total (decided 2026-12-16, core forms Q6): a partial arm would
-                    // silently drop the messages it does not match.
+                    // silently drop the messages it does not match. A pattern function is allowed
+                    // while it covers every case of its type (decided 2026-12-18, cold review
+                    // Q11): adding a constructor makes it an error naming the case left out.
                     let p = printer::expr(pattern);
+                    let missing = self.uncovered(pattern, &a);
+                    let naming = if missing.is_empty() { String::new() } else { format!(" (not covered: {})", missing.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ")) };
                     return Err(self.le(cx, args[0].span, format!(
-                        "`map({})`: the arm `{p} -> ...` does not match every message it may be given, and `map` would drop the rest unseen (decided 2026-12-16, core forms Q6: functions are total). \
-                         Filter first, then map: `s |> filter(m -> match m {} -> true _ -> false end) |> map({})`, or cover every case: `map(m -> match m {p} -> ... _ -> ... end)`",
+                        "`{x}({})`: the arm `{p} -> ...` does not match every message it may be given{naming}, and `{x}` would drop the rest unseen (decided 2026-12-16, core forms Q6: functions are total; 2026-12-18, Q11: a pattern function only while exhaustive). \
+                         Filter first, then {x}: `s |> filter(m -> match m {} -> true _ -> false end) |> {x}({})`, or cover every case: `{x}(m -> match m {p} -> ... _ -> ... end)`",
                         printer::expr(args[0]),
                         printer::expr(&wildcards(pattern)),
                         printer::expr(args[0])
@@ -838,6 +842,25 @@ impl<'s> Elab<'s> {
                 printer::expr(arm)
             ));
         }
+    }
+
+    /// The constructors of `ty` a constructor pattern does not cover, by name.
+    fn uncovered(&mut self, pat: &Expr, ty: &Ex) -> Vec<String> {
+        let ExprKind::Apply { function, .. } = &pat.kind else { return Vec::new() };
+        let ExprKind::Name(c) = &function.kind else { return Vec::new() };
+        let Some(info) = self.ctors.get(c.as_str()).cloned() else { return Vec::new() };
+        let ind = self.k(&info.sum);
+        let w = self.core.whnf(ty);
+        let (head, _) = core::spine(&w);
+        if core::const_name(&head) != Some(ind.as_str()) {
+            return Vec::new();
+        }
+        let Some(ConstantKind::Inductive(iv)) = self.core.env.get(&Name::new(&ind)).map(|c| c.kind.clone()) else { return Vec::new() };
+        iv.ctors
+            .iter()
+            .map(|k| k.to_string().rsplit('.').next().unwrap_or_default().to_string())
+            .filter(|k| k != c)
+            .collect()
     }
 
     /// Does `pat` match every value of `ty`?
