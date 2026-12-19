@@ -6710,8 +6710,18 @@ impl<'a> Design<'a> {
                 continue;
             }
             let Some(stop) = self.wirings.iter().find(|w| w.member == m && matches!(w.readiness, Some(Readiness::Stops))).cloned() else { continue };
+            // Where the machine itself comes back, say that it does and the member does not (the
+            // cold review of 14: "recovers" occurred thousands of times beside this line).
+            let recovers = self.instances.get(&stop.host).and_then(|h| h.comp.members.iter().find_map(|x| match x {
+                Member::Action(a) if a.on.is_none() && a.name.text.starts_with("recover") => Some(a.name.text.clone()),
+                _ => None,
+            }));
+            let machine = match &recovers {
+                Some(r) => format!(", even after `{}.{r}`, which brings the machine back but not `{m}`", stop.host),
+                None => String::new(),
+            };
             self.note(NoteKind::Finding, span, format!(
-                "`{m}` ({}) can crash and has no restart path: after `{}.{}` it stays down for the rest of the run, as nothing wired gives it an input that starts it (decided 2026-12-18)",
+                "`{m}` ({}) can crash and has no restart path: after `{}.{}` it stays down for the rest of the run{machine}, as nothing wired gives it an input that starts it; restarting it is outside every verdict here (decided 2026-12-18)",
                 self.instances[&m].comp.name.text, stop.host, stop.event
             ));
         }
