@@ -276,7 +276,7 @@ fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSet
 /// The budgets and caps a run's results were found within (night plan item 40, H9): the search's
 /// caps, and each proof search's budgets with how many searches ran with them, so a result found
 /// within a budget never reads as full coverage.
-fn budget_lines(scope: &Scope, budgets: &BTreeMap<String, u64>, reused: &BTreeMap<String, u64>) -> Vec<String> {
+fn stated_budgets(scope: &Scope, budgets: &BTreeMap<String, u64>, reused: &BTreeMap<String, u64>) -> Vec<String> {
     let mut out = vec![format!(
         "the search: at most {} states in one exploration and {} s for the whole search{}",
         scope.state_cap,
@@ -1194,7 +1194,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         ledger.timing.push(("re-checking each claim without each assumption it rests on (R1)", t.elapsed()));
     }
     ledger.reused = reused;
-    ledger.budgets = budget_lines(&opts.scope, &budgets, &reused_budgets);
+    ledger.budgets = stated_budgets(&opts.scope, &budgets, &reused_budgets);
     ledger.record_entries();
     Ok(ledger)
 }
