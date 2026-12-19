@@ -1185,9 +1185,13 @@ impl<'a> Design<'a> {
             if written > 0 || marked {
                 continue;
             }
-            let line = if claims.is_empty() {
-                format!("contract `{k}` states no guarantee{extends}: a shape, promising nothing beyond its names, so `satisfies {k}` checks only that they match (decided 2026-12-18: a contract named for a behaviour states it as a guarantee)")
-            } else {
+            // A contract with no guarantee draws a warning (decided 2026-12-19, C2), among what was
+            // noticed; one with a placeholder guarantee stays among what is assumed.
+            if claims.is_empty() {
+                self.note(NoteKind::Finding, span, format!("warning: contract `{k}` states no guarantee{extends}: a shape, promising nothing beyond its names, so `satisfies {k}` checks only that they match (decided 2026-12-18: a contract named for a behaviour states it as a guarantee; 2026-12-19, C2: one with no guarantee draws a warning)"));
+                continue;
+            }
+            let line = {
                 format!(
                     "contract `{k}` states its {} only as a placeholder ({}){extends}: nothing is checked of what satisfies it until written (decided 2026-12-18: a contract named for a behaviour states it as a guarantee)",
                     if claims.len() == 1 { "guarantee" } else { "guarantees" },

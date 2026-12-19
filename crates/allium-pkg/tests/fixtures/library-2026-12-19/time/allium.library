@@ -23,8 +23,10 @@
 -- `ClockTimer` and `PromptTimer` count in `Ticks`; `SkewingClock` owes its ticks in its own unit (`seen : Ticks`).
 -- `DriftingClock` still compares the reference's ticks with its own through `ppm`, a conversion with no surface yet.
 -- version 9 (2026-12-18): `RestartsWithin(clock, bound)`, the opt-in restart bound (decided 2026-12-18), for network 6.
+-- version 10 (2026-12-19): `Cancellable` is over `Timer` (decided 2026-12-19, C5): it reads `set-for`, which only
+-- `Timer` has. `LoopTimeout` no longer satisfies it (a `Timeout`, not a `Timer`); its `cancel-wins` stays.
 -- draft (2026-12-17, question 7): the version still contains 9 placeholder(s), so it is not published.
 library time
-version 9
+version 10
 draft
 uses network 6

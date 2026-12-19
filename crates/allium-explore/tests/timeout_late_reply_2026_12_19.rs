@@ -101,7 +101,7 @@ fn on_current_libraries_the_desk_breaks_its_bound_through_its_scratch_store() {
     }
     let h = l.human();
     assert!(h.contains("in short: desk.send / requests takes it(p1 (key k1)), timer.fires / desk [waiting, true] / requests takes it(p1 (key k1)), desk-scratch.process-restarts, desk.send"), "{h}");
-    assert!(h.contains("library versions run: network 6, store 5, time 9"), "{h}");
+    assert!(h.contains("library versions run: network 6, store 5, time 10"), "{h}");
 }
 
 /// The ledger is placed with the server (check-rules rule 5 placed it in `04-queues-core` too, so
