@@ -58,9 +58,10 @@ fn edit(src: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// Each claim's verdict word and run length, in order.
-fn words(l: &Ledger) -> Vec<(String, Word, Option<usize>)> {
-    l.entries.iter().flat_map(|e| e.cells.iter().map(move |v| (e.name.clone(), v.word, v.trace.as_ref().map(|t| t.len)))).collect()
+/// Each claim's verdict word and run length, in order (names are left out: a rename may rename a
+/// claim).
+fn words(l: &Ledger) -> Vec<(Word, Option<usize>)> {
+    l.entries.iter().flat_map(|e| e.cells.iter().map(|v| (v.word, v.trace.as_ref().map(|t| t.len)))).collect()
 }
 
 fn word(l: &Ledger, claim: &str) -> (Word, Option<usize>) {
@@ -68,7 +69,7 @@ fn word(l: &Ledger, claim: &str) -> (Word, Option<usize>) {
     (e.cells[0].word, e.cells[0].trace.as_ref().map(|t| t.len))
 }
 
-/// The harmless edit keeps every verdict word and run length, claim by claim.
+/// The harmless edit keeps every verdict word and run length, claim by claim, in order.
 fn same_verdicts(a: &str, b: &str) {
     assert_eq!(words(&ledger(a)), words(&ledger(b)));
 }
@@ -83,7 +84,7 @@ fn p01_world_cannot_exist() {
     // An assumption no world meets: an error before any verdict, not a pass.
     let e = errors(&edit(&fixed, "limit(a) > 0", "limit(a) > limit(a)"));
     assert!(e.contains("the assumptions cannot all hold together"), "{e}");
-    same_verdicts(&fixed, &fixed.replace("served", "count"));
+    same_verdicts(&fixed, &fixed.replace("served", "tally"));
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn p02_contract_is_a_shape() {
     // A third credit: the contract's guarantee fails, with the run that posts three.
     let l = ledger(&edit(&fixed, "when posted < 2", "when posted < 3"));
     assert_eq!(word(&l, "at-most-two-credits"), (Word::Fails, Some(3)), "{}", l.human());
-    same_verdicts(&fixed, &fixed.replace("posted", "count"));
+    same_verdicts(&fixed, &fixed.replace("posted", "tally"));
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn p06_library_model_todo() {
     ledger(&fixed);
     let e = errors(&spec("06", "bug"));
     assert!(e.contains("whose model is not complete: it contains `todo(\"netting rule from treasury\")`"), "{e}");
-    same_verdicts(&fixed, &fixed.replace("opened", "count"));
+    same_verdicts(&fixed, &fixed.replace("opened", "tally"));
 }
 
 #[test]
@@ -146,16 +147,20 @@ fn p07_queue_lost_with_machine() {
     // Both ends on the back office this time: the queue is lost with that machine.
     let l = ledger(&edit(&fixed, "Bank(a := front-office, b := back-office)", "Bank(a := back-office, b := back-office)"));
     assert_eq!(word(&l, "in-order-without-loss").0, Word::Fails, "{}", l.human());
-    same_verdicts(&fixed, &fixed.replace("posted", "count"));
+    same_verdicts(&fixed, &fixed.replace("posted", "tally"));
 }
 
 #[test]
 fn p08_frame_advance_assumption() {
     let fixed = spec("08", "fixed");
-    assert_eq!(word(&ledger(&fixed), "every-payment-logged").0, Word::NoViolationWithin);
-    // The log never sent: the promise fails, with a run of a payment and nothing after it.
-    let l = ledger(&edit(&fixed, "              audit.send(logged(p))\n", ""));
-    assert_eq!(word(&l, "every-payment-logged").0, Word::Fails, "{}", l.human());
+    let l = ledger(&fixed);
+    let v = &l.entries.iter().find(|e| e.name == "every-payment-logged").unwrap().cells[0];
+    assert!(v.word == Word::NoViolationWithin && v.breaking.iter().all(|b| b.run.is_none()), "{}", l.human());
+    // Paid in one step and logged in the next: no longer plain, but assuming the desk keeps
+    // sending, shown with the run in which a crash between the two stops it.
+    let l = ledger(&spec("08", "bug"));
+    let v = &l.entries.iter().find(|e| e.name == "every-payment-logged").unwrap().cells[0];
+    assert!(v.word == Word::NoViolationWithin && v.breaking.iter().any(|b| b.run.is_some()), "{}", l.human());
     same_verdicts(&fixed, &fixed.replace("stage", "phase"));
 }
 
@@ -181,8 +186,8 @@ fn p10_pattern_function_missing_case() {
     assert_eq!(word(&l, "few-paid"), (Word::Fails, Some(3)), "{}", l.human());
     // The other case left out this time: the arm does not cover `paid`.
     let e = errors(&edit(&fixed, "      paid(x)    -> x\n", ""));
-    assert!(e.contains("not covered: `paid`"), "{e}");
-    same_verdicts(&fixed, &fixed.replace("done", "count"));
+    assert!(e.contains("the match does not cover the case `paid`"), "{e}");
+    same_verdicts(&fixed, &fixed.replace("done", "tally"));
 }
 
 #[test]
@@ -191,18 +196,21 @@ fn p11_stopped_receiver_full_queue() {
     ledger(&fixed);
     let l = ledger(&spec("11", "bug"));
     assert_eq!(word(&l, "deadlock-free").0, Word::Fails, "{}", l.human());
-    same_verdicts(&fixed, &fixed.replace("posted", "count"));
+    same_verdicts(&fixed, &fixed.replace("posted", "tally"));
 }
 
 #[test]
 fn p12_fan_out() {
     let fixed = spec("12", "fixed");
-    assert_eq!(word(&ledger(&fixed), "reaches-every-link").0, Word::NoViolationWithin);
-    // The last subscriber left out of the atomic step: the message never reaches it.
-    let l = ledger(&edit(&fixed, "              to-c.send(for-c(m))\n", ""));
-    assert_eq!(word(&l, "reaches-every-link").0, Word::Fails, "{}", l.human());
-    assert_eq!(word(&l, "heard-by-one-sent-to-all").0, Word::Fails, "{}", l.human());
-    same_verdicts(&fixed, &fixed.replace("heard", "count"));
+    let l = ledger(&fixed);
+    assert_eq!(word(&l, "reaches-every-link").0, Word::NoViolationWithin);
+    assert_eq!(word(&l, "heard-by-one-sent-to-all").0, Word::NoViolationWithin);
+    // One send per step: a crash part-way leaves the first subscriber with a message the others
+    // never get, in two steps, and the publisher's count stops.
+    let l = ledger(&spec("12", "bug"));
+    assert_eq!(word(&l, "heard-by-one-sent-to-all"), (Word::Fails, Some(2)), "{}", l.human());
+    assert_eq!(word(&l, "reaches-every-link: frame advances").0, Word::FailsLoop, "{}", l.human());
+    same_verdicts(&fixed, &fixed.replace("heard", "tally"));
 }
 
 // ---- Corpus specimens with proofs ---------------------------------------------------------------
