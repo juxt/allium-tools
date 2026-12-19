@@ -1,0 +1,24 @@
+-- Bug: the assumptions cannot all hold together. An overdraft limit is assumed above zero and below zero at once, so
+-- no account can exist; every verdict would hold of nothing.
+entity Account
+given limit(a : Account) : Natural
+assume limits-are-set : Account |> all(a -> limit(a) > 2 and limit(a) < 1)
+
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  guarantee within-cap : served <= cap
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)

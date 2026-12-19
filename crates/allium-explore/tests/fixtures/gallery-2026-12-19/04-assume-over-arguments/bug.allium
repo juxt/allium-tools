@@ -1,0 +1,21 @@
+-- Bug: the assumption is about what the teller does (its state), so it would leave only the runs it allows.
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  assume serves-once : served <= 1
+
+  guarantee within-cap : served <= cap
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)

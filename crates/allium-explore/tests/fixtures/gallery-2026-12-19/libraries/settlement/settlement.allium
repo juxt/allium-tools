@@ -1,0 +1,28 @@
+-- LIBRARY settlement (gallery, 2026-12-19): two settlement engines, one of them not yet written.
+library settlement
+
+contract Settles
+  action settle
+end
+
+-- An engine whose settlement step is not yet written.
+component QuickSettlement satisfies Settles
+  state settled : Natural := 0
+
+  action settle
+    () -> when settled < 1
+          then settled := todo("netting rule from treasury")
+          end
+  end
+end
+
+-- An engine that settles one batch.
+component Settlement satisfies Settles
+  state settled : Natural := 0
+
+  action settle
+    () -> when settled < 1
+          then settled := settled + 1
+          end
+  end
+end

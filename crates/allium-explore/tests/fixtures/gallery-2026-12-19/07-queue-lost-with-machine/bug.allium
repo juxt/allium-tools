@@ -1,0 +1,57 @@
+-- Bug: the payments queue has both ends on the front-office machine, so it lives in the memory of that machine and a crash loses what it holds.
+import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
+
+contract Delivery(sent : Sequence(Event(Natural)), got : Sequence(Event(Natural)))
+  guarantee in-order-without-loss :
+    got |> all(e -> sent |> take-while(x -> x != e) |> all(x -> got |> contains(y -> y == x)))
+end
+
+component Intake(out : Outgoing(Natural)) satisfies Recoverable
+  state sent : Natural := 0
+
+  action accept
+    () -> when sent < 2
+          then out.send(sent)
+               sent := sent + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Poster(inbox : Incoming(Natural)) satisfies Recoverable
+  state posted : Natural := 0
+
+  on inbox.receive
+    _ -> posted := posted + 1
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Bank(a : Host, b : Host)
+  satisfies Delivery(sent := payments.sent, got := payments.received)
+  payments = queue(Natural, capacity := bounded(2))
+  intake = Intake(out := payments) |> fails-with(a) |> recovers-with(a)
+  poster = Poster(inbox := payments) |> fails-with(b) |> recovers-with(b)
+end
+
+given site : Site
+
+def front-office = CrashingHost(site)
+def back-office = CrashingHost(site)
+
+@[check small := 8]
+def production = Bank(a := front-office, b := front-office)

@@ -1,0 +1,19 @@
+-- Fixed: the bank uses the engine whose model is written.
+import settlement refer [Settles, Settlement]
+
+component Counter(cap : Natural)
+  state opened : Natural := 0
+
+  action open
+    () -> when opened < cap
+          then opened := opened + 1
+          end
+  end
+end
+
+component Bank(engine : Settles, cap : Natural)
+  counter = Counter(cap := cap)
+end
+
+@[check small := 4]
+def production = Bank(engine := Settlement, cap := 1)

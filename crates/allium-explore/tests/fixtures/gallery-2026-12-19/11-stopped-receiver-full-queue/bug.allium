@@ -1,0 +1,38 @@
+-- Bug: the poster can crash and never restarts; once the one-slot payments queue is full, the intake waits for room for ever.
+import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Intake(out : Outgoing(Natural))
+  state sent : Natural := 0
+
+  action accept
+    () -> when sent < 3
+          then out.send(sent)
+               sent := sent + 1
+          end
+  end
+end
+
+component Poster(inbox : Incoming(Natural)) satisfies Crashable
+  state posted : Natural := 0
+
+  on inbox.receive
+    _ -> posted := posted + 1
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component Bank(host : Host)
+  payments = queue(Natural, capacity := bounded(1))
+  intake = Intake(out := payments)
+  poster = Poster(inbox := payments) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 6]
+def production = Bank(host := machine)

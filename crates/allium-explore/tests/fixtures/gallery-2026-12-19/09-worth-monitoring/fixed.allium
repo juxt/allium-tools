@@ -1,0 +1,23 @@
+-- Fixed: the reliance is a named assumption; the claim holds assuming it, and the report lists it as worth monitoring in production.
+entity Account
+given limit(a : Account) : Natural
+assume limits-cover-the-fee : Account |> all(a -> limit(a) >= 1)
+
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  guarantee fee-covered : Account |> all(a -> limit(a) >= 1)
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)

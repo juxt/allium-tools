@@ -1,0 +1,24 @@
+-- Bug: `Ledger` is named for a behaviour but states no guarantee, so `satisfies Ledger` checks only that the names match.
+type Credit = credit(n : Natural)
+
+contract Ledger(credits : Sequence(Event(Credit)))
+end
+
+component Book(out : Outgoing(Credit)) satisfies Ledger(credits := out.sent)
+  state posted : Natural := 0
+
+  action post
+    () -> when posted < 2
+          then out.send(credit(posted))
+               posted := posted + 1
+          end
+  end
+end
+
+component Bank
+  credits = queue(Credit, capacity := unbounded)
+  book = Book(out := credits)
+end
+
+@[check small := 4]
+def production = Bank

@@ -1,0 +1,31 @@
+-- Fixed: the teller is recoverable and restarts with its machine.
+import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Teller(cap : Natural) satisfies Recoverable
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Branch(host : Host)
+  teller = Teller(cap := 2) |> fails-with(host) |> recovers-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 4]
+def production = Branch(host := machine)

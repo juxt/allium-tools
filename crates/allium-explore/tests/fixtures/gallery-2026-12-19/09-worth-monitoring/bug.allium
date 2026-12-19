@@ -1,0 +1,22 @@
+-- Bug: the teller relies on every overdraft limit covering the fee, which nothing says: the claim fails on an account with a limit of 0.
+entity Account
+given limit(a : Account) : Natural
+
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  guarantee fee-covered : Account |> all(a -> limit(a) >= 1)
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)

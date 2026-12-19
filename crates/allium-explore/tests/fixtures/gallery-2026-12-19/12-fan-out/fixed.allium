@@ -1,0 +1,98 @@
+-- Fixed: the publisher sends to all three subscribers in one atomic step, so it never stops part-way.
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+entity Msg
+
+type ForA = for-a(m : Msg)
+type ForB = for-b(m : Msg)
+type ForC = for-c(m : Msg)
+
+contract FanOut(
+  a-sent : Sequence(Event(ForA)),
+  b-sent : Sequence(Event(ForB)),
+  c-sent : Sequence(Event(ForC)),
+  a-got  : Sequence(Event(ForA)))
+
+  -- Once the publisher sends a message to the first subscriber, it sends it to the last within three of its sends.
+  guarantee reaches-every-link :
+    Msg |> all(m -> merge([a-sent, b-sent, c-sent])
+      |> responds(for-a(x) -> x == m, for-c(x) -> x == m, within(_, 3)))
+
+  -- What the first subscriber hears has been sent to the other two.
+  guarantee heard-by-one-sent-to-all :
+    a-got |> all(e -> (b-sent |> filter(x -> x.m == e.m) |> count) >= 1 and (c-sent |> filter(x -> x.m == e.m) |> count) >= 1)
+end
+
+component Publisher(
+  to-a : Outgoing(ForA),
+  to-b : Outgoing(ForB),
+  to-c : Outgoing(ForC))
+  satisfies Crashable
+
+  state stage(m : Msg) : Natural := 0
+
+  action publish
+    m -> when stage(m) == 0
+         then to-a.send(for-a(m))
+              to-b.send(for-b(m))
+              to-c.send(for-c(m))
+              stage(m) := 3
+         end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component SubscriberA(inbox : Incoming(ForA))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+component SubscriberB(inbox : Incoming(ForB))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+component SubscriberC(inbox : Incoming(ForC))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+component System(
+  link-a : Queue(ForA),
+  link-b : Queue(ForB),
+  link-c : Queue(ForC),
+  host   : Host)
+  satisfies FanOut(
+    a-sent := link-a.sent,
+    b-sent := link-b.sent,
+    c-sent := link-c.sent,
+    a-got  := link-a.received)
+
+  publisher = Publisher(to-a := link-a, to-b := link-b, to-c := link-c) |> fails-with(host)
+  a = SubscriberA(inbox := link-a)
+  b = SubscriberB(inbox := link-b)
+  c = SubscriberC(inbox := link-c)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 8]
+def production = System(
+  link-a := queue(ForA, capacity := bounded(2)),
+  link-b := queue(ForB, capacity := bounded(2)),
+  link-c := queue(ForC, capacity := bounded(2)),
+  host   := machine)

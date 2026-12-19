@@ -1,0 +1,25 @@
+-- Fixed: `Ledger` states its behaviour as a guarantee, and `Book` is checked against it.
+type Credit = credit(n : Natural)
+
+contract Ledger(credits : Sequence(Event(Credit)))
+  guarantee at-most-two-credits : (credits |> count) <= 2
+end
+
+component Book(out : Outgoing(Credit)) satisfies Ledger(credits := out.sent)
+  state posted : Natural := 0
+
+  action post
+    () -> when posted < 2
+          then out.send(credit(posted))
+               posted := posted + 1
+          end
+  end
+end
+
+component Bank
+  credits = queue(Credit, capacity := unbounded)
+  book = Book(out := credits)
+end
+
+@[check small := 4]
+def production = Bank

@@ -1,0 +1,28 @@
+-- Fixed: the function covers every case of `Outcome`.
+type Outcome = paid(n : Natural) | refused(n : Natural)
+
+contract Settled(outcomes : Sequence(Event(Outcome)))
+  guarantee few-paid : (outcomes |> map(o -> match o
+      paid(x)    -> x
+      refused(x) -> x
+    end) |> count) <= 2
+end
+
+component Settler(out : Outgoing(Outcome)) satisfies Settled(outcomes := out.sent)
+  state done : Natural := 0
+
+  action settle
+    () -> when done < 2
+          then out.send(paid(done))
+               done := done + 1
+          end
+  end
+end
+
+component Bank
+  outcomes = queue(Outcome, capacity := unbounded)
+  settler = Settler(out := outcomes)
+end
+
+@[check small := 4]
+def production = Bank

@@ -1,0 +1,50 @@
+-- Bug: the desk pays in one step and logs in the next, counting its deadline in its own sends: a crash between them stops the count, and the log never comes.
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+entity Payment
+
+type Request = pay(p : Payment)
+type Entry   = logged(p : Payment)
+
+contract Audited(sent : Sequence(Event(Request)), logged : Sequence(Event(Entry)))
+  guarantee every-payment-logged :
+    Payment |> all(p -> merge([sent, logged])
+      |> responds(pay(x) -> x == p, logged(x) -> x == p, within(_, 2)))
+end
+
+component Desk(requests : Outgoing(Request), audit : Outgoing(Entry))
+  satisfies Audited(sent := requests.sent, logged := audit.sent), Crashable
+
+  state stage(p : Payment) : Natural := 0
+
+  action pay
+    p -> when stage(p) == 0
+         then requests.send(pay(p))
+              stage(p) := 1
+         end
+  end
+
+  action log
+    p -> when stage(p) == 1
+         then audit.send(logged(p))
+              stage(p) := 2
+         end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component Bank(host : Host)
+  requests = queue(Request, capacity := unbounded)
+  audit    = queue(Entry, capacity := unbounded)
+  desk     = Desk(requests := requests, audit := audit) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 6]
+def production = Bank(host := machine)

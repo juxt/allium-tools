@@ -1,0 +1,43 @@
+-- Fixed: the payments queue is unbounded, so the intake never waits; the poster restarts with its machine, and the
+-- payments wait in the queue until it does (a restart may still never come: its time is unknown by default).
+import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Intake(out : Outgoing(Natural))
+  state sent : Natural := 0
+
+  action accept
+    () -> when sent < 3
+          then out.send(sent)
+               sent := sent + 1
+          end
+  end
+end
+
+component Poster(inbox : Incoming(Natural)) satisfies Recoverable
+  state posted : Natural := 0
+
+  on inbox.receive
+    _ -> posted := posted + 1
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Bank(host : Host)
+  payments = queue(Natural, capacity := unbounded)
+  intake = Intake(out := payments)
+  poster = Poster(inbox := payments) |> fails-with(host) |> recovers-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 6]
+def production = Bank(host := machine)

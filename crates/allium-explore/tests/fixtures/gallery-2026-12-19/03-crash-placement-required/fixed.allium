@@ -1,0 +1,28 @@
+-- Fixed: both tellers are placed; the back one on the same machine as the front.
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+component Teller(cap : Natural) satisfies Crashable
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component Branch(host : Host)
+  front = Teller(cap := 2) |> fails-with(host)
+  back  = Teller(cap := 2) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 4]
+def production = Branch(host := machine)

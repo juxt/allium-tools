@@ -1,0 +1,21 @@
+-- Fixed: the assumption is about an argument fixed at the start, the teller's capacity.
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  assume small-cap : cap <= 2
+
+  guarantee within-cap : served <= cap
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)

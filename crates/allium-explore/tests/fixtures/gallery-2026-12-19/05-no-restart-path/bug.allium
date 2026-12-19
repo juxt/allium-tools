@@ -1,0 +1,27 @@
+-- Bug: the teller can crash and nothing starts it again: after its machine crashes it stays down for good.
+import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Teller(cap : Natural) satisfies Crashable
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component Branch(host : Host)
+  teller = Teller(cap := 2) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 4]
+def production = Branch(host := machine)

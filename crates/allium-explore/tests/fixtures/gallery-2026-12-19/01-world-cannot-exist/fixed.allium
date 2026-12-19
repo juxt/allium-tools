@@ -1,0 +1,23 @@
+-- Fixed: the limit is assumed above zero only, so a world exists, and the tool shows one before any verdict.
+entity Account
+given limit(a : Account) : Natural
+assume limits-are-set : Account |> all(a -> limit(a) > 0)
+
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  guarantee within-cap : served <= cap
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)
