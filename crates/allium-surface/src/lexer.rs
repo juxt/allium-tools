@@ -34,7 +34,7 @@ pub const KEYWORDS: &[&str] = &[
     "guarantees", "watch", "with", "when", "then", "becomes", "where", "by", "within", "over",
     "before", "passes", "every", "some", "no", "not", "and", "or", "implies",
     // 2026-12-11 (provisional): matching, extension, asserted knowledge
-    "match", "extends", "asserts", "def",
+    "match", "extends", "asserts", "assume", "def",
     // 2026-12-12 (provisional): proofs as blocks that satisfy a contract
     "proof", "do",
     // rejected (2026-12-11): `x in log`, `every m in log.`; reserved so the error says what replaces it
@@ -78,7 +78,7 @@ const BARE_PLACEHOLDER: &str = "<placeholder>";
 
 const SYMBOLS: &[&str] = &[
     "==", "!=", "<>", "<=", ">=", "<-", "..", "->", ":=", "|>", "++", "(", ")", ",", ":", "=", "<", ">", "+", "-", "*", "/",
-    ".", "@", "|", "?", "{", "}", "[", "]",
+    ".", "@", "|", "?", "{", "}", "[", "]", ";",
 ];
 
 pub fn lex(src: &str) -> (Vec<Token>, Vec<ParseError>) {
@@ -166,6 +166,12 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 let text = self.src[start..self.pos].to_string();
+                // `todo`, or `todo("a note")` (decided 2026-12-18; Lean's `sorry`): "not yet
+                // written", read as a placeholder whose text is the form as written.
+                if text == "todo" {
+                    self.todo(start, line, column);
+                    continue;
+                }
                 self.push(Tok::Ident(text), start, line, column);
             } else if c.is_ascii_digit() {
                 while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
@@ -196,6 +202,31 @@ impl<'a> Lexer<'a> {
                 });
             }
         }
+    }
+
+    /// After `todo`: an optional note, `("...")`, a quoted string with no line break.
+    fn todo(&mut self, start: usize, line: u32, column: u32) {
+        let rest = self.rest();
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = trimmed.strip_prefix('(') {
+            let after = after.trim_start_matches([' ', '\t']);
+            if let Some(body) = after.strip_prefix('"') {
+                if let Some(close) = body.find(['"', '\n']).filter(|i| body[*i..].starts_with('"')) {
+                    let note = &body[..close];
+                    let tail = body[close + 1..].trim_start_matches([' ', '\t']);
+                    if tail.starts_with(')') {
+                        let consumed = rest.len() - tail.len() + 1;
+                        for _ in 0..rest[..consumed].chars().count() {
+                            self.bump();
+                        }
+                        self.push(Tok::Placeholder(format!("todo(\"{}\")", normalise(note))), start, line, column);
+                        return;
+                    }
+                }
+                self.errors.push(ParseError { line, column, declaration: None, message: "`todo(\"...\")`: the note is a quoted string on one line, closed by `\"` and then `)`".to_string() });
+            }
+        }
+        self.push(Tok::Placeholder("todo".to_string()), start, line, column);
     }
 
     fn placeholder(&mut self, start: usize, line: u32, column: u32) {

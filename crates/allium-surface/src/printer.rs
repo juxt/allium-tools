@@ -80,7 +80,22 @@ fn import(i: &Import) -> String {
 }
 
 fn placeholder(p: &Placeholder) -> String {
-    format!("<placeholder: {}>", p.text)
+    placeholder_text(&p.text)
+}
+
+/// A placeholder as written: `todo`, `todo("note")` (decided 2026-12-18), or the older
+/// `<placeholder: ...>`.
+pub fn placeholder_text(text: &str) -> String {
+    if is_todo(text) {
+        text.to_string()
+    } else {
+        format!("<placeholder: {text}>")
+    }
+}
+
+/// Is a placeholder's text a `todo` (the lexer keeps the form as written)?
+pub fn is_todo(text: &str) -> bool {
+    text == "todo" || (text.starts_with("todo(\"") && text.ends_with("\")"))
 }
 
 /// Members are grouped as SURFACE.md orders a spec; a blank line separates the groups.
@@ -198,7 +213,7 @@ fn member_at(m: &Member, col: usize) -> String {
             match &t.definition {
                 Some(TypeDef::Alias(def)) => s.push_str(&format!(" = {}", type_expr(def))),
                 Some(TypeDef::Sum(alts)) => s.push_str(&format!(" = {}", alternatives(alts))),
-                Some(TypeDef::Placeholder(p)) => s.push_str(&format!(" = <placeholder: {}>", p.text)),
+                Some(TypeDef::Placeholder(p)) => s.push_str(&format!(" = {}", placeholder_text(&p.text))),
                 None => {}
             }
             s
@@ -262,7 +277,7 @@ fn member_at(m: &Member, col: usize) -> String {
         Member::Open(o) => {
             let result = match &o.result {
                 ResultType::Type(t) => format!(" : {}", type_expr(t)),
-                ResultType::Placeholder(text) => format!(" : <placeholder: {text}>"),
+                ResultType::Placeholder(text) => format!(" : {}", placeholder_text(text)),
                 ResultType::Omitted => String::new(),
             };
             let ps = if o.params.is_empty() { String::new() } else { params(&o.params) };
@@ -501,7 +516,7 @@ fn claim(c: &Claim) -> String {
 pub fn definition(d: &Definition) -> String {
     let result = match &d.result {
         ResultType::Type(t) => format!(" : {}", type_expr(t)),
-        ResultType::Placeholder(text) => format!(" : <placeholder: {text}>"),
+        ResultType::Placeholder(text) => format!(" : {}", placeholder_text(text)),
         ResultType::Omitted => String::new(),
     };
     let ps = if d.params.is_empty() { String::new() } else { params(&d.params) };
@@ -680,7 +695,7 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
                 s
             }
         }
-        ExprKind::Placeholder(text) => format!("<placeholder: {text}>"),
+        ExprKind::Placeholder(text) => placeholder_text(text),
         ExprKind::Choice(alts) => alts.iter().map(expr).collect::<Vec<_>>().join(" | "),
         ExprKind::Tuple(xs) => format!("({})", xs.iter().map(expr).collect::<Vec<_>>().join(", ")),
         ExprKind::Typed { expr: x, ty } => format!("{} : {}", expr(x), type_expr(ty)),

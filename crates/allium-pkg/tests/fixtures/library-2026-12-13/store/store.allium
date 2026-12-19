@@ -218,3 +218,5 @@ end
 component OneRelayOutbox extends Outbox
   asserts relays-in-order : never(relays-out-of-order)
 end
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

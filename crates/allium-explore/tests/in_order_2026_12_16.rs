@@ -10,9 +10,15 @@
 use allium_explore::instance::Scope;
 use allium_explore::ledger::{run, CellVerdict, Ledger, Options, Word};
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 fn ledger(src: &str) -> Ledger {
     let opts = Options { scope: Scope { steps: 4, numbers: 3, ..Scope::default() }, ..Options::default() };
-    run(src, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+    run(&dated(src), &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }
 
 fn verdict(l: &Ledger, claim: &str) -> CellVerdict {

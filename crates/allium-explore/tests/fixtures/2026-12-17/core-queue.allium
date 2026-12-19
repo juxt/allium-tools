@@ -75,3 +75,5 @@ end
 
 @[check small := 6]
 def production = Pipeline(q := queue(Msg, capacity := bounded(1)))
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

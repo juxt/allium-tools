@@ -153,7 +153,7 @@ fn a_library_contract_with_a_placeholder_still_runs() {
 const PARTNERS: &str = "entity Account
 given partner(a : Account) : Account
 given limit(a : Account) : Natural
-asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)
+assume partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)
 
 component Pairs(limit : Natural)
   state n : Natural := 0
@@ -257,7 +257,7 @@ fn assumptions_are_listed_as_worth_monitoring() {
 /// the runs it allows, reported as "proved, assuming".
 #[test]
 fn an_assumption_over_behaviour_is_an_error() {
-    let src = WORKER.replace("  guarantee within-limit", "  asserts works-once : worked <= 1\n\n  guarantee within-limit");
+    let src = WORKER.replace("  guarantee within-limit", "  assume works-once : worked <= 1\n\n  guarantee within-limit");
     let e = errors(&src, &same);
     assert!(e.contains("assumption `works-once` of `Worker` talks about behaviour (`worked`, state of `Worker`)"), "{e}");
 }
@@ -265,7 +265,7 @@ fn an_assumption_over_behaviour_is_an_error() {
 /// One over the component's own arguments is allowed.
 #[test]
 fn an_assumption_over_arguments_is_allowed() {
-    let src = WORKER.replace("  guarantee within-limit", "  asserts small-limit : limit <= 2\n\n  guarantee within-limit");
+    let src = WORKER.replace("  guarantee within-limit", "  assume small-limit : limit <= 2\n\n  guarantee within-limit");
     let l = ledger(&src, 4);
     assert!(l.contains("small-limit"), "{l}");
 }

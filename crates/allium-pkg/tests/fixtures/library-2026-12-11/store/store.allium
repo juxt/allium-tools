@@ -218,3 +218,5 @@ component Outbox(store : RecordStore, log : AppendLog) satisfies AppendLog, AtLe
           end
   end
 end
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

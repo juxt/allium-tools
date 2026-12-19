@@ -40,3 +40,5 @@ contract DurableLog
   guarantees nothing-skipped :
     Consumer |> all(c -> Record |> all(r -> offset(r) < position(c, partition-of(r)) implies handed(c, r) >= 1))
 end
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

@@ -118,3 +118,5 @@ component Queue(T : Type, capacity : Capacity, full : Full, delivery : Delivery)
   --   every message taken is delivered once, in the order taken: no loss, no duplicate, no reordering inside the
   --   queue (a broker's redelivery is not modelled here)
 end
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

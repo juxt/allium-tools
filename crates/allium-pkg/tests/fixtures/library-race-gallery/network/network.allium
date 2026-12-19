@@ -171,3 +171,5 @@ def opposite(d : Direction) : Direction =
 -- So a channel following `cuts` is a modelling device: in the model the channel hears of the cut, in reality the
 -- channel's messages simply stop crossing. The two agree on what is delivered, which is all a channel publishes.
 <placeholder: marking that `cuts` and `heals` are visible to the explorer but to no production observer>
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

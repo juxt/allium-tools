@@ -14,6 +14,12 @@ use allium_pkg::formats::LibraryManifest;
 use allium_pkg::{Loaded, LoadedLibrary};
 use std::path::PathBuf;
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-17");
 const LIBRARIES_8: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
 
@@ -44,7 +50,7 @@ fn ledger(src: &str) -> Result<String, String> {
 fn ledger_with(src: &str, imports: Loaded) -> Result<String, String> {
     let options = Options { scope: Scope { state_cap: 1_000_000, ..Scope::default() }, imports: Some(imports), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(5), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 5".into(), "--numbers 4".into()], ..Request::default() };
-    run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
+    run_with(&dated(src), &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }
 
 /// A reader keeping the last reading of its clock, in the clock's own unit.

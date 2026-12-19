@@ -15,6 +15,12 @@ use allium_pkg::formats::LibraryManifest;
 use allium_pkg::{Loaded, LoadedLibrary};
 use std::path::PathBuf;
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
 
 fn loaded(dir: &str, edit: &dyn Fn(&str, String) -> String) -> Loaded {
@@ -39,7 +45,7 @@ fn same(_: &str, t: String) -> String {
 fn ledger_in(dir: &str, src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> String {
     let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(dir, edit)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
-    match run_with(src, &options, &req) {
+    match run_with(&dated(src), &options, &req) {
         Ok(l) => l.human(),
         Err(e) => panic!("{}", e.join("\n")),
     }

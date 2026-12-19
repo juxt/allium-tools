@@ -225,3 +225,5 @@ end
 --   end
 --
 -- It is a claim about the deployment (PRIN-4: what fails together), which this library cannot see.
+
+-- Written in the surface of 2026-12-18 (surface: 2026-12-18): commas between effects and guard conditions, `asserts`.

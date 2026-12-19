@@ -24,6 +24,9 @@ pub struct Parsed {
 /// Parse a whole file, recovering from errors.
 pub fn parse_with_recovery(src: &str) -> Parsed {
     if let Some(date) = declared_surface(src) {
+        // A reader asking for an earlier surface still gets it: the earlier of the two reads
+        // every form either allows.
+        let date = surface_now().map_or(date, |now| now.min(date));
         if surface_now() != Some(date) {
             return reading_surface_of(date, || parse_with_recovery(src));
         }
@@ -53,7 +56,7 @@ const REJECTED_IN: &str = "`x in log`, `every pattern in log. P` and `sum(... fo
 
 const MEMBER_KEYWORDS: &[&str] = &[
     "requires", "type", "dimension", "entity", "given", "ghost", "state", "setting", "action",
-    "guarantee", "guarantees", "watch", "asserts", "def",
+    "guarantee", "guarantees", "watch", "asserts", "assume", "def",
     // withdrawn: still recognised, so the error can say where the content now belongs
     "hazard", "rely",
 ];
@@ -67,6 +70,45 @@ thread_local! {
 const WITH_SURFACE: u32 = 20261211;
 /// The last surface that read `deploy` and `emitted(...)` (both withdrawn 2026-12-14).
 const DEPLOY_SURFACE: u32 = 20261213;
+/// The last surface that read commas between effects, commas between guard conditions and
+/// `asserts` (withdrawn 2026-12-17 evening and 2026-12-18; night plan item 6).
+pub const COMMA_SURFACE: u32 = 20261218;
+
+/// Is the withdrawal of these forms the default, for a file that declares no surface? Not yet
+/// (2026-12-19): every fixture and test spec written before is to be dated or migrated first
+/// (night plan item 7 migrates the race gallery). Until then a file opts in by declaring the
+/// current surface, `(surface: 2026-12-19)`.
+const COMMAS_WITHDRAWN_BY_DEFAULT: bool = false;
+
+/// Are the forms withdrawn on 2026-12-17 and 2026-12-18 read (a file of 2026-12-18 or earlier)?
+fn reading_commas_now() -> bool {
+    match surface_now() {
+        Some(d) => d <= COMMA_SURFACE || old_forms(),
+        None => !COMMAS_WITHDRAWN_BY_DEFAULT || old_forms(),
+    }
+}
+
+/// A guard's conditions, each `and` at the top split out: `a and b` is the guard `a`, `b`, so a
+/// guard reads the same however its conditions are joined (decided 2026-12-18, PRIN-15).
+fn split_guard_and(guard: Vec<Expr>) -> Vec<Expr> {
+    fn go(e: Expr, out: &mut Vec<Expr>) {
+        match e.kind {
+            ExprKind::Binary { op: BinaryOp::And, left, right } => {
+                go(*left, out);
+                go(*right, out);
+            }
+            kind => out.push(Expr { kind, span: e.span }),
+        }
+    }
+    let mut out = Vec::new();
+    for g in guard {
+        go(g, &mut out);
+    }
+    out
+}
+
+/// Commas between effects withdrawn (decided 2026-12-17, evening).
+pub const EFFECT_COMMA_WITHDRAWN: &str = "a comma between effects is withdrawn (decided 2026-12-17): a line break separates effects, each on its own line at the column of the first; `;` separates them on one line";
 
 /// Run `f` with the withdrawn `with` clause read as it was before 2026-12-12 (`action receive(r)
 /// with source.hand(r) then ...`), for the fixtures written in that surface (the payment intake
@@ -214,6 +256,11 @@ pub const HANDLER_PARTS: &str = "$parts";
 
 /// The handler form decided 2026-12-16, for messages.
 pub const HANDLERS_DECIDED: &str = "handlers are functions of their event (decided 2026-12-16)";
+
+/// The surface being read on this thread (0: the current one), to carry to a helper thread.
+pub fn current_surface() -> u32 {
+    SURFACE.with(|c| c.get())
+}
 
 fn surface_now() -> Option<u32> {
     Some(SURFACE.with(|c| c.get())).filter(|d| *d != 0)
@@ -591,6 +638,7 @@ impl Parser {
     fn at_world_start(&self) -> bool {
         matches!(self.tok(), Tok::Ident(s) if matches!(s.as_str(), "type" | "dimension" | "entity" | "given" | "def"))
             || self.at_kw("asserts")
+            || self.at_kw("assume")
     }
 
     /// The contextual word `word` followed by a name.
@@ -1553,6 +1601,12 @@ impl Parser {
             "guarantee" => Member::Claim(self.claim(ClaimKind::Guarantee, name, start)?),
             "guarantees" => Member::Claim(self.claim(ClaimKind::Guarantees, name, start)?),
             "watch" => Member::Claim(self.claim(ClaimKind::Watch, name, start)?),
+            // `assume` replaces `asserts` (decided 2026-12-18, cold review Q10): an assumption,
+            // listed in the report as one; `asserts` reads only in a file of an earlier surface.
+            "assume" => Member::Claim(self.claim(ClaimKind::Asserts, name, start)?),
+            "asserts" if !reading_commas_now() => {
+                return Err(self.fail_at(start, format!("`asserts` is withdrawn (decided 2026-12-18, cold review Q10): an assumption is written `assume`{}", self.in_decl())));
+            }
             "asserts" => Member::Claim(self.claim(ClaimKind::Asserts, name, start)?),
             _ => unreachable!("not a member keyword: {kw}"),
         };
@@ -1852,9 +1906,14 @@ impl Parser {
             }
             if guard.is_empty() && self.eat_kw("when") {
                 guard.push(self.guard_condition(&format!("a condition after `when` in {d}"))?);
-                while self.eat_sym(",") {
+                while self.at_sym(",") || self.at_sym(";") {
+                    if !reading_commas_now() {
+                        return Err(self.fail(format!("a guard says \"and\" one way, `and` (decided 2026-12-18, PRIN-15): the comma and `;` no longer join guard conditions{}", self.in_decl())));
+                    }
+                    self.advance();
                     guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
                 }
+                guard = split_guard_and(guard);
                 mark_guard_binds(&guard);
                 let with_follows = with.is_none() && self.at_kw("with");
                 if !self.at_kw("then") && !with_follows {
@@ -1999,9 +2058,14 @@ impl Parser {
             let mut guard = Vec::new();
             if self.eat_kw("when") {
                 guard.push(self.guard_condition(&format!("a condition after `when` in {d}"))?);
-                while self.eat_sym(",") {
+                while self.at_sym(",") || self.at_sym(";") {
+                    if !reading_commas_now() {
+                        return Err(self.fail(format!("a guard says \"and\" one way, `and` (decided 2026-12-18, PRIN-15): the comma and `;` no longer join guard conditions{}", self.in_decl())));
+                    }
+                    self.advance();
                     guard.push(self.guard_condition(&format!("a condition after `,` in the guard of {d}"))?);
                 }
+                guard = split_guard_and(guard);
             }
             // The race gallery wrote `when` and `with` in either order (2026-12-12).
             let with = match with {
@@ -2284,12 +2348,11 @@ impl Parser {
             };
             let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
             self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
+            let first = self.span();
             let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
             // An arm's effects run to the next arm or the handler's `end` (core forms Q8,
-            // 2026-12-16): no layout decides where a handler's arms end.
-            while self.eat_sym(",") {
-                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-            }
+            // 2026-12-16).
+            self.more_effects(&mut effects, first, &d)?;
             arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
             if self.at_kw("end") && !self.end_is_name() {
                 self.advance();
@@ -2412,6 +2475,40 @@ impl Parser {
         Err(self.fail_at(start, message))
     }
 
+    /// The effects after the first, in one list (decided 2026-12-17, evening): each on a line of
+    /// its own at the column of the first, or after `;` on the same line. A comma between effects
+    /// is read only in a file of an earlier surface. `left_of`: a column at or left of which a
+    /// comma does not continue the list (an old layout-ended match).
+    fn more_effects(&mut self, effects: &mut Vec<Effect>, first: Span, d: &str) -> PResult<()> {
+        loop {
+            if self.at_sym(",") {
+                if !reading_commas_now() {
+                    return Err(self.fail(format!("{EFFECT_COMMA_WITHDRAWN}{}", self.in_decl())));
+                }
+                self.advance();
+                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
+                continue;
+            }
+            if self.eat_sym(";") {
+                effects.push(self.effect(&format!("an effect after `;` in {d}"))?);
+                continue;
+            }
+            let next = self.span();
+            let on_new_line = next.line > self.toks[self.pos.saturating_sub(1)].span.line;
+            let starts = match self.tok() {
+                Tok::Ident(s) => !is_keyword(s) || s == "match" || s == "not" || (s == "end" && self.end_is_name()),
+                Tok::Sym("(") => true,
+                Tok::Placeholder(_) => true,
+                _ => false,
+            };
+            if on_new_line && next.column == first.column && starts && !matches!(self.tok_at(1), Tok::Sym("->")) {
+                effects.push(self.effect(&format!("an effect in {d}"))?);
+                continue;
+            }
+            return Ok(());
+        }
+    }
+
     /// The effects after `then`: a list, `nothing changes`, or `()`.
     fn then_effects(&mut self, d: &str) -> PResult<Vec<Effect>> {
         if matches!(self.tok(), Tok::Ident(s) if s == "nothing")
@@ -2421,10 +2518,9 @@ impl Parser {
             self.advance();
             return Ok(Vec::new());
         }
+        let first = self.span();
         let mut effects = vec![self.effect(&format!("an effect after `then` in {d}"))?];
-        while self.eat_sym(",") {
-            effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-        }
+        self.more_effects(&mut effects, first, d)?;
         Ok(effects)
     }
 
@@ -2502,7 +2598,13 @@ impl Parser {
         }
         let (at, errs) = (self.pos, self.errors.len());
         let ty = self.type_expr("a type");
-        let ahead = matches!(self.tok(), Tok::Sym("|>")) && matches!(self.tok_at(1), Tok::Ident(s) if s == "all") && matches!(self.tok_at(2), Tok::Sym("("));
+        // `iter` (decided 2026-12-18, cold review Q9: "do this to each item"; `all` is only a
+        // claim) or, as written before, `all`: one atomic step either way, as a handler is.
+        let word = match self.tok_at(1) {
+            Tok::Ident(s) if s == "all" || s == "iter" => s.clone(),
+            _ => String::new(),
+        };
+        let ahead = matches!(self.tok(), Tok::Sym("|>")) && !word.is_empty() && matches!(self.tok_at(2), Tok::Sym("("));
         let Ok(ty) = ty.ok().filter(|_| ahead).ok_or(()) else {
             self.pos = at;
             self.errors.truncate(errs);
@@ -2513,11 +2615,11 @@ impl Parser {
         self.advance(); // `|>`, `all`, `(`
         let params = self.expr_level(BinaryOp::Pipe.level() + 1)?;
         let Some(names) = function_params(&params) else {
-            return Err(self.expected(&format!("the names `{} |> all(` binds, then `->`{}", crate::printer::type_expr(&ty), self.in_decl())));
+            return Err(self.expected(&format!("the names `{} |> {word}(` binds, then `->`{}", crate::printer::type_expr(&ty), self.in_decl())));
         };
-        self.expect_sym("->", &format!("`->` after the names bound by `all`{}", self.in_decl()))?;
+        self.expect_sym("->", &format!("`->` after the names bound by `{word}`{}", self.in_decl()))?;
         let effect = self.effect(what)?;
-        self.expect_sym(")", &format!("`)` closing `{} |> all(`{}", crate::printer::type_expr(&ty), self.in_decl()))?;
+        self.expect_sym(")", &format!("`)` closing `{} |> {word}(`{}", crate::printer::type_expr(&ty), self.in_decl()))?;
         let binders = names.into_iter().map(|(name, _)| Param { name, ty: Some(ty.clone()) }).collect();
         Ok(Some(Effect::Every { binders, effect: Box::new(effect) }))
     }
@@ -2567,10 +2669,9 @@ impl Parser {
         let start = self.advance().span; // `do`
         let d = self.decl_name();
         let draws = self.draws(&d)?;
+        let first = self.span();
         let mut effects = vec![self.effect(what)?];
-        while self.eat_sym(",") {
-            effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-        }
+        self.more_effects(&mut effects, first, &d)?;
         if !self.eat_kw("end") {
             return Err(self.expected(&format!("`end` closing the `do` block opened at {}:{} in {d}", start.line, start.column)));
         }
@@ -2667,10 +2768,9 @@ impl Parser {
             let patterns = self.arm_patterns(&format!("a pattern (`some(t) ->`, `none ->`) in the match in {d}, or `end` closing the match opened at {}:{}", start.line, start.column))?;
             let shown = patterns.iter().map(crate::printer::expr).collect::<Vec<_>>().join(" | ");
             self.expect_sym("->", &format!("`->` after the pattern `{shown}` in {d}"))?;
+            let first = self.span();
             let mut effects = vec![self.effect(&format!("an effect after `->` in {d}"))?];
-            while self.eat_sym(",") {
-                effects.push(self.effect(&format!("an effect after `,` in {d}"))?);
-            }
+            self.more_effects(&mut effects, first, &d)?;
             arms.extend(patterns.into_iter().map(|pattern| Arm { pattern, effects: effects.clone() }));
             if self.at_kw("end") && !self.end_is_name() {
                 self.advance();

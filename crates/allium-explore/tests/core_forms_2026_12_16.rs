@@ -7,6 +7,12 @@ use allium_explore::instance::Scope;
 use allium_explore::ledger::{run_with, Cell, CellVerdict, Ledger, LibrarySource, Options, Request, Word};
 use std::path::Path;
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
 
 /// A world with a partner for each account, the partners mutual by a named assumption, and a
@@ -46,7 +52,7 @@ fn run(src: &str) -> Result<Ledger, Vec<String>> {
         .collect();
     let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false };
     let req = Request { scope: Some("fast".into()), ..Request::default() };
-    run_with(src, &opts, &req)
+    run_with(&dated(src), &opts, &req)
 }
 
 fn verdict(l: &Ledger, claim: &str) -> CellVerdict {
@@ -109,7 +115,7 @@ fn pipeline(src: &str) -> Result<Ledger, Vec<String>> {
         })
         .collect();
     let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false };
-    run_with(src, &opts, &Request { scope: Some("small".into()), ..Request::default() })
+    run_with(&dated(src), &opts, &Request { scope: Some("small".into()), ..Request::default() })
 }
 
 /// Why: a guard only reads (decided 2026-12-16, core forms Q5). A send written in a guard was
