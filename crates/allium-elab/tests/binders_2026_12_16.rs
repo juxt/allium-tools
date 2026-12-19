@@ -147,7 +147,7 @@ fn a_meta_made_before_a_binder_is_opened_is_not_solved_with_its_local() {
     let b = c.lam(w, core::local(w));
     assert!(!c.unify(&a, &b));
     let E::Meta(id) = &*m else { panic!() };
-    assert!(c.snapshot()[*id as usize].is_none());
+    assert!(c.meta_info(*id).solution.is_none());
 }
 
 /// Why: a metavariable made inside a binder's scope and solved only after the binder is closed
