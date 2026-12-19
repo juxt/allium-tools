@@ -1,0 +1,244 @@
+-- Race-gallery specimen 04 on core queues (2026-12-19, night item 7a): 04-queues-core moved onto network 6 and time 9
+-- (downtime: a crash stops a component until something starts it) and store 5. The server's ledger is placed on the
+-- server's machine, as every crashable component a design places must be (decided 2026-12-18).
+-- `@[budget thorough := 1]` as in the 2026-12-14 tool copy.
+import time refer [Timeout, AnyTimeTimeout]
+import store refer [RecordStore, DurableStore, TransactionalStore]
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+type Currency
+given minor-digits(c : Currency) : Natural
+
+@[check fast := 2, thorough := 2]
+dimension Money(ccy : Currency) of Natural
+
+@[check fast := 2, thorough := 2]
+entity Account
+given ccy(a : Account) : Currency
+given opening-balance(a : Account) : Money(ccy(a))
+
+type IdempotencyKey
+
+@[check fast := 1, thorough := 2]
+entity Payment(key : IdempotencyKey)
+given from(p : Payment) : Account
+given amount(p : Payment) : Money(ccy(from(p)))
+  |> filter(m -> m > 0)
+
+type Answer  = paid | declined
+type Request = pay(p : Payment)
+type Reply   = answered(p : Payment, a : Answer)
+type Posting = debited(p : Payment, a : Account, m : Money(ccy(a)))
+type Outcome = gave-up(p : Payment)
+
+contract PaymentService(
+  debits  : Sequence(Event(Posting)),
+  answers : Sequence(Event(Reply)))
+
+  guarantee debited-at-most-once :
+    Payment |> all(p -> debits |> filter(d -> d.p == p) |> count <= 1)
+
+  guarantee same-key-same-answer :
+    Payment |> all(p -> answers |> filter(a -> a.p == p) |> map(answered(_, a) -> a) |> all-equal)
+end
+
+def first-arrivals(h : Sequence(Event(Request))) : Sequence(Payment) =
+  h |> distinct-by(pay(p) -> p)
+    |> map(pay(p) -> p)
+
+def arrive-within(h : Sequence(Event(Request)), w : Natural) : Boolean =
+  Payment |> all(p -> h |> filter(x -> x.p == p)
+             |> all(e -> (h |> take-before(e) |> count) <= (h |> take-while(x -> x.p != p) |> count) + w))
+
+def payments-debited(h : Sequence(Event(Posting))) : Sequence(Payment) =
+  h |> map(debited(p, _, _) -> p)
+
+def answers-to(h : Sequence(Event(Reply)), p : Payment) : Sequence(Answer) =
+  h |> filter(a -> a.p == p)
+    |> map(answered(_, a) -> a)
+    |> distinct-by(a -> a)
+
+contract Bank(
+  arrived : Sequence(Event(Request)),
+  debits  : Sequence(Event(Posting)),
+  answers : Sequence(Event(Reply)))
+
+  guarantee idempotent :
+    Run(Self) |> all(r1 -> Run(Self) |> all(r2 ->
+      (first-arrivals(r1.arrived) == first-arrivals(r2.arrived)
+        and arrive-within(r1.arrived, 8)
+        and arrive-within(r2.arrived, 8))
+      implies
+        (payments-debited(r1.debits) == payments-debited(r2.debits)
+          and (Payment |> all(p -> answers-to(r1.answers, p) == answers-to(r2.answers, p))))))
+end
+
+contract Desk(
+  sent     : Sequence(Event(Request)),
+  heard    : Sequence(Event(Reply)),
+  outcomes : Sequence(Event(Outcome)))
+
+  guarantee answered-or-given-up :
+    Payment |> all(p -> merge([sent, heard, outcomes])
+      |> responds(pay(x) -> x == p, (answered(x, _) | gave-up(x)) -> x == p, within(sent |> filter(x -> x.p == p), 2)))
+end
+
+type Retry = none | fixed(n : Natural)
+
+def sends-allowed(r : Retry) : Natural =
+  match r
+    none     -> 1
+    fixed(n) -> n + 1
+  end
+
+type Step = idle | waiting | done
+
+component PaymentDesk(
+  requests   : Outgoing(Request),
+  replies    : Incoming(Reply),
+  timer      : Timeout(Payment),
+  scratch    : RecordStore,
+  retry      : Retry,
+  outcomes   : Outgoing(Outcome))
+  satisfies Desk(
+    sent     := requests.sent,
+    heard    := replies.received,
+    outcomes := outcomes.sent),
+    Crashable
+
+  state scratch.step(p : Payment)  : Step    := idle
+  state scratch.sends(p : Payment) : Natural := 0
+
+  action send
+    p -> when step(p) == idle
+         then requests.send(pay(p)),
+              timer.set(p),
+              step(p) := waiting,
+              sends(p) := 1
+         end
+  end
+
+  on replies.receive
+    answered(p, _) ->
+      match step(p)
+        waiting -> step(p) := done,
+                   timer.cancel(p)
+        _       -> ()
+      end
+  end
+
+  on timer.fires
+    p ->
+      match step(p)
+        waiting ->
+          match sends(p) < sends-allowed(retry)
+            true  -> requests.send(pay(p)),
+                     timer.set(p),
+                     sends(p) := sends(p) + 1
+            false -> step(p) := done,
+                     outcomes.send(gave-up(p))
+          end
+        _ -> ()
+      end
+  end
+
+  -- A crash loses nothing here: the desk's state is placed in `scratch`, which says what a crash does to it.
+  on crash
+    () -> ()
+  end
+end
+
+component PaymentServer(
+  requests : Incoming(Request),
+  replies  : Outgoing(Reply),
+  ledger   : RecordStore,
+  window   : Natural,
+  postings : Outgoing(Posting))
+  satisfies PaymentService(
+    debits  := postings.sent,
+    answers := replies.sent),
+    Crashable
+
+  state ledger.balance(a : Account) : Money(ccy(a)) := opening-balance(a)
+  state ledger.answer(k : IdempotencyKey) : Answer? := none
+  state ledger.recorded-at(k : IdempotencyKey) : Natural? := none
+  state ledger.taken : Natural := 0
+
+  on requests.receive
+    pay(p) ->
+      taken := taken + 1,
+      match answer(p.key)
+        some(a) ->
+          replies.send(answered(p, a))
+        none ->
+          match balance(from(p)) >= amount(p)
+            true ->
+              balance(from(p)) := balance(from(p)) - amount(p),
+              answer(p.key) := some(paid),
+              recorded-at(p.key) := some(taken),
+              postings.send(debited(p, from(p), amount(p))),
+              replies.send(answered(p, paid))
+            false ->
+              answer(p.key) := some(declined),
+              recorded-at(p.key) := some(taken),
+              replies.send(answered(p, declined))
+          end
+      end
+  end
+
+  action forget
+    k -> when recorded-at(k) |> any(t -> taken >= t + window)
+         then answer(k) := none,
+              recorded-at(k) := none
+         end
+  end
+
+  -- A crash loses nothing here: the server's state is placed in `ledger`.
+  on crash
+    () -> ()
+  end
+end
+
+component PaymentSystem(
+  requests     : Queue(Request),
+  replies      : Queue(Reply),
+  timer        : Timeout(Payment),
+  desk-scratch : RecordStore,
+  ledger       : RecordStore,
+  window       : Natural,
+  retry        : Retry,
+  postings     : Queue(Posting),
+  outcomes     : Queue(Outcome),
+  desk-host    : Host,
+  server-host  : Host)
+  satisfies Bank(
+    arrived := requests.received,
+    debits  := postings.sent,
+    answers := replies.sent)
+
+  desk   = PaymentDesk(requests := requests, replies := replies, timer := timer, scratch := desk-scratch, retry := retry,
+                       outcomes := outcomes) |> fails-with(desk-host)
+  server = PaymentServer(requests := requests, replies := replies, ledger := ledger, window := window,
+                         postings := postings) |> fails-with(server-host)
+end
+
+given desk-site   : Site
+given server-site : Site
+
+def desk-machine   = CrashingHost(desk-site)
+def server-machine = CrashingHost(server-site)
+
+@[check fast := 12, thorough := 24]
+@[budget thorough := 1]
+def production = PaymentSystem(
+  requests :=     queue(Request, capacity := bounded(8)),
+  replies :=      queue(Reply, capacity := bounded(8)),
+  timer :=        AnyTimeTimeout(Payment) |> fails-with(desk-machine),
+  desk-scratch := DurableStore |> fails-with(desk-machine),
+  ledger :=       TransactionalStore |> fails-with(server-machine),
+  window :=       8,
+  retry :=        fixed(1),
+  postings :=     queue(Posting, capacity := unbounded),
+  outcomes :=     queue(Outcome, capacity := unbounded),
+  desk-host :=    desk-machine,
+  server-host :=  server-machine)

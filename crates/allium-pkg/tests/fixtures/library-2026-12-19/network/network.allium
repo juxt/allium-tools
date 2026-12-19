@@ -1,0 +1,114 @@
+-- LIBRARY network: sites, hosts that crash, what fails and recovers with them, and links that a partition can cut in either direction.
+
+library network
+
+type Site
+type Direction = forwards | backwards
+
+-- A site whose processes stop together.
+contract Host(site : Site)
+  action crashes
+  action recovers
+
+  guarantee alternates :
+    <placeholder: crashes and recovers alternate, starting with crashes>
+end
+
+-- A host that can crash and recover.
+component CrashingHost(site : Site) satisfies Host(site)
+  state up : Boolean := true
+
+  action crashes
+    () -> when up == true
+          then up := false
+          end
+  end
+
+  action recovers
+    () -> when up == false
+          then up := true
+          end
+  end
+end
+
+-- A host that never crashes.
+component SteadyHost extends CrashingHost as h
+  asserts never-crashes : never(h.crashes)
+end
+
+-- A component that can crash. Taking it on obliges a component to say what a crash does to it (every input is
+-- handled): a durable store loses nothing landed, a memory loses everything. The default failure (decided 2026-12-17,
+-- question 2): a component fails alone and stops cleanly (fail-stop); what fails together is said at the deployment.
+-- Every claim checked under the default rests on that simplification: no gray failure, no fail-slow, no pauses.
+-- A crash stops it (decided 2026-12-18, R2: a crash is not an instant restart): from then on it is on but not ready,
+-- takes no steps, and its inputs wait, until something starts it (`Recoverable`); without that, never.
+contract Crashable
+  on crash stops
+end
+
+-- A component that can come back after a crash (decided 2026-12-17, question 2: recovery is a library contract, not a
+-- magic `on recover`). It says what it holds when it comes back. It restarts by itself, once the machine it is placed
+-- to recover with runs again; the machine interferes from outside, delaying or preventing the restart. How long the
+-- component takes is unknown, possibly for ever (decided 2026-12-18): a bound is its own opt-in promise (`time`'s
+-- `RestartsWithin`).
+contract Recoverable
+  extends Crashable as c
+  on recover starts
+end
+
+-- A member placed on a host: it takes `crash` in the step its host crashes.
+component FailsWith(member : Crashable, host : Host)
+  on host.crashes
+    () -> member.crash
+  end
+end
+
+-- A member that recovers with its host: once its host recovers, it may restart by itself (taking `recover`).
+component RecoversWith(member : Recoverable, host : Host)
+  on host.recovers
+    () -> member.recover
+  end
+end
+
+-- Placement at the deployment (decided 2026-12-16; spelling provisional): `DurableStore |> fails-with(desk-machine)`
+-- is the store, placed on `desk-machine`, so it crashes when the host does.
+def fails-with(host : Host, member : Crashable) = FailsWith(member := member, host := host)
+
+-- `DurableStore |> fails-with(desk-machine) |> recovers-with(desk-machine)`: the store also recovers with the host.
+def recovers-with(host : Host, member : Recoverable) = RecoversWith(member := member, host := host)
+
+-- A link between two sites, cut and healed per direction.
+contract Link(first : Site, second : Site)
+  action cuts : Direction
+  action heals : Direction
+
+  guarantee alternates :
+    <placeholder: in each direction, cuts(d) and heals(d) alternate, starting with cuts(d)>
+end
+
+-- A link a partition may cut in one direction or both, and that may heal.
+component PartitionedLink(first : Site, second : Site) satisfies Link(first, second)
+  state open(d : Direction) : Boolean := true
+
+  action cuts
+    d -> when open(d) == true
+         then open(d) := false
+         end
+  end
+
+  action heals
+    d -> when open(d) == false
+         then open(d) := true
+         end
+  end
+end
+
+-- A link that is never cut: two parts on one site, or a choice to ignore the network.
+component SoundLink extends PartitionedLink as l
+  asserts never-cut : never(l.cuts)
+end
+
+-- A partition that never heals once made.
+component LastingPartition extends PartitionedLink as l
+  asserts never-heals : never(l.heals)
+end
