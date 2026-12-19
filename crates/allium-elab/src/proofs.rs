@@ -407,13 +407,31 @@ impl Elaborated {
                     },
                     None => {
                         let given = self.assumption_facts();
-                        let out = self.attempt(&given, &target, &crate::search::Options::plain(12));
-                        match &out.proof {
-                            Some(p) => match self.add_def(&name, &target, p) {
-                                Ok(_) => Discharge::Search,
-                                Err(e) => Discharge::Open(e),
-                            },
-                            None => Discharge::Open(self.why_open("no proof given, and the search found none", &out, Some(&ob))),
+                        // A search that found nothing on exactly these inputs before is not run
+                        // again (`FailedProofs`): its open obligation is reported as it was.
+                        let key = self.failed.enabled.then(|| format!("{} {name} {}", self.failed.key, crate::record::fingerprint(&format!("{:?}", self.core.zonk(&target)))));
+                        match key.as_ref().and_then(|k| self.failed.known.get(k).cloned()) {
+                            Some(why) => {
+                                self.failed.hits += 1;
+                                self.failed.found.push((key.clone().unwrap(), why.clone()));
+                                Discharge::Open(why)
+                            }
+                            None => {
+                                let out = self.attempt(&given, &target, &crate::search::Options::plain(12));
+                                match &out.proof {
+                                    Some(p) => match self.add_def(&name, &target, p) {
+                                        Ok(_) => Discharge::Search,
+                                        Err(e) => Discharge::Open(e),
+                                    },
+                                    None => {
+                                        let why = self.why_open("no proof given, and the search found none", &out, Some(&ob));
+                                        if let Some(k) = key {
+                                            self.failed.found.push((k, why.clone()));
+                                        }
+                                        Discharge::Open(why)
+                                    }
+                                }
+                            }
                         }
                     }
                 };

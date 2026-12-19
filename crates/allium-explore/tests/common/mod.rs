@@ -37,7 +37,7 @@ pub fn small(steps: u32) -> Scope {
 }
 
 pub fn ledger(src: &str, scope: Scope, with_proofs: bool) -> Ledger {
-    let opts = Options { scope, proofs: if with_proofs { proofs() } else { vec![] }, libraries: libraries(), imports: None, record: None, no_recheck: false };
+    let opts = Options { scope, proofs: if with_proofs { proofs() } else { vec![] }, libraries: libraries(), imports: None, record: None, no_recheck: false, failed_proofs: None };
     run(src, &opts).unwrap_or_else(|e| panic!("{e:?}"))
 }
 

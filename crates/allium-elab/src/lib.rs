@@ -195,6 +195,25 @@ pub struct Elaborated {
     pub open_reads: std::collections::HashMap<String, Vec<String>>,
     /// How the proof engine is run: off the defaults only in tests and measurements.
     pub engine: engine::EngineSettings,
+    /// Proof searches that found nothing on exactly these inputs before (2026-12-19): skipped,
+    /// their open obligation reported as it was. Off unless the caller fills it.
+    pub failed: FailedProofs,
+}
+
+/// Proof searches that found nothing, keyed so that a hit can only stand for the same search on
+/// the same inputs: `key` hashes the spec, every library, the proof files, the engine's settings
+/// and the program itself (its own executable), so any change to any of them misses; the
+/// obligation's name (its cell and index) and its statement complete the key. A hit gives the
+/// open obligation exactly as the search reported it; a proof is never taken from it.
+#[derive(Clone, Debug, Default)]
+pub struct FailedProofs {
+    pub enabled: bool,
+    pub key: String,
+    /// Known failures: key and obligation, to the message the search gave.
+    pub known: HashMap<String, String>,
+    /// Failures found in this run, and hits, for the caller to keep.
+    pub found: Vec<(String, String)>,
+    pub hits: usize,
 }
 
 /// Elaborate one point of a composed design.
@@ -412,6 +431,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         cfg_local,
         internal: Vec::new(),
         record: record::Book::default(),
+        failed: FailedProofs::default(),
         proof_hows: HashMap::new(),
         open_reads: HashMap::new(),
         engine: engine::EngineSettings::default(),

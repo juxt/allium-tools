@@ -201,6 +201,65 @@ pub struct Options {
     /// Leave out the re-check of each claim without each assumption it rests on (R1), for runs
     /// that compare how the search runs and must not depend on the re-check's time limit.
     pub no_recheck: bool,
+    /// Proof searches that found nothing before (2026-12-19), as the file beside the spec holds
+    /// them (`spec.allium.failed-proofs`); `None` keeps none and skips none.
+    pub failed_proofs: Option<String>,
+}
+
+/// The program's own fingerprint: its executable, hashed once. A change of the program misses
+/// every recorded failed search.
+fn program_fingerprint() -> String {
+    static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let bytes = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in &bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if bytes.is_empty() { "unknown".into() } else { format!("{h:016x}") }
+    })
+    .clone()
+}
+
+/// The part of a failed search's key that every input of the run fixes: the spec, every library,
+/// the proof files, the engine's settings and the program.
+fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSettings) -> String {
+    let mut text = String::from(src);
+    for l in opts.imports.iter().flat_map(|i| &i.libraries) {
+        text.push_str(&format!("\u{0}{}\u{0}{}\u{0}{}", l.name, l.version, l.text));
+    }
+    for l in &opts.libraries {
+        text.push_str(&format!("\u{0}{:?}", l));
+    }
+    for p in &opts.proofs {
+        text.push_str(&format!("\u{0}{}\u{0}{}", p.name, p.text));
+    }
+    text.push_str(&format!("\u{0}{engine:?}"));
+    allium_elab::record::fingerprint(&format!("{text}\u{0}{}", program_fingerprint()))
+}
+
+/// A failed search's message, on one line of the file.
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut cs = s.chars();
+    while let Some(c) = cs.next() {
+        if c == '\\' {
+            match cs.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(x) => out.push(x),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The proof record a run reads and updates.
@@ -420,6 +479,9 @@ pub struct Ledger {
     pub record_notes: Vec<String>,
     /// The proof record to write, where this run added to it or replaced an entry.
     pub record_text: Option<String>,
+    /// The failed proof searches to keep beside the spec (only this run's inputs' entries), where
+    /// asked for.
+    pub failed_proofs_text: Option<String>,
     /// Steps never taken in some cell, each with the claims it could affect (METHOD-6, RI-10):
     /// a provider's behaviour its model allows that no run shows, or a component's action or
     /// arm never taken.
@@ -890,10 +952,16 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     let mut designs = Vec::new();
     // The proof record, carried from cell to cell.
     let mut record = RecordRun::read(&opts, &mut tool);
+    let (mut failed_found, mut failed_hits): (Vec<(String, String)>, usize) = (Vec::new(), 0);
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         e.engine = engine.clone();
         record.enter(&opts, &mut e, &tag);
+        if let Some(text) = &opts.failed_proofs {
+            let key = failed_key(src, given, engine);
+            let known = text.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| k.starts_with(&key)).map(|(k, m)| (k.to_string(), unescape(m))).collect();
+            e.failed = allium_elab::FailedProofs { enabled: true, key, known, found: Vec::new(), hits: 0 };
+        }
         let t = Instant::now();
         // Claims decided by computation first (2026-12-13): the proof search is not run on them.
         let tc = Instant::now();
@@ -908,6 +976,8 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         }
         proving += t.elapsed();
         record.leave(&opts, &e);
+        failed_found.extend(e.failed.found.drain(..));
+        failed_hits += e.failed.hits;
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
@@ -1019,6 +1089,15 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         if record.changed {
             let book = allium_elab::record::Book { entries: record.entries, ..Default::default() };
             ledger.record_text = Some(book.text(&r.spec_name));
+        }
+    }
+    if opts.failed_proofs.is_some() {
+        let mut lines: Vec<String> = failed_found.iter().map(|(k, m)| format!("{k}\t{}", escape(m))).collect();
+        lines.sort();
+        lines.dedup();
+        ledger.failed_proofs_text = Some(lines.join("\n") + "\n");
+        if failed_hits > 0 {
+            ledger.performance.push(format!("{failed_hits} proof search(es) not run again: each found nothing before on exactly these inputs (the spec, its libraries, the proof files, the engine and the program unchanged), and its open obligation is reported as it was"));
         }
     }
     if !droppable.is_empty() && !given.no_recheck && !RECHECKING.with(|x| x.get()) {
@@ -2676,6 +2755,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         asked: None,
         record_notes: Vec::new(),
         record_text: None,
+        failed_proofs_text: None,
         run_rests_on: Vec::new(),
         pairs: Vec::new(),
         not_promised: Vec::new(),

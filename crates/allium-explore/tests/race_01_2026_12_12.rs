@@ -39,7 +39,7 @@ fn options() -> Options {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false }
+    Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None }
 }
 
 fn ledger(src: &str, db: Option<&str>, steps: Option<u32>) -> Ledger {

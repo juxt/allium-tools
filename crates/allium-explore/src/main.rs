@@ -629,6 +629,9 @@ fn main() -> ExitCode {
             .unwrap_or_else(|| spec.clone());
         let text = std::fs::read_to_string(&record_path).unwrap_or_default();
         opts.record = Some(RecordOptions { spec_name, text, accept, recheck });
+        // Proof searches that found nothing, beside the record (2026-12-19): skipped on a rerun
+        // with every input unchanged.
+        opts.failed_proofs = Some(std::fs::read_to_string(format!("{record_path}.failed")).unwrap_or_default());
     }
     // Tracing the proof search is for developers, from the environment (the library reads none).
     let engine = allium_elab::engine::EngineSettings {
@@ -649,6 +652,14 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 eprintln!("proof record written: {record_path}");
+            }
+            if let Some(text) = &ledger.failed_proofs_text {
+                let path = format!("{record_path}.failed");
+                if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+                    if let Err(e) = std::fs::write(&path, text) {
+                        eprintln!("cannot write the failed proof searches {path}: {e}");
+                    }
+                }
             }
             ExitCode::SUCCESS
         }

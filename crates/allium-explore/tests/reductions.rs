@@ -46,7 +46,7 @@ fn off(s: &Scope) -> Scope {
 
 fn timed(src: &str, scope: Scope, libraries: Vec<LibrarySource>) -> (Ledger, f64) {
     let t = Instant::now();
-    let opts = Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false };
+    let opts = Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };
     let l = run(src, &opts).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     (l, t.elapsed().as_secs_f64())
 }
