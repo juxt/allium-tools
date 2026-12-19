@@ -549,4 +549,3 @@ def two-tellers = scope(sizes := { Account: 1, Withdrawal: 2 }, depth := 12)
 --                        a second debit: V04-3.)
 --   without the stores' never-crashes and never-aborts-on-its-own: not rerun. These local models have no crash or
 --     abort action to release; dropping the assertion adds no run (V06-1, unchanged).
--- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

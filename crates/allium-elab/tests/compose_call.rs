@@ -213,8 +213,8 @@ fn merging_logs_in_different_orders_is_a_type_error() {
     // The source log has its own order; so has `dead-letters` (its type names no order index),
     // even where the deployment binds it to the same log as `replies`.
     for (merged, other) in [
-        ("merge(source |> filter(_), replies)", "`source` in an order of its own"),
-        ("merge(dead-letters, replies)", "`dead-letters` in an order of its own"),
+        ("merge([source |> filter(_), replies])", "`source` in an order of its own"),
+        ("merge([dead-letters, replies])", "`dead-letters` in an order of its own"),
     ] {
         // A guarantee of the component's own (private): a contract could not name `dead-letters`.
         let src = variant(

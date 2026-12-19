@@ -40,12 +40,20 @@ pub struct Name {
 
 /// A whole file: components, contracts, deployments, reopenings and placeholders, in source
 /// order.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Eq, Default)]
 pub struct Spec {
     pub items: Vec<Item>,
     /// The surface the file was read in, as `yyyymmdd` from its `(surface: ...)` line; 0 for
     /// the current surface. Withdrawn forms read in an older file are accepted there only.
     pub surface: u32,
+}
+
+/// Two specs are equal when their items are: the surface a file was read in is how it was read,
+/// not what it says (a dated file printed and read again is the same spec).
+impl PartialEq for Spec {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -489,4 +489,3 @@ def small = scope(sizes := { Request: 2, ClerkRecord: 3 }, depth := 14)
 -- itself confirmed) or from a later record's watermark (Clerk.kt:132). Whether consensus still progresses is the
 -- real question. It is now a liveness promise I could write as `eventually(…)` over a consensus log; the Clerk's
 -- consensus is not modelled, so it has no verdict.
--- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

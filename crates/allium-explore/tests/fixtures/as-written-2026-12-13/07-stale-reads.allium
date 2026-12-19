@@ -365,4 +365,3 @@ def one-payment = scope(sizes := { Account: 1, Payment: 2 }, depth := 8)
 --   read-from = any-replica or primary-only
 --                      predicted: no violation within scope one-payment (the replica answers at once, or is never
 --                      asked); rests on: the replica's promise read as above.
--- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

@@ -112,7 +112,7 @@ fn claims_are_sequence_combinators_joined_by_pipes() {
     );
     assert_eq!(
         p("paid-means-debited"),
-        "Transfer |> all(t -> replies |> contains(answered(x, paid) -> x == t) implies merge(postings, replies) |> take-while(not(answered(x, paid) -> x == t)) |> contains(entry(x, _, _, _) -> x == t))"
+        "Transfer |> all(t -> replies |> contains(answered(x, paid) -> x == t) implies merge([postings, replies]) |> take-while(not(answered(x, paid) -> x == t)) |> contains(entry(x, _, _, _) -> x == t))"
     );
     // `not((p1 | p2) -> c)`: the opposite of a predicate over alternatives, which print in
     // parentheses.
