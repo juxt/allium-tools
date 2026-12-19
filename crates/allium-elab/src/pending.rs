@@ -149,7 +149,7 @@ impl<'s> Elab<'s> {
     /// `name cfg s := every v. prefix(v, queue(s)) implies c(cfg, s with contents ++ v)`.
     fn declare_pending(&mut self, c: &ClaimInfo, contents: &str, queue: &str, name: &str, by: Vec<String>) -> Option<ClaimInfo> {
         let state = core::cnst(&self.k("State"));
-        let settings = core::cnst(&self.k("Settings"));
+        let settings = core::cnst(&self.k(&self.settings_name));
         let s = self.core.fresh_local("s", state.clone());
         let proj = |this: &Self, n: &str| core::app(core::cnst(&this.k(n)), core::local(s));
         let cs = proj(self, contents);

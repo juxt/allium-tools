@@ -197,7 +197,7 @@ impl Elaborated {
                 }
             }
         }
-        let mk = core::apps(core::cnst(&format!("{}.Settings.mk", self.component)), args);
+        let mk = core::apps(core::cnst(&format!("{}.{}.mk", self.component, self.settings_name)), args);
         Ok((mk, opens, covers.join(", ")))
     }
 

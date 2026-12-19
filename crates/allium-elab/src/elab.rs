@@ -176,6 +176,10 @@ pub(crate) struct Marker {
 pub struct Elab<'s> {
     pub core: Core,
     pub comp: String,
+    /// The settings record's own name in the component's namespace: `Settings`, or `$Settings`
+    /// where the spec or a library declares a type `Settings` of its own (2026-12-19: the name is
+    /// no longer reserved).
+    pub settings_name: String,
     pub(crate) component: &'s Component,
     pub(crate) spec: &'s Spec,
     pub errors: Vec<ElabError>,
@@ -221,22 +225,37 @@ pub struct Elab<'s> {
     pub(crate) shared: HashMap<String, Vec<String>>,
 }
 
+/// The settings record's name: `$Settings` where the spec or a library declares a type
+/// `Settings` (a name a spec cannot write), else `Settings` as before.
+pub(crate) fn settings_name(spec: &Spec, component: &Component) -> String {
+    use allium_surface::ast::{Item, Member};
+    let declares = |m: &Member| matches!(m, Member::Type(t) if t.name.text == "Settings") || matches!(m, Member::Entity(e) if e.name.text == "Settings");
+    let anywhere = spec.items.iter().any(|i| match i {
+        Item::Member(m) => declares(m),
+        Item::Component(c) => c.members.iter().any(declares),
+        _ => false,
+    }) || component.members.iter().any(declares);
+    if anywhere { "$Settings".into() } else { "Settings".into() }
+}
+
 /// Names the elaborator generates inside a component's namespace.
 pub(crate) const RESERVED: &[&str] = &[
-    "State", "Settings", "Action", "Environment", "start", "system", "relies", "fires", "happens",
+    "State", "Action", "Environment", "start", "system", "relies", "fires", "happens",
 ];
 
 impl<'s> Elab<'s> {
     pub fn new(core: Core, spec: &'s Spec, component: &'s Component, info: Option<&'s crate::compose::Composition>) -> Elab<'s> {
         let mut core = core;
+        let settings_name = settings_name(spec, component);
         let state_stub = core.fresh_local("State", core::type0());
         let initial_local = core.fresh_local("initial", core::local(state_stub));
         let cfg_local = core.fresh_local(
             "cfg",
-            core::cnst(&format!("{}.Settings", component.name.text)),
+            core::cnst(&format!("{}.{settings_name}", component.name.text)),
         );
         Elab {
             core,
+            settings_name,
             comp: component.name.text.clone(),
             component,
             spec,
@@ -750,7 +769,7 @@ impl<'s> Elab<'s> {
 
     /// One record holds every setting; the system is a function of it.
     fn settings_record(&mut self) {
-        let k = self.k("Settings");
+        let k = self.k(&self.settings_name.clone());
         let mk = format!("{k}.mk");
         let mut cty = Term::constant(k.as_str(), vec![]);
         for s in self.settings.iter().rev() {
@@ -795,8 +814,10 @@ impl<'s> Elab<'s> {
             }
             self.aliases.insert(s.name.clone(), self.k(&s.name));
         }
-        self.aliases.insert("Settings".into(), k.clone());
-        self.aliases.insert("Settings.mk".into(), mk);
+        if self.settings_name == "Settings" {
+            self.aliases.insert("Settings".into(), k.clone());
+            self.aliases.insert("Settings.mk".into(), mk);
+        }
     }
 
     /// Givens, and sums whose alternatives carry values, each once everything its types

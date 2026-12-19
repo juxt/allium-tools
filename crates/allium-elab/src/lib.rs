@@ -158,6 +158,8 @@ pub struct SettingView {
 /// the elaborator recorded about it.
 pub struct Elaborated {
     pub component: String,
+    /// The settings record's name in the component's namespace (`Settings`, or `$Settings`).
+    pub settings_name: String,
     pub core: core::Core,
     pub aliases: HashMap<String, String>,
     pub world: Vec<String>,
@@ -412,6 +414,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
     let cfg_local = el.cfg_local;
     Ok(Elaborated {
         component: el.comp.clone(),
+        settings_name: el.settings_name.clone(),
         aliases: el.aliases,
         world: el.world,
         notes: el.notes,

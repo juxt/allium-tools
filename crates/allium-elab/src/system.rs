@@ -313,7 +313,7 @@ impl<'s> Elab<'s> {
             let ind = InductiveDecl {
                 params: vec![(
                     Name::new("cfg"),
-                    allium_kernel::Term::constant(self.k("Settings").as_str(), vec![]),
+                    allium_kernel::Term::constant(self.k(&self.settings_name).as_str(), vec![]),
                 )],
                 types: vec![InductiveType {
                     name: Name::new(&reln),
@@ -330,7 +330,7 @@ impl<'s> Elab<'s> {
 
     pub(crate) fn declare_claims(&mut self, map: &HashMap<u32, Ex>, claims: &mut [ClaimInfo]) -> bool {
         let state = core::cnst(&self.k("State"));
-        let settings = core::cnst(&self.k("Settings"));
+        let settings = core::cnst(&self.k(&self.settings_name));
         let cfg = self.cfg_local;
         for c in claims.iter_mut() {
             self.finish(map, &[c.s]);
@@ -594,7 +594,7 @@ impl<'s> Elab<'s> {
             return Some((self.k("system"), None));
         }
         let fam = self.k("Environment");
-        let settings = core::cnst(&self.k("Settings"));
+        let settings = core::cnst(&self.k(&self.settings_name));
         let state = core::cnst(&self.k("State"));
         // in-claim e: true for the steps the claim covers, false for the hazards it leaves out.
         let any = self.core.fresh_local("_", core::cnst(&fam));
@@ -669,7 +669,7 @@ impl<'s> Elab<'s> {
             .filter(|x| x.as_str().starts_with(&format!("{}.obligation.{}.", self.comp, c.name)))
             .count();
         let kname = format!("{}.obligation.{}.{}", self.comp, c.name, n + 1);
-        let settings = core::cnst(&self.k("Settings"));
+        let settings = core::cnst(&self.k(&self.settings_name));
         let value = self.core.lam(self.cfg_local, stmt);
         let ty = self.core.arrow(settings, core::prop());
         self.add_def(c.span, &headline, &kname, &ty, &value);

@@ -845,7 +845,7 @@ pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&
     // Every value of the settings record.
     let settings_vals = {
         mach.reset_definitions();
-        let ty = mach.named(&format!("{}.Settings", m.component));
+        let ty = mach.constant(m.settings_ty);
         match mach.values_of(&ty, Purpose::Choice) {
             Ok(v) => v,
             Err(e) => {

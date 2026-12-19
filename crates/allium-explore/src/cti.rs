@@ -122,7 +122,7 @@ pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize], residual: 
         let mut codec = Codec::new(&mut mach, m.state_mk, &field_tys);
         let inst_text = render::instance(m, inst);
         mach.reset_definitions();
-        let settings_ty = mach.named(&format!("{}.Settings", m.component));
+        let settings_ty = mach.constant(m.settings_ty);
         let cfgs = mach.values_of(&settings_ty, Purpose::Choice)?;
         for cfg in cfgs {
             let cfg_d = mach.to_data_untyped(&cfg)?;

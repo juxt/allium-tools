@@ -320,7 +320,7 @@ impl Model {
         }
         let id = |n: &str| prog.id(&format!("{comp}.{n}")).ok_or_else(|| format!("the elaboration has no `{n}`"));
         let state_mk = id("State.mk")?;
-        let settings_ty = id("Settings")?;
+        let settings_ty = id(&e.settings_name)?;
         let mut steps = Vec::new();
         for (rel, list, is_action) in [("fires", &e.actions, true), ("happens", &e.environment, false)] {
             let rid = id(rel)?;
