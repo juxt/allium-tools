@@ -19,7 +19,7 @@ use crate::error::ElabError;
 use allium_surface::ast::*;
 use allium_surface::parser::BIND_GUARD;
 use allium_surface::printer;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A spec read in the forms of 2026-12-14, with the errors and notes of the reading.
 pub(crate) struct Read {
@@ -212,14 +212,29 @@ fn deployment(out: &mut Read, providers: &HashSet<String>) {
             return;
         }
     };
-    let names: HashSet<String> = defs.iter().map(|d| d.name.text.clone()).collect();
+    // One instance or a recipe (decided 2026-12-18, cold review Q8): a definition with parameters
+    // whose body calls a component is a recipe, fresh on each call, so each call is read as the
+    // body written in place, its parameters given by the call's arguments; a definition without
+    // parameters is one instance, shared wherever named (a binding, above).
+    let recipes: HashMap<String, Definition> = out
+        .spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Member(Member::Definition(d)) if !d.params.is_empty() && head_name(&d.body).is_some_and(|h| components.contains(h)) => Some((d.name.text.clone(), d.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut names: HashSet<String> = defs.iter().map(|d| d.name.text.clone()).collect();
+    names.extend(recipes.keys().cloned());
     out.spec.items.retain(|i| !matches!(i, Item::Member(Member::Definition(d)) if names.contains(&d.name.text)));
+    let fresh = |e: &Expr| in_place(e, &recipes, 0);
     let mut members: Vec<DeployMember> = defs
         .iter()
         .filter(|d| d.name.text != deployment.name.text)
-        .map(|d| DeployMember::Binding(Binding { names: vec![d.name.clone()], alternatives: vec![d.body.clone()], span: d.span }))
+        .map(|d| DeployMember::Binding(Binding { names: vec![d.name.clone()], alternatives: vec![fresh(&d.body)], span: d.span }))
         .collect();
-    members.push(DeployMember::Binding(Binding { names: vec![deployment.name.clone()], alternatives: vec![deployment.body.clone()], span: deployment.span }));
+    members.push(DeployMember::Binding(Binding { names: vec![deployment.name.clone()], alternatives: vec![fresh(&deployment.body)], span: deployment.span }));
     out.notes.push((NoteKind::Assumed, deployment.span, format!(
         "`{}` is the deployment: the composition `{}` applied to providers (decided 2026-12-14: no `deploy`){}",
         deployment.name.text,
@@ -235,4 +250,33 @@ fn deployment(out: &mut Read, providers: &HashSet<String>) {
         }
     )));
     out.spec.items.push(Item::Deploy(Deploy { name: Some(nm(&deployment.name.text, deployment.name.span)), members, span: deployment.span }));
+}
+
+/// Each call of a recipe in `e` written in place: the recipe's body with its parameters given by
+/// the call's arguments, by position or by label (decided 2026-12-18, cold review Q8).
+fn in_place(e: &Expr, recipes: &HashMap<String, Definition>, depth: usize) -> Expr {
+    if depth < 16 {
+        if let ExprKind::Apply { function, args } = &e.kind {
+            if let Some(d) = head_name(function).and_then(|f| recipes.get(f)).filter(|d| d.params.len() == args.len()) {
+                let mut given: HashMap<String, Expr> = HashMap::new();
+                for (i, a) in args.iter().enumerate() {
+                    let p = match &a.label {
+                        Some(l) => l.clone(),
+                        None => d.params[i].name.text.clone(),
+                    };
+                    given.insert(p, in_place(&a.value, recipes, depth + 1));
+                }
+                let body = substitute(&d.body, &given);
+                return in_place(&body, recipes, depth + 1);
+            }
+        }
+    }
+    e.map_children(&mut |c| in_place(c, recipes, depth))
+}
+
+fn substitute(e: &Expr, given: &HashMap<String, Expr>) -> Expr {
+    match &e.kind {
+        ExprKind::Name(n) if given.contains_key(n) => given[n].clone(),
+        _ => e.map_children(&mut |c| substitute(c, given)),
+    }
 }

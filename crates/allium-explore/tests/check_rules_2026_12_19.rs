@@ -146,3 +146,54 @@ fn a_contract_with_no_guarantee_is_reported_as_a_shape() {
     assert!(!l.contains("contract `Crashable` states no guarantee"), "{l}");
 }
 
+// ---- Rule 3: one instance or a recipe -----------------------------------------------------------
+
+/// Two workers, each placed on a host the system is given.
+const TWO_HOSTS: &str = "import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+component Worker(limit : Natural) satisfies Crashable
+  state worked : Natural := 0
+
+  action work
+    () -> when worked < limit
+          then worked := worked + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+
+  guarantee within-limit : worked <= limit
+end
+
+component System(a : Host, b : Host)
+  first  = Worker(limit := 1) |> fails-with(a)
+  second = Worker(limit := 1) |> fails-with(b)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+def fresh(s : Site) = CrashingHost(s)
+
+def production = System(ARGS)
+";
+
+/// A definition without parameters is one instance, shared wherever named (2026-12-18, cold
+/// review Q8): both workers are on the one machine, and fail together.
+#[test]
+fn a_definition_without_parameters_is_one_instance() {
+    let l = ledger(&TWO_HOSTS.replace("ARGS", "a := machine, b := machine"), 3);
+    let domains: std::collections::BTreeSet<&str> = l.match_indices("failure domain `").map(|(i, _)| l[i..].split('(').next().unwrap()).collect();
+    assert_eq!(domains.len(), 1, "{l}");
+}
+
+/// One with parameters is a recipe, fresh on each call: two machines, failing apart.
+#[test]
+fn a_definition_with_parameters_is_a_recipe() {
+    let l = ledger(&TWO_HOSTS.replace("ARGS", "a := fresh(site), b := fresh(site)"), 3);
+    let domains: std::collections::BTreeSet<&str> = l.match_indices("failure domain `").map(|(i, _)| l[i..].split('(').next().unwrap()).collect();
+    assert_eq!(domains.len(), 2, "{l}");
+}
+
