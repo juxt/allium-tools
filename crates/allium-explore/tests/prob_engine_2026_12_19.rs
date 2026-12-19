@@ -295,3 +295,43 @@ fn overflowing_bursty_rows_match_the_oracle() {
         l.human()
     );
 }
+
+/// Build time against the size of the odds (run by hand: `-- --ignored build_time --nocapture`).
+#[test]
+#[ignore]
+fn build_time() {
+    for d in [10u64, 1000] {
+        let t = std::time::Instant::now();
+        let l = ledger(&fixture(3, 2, Timer::Patient, Loss::Independent(1, d), 36));
+        println!("1/{d}: {:.1} s; {}", t.elapsed().as_secs_f64(), figure(&l, "rarely-given-up").len());
+    }
+}
+
+/// `match lost == true` in a drawing action (the spike's earlier fixture): computed as `match lost`
+/// is, not refused with "the instance gives no value for `Bool.decide`".
+#[test]
+fn a_match_on_a_comparison_with_true_is_computed() {
+    let plain = fixture(1, 1, Timer::Patient, Loss::Independent(1, 100), 8);
+    let compared = plain.replace("match lost\n", "match lost == true\n");
+    assert_ne!(plain, compared);
+    let l = ledger(&compared);
+    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "29601/100000000", "{}", l.human());
+    assert_eq!(figure(&l, "rarely-given-up"), "39601/100000000", "{}", l.human());
+}
+
+/// Other ways of writing the same test on a drawn truth value, and a comparison of a state with
+/// `true` inside a drawing action: each is computed, with the same figures as `match lost`.
+#[test]
+fn other_spellings_of_a_test_on_a_draw_are_computed() {
+    let src = fixture(1, 1, Timer::Patient, Loss::Independent(1, 100), 8);
+    let forms = [
+        ("lost == true in a guard-less match, take compares paid", src.replace("match lost\n                  true -> ()\n                  false -> inbox(p) := inbox(p) + 1", "match lost == true\n                  true -> ()\n                  false -> match paid(p) == true\n                             true -> inbox(p) := inbox(p) + 1\n                             false -> inbox(p) := inbox(p) + 1\n                           end")),
+        ("lost == false", src.replace("match lost\n                  true -> ()\n                  false ->", "match lost == false\n                  false -> ()\n                  true ->")),
+        ("not lost", src.replace("match lost\n                  true -> ()\n                  false ->", "match not lost\n                  false -> ()\n                  true ->")),
+    ];
+    for (name, c) in forms {
+        assert_ne!(c, src, "{name}");
+        let l = run_with(&c, &options(), &Request { scope: Some("run".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{name}: {}", e.join("; ")));
+        assert_eq!((figure(&l, "rarely-given-up"), figure(&l, "rarely-debited-then-given-up")), ("39601/100000000".to_string(), "29601/100000000".to_string()), "{name}");
+    }
+}
