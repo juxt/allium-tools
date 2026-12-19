@@ -86,7 +86,9 @@ fn print() {
     let name = std::env::var("LEDGER_K7_SPEC").unwrap_or_else(|_| "contract".into());
     let steps = std::env::var("LEDGER_K7_STEPS").ok().and_then(|v| v.parse().ok());
     let t = std::time::Instant::now();
-    match ledger(&spec(&name), &scope, steps) {
+    // `LEDGER_K7_FILE=path`: a spec read from a file (for timing scopes by hand).
+    let src = std::env::var("LEDGER_K7_FILE").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_else(|_| spec(&name));
+    match ledger(&src, &scope, steps) {
         Ok(l) => println!("{}\n[{name} {scope}: {:.1} s]", l.human(), t.elapsed().as_secs_f64()),
         Err(e) => println!("ERRORS:\n{}", e.join("\n")),
     }
@@ -156,12 +158,12 @@ fn a_definition_named_as_a_filter_pattern_is_an_error() {
     assert!(e.contains("`is-left` names a definition, and a bare name here is a pattern that would match every message"), "{e}");
 }
 
-/// Specimen 14 on the Kafka contract reads and runs. Within 4 steps no claim fails, every Kafka
+/// Specimen 14 on the Kafka contract reads and runs. Within its quick scope (one payment, five steps) no claim fails, every Kafka
 /// instance's guarantees are checked in the user's run, and the three-run claim, which the tool
 /// does not read, is listed as not elaborated rather than dropped.
 #[test]
 fn specimen_14_runs_on_the_kafka_contract() {
-    let l = ledger(&spec("sovereignty"), "fast", Some(4)).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let l = ledger(&spec("sovereignty"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "acknowledged-kept"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }

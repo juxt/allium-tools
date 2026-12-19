@@ -13,7 +13,7 @@ given territory(s : Site) : Territory
 
 type PaymentRef
 
-@[check fast := 2, thorough := 3]
+@[check fast := 1, thorough := 3]
 entity Payment(ref : PaymentRef)
 
 type Route = domestic | cross-border
@@ -459,7 +459,8 @@ def ist             = ReferenceClock
 -- acks=all, min.insync.replicas=2, unclean election off, idempotence on.
 def mumbai-kafka = settings(all-in-sync, 2, false, true)
 
-@[check fast := 12, thorough := 40]
+-- The quick scope (`fast`) is the largest that runs under 30 s (2026-12-19): one payment, five steps.
+@[check fast := 5, thorough := 40]
 def production = PaymentNetwork(
   india-clock   := ist,
   foreign-clock := AgreeingClock(reference := ist),
