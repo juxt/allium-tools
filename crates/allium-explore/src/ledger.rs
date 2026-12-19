@@ -34,7 +34,7 @@ use crate::model::Model;
 use allium_elab::compose::{compose, ClaimOwner, Composition, LibraryFile};
 use allium_elab::proofs::{read_proof_file, Discharge, ProofFile, Verdict as ProofVerdict};
 use allium_elab::{ClaimRole, Elaborated, NoteKind};
-use allium_kernel::{Admission, TrustedAdmission};
+use allium_kernel::TrustedAdmission;
 use allium_surface::ast::{Item, Member, Spec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
@@ -117,32 +117,38 @@ impl Word {
     }
 }
 
-/// The permission for what the search establishes without the proof kernel: a run that fails, no
-/// violation within a scope, a search cut short, this run. One of the places listed in the
-/// kernel's tripwire test (`allium-kernel/tests/trusted_admission_sites.rs`).
-fn searched() -> TrustedAdmission {
-    TrustedAdmission::grant("the search, this run")
+/// How a verdict entered (decided 2026-12-19, item 22): proved, checked by the proof kernel;
+/// explored, found by this run's own search within its stated scope; or trusted, taken from
+/// outside the run (a cache, a stored result, a library's evidence), with the permission that let
+/// it in. A run is clean when nothing in it was trusted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entered {
+    Proved,
+    Explored,
+    Trusted(TrustedAdmission),
 }
 
-/// The permission for a probability the explorer computes without the proof kernel. Listed in
-/// the kernel's tripwire test.
-fn computed_probability() -> TrustedAdmission {
-    TrustedAdmission::grant("a probability computed by the explorer, this run")
+impl Entered {
+    /// One word for a report or a machine reader: `proved`, `explored` or `trusted`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Entered::Proved => "proved",
+            Entered::Explored => "explored",
+            Entered::Trusted(_) => "trusted",
+        }
+    }
 }
 
-/// How a verdict entered: a proof the kernel checked, one resting on something weaker (assumed),
-/// or a result the kernel did not check (trusted). A proof resting on a trusted constant is
-/// trusted.
-fn entered(v: &CellVerdict) -> Option<Admission> {
+/// How a verdict entered. A proof resting on a constant the kernel took on trust is trusted; a
+/// proof resting on an assumption is proved, its assumptions listed with it.
+fn entered(v: &CellVerdict) -> Option<Entered> {
     if let Some((_, by)) = v.kernel_trusted.first() {
-        return Some(Admission::Trusted(by.clone()));
+        return Some(Entered::Trusted(by.clone()));
     }
     match v.word {
-        Word::Holds | Word::ProvedComputed | Word::Refuted => Some(Admission::Checked),
-        Word::HoldsAssuming => Some(Admission::Assumed),
-        Word::ProbabilityExactly | Word::ProbabilityBetween => Some(Admission::Trusted(computed_probability())),
+        Word::Holds | Word::HoldsAssuming | Word::ProvedComputed | Word::Refuted => Some(Entered::Proved),
         Word::NotClaimed | Word::NotElaborated => None,
-        Word::Fails | Word::FailsLoop | Word::Inconclusive | Word::NoViolationWithin | Word::Vacuous | Word::UnknownWithin => Some(Admission::Trusted(searched())),
+        Word::Fails | Word::FailsLoop | Word::Inconclusive | Word::NoViolationWithin | Word::Vacuous | Word::UnknownWithin | Word::ProbabilityExactly | Word::ProbabilityBetween => Some(Entered::Explored),
     }
 }
 
@@ -396,10 +402,10 @@ pub struct CellVerdict {
     /// What the kernel-checked proof behind the verdict rests on that the kernel took without
     /// checking, each with why (`trusted_of`). Empty for a verdict with no proof.
     pub kernel_trusted: Vec<(String, TrustedAdmission)>,
-    /// How the verdict entered (night plan item 22): checked by the proof kernel, assumed, or
-    /// trusted (taken without the kernel); `None` where nothing was established (not claimed,
-    /// not elaborated). Set once the verdicts are final ([`Ledger::record_entries`]).
-    pub entered: Option<Admission>,
+    /// How the verdict entered (decided 2026-12-19, item 22): proved, explored or trusted;
+    /// `None` where nothing was established (not claimed, not elaborated). Set once the verdicts
+    /// are final ([`Ledger::record_entries`]).
+    pub entered: Option<Entered>,
 }
 
 #[derive(Clone, Debug)]
@@ -534,8 +540,8 @@ pub struct Ledger {
     /// Pairs of runs a claim's condition does not cover, and what happens in them (PRIN-11,
     /// "not promised"), rendered.
     pub not_promised: Vec<String>,
-    /// What the run took without the proof kernel, by why, each with the claims or obligations
-    /// concerned (night plan item 22). Empty for a clean run.
+    /// What the run took from outside itself, by why, each with the claims or obligations
+    /// concerned (decided 2026-12-19, item 22). Empty for a clean run.
     pub trusted: Vec<String>,
     /// Proof-search results taken from the failed-proofs file this run, by obligation.
     pub reused: Vec<(String, TrustedAdmission)>,
@@ -3640,8 +3646,8 @@ impl Ledger {
     /// The TL;DR (2026-12-14): one short table, claim, verdict, steps, first; then what the whole
     /// run rests on, the pairs of runs searched and what conditions leave out. Every verdict's
     /// full detail follows, unchanged.
-    /// Record how each verdict entered, and what the run took without the proof kernel (night
-    /// plan item 22). Run once the verdicts are final.
+    /// Record how each verdict entered, and what the run took from outside itself (decided
+    /// 2026-12-19, item 22). Run once the verdicts are final.
     pub fn record_entries(&mut self) {
         for e in &mut self.entries {
             for v in &mut e.cells {
@@ -3659,17 +3665,12 @@ impl Ledger {
         };
         for e in &self.entries {
             for v in &e.cells {
-                if let Some(Admission::Trusted(by)) = &v.entered {
+                if let Some(Entered::Trusted(by)) = &v.entered {
                     note(by, format!("`{}`", e.name));
                 }
                 for (n, by) in &v.kernel_trusted {
                     note(by, format!("`{n}`, in the proof of `{}`", e.name));
                 }
-            }
-        }
-        for x in &self.extensions {
-            for c in &x.claims {
-                note(&searched(), format!("`{}` (about `{}`)", c.name, x.provider));
             }
         }
         for (n, by) in &self.reused {
@@ -3680,7 +3681,7 @@ impl Ledger {
 
     /// How the verdicts entered, and whether the run is clean (night plan item 22).
     fn entered_lines(&self, o: &mut String) {
-        let vs: Vec<&Admission> = self.entries.iter().flat_map(|e| &e.cells).filter_map(|v| v.entered.as_ref()).collect();
+        let vs: Vec<&Entered> = self.entries.iter().flat_map(|e| &e.cells).filter_map(|v| v.entered.as_ref()).collect();
         let n = |w: &str| vs.iter().filter(|a| a.word() == w).count();
         // With no verdict, there is nothing to call clean.
         if vs.is_empty() {
@@ -3689,22 +3690,22 @@ impl Ledger {
         }
         let _ = writeln!(
             o,
-            "\nhow the verdicts entered: {} checked by the proof kernel, {} assumed (a proof resting on something weaker), {} trusted (taken without the proof kernel)",
-            n("checked"),
-            n("assumed"),
+            "\nhow the verdicts entered: {} proved (checked by the proof kernel), {} explored (this run's own search, within its stated scope), {} trusted (taken from outside the run)",
+            n("proved"),
+            n("explored"),
             n("trusted")
         );
         if self.clean() {
-            let _ = writeln!(o, "clean: nothing in this run was taken without the proof kernel");
+            let _ = writeln!(o, "clean: nothing in this run was taken from outside it");
         } else {
-            let _ = writeln!(o, "not clean: taken without the proof kernel:");
+            let _ = writeln!(o, "not clean: taken from outside the run:");
             for l in &self.trusted {
                 let _ = writeln!(o, "- {l}");
             }
         }
     }
 
-    /// Nothing in the run was taken without the proof kernel.
+    /// Nothing in the run was taken from outside it.
     pub fn clean(&self) -> bool {
         self.trusted.is_empty()
     }

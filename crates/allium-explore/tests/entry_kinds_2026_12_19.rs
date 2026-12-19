@@ -1,11 +1,11 @@
-//! How each verdict entered (allium-rnd night plan item 22): checked by the proof kernel,
-//! assumed (a proof resting on something weaker), or trusted (taken without the kernel: the
-//! search, a computed probability, a proof search taken from the failed-proofs file). A run is
+//! How each verdict entered (decided 2026-12-19, item 22): proved (checked by the proof kernel),
+//! explored (this run's own search, within its stated scope), or trusted (taken from outside the
+//! run: a cache, a stored result such as the failed-proofs file, a library's evidence). A run is
 //! clean when nothing in it was trusted, and the report says so.
 
 use allium_explore::instance::Scope;
 use allium_explore::ledger::{run_with, CellVerdict, Ledger, LibrarySource, Options, Request, Word};
-use allium_kernel::Admission;
+use allium_explore::ledger::Entered;
 use std::path::Path;
 
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
@@ -70,42 +70,39 @@ fn a_run_of_proofs_alone_is_clean() {
     let l = run(&defined);
     let v = verdict(&l, "mutual");
     assert!(matches!(v.word, Word::Holds | Word::ProvedComputed), "{}", l.human());
-    assert_eq!(v.entered, Some(Admission::Checked));
+    assert_eq!(v.entered, Some(Entered::Proved));
     assert!(l.clean(), "{:?}", l.trusted);
     let s = summary(&l);
-    assert!(s.contains("how the verdicts entered: 1 checked by the proof kernel, 0 assumed (a proof resting on something weaker), 0 trusted (taken without the proof kernel)"), "{s}");
-    assert!(s.contains("clean: nothing in this run was taken without the proof kernel"), "{s}");
+    assert!(s.contains("how the verdicts entered: 1 proved (checked by the proof kernel), 0 explored (this run's own search, within its stated scope), 0 trusted (taken from outside the run)"), "{s}");
+    assert!(s.contains("clean: nothing in this run was taken from outside it"), "{s}");
     assert!(l.json().contains("\"clean\": true"), "{}", l.json());
 }
 
-/// A proof resting on a named assumption entered as assumed; the run is still clean.
+/// A proof resting on a named assumption is proved (its assumption listed with it); the run is
+/// clean.
 #[test]
-fn a_proof_resting_on_an_assumption_is_assumed() {
+fn a_proof_resting_on_an_assumption_is_proved() {
     let l = run(PARTNERS);
     let v = verdict(&l, "mutual");
     assert_eq!(v.word, Word::HoldsAssuming, "{}", l.human());
-    assert_eq!(v.entered, Some(Admission::Assumed));
+    assert_eq!(v.entered, Some(Entered::Proved));
     assert!(l.clean(), "{:?}", l.trusted);
-    assert!(summary(&l).contains("0 checked by the proof kernel, 1 assumed"), "{}", summary(&l));
+    assert!(summary(&l).contains("1 proved (checked by the proof kernel), 0 explored"), "{}", summary(&l));
 }
 
-/// A verdict of the search was not checked by the kernel: trusted, named in the report, and the
-/// run is not clean. The verdict words are as before.
+/// A verdict of this run's own search is explored, not trusted: the run stays clean. The verdict
+/// words are as before.
 #[test]
-fn a_verdict_of_the_search_is_trusted_and_the_run_is_not_clean() {
+fn a_verdict_of_the_search_is_explored_and_the_run_stays_clean() {
     let without = PARTNERS.replace("assume partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)\n", "");
     let l = run(&without);
     let v = verdict(&l, "mutual");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
-    match &v.entered {
-        Some(Admission::Trusted(by)) => assert_eq!(by.why(), "the search, this run"),
-        other => panic!("{other:?}"),
-    }
-    assert!(!l.clean());
+    assert_eq!(v.entered, Some(Entered::Explored));
+    assert!(l.clean(), "{:?}", l.trusted);
     let s = summary(&l);
-    assert!(s.contains("not clean: taken without the proof kernel:\n- the search, this run: `"), "{s}");
-    assert!(s.contains("mutual`"), "{s}");
-    assert!(l.json().contains("\"clean\": false") && l.json().contains("\"entered\": \"trusted\""), "{}", l.json());
+    assert!(s.contains("0 proved (checked by the proof kernel), 1 explored (this run's own search, within its stated scope), 0 trusted"), "{s}");
+    assert!(l.json().contains("\"clean\": true") && l.json().contains("\"entered\": \"explored\""), "{}", l.json());
 }
 
 /// A run that reaches no verdict is not called clean: there is nothing to call clean.

@@ -9,7 +9,6 @@ use std::path::Path;
 
 /// Each file that may grant, with its number of grants and what each is for.
 const ALLOWED: &[(&str, usize, &str)] = &[
-    ("allium-explore/src/ledger.rs", 2, "the search's verdicts (claims about a provider included) and the probabilities the explorer computes, this run: none checked by the kernel"),
     ("allium-elab/src/proofs.rs", 1, "a proof search not run again: the failed-proofs file says it found nothing on exactly these inputs"),
 ];
 
