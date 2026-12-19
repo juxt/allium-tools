@@ -6434,6 +6434,7 @@ impl<'a> Design<'a> {
             self.basis.failure_domains.push(line);
         }
         self.placement_required(&hosts, span);
+        self.no_restart_path(span);
     }
 
     /// The contracts a placement function asks of what it places (`fails-with(host, member :
@@ -6480,6 +6481,23 @@ impl<'a> Design<'a> {
             let what = shown(self, &n);
             self.error(span, "the deployment", format!(
                 "{what} can crash and is placed on no machine, while this design places others on machines: place it beside its instance (`|> fails-with(machine)`, a machine from the world, or one written inline, which fails with nothing else). Forgetting placement is an error (decided 2026-12-18)"
+            ));
+        }
+    }
+
+    /// A component that can crash with nothing to start it again stays down for the rest of the
+    /// run (decided 2026-12-18, Build B's questions): the tool says so, as something noticed, not
+    /// only inside its failure domain's line. Specimen 04's desk is the example.
+    fn no_restart_path(&mut self, span: Span) {
+        let stopped: BTreeSet<String> = self.wirings.iter().filter(|w| matches!(w.readiness, Some(Readiness::Stops))).map(|w| w.member.clone()).collect();
+        for m in stopped {
+            if self.wirings.iter().any(|w| w.member == m && matches!(w.readiness, Some(Readiness::Starts { .. }))) {
+                continue;
+            }
+            let Some(stop) = self.wirings.iter().find(|w| w.member == m && matches!(w.readiness, Some(Readiness::Stops))).cloned() else { continue };
+            self.note(NoteKind::Finding, span, format!(
+                "`{m}` ({}) can crash and has no restart path: after `{}.{}` it stays down for the rest of the run, as nothing wired gives it an input that starts it (decided 2026-12-18)",
+                self.instances[&m].comp.name.text, stop.host, stop.event
             ));
         }
     }

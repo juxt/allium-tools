@@ -154,6 +154,28 @@ fn an_unplaced_crashable_component_is_an_error_where_there_is_a_world() {
     assert!(!e.contains("`worker` (Worker) can crash and is placed"), "{e}");
 }
 
+// ---- Rule 8: a component that can crash with no restart path is said so -----------------------
+
+/// A component that takes on only `Crashable` stays down after a crash; the tool says so
+/// (2026-12-18, Build B's questions; specimen 04's desk).
+#[test]
+fn a_crashable_component_with_no_restart_path_is_noticed() {
+    let l = ledger(WORKER, 4);
+    let noticed = l.split("== noticed while composing and elaborating ==").nth(1).unwrap().split("==").next().unwrap();
+    assert!(noticed.contains("`worker` (Worker) can crash and has no restart path: after `machine.crashes` it stays down for the rest of the run"), "{l}");
+}
+
+/// One that can restart is not.
+#[test]
+fn a_recoverable_component_is_not_noticed_as_without_restart() {
+    let src = WORKER
+        .replace("satisfies Crashable", "satisfies Recoverable")
+        .replace("  guarantee within-limit", "  on recover\n    () -> ()\n  end\n\n  guarantee within-limit")
+        .replace("|> fails-with(host)", "|> fails-with(host) |> recovers-with(host)");
+    let l = ledger(&src, 4);
+    assert!(!l.contains("has no restart path"), "{l}");
+}
+
 // ---- Rule 6: `assume` talks only about the spec's arguments ------------------------------------
 
 /// An assumption over behaviour is an error (2026-12-18, hostile H2 and H5): it would leave only
