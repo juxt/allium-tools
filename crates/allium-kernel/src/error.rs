@@ -39,6 +39,8 @@ pub enum ErrorKind {
         depth: u32,
     },
     UnknownConstant(Name),
+    /// Only a definition can be made opaque.
+    NotOpaqueable(Name),
     DuplicateDeclaration(Name),
     WrongLevelArity {
         name: Name,
@@ -149,6 +151,7 @@ impl fmt::Display for ErrorKind {
                 "unbound variable #{index}: only {depth} binder(s) in scope"
             ),
             ErrorKind::UnknownConstant(n) => write!(f, "unknown constant `{n}`"),
+            ErrorKind::NotOpaqueable(n) => write!(f, "`{n}` is not a definition, so it cannot be made opaque"),
             ErrorKind::DuplicateDeclaration(n) => {
                 write!(f, "duplicate declaration: `{n}` is already declared")
             }

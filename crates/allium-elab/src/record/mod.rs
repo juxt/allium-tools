@@ -60,6 +60,10 @@ pub struct Entry {
     pub script: Vec<Used>,
     /// Each fact applied, with a fingerprint of its statement.
     pub facts: Vec<(String, String)>,
+    /// Each of the spec's definitions the kernel unfolded while checking the proof, with a
+    /// fingerprint of its value (night plan item 23): an edit to one marks the proof for search,
+    /// as a changed fact does; an edit elsewhere leaves it to the kernel alone.
+    pub unfolded: Vec<(String, String)>,
     /// The kernel's proof term, encoded by [`codec`]: a cache, rechecked by the kernel before it
     /// is used.
     pub term: Option<String>,
@@ -90,6 +94,9 @@ pub enum Kind {
     NoLongerChecks { recorded: Vec<String>, now: Option<Vec<String>>, accepted: bool },
     /// A fact the recorded proof applied has a different statement now (or is gone).
     FactChanged { fact: String },
+    /// A definition the kernel unfolded while checking the recorded proof has a different value
+    /// now (or is gone).
+    DefinitionChanged { definition: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +128,7 @@ impl Note {
                 format!("DIFFERENCE: {at}: the recorded proof (using {}) no longer checks; {now}; {what}", shown(recorded))
             }
             Kind::FactChanged { fact } => format!("DIFFERENCE: {at}: the fact `{fact}` the recorded proof applied has changed since it was recorded"),
+            Kind::DefinitionChanged { definition } => format!("DIFFERENCE: {at}: the definition `{definition}`, which the kernel unfolded to check the recorded proof, has changed since it was recorded"),
         }
     }
 }
@@ -197,6 +205,9 @@ impl Book {
             for (f, h) in &e.facts {
                 let _ = writeln!(s, "      fact {f} {h}");
             }
+            for (d, h) in &e.unfolded {
+                let _ = writeln!(s, "      unfolded {d} {h}");
+            }
             if let Some(t) = &e.term {
                 let _ = writeln!(s, "      term {}", fingerprint(t));
             }
@@ -239,7 +250,7 @@ impl Book {
                     let (Some(p), Some(c)) = (&proof, &cell) else {
                         return Err(format!("line {n}: an obligation outside a `proof` and `cell`"));
                     };
-                    out.push(Entry { proof: p.clone(), cell: c.clone(), obligation: rest.to_string(), script: Vec::new(), facts: Vec::new(), term: None });
+                    out.push(Entry { proof: p.clone(), cell: c.clone(), obligation: rest.to_string(), script: Vec::new(), facts: Vec::new(), unfolded: Vec::new(), term: None });
                 }
                 "used" => {
                     let Some(e) = out.last_mut() else { return Err(format!("line {n}: `used` outside an obligation")) };
@@ -261,6 +272,15 @@ impl Book {
                         None => return Err(format!("line {n}: `fact` outside an obligation")),
                     }
                 }
+                "unfolded" => {
+                    let Some((d, h)) = rest.split_once(' ') else {
+                        return Err(format!("line {n}: expected `unfolded NAME FINGERPRINT`"));
+                    };
+                    match out.last_mut() {
+                        Some(e) => e.unfolded.push((d.to_string(), h.to_string())),
+                        None => return Err(format!("line {n}: `unfolded` outside an obligation")),
+                    }
+                }
                 "term" => {
                     if out.is_empty() {
                         return Err(format!("line {n}: `term` outside an obligation"));
@@ -276,7 +296,7 @@ impl Book {
                     }
                     cache.push((h.to_string(), term.to_string()));
                 }
-                other => return Err(format!("line {n}: unexpected `{other}` (expected `proof`, `cell`, `obligation`, `used`, `fact`, `term` or `cache`)")),
+                other => return Err(format!("line {n}: unexpected `{other}` (expected `proof`, `cell`, `obligation`, `used`, `fact`, `unfolded`, `term` or `cache`)")),
             }
         }
         // A term missing from the cache is dropped: the script is replayed by search instead.

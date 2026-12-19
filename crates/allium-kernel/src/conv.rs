@@ -22,6 +22,41 @@ use crate::nat;
 use crate::name::Name;
 use crate::term::Term;
 use crate::value::{apply, eval, Env, Head, Lvl, Neutral, Value};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+thread_local! {
+    /// While a declaration is checked ([`tracking`]): the opaque definitions it may unfold, and
+    /// every definition it did unfold (night plan item 23, controlled unfolding).
+    static UNFOLDING: RefCell<Option<(BTreeSet<Name>, BTreeSet<Name>)>> = const { RefCell::new(None) };
+}
+
+/// Run `f` (the checking of one declaration) allowing the opaque definitions `allowed` to
+/// unfold, and return what it returned with every definition it unfolded. Refusing to unfold
+/// an opaque definition only makes fewer terms convertible, so no term is accepted that the
+/// kernel without opacity would refuse.
+pub(crate) fn tracking<R>(allowed: BTreeSet<Name>, f: impl FnOnce() -> R) -> (R, BTreeSet<Name>) {
+    let before = UNFOLDING.with(|u| u.replace(Some((allowed, BTreeSet::new()))));
+    let out = f();
+    let used = UNFOLDING.with(|u| std::mem::replace(&mut *u.borrow_mut(), before)).map(|(_, used)| used).unwrap_or_default();
+    (out, used)
+}
+
+/// May this definition unfold here? Only an opaque one needs leave: the declaration being
+/// checked must ask for it.
+fn may_unfold(genv: &Environment, name: &Name) -> bool {
+    !genv.is_opaque(name) || UNFOLDING.with(|u| u.borrow().as_ref().is_some_and(|(allowed, _)| allowed.contains(name)))
+}
+
+fn note_unfolded(name: &Name) {
+    UNFOLDING.with(|u| {
+        if let Some((_, used)) = u.borrow_mut().as_mut() {
+            if !used.contains(name) {
+                used.insert(name.clone());
+            }
+        }
+    });
+}
 
 /// One head-reduction step on a neutral headed by a constant, if any applies.
 pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
@@ -34,9 +69,15 @@ pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
         // Otherwise, δ: a definition unfolds to its value applied to the spine.
         ConstantKind::Definition {
             value_val, native, ..
-        } => native
-            .and_then(|op| nat::reduce(genv, op, &n.spine))
-            .or_else(|| Some(n.spine.iter().cloned().fold(value_val.clone(), apply))),
+        } => {
+            if !may_unfold(genv, name) {
+                return None;
+            }
+            note_unfolded(name);
+            native
+                .and_then(|op| nat::reduce(genv, op, &n.spine))
+                .or_else(|| Some(n.spine.iter().cloned().fold(value_val.clone(), apply)))
+        }
         // ι: a recursor steps when its major premise is a constructor application.
         ConstantKind::Recursor(rec) => iota(genv, name, levels, rec, &n.spine),
         // Axioms, type formers and constructors never unfold.
@@ -167,7 +208,7 @@ fn height(genv: &Environment, v: &Value) -> Option<u32> {
         return None;
     };
     match &genv.get(name)?.kind {
-        ConstantKind::Definition { height, .. } => Some(*height),
+        ConstantKind::Definition { height, .. } if may_unfold(genv, name) => Some(*height),
         _ => None,
     }
 }

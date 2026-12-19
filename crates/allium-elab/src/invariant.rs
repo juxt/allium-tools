@@ -479,6 +479,15 @@ pub fn complete_headline(proof: &str, promise: &str) -> String {
 }
 
 impl Elaborated {
+    /// The value of a definition, fingerprinted for the proof record (`gone` where it is no longer
+    /// a definition).
+    fn definition_print(&self, name: &str) -> String {
+        match self.core.env.get(&allium_kernel::Name::new(name)).map(|i| &i.kind) {
+            Some(allium_kernel::env::ConstantKind::Definition { value, .. }) => fingerprint(&allium_kernel::format::print_term(value, &[])),
+            _ => "gone".into(),
+        }
+    }
+
     /// The statement of a fact, fingerprinted for the proof record.
     fn fact_print(&self, name: &str) -> String {
         match self.core.env.get(&allium_kernel::Name::new(name)) {
@@ -512,9 +521,17 @@ impl Elaborated {
                 changed.push(f.clone());
             }
         }
+        let mut unfolded_changed = Vec::new();
+        for (d, h) in &e.unfolded {
+            if &self.definition_print(d) != h {
+                self.record.note(proof, obligation, Kind::DefinitionChanged { definition: d.clone() });
+                unfolded_changed.push(d.clone());
+            }
+        }
         let recorded = How { script: e.script.clone() };
         // The cached term, where no fact it rests on changed: the kernel alone.
-        let why = match (&e.term, changed.is_empty()) {
+        let why = match (&e.term, changed.is_empty() && unfolded_changed.is_empty()) {
+            (_, false) if changed.is_empty() => format!("a definition the kernel unfolded to check it changed ({})", unfolded_changed.join(", ")),
             (_, false) => format!("a fact it applied changed ({})", changed.join(", ")),
             (None, true) => "no kernel term was recorded".to_string(),
             (Some(t), true) => match self.recheck_term(name, target, t) {
@@ -601,8 +618,17 @@ impl Elaborated {
             }
         }
         let facts = names.into_iter().map(|f| (f.clone(), self.fact_print(&f))).collect();
+        // The spec's own definitions the kernel unfolded to check it (the prelude's change only
+        // with the tool, which the record's users rebuild against anyway).
+        let prefix = format!("{}.", self.component);
+        let unfolded = self
+            .core
+            .env
+            .unfolded_by(&allium_kernel::Name::new(name))
+            .map(|ds| ds.iter().filter(|d| d.as_str().starts_with(&prefix)).map(|d| (d.to_string(), self.definition_print(d.as_str()))).collect())
+            .unwrap_or_default();
         let term = term.map(|t| crate::record::codec::encode(&t));
-        Entry { proof: proof.into(), cell: self.record.cell.clone(), obligation: obligation.into(), script: how.script.clone(), facts, term }
+        Entry { proof: proof.into(), cell: self.record.cell.clone(), obligation: obligation.into(), script: how.script.clone(), facts, unfolded, term }
     }
 
     /// `promise by proof`, type-checked: the proof satisfies `Invariant(C, P)`; the link needs

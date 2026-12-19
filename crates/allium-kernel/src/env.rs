@@ -117,6 +117,11 @@ pub struct Environment {
     /// Definitions taken without checking their value ([`Environment::add_trusted`]), each with
     /// its permission. Every other constant was checked, or is an axiom.
     trusted: HashMap<Name, TrustedAdmission>,
+    /// Definitions the conversion check does not unfold unless the declaration being checked
+    /// asks for them ([`Environment::add_unfolding`]; night plan item 23).
+    opaque: HashSet<Name>,
+    /// For each declaration checked, every definition its checking unfolded.
+    unfolded: HashMap<Name, BTreeSet<Name>>,
 }
 
 impl Environment {
@@ -156,7 +161,7 @@ impl Environment {
                 }
             }
         }
-        Environment { constants, order: self.order.clone(), prop_rule: self.prop_rule, recognised: self.recognised.clone(), trusted: self.trusted.clone() }
+        Environment { constants, order: self.order.clone(), prop_rule: self.prop_rule, recognised: self.recognised.clone(), trusted: self.trusted.clone(), opaque: self.opaque.clone(), unfolded: self.unfolded.clone() }
     }
 
     /// Declared names, in the order they were added.
@@ -186,6 +191,49 @@ impl Environment {
 
     /// Check a declaration and add it. On error the environment is unchanged.
     pub fn add(&mut self, decl: Decl) -> Result<(), KernelError> {
+        self.add_unfolding(decl, &[])
+    }
+
+    /// Make a definition opaque: the conversion check no longer unfolds it, except while
+    /// checking a declaration that asks for it ([`Environment::add_unfolding`]). Declarations
+    /// already checked keep their verdicts. Only a definition can be opaque.
+    pub fn mark_opaque(&mut self, name: &Name) -> Result<(), KernelError> {
+        match self.constants.get(name).map(|c| &c.kind) {
+            Some(ConstantKind::Definition { .. }) => {
+                self.opaque.insert(name.clone());
+                Ok(())
+            }
+            Some(_) => Err(KernelError { decl: Some(name.clone()), kind: ErrorKind::NotOpaqueable(name.clone()) }),
+            None => Err(ErrorKind::UnknownConstant(name.clone()).into()),
+        }
+    }
+
+    pub fn is_opaque(&self, name: &Name) -> bool {
+        self.opaque.contains(name)
+    }
+
+    /// Every definition the checking of a declaration unfolded, opaque ones it asked for
+    /// included: what a stored proof of it depends on beyond the statements it uses (night plan
+    /// item 23). `None` for a name not checked by [`Environment::add`] (an inductive's parts).
+    pub fn unfolded_by(&self, name: &Name) -> Option<&BTreeSet<Name>> {
+        self.unfolded.get(name)
+    }
+
+    /// Check a declaration, allowing the opaque definitions `unfold` to unfold while it is
+    /// checked, and add it, recording every definition its checking unfolded. On error the
+    /// environment is unchanged.
+    pub fn add_unfolding(&mut self, decl: Decl, unfold: &[Name]) -> Result<(), KernelError> {
+        let allowed: BTreeSet<Name> = unfold.iter().cloned().collect();
+        let name = decl.name();
+        let is_inductive = matches!(decl, Decl::Inductive(_));
+        let (result, used) = crate::conv::tracking(allowed, || self.add_checked(decl));
+        if result.is_ok() && !is_inductive {
+            self.unfolded.insert(name, used);
+        }
+        result
+    }
+
+    fn add_checked(&mut self, decl: Decl) -> Result<(), KernelError> {
         let name = decl.name();
         let in_decl = |kind: ErrorKind| KernelError {
             decl: Some(name.clone()),
