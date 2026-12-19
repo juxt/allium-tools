@@ -176,6 +176,18 @@ fn a_recoverable_component_is_not_noticed_as_without_restart() {
     assert!(!l.contains("has no restart path"), "{l}");
 }
 
+// ---- Rule 11: assumptions listed as worth monitoring -------------------------------------------
+
+/// Assumptions are also what is worth monitoring: the report lists them as such (2026-12-18,
+/// evening tail), each with the claims resting on it.
+#[test]
+fn assumptions_are_listed_as_worth_monitoring() {
+    let l = ledger(PARTNERS, 3);
+    let summary = l.split("== full detail ==").next().unwrap();
+    let watch = summary.split("worth monitoring in production").nth(1).unwrap_or_else(|| panic!("{l}"));
+    assert!(watch.contains("- the assumption `partners-are-mutual` (asserted, not proved) (for `pairs.mutual`)"), "{l}");
+}
+
 // ---- Rule 6: `assume` talks only about the spec's arguments ------------------------------------
 
 /// An assumption over behaviour is an error (2026-12-18, hostile H2 and H5): it would leave only

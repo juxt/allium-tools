@@ -3293,6 +3293,13 @@ impl Ledger {
         for l in &self.pairs {
             let _ = writeln!(o, "- {l}");
         }
+        let watch = self.worth_monitoring();
+        if !watch.is_empty() {
+            let _ = writeln!(o, "\nworth monitoring in production: each assumption a verdict rests on (monitoring itself is outside the tool):");
+            for (a, cs) in &watch {
+                let _ = writeln!(o, "- {a} (for {})", allium_elab::system::and_list(&cs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()));
+            }
+        }
         if !self.not_promised.is_empty() {
             let _ = writeln!(o, "\n== not promised (PRIN-11): pairs of runs a condition leaves out, and what happens ==\n");
             for l in &self.not_promised {
@@ -3300,6 +3307,29 @@ impl Ledger {
             }
         }
         let _ = writeln!(o, "\n== full detail ==\n");
+    }
+
+    /// The assumptions worth monitoring (decided 2026-12-18, evening tail: assumptions are also
+    /// what is worth monitoring, and the report lists them as such): every assumption a verdict
+    /// rests on, those re-checked without it (R1) and those a proof rests on, each with the
+    /// claims resting on it, in the order first met.
+    pub fn worth_monitoring(&self) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for e in &self.entries {
+            for v in &e.cells {
+                for a in v.breaking.iter().map(|b| &b.assumption).chain(&v.assuming) {
+                    match out.iter_mut().find(|(x, _)| x == a) {
+                        Some((_, cs)) => {
+                            if !cs.contains(&e.name) {
+                                cs.push(e.name.clone());
+                            }
+                        }
+                        None => out.push((a.clone(), vec![e.name.clone()])),
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn counts(&self) -> (usize, usize, usize, usize) {
@@ -3597,6 +3627,7 @@ impl Ledger {
             ("findings", J::strs(self.findings.iter().cloned())),
             ("assumed", J::strs(self.assumed.iter().cloned())),
             ("worlds", J::strs(self.worlds.iter().cloned())),
+            ("worth_monitoring", J::Arr(self.worth_monitoring().into_iter().map(|(a, cs)| J::obj(vec![("assumption", J::s(&a)), ("claims", J::strs(cs.into_iter()))])).collect())),
             ("tool", J::strs(self.tool.iter().cloned())),
             ("performance", J::strs(self.performance.iter().cloned())),
             ("run_details", J::strs(self.run_details.iter().cloned())),
