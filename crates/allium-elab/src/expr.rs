@@ -141,6 +141,33 @@ impl<'s> Elab<'s> {
             ExprKind::Name(x) => self.name(cx, e, x, &[]),
             ExprKind::Apply { function, args } => match &function.kind {
                 ExprKind::Name(f) => {
+                    // A constructor's fields may be given by name (`settings(acks := all-in-sync,
+                    // ...)`, 2026-12-19): read in the order the constructor declares them, every
+                    // field once.
+                    if args.iter().any(|a| a.label.is_some()) {
+                        if let Some(info) = self.ctors.get(f.as_str()).filter(|_| cx.local(f).is_none()).cloned() {
+                            let mut slots: Vec<Option<&Expr>> = vec![None; info.fields.len()];
+                            for (i, a) in args.iter().enumerate() {
+                                let at = match &a.label {
+                                    None if args[..i].iter().all(|x| x.label.is_none()) => i,
+                                    None => return Err(self.e(cx, a.value.span, format!("`{f}`: a field given by position follows one given by name"))),
+                                    Some(l) => match info.fields.iter().position(|x| x == l) {
+                                        Some(at) => at,
+                                        None => return Err(self.e(cx, a.value.span, format!("`{f}` has no field `{l}`; its fields are {}", info.fields.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")))),
+                                    },
+                                };
+                                if at >= slots.len() || slots[at].is_some() {
+                                    return Err(self.e(cx, a.value.span, format!("`{f}`: the field `{}` is given twice", info.fields.get(at).cloned().unwrap_or_default())));
+                                }
+                                slots[at] = Some(&a.value);
+                            }
+                            if let Some(missing) = slots.iter().position(|x| x.is_none()) {
+                                return Err(self.e(cx, e.span, format!("`{f}` needs its field `{}`", info.fields[missing])));
+                            }
+                            let args: Vec<&Expr> = slots.into_iter().map(|x| x.unwrap()).collect();
+                            return self.name(cx, e, f, &args);
+                        }
+                    }
                     for a in args {
                         if let Some(l) = &a.label {
                             return Err(self.e(
