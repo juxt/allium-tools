@@ -1015,6 +1015,7 @@ impl<'a> Design<'a> {
             return;
         }
         self.claims_of_contracts();
+        self.contracts_state_guarantees();
         self.proofs_of_components();
         self.liveness_reliance();
         if !self.errors.is_empty() {
@@ -1042,6 +1043,51 @@ impl<'a> Design<'a> {
         self.kept_logs();
         self.elapsed_updates();
         self.provider_notes();
+    }
+
+    /// A contract named for a behaviour states that behaviour as a guarantee; one with none is
+    /// only a shape, named to promise nothing more (decided 2026-12-18, cold review Q5, after
+    /// Lean: `satisfies` is an instance, a contract's guarantees its law fields). The tool cannot
+    /// tell from a name what a contract promises, so it says, for every contract the design takes
+    /// on, which state no guarantee and which state one only as a placeholder: a reader sees what
+    /// `satisfies` checks and what it does not. An input marked `stops` or `starts` states what a
+    /// crash or a restart does, and counts as a guarantee (`Crashable`'s, decided the same day).
+    fn contracts_state_guarantees(&mut self) {
+        let mut names: Vec<String> = Vec::new();
+        let mut todo: Vec<String> = self.contracts.clone();
+        while let Some(k) = todo.pop() {
+            if names.contains(&k) {
+                continue;
+            }
+            let Some((c, _)) = self.lib.contracts.get(&k).copied() else { continue };
+            todo.extend(c.extends.iter().map(|x| x.text.clone()));
+            names.push(k);
+        }
+        names.sort();
+        let span = self.comp.span;
+        for k in names {
+            let (c, _) = self.lib.contracts[&k];
+            let claims: Vec<&Claim> = c.members.iter().filter_map(|m| match m {
+                Member::Claim(x) if matches!(x.kind, ClaimKind::Guarantee | ClaimKind::Guarantees) => Some(x),
+                _ => None,
+            }).collect();
+            let marked = c.members.iter().any(|m| matches!(m, Member::Action(a) if a.is_input() && a.readiness.is_some()));
+            let written = claims.iter().filter(|x| x.body.as_ref().is_some_and(|b| !has_placeholder(b))).count();
+            let extends = if c.extends.is_empty() { String::new() } else { format!(" (beyond what it extends, {})", crate::system::and_list(&c.extends.iter().map(|x| format!("`{}`", x.text)).collect::<Vec<_>>())) };
+            if written > 0 || marked {
+                continue;
+            }
+            let line = if claims.is_empty() {
+                format!("contract `{k}` states no guarantee{extends}: a shape, promising nothing beyond its names, so `satisfies {k}` checks only that they match (decided 2026-12-18: a contract named for a behaviour states it as a guarantee)")
+            } else {
+                format!(
+                    "contract `{k}` states its {} only as a placeholder ({}){extends}: nothing is checked of what satisfies it until written (decided 2026-12-18: a contract named for a behaviour states it as a guarantee)",
+                    if claims.len() == 1 { "guarantee" } else { "guarantees" },
+                    crate::system::and_list(&claims.iter().map(|x| format!("`{}`", x.name.text)).collect::<Vec<_>>())
+                )
+            };
+            self.note(NoteKind::Assumed, span, line);
+        }
     }
 
     // ---- Instances ----------------------------------------------------------------------------

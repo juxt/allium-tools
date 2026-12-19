@@ -131,3 +131,18 @@ fn no_world_is_an_error_not_a_pass() {
     assert!(!e.contains("no violation"), "{e}");
 }
 
+// ---- Rule 2: behaviour-named contracts state their guarantee -----------------------------------
+
+/// A contract with no guarantee is a shape: the report says so for each one the design takes on,
+/// as the tool cannot tell from a name what it promises (2026-12-18, cold review Q5).
+#[test]
+fn a_contract_with_no_guarantee_is_reported_as_a_shape() {
+    let src = WORKER
+        .replace("component Worker(limit : Natural) satisfies Crashable", "contract Counted(n : Natural)\nend\n\ncomponent Worker(limit : Natural) satisfies Crashable, Counted(limit)");
+    assert_ne!(src, WORKER);
+    let l = ledger(&src, 4);
+    assert!(l.contains("contract `Counted` states no guarantee: a shape, promising nothing beyond its names"), "{l}");
+    // `Crashable` states what a crash does (`on crash stops`).
+    assert!(!l.contains("contract `Crashable` states no guarantee"), "{l}");
+}
+
