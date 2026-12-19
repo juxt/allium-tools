@@ -154,6 +154,25 @@ fn an_unplaced_crashable_component_is_an_error_where_there_is_a_world() {
     assert!(!e.contains("`worker` (Worker) can crash and is placed"), "{e}");
 }
 
+// ---- Rule 6: `assume` talks only about the spec's arguments ------------------------------------
+
+/// An assumption over behaviour is an error (2026-12-18, hostile H2 and H5): it would leave only
+/// the runs it allows, reported as "proved, assuming".
+#[test]
+fn an_assumption_over_behaviour_is_an_error() {
+    let src = WORKER.replace("  guarantee within-limit", "  asserts works-once : worked <= 1\n\n  guarantee within-limit");
+    let e = errors(&src, &same);
+    assert!(e.contains("assumption `works-once` of `Worker` talks about behaviour (`worked`, state of `Worker`)"), "{e}");
+}
+
+/// One over the component's own arguments is allowed.
+#[test]
+fn an_assumption_over_arguments_is_allowed() {
+    let src = WORKER.replace("  guarantee within-limit", "  asserts small-limit : limit <= 2\n\n  guarantee within-limit");
+    let l = ledger(&src, 4);
+    assert!(l.contains("small-limit"), "{l}");
+}
+
 // ---- Rule 2: behaviour-named contracts state their guarantee -----------------------------------
 
 /// A contract with no guarantee is a shape: the report says so for each one the design takes on,

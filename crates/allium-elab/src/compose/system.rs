@@ -1023,6 +1023,10 @@ impl<'a> Design<'a> {
         if !self.errors.is_empty() {
             return;
         }
+        self.assumptions_over_arguments();
+        if !self.errors.is_empty() {
+            return;
+        }
         self.decide_kinds();
         self.provider_worlds();
         self.contract_dimension_worlds();
@@ -1089,6 +1093,86 @@ impl<'a> Design<'a> {
                 )
             };
             self.note(NoteKind::Assumed, span, line);
+        }
+    }
+
+    /// `assume` talks only about a spec's arguments (decided 2026-12-18, hostile H2 and H5,
+    /// minimalist 6): fixed facts given at the start, as TLA+'s `ASSUME` is about constants. An
+    /// assumption over behaviour (histories, queues, events, state) is an error; such conditions
+    /// go inside the claim or promise. Read of the spec's named assumptions (`asserts`, the form
+    /// `assume` replaces) at the top level and in its own components. An extension's `asserts`
+    /// narrowing a provider (`SteadyHost`'s `never(h.crashes)`) is not read here: what replaces it
+    /// is for the authority.
+    fn assumptions_over_arguments(&mut self) {
+        let behaviour_heads = ["never", "Run", "Event", "merge"];
+        let slot_types = ["Incoming", "Outgoing", "Queue", "SendingEnd", "ReceivingEnd", "Sequence"];
+        let mut found: Vec<(Span, String, String)> = Vec::new();
+        let check = |body: &Expr, behaviour: &dyn Fn(&str) -> Option<String>, out: &mut Vec<String>| {
+            walk(body, &mut |x| match &x.kind {
+                ExprKind::Apply { function, .. } => {
+                    if let Some(h) = head_name(function).filter(|h| behaviour_heads.contains(h)) {
+                        out.push(format!("`{h}(...)`, a statement about runs"));
+                    }
+                }
+                ExprKind::Name(n) => {
+                    if let Some(why) = behaviour(n) {
+                        out.push(why);
+                    }
+                }
+                _ => {}
+            });
+        };
+        for item in &self.spec.items {
+            match item {
+                Item::Member(Member::Claim(k)) if k.kind == ClaimKind::Asserts => {
+                    let Some(body) = &k.body else { continue };
+                    let mut out = Vec::new();
+                    check(body, &|_| None, &mut out);
+                    if let Some(w) = out.into_iter().next() {
+                        found.push((k.span, format!("assumption `{}`", k.name.text), w));
+                    }
+                }
+                Item::Component(c) if c.extends.is_empty() => {
+                    let states: BTreeSet<&str> = c.members.iter().filter_map(|m| match m {
+                        Member::State(s) => Some(s.name.text.as_str()),
+                        _ => None,
+                    }).collect();
+                    let actions: BTreeSet<&str> = c.members.iter().filter_map(|m| match m {
+                        Member::Action(a) => Some(a.name.text.as_str()),
+                        _ => None,
+                    }).collect();
+                    let behavioural: BTreeSet<&str> = c.header().iter().filter(|p| p.ty.as_ref().is_some_and(|t| slot_types.contains(&t.name.text.as_str()) || self.lib.contracts.contains_key(&t.name.text) || self.local.get(&t.name.text).is_some())).map(|p| p.name.text.as_str()).collect();
+                    let why = |n: &str| -> Option<String> {
+                        if states.contains(n) {
+                            Some(format!("`{n}`, state of `{}`", c.name.text))
+                        } else if actions.contains(n) {
+                            Some(format!("`{n}`, an event of `{}`", c.name.text))
+                        } else if behavioural.contains(n) {
+                            Some(format!("`{n}`, a parameter of `{}` that behaves (a queue, a history or a component)", c.name.text))
+                        } else {
+                            None
+                        }
+                    };
+                    for m in &c.members {
+                        let Member::Claim(k) = m else { continue };
+                        if k.kind != ClaimKind::Asserts {
+                            continue;
+                        }
+                        let Some(body) = &k.body else { continue };
+                        let mut out = Vec::new();
+                        check(body, &why, &mut out);
+                        if let Some(w) = out.into_iter().next() {
+                            found.push((k.span, format!("assumption `{}` of `{}`", k.name.text, c.name.text), w));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (span, decl, why) in found {
+            self.error(span, &decl, format!(
+                "{decl} talks about behaviour ({why}): an assumption talks only about the spec's arguments, the facts fixed at the start (decided 2026-12-18). State the condition inside the claim or promise it is for (`... implies ...`), so the runs it leaves out stay visible"
+            ));
         }
     }
 
