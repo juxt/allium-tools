@@ -30,6 +30,12 @@ impl Proved {
     pub fn rests_on(&self, env: &Environment) -> Result<Vec<Name>, String> {
         env.axioms_of(&Name::new(&self.decl)).map_err(|e| e.to_string())
     }
+
+    /// What the proof rests on that the kernel took without checking (`trusted_of`), each with
+    /// why. Empty where the kernel checked everything it rests on.
+    pub fn trusted(&self, env: &Environment) -> Result<Vec<(Name, allium_kernel::TrustedAdmission)>, String> {
+        env.trusted_of(&Name::new(&self.decl)).map_err(|e| e.to_string())
+    }
 }
 
 /// A declaration the kernel refused, and its reason in the kernel's words (for developers only).

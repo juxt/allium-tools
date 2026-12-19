@@ -669,6 +669,7 @@ impl Elaborated {
             declarations: Vec::new(),
             checked: None,
             rests_on: Vec::new(),
+            trusted: Vec::new(),
             route: None,
             time: started.elapsed(),
             tried: Vec::new(),
@@ -727,6 +728,7 @@ impl Elaborated {
         };
         let mut checked = None;
         let mut rests_on = Vec::new();
+        let mut trusted = Vec::new();
         if a.complete && complete {
             // The proof's value: `Invariant.mk` of the three, checked by the kernel.
             let mut args = vec![cfg.clone()];
@@ -764,6 +766,7 @@ impl Elaborated {
                 .into_iter()
                 .map(|n| n.as_str().strip_prefix(&prefix).unwrap_or(n.as_str()).to_string())
                 .collect();
+            trusted = self.trusted_of(&vname)?;
             checked = Some(vname);
         }
         Ok(Verdict {
@@ -773,6 +776,7 @@ impl Elaborated {
             obligations: a.report,
             checked,
             rests_on,
+            trusted,
             route: None,
             time: started.elapsed(),
             tried: Vec::new(),

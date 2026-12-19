@@ -108,6 +108,9 @@ pub struct Verdict {
     /// The axioms the kernel-checked verdict rests on (`axioms_of`): world declarations, in
     /// the spec's words where it has them.
     pub rests_on: Vec<String>,
+    /// What the kernel-checked verdict rests on that the kernel took without checking
+    /// (`trusted_of`), each with why. Empty unless something was admitted on trust.
+    pub trusted: Vec<(String, allium_kernel::TrustedAdmission)>,
     /// The stronger claim it was proved (or attempted) through, if not the claim as it stands.
     pub route: Option<RouteUsed>,
     /// The time the attempt took.
@@ -338,9 +341,11 @@ impl Elaborated {
             }
             let (attempt, route) = best.unwrap();
             let mut rests_on = Vec::new();
+            let mut trusted = Vec::new();
             let checked_name = match checked {
                 Some((name, _)) => {
                     let prefix = format!("{}.", self.component);
+                    trusted = self.trusted_of(&name)?;
                     rests_on = self
                         .core
                         .env
@@ -360,6 +365,7 @@ impl Elaborated {
                 obligations: attempt.report,
                 checked: checked_name,
                 rests_on,
+                trusted,
                 route: route.map(|r| RouteUsed { log: r.log, queue: r.queue, steps: r.steps }),
                 time: started.elapsed(),
                 tried,
@@ -414,6 +420,9 @@ impl Elaborated {
                             Some(why) => {
                                 self.failed.hits += 1;
                                 self.failed.found.push((key.clone().unwrap(), why.clone()));
+                                // Taken from the file, not searched: it can leave the obligation
+                                // open, never prove it, but the run is not clean.
+                                self.failed.reused.push((name.clone(), allium_kernel::TrustedAdmission::grant("a proof search not run again: the failed-proofs file says it found nothing on exactly these inputs")));
                                 Discharge::Open(why)
                             }
                             None => {
@@ -551,5 +560,21 @@ impl Attempt {
 
     fn open(&self) -> usize {
         self.report.iter().filter(|(_, d)| matches!(d, Discharge::Open(_))).count()
+    }
+}
+
+impl Elaborated {
+    /// What a kernel declaration rests on that the kernel took without checking, in the spec's
+    /// words where it has them.
+    pub(crate) fn trusted_of(&self, name: &str) -> Result<Vec<(String, allium_kernel::TrustedAdmission)>, String> {
+        let prefix = format!("{}.", self.component);
+        Ok(self
+            .core
+            .env
+            .trusted_of(&Name::new(name))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(n, by)| (n.as_str().strip_prefix(&prefix).unwrap_or(n.as_str()).to_string(), by))
+            .collect())
     }
 }

@@ -216,6 +216,9 @@ pub struct FailedProofs {
     /// Failures found in this run, and hits, for the caller to keep.
     pub found: Vec<(String, String)>,
     pub hits: usize,
+    /// Each obligation whose open result was taken from the file this run, by kernel name, with
+    /// its permission (taken without searching: the run is not clean).
+    pub reused: Vec<(String, allium_kernel::TrustedAdmission)>,
 }
 
 /// Elaborate one point of a composed design.

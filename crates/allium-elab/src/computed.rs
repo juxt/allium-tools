@@ -36,6 +36,8 @@ pub struct ComputedVerdict {
     pub declaration: String,
     /// The axioms the kernel finds the declaration depends on.
     pub axioms: Vec<String>,
+    /// What the declaration rests on that the kernel took without checking, each with why.
+    pub trusted: Vec<(String, allium_kernel::TrustedAdmission)>,
 }
 
 /// A proof of the goal, or of its negation with the witnesses that refute it.
@@ -73,7 +75,8 @@ impl Elaborated {
             match added {
                 Ok(proved) => {
                     let axioms = proved.rests_on(&self.core.env).map(|v| v.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
-                    out.push(ComputedVerdict { claim: name, outcome, declaration: proved.decl().to_string(), axioms });
+                    let trusted = proved.trusted(&self.core.env).map(|v| v.into_iter().map(|(n, by)| (n.to_string(), by)).collect()).unwrap_or_default();
+                    out.push(ComputedVerdict { claim: name, outcome, declaration: proved.decl().to_string(), axioms, trusted });
                 }
                 Err(r) => self.internal.push(format!("engine bug: {}: the kernel rejected a proof by computation: {}", r.decl, r.kernel)),
             }

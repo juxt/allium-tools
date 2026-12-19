@@ -43,7 +43,13 @@ fn a_rerun_skips_the_failed_searches_and_reports_the_same() {
     assert!(kept.lines().count() > 20, "{kept}");
     let second = ledger(SPEC, Some(kept.clone()));
     assert!(second.performance.iter().any(|p| p.contains("proof search(es) not run again")), "{:?}", second.performance);
-    assert_eq!(findings(&first), findings(&second));
+    // The same verdicts; the second run also lists what it took from the file without searching
+    // (night plan item 22: a cached result is taken without the kernel, so the run is not clean).
+    let reuse = "- a proof search not run again: the failed-proofs file says it found nothing on exactly these inputs: `";
+    assert!(!findings(&first).contains(reuse), "{}", findings(&first));
+    assert!(findings(&second).contains(reuse), "{}", findings(&second));
+    let without_reuse = |l: &Ledger| findings(l).lines().filter(|x| !x.starts_with(reuse)).collect::<Vec<_>>().join("\n");
+    assert_eq!(without_reuse(&first), without_reuse(&second));
     // Proving takes less the second time.
     let proving = |l: &Ledger| l.timing.iter().find(|(p, _)| p.starts_with("proving")).unwrap().1;
     assert!(proving(&second) < proving(&first), "{:?} then {:?}", proving(&first), proving(&second));

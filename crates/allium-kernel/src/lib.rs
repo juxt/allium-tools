@@ -16,6 +16,8 @@
 //! * [`check`]: `infer` and `check` in a context of binders.
 //! * [`inductive`]: inductive families: positivity, universe checks, recursor generation.
 //! * [`env`]: the global environment of checked declarations; axiom dependencies.
+//! * [`trust`]: how each item entered (checked, assumed, trusted), and the one permission to
+//!   take anything without the kernel.
 //! * [`format`]: the versioned textual format (S-expressions).
 //! * [`error`]: errors that print terms and name the failing declaration.
 
@@ -30,6 +32,7 @@ pub mod name;
 pub mod nat;
 pub mod natural;
 pub mod term;
+pub mod trust;
 pub mod value;
 
 pub use env::{Decl, Environment, PropRule};
@@ -41,3 +44,4 @@ pub use name::Name;
 pub use nat::{NatOp, NatResult};
 pub use natural::Natural;
 pub use term::{Term, TermKind};
+pub use trust::{Admission, TrustedAdmission};

@@ -12,6 +12,7 @@ use crate::inductive::{InductiveDecl, InductiveVal, RecursorVal};
 use crate::name::Name;
 use crate::nat::{self, NatOp};
 use crate::term::Term;
+use crate::trust::{Admission, TrustedAdmission};
 use crate::value::{eval, Env, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -113,6 +114,9 @@ pub struct Environment {
     /// Constants declared exactly as the kernel's reference declarations of numbers and their
     /// native operations ([`crate::nat::REFERENCE`]). Literals need `Nat` among them.
     recognised: HashSet<Name>,
+    /// Definitions taken without checking their value ([`Environment::add_trusted`]), each with
+    /// its permission. Every other constant was checked, or is an axiom.
+    trusted: HashMap<Name, TrustedAdmission>,
 }
 
 impl Environment {
@@ -152,7 +156,7 @@ impl Environment {
                 }
             }
         }
-        Environment { constants, order: self.order.clone(), prop_rule: self.prop_rule, recognised: self.recognised.clone() }
+        Environment { constants, order: self.order.clone(), prop_rule: self.prop_rule, recognised: self.recognised.clone(), trusted: self.trusted.clone() }
     }
 
     /// Declared names, in the order they were added.
@@ -237,6 +241,82 @@ impl Environment {
             self.recognised.insert(name);
         }
         Ok(())
+    }
+
+    /// Add a definition whose type is checked but whose value is not: taken on trust, with the
+    /// permission that says why. The value must mention only constants already declared. The
+    /// definition is recorded as trusted, and [`Environment::trusted_of`] reports it for every
+    /// constant that rests on it. On error the environment is unchanged.
+    pub fn add_trusted(&mut self, name: impl Into<Name>, ty: Term, value: Term, by: TrustedAdmission) -> Result<(), KernelError> {
+        let name = name.into();
+        let in_decl = |kind: ErrorKind| KernelError { decl: Some(name.clone()), kind };
+        if self.constants.contains_key(&name) {
+            return Err(in_decl(ErrorKind::DuplicateDeclaration(name.clone())));
+        }
+        let mut mentioned = BTreeSet::new();
+        value.constants(&mut mentioned);
+        if let Some(n) = mentioned.into_iter().find(|n| !self.constants.contains_key(n)) {
+            return Err(in_decl(ErrorKind::UnknownConstant(n)));
+        }
+        check::infer_sort(self, &Ctx::empty(), &ty).map_err(in_decl)?;
+        let ty_val = eval(&Env::empty(), &ty);
+        let info = ConstantInfo {
+            name: name.clone(),
+            level_params: Vec::new(),
+            ty,
+            ty_val,
+            kind: ConstantKind::Definition {
+                value_val: eval(&Env::empty(), &value),
+                height: 1 + self.max_height(&value),
+                value,
+                native: None,
+            },
+        };
+        self.constants.insert(name.clone(), Rc::new(info));
+        self.order.push(name.clone());
+        self.trusted.insert(name, by);
+        Ok(())
+    }
+
+    /// How a constant entered: checked by the kernel, assumed (an axiom), or trusted
+    /// ([`Environment::add_trusted`]). `None` for an unknown name.
+    pub fn admission_of(&self, name: &Name) -> Option<Admission> {
+        if let Some(by) = self.trusted.get(name) {
+            return Some(Admission::Trusted(by.clone()));
+        }
+        Some(match self.constants.get(name)?.kind {
+            ConstantKind::Axiom => Admission::Assumed,
+            _ => Admission::Checked,
+        })
+    }
+
+    /// The trusted constants a constant rests on, transitively through the types and values of
+    /// the constants it mentions (including itself), each with its permission. Sorted by name.
+    /// Empty for anything the kernel checked all the way down.
+    pub fn trusted_of(&self, name: &Name) -> Result<Vec<(Name, TrustedAdmission)>, KernelError> {
+        Ok(self.dependencies(name)?.into_iter().filter_map(|n| self.trusted.get(&n).map(|by| (n, by.clone()))).collect())
+    }
+
+    /// Every constant a constant depends on, itself included, through types and values.
+    fn dependencies(&self, name: &Name) -> Result<BTreeSet<Name>, KernelError> {
+        if !self.constants.contains_key(name) {
+            return Err(ErrorKind::UnknownConstant(name.clone()).into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![name.clone()];
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n.clone()) {
+                continue;
+            }
+            let info = &self.constants[&n];
+            let mut mentioned = BTreeSet::new();
+            info.ty.constants(&mut mentioned);
+            if let ConstantKind::Definition { value, .. } = &info.kind {
+                value.constants(&mut mentioned);
+            }
+            stack.extend(mentioned);
+        }
+        Ok(seen)
     }
 
     /// Was the constant declared exactly as the kernel's reference declaration of that name

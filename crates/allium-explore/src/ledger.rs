@@ -34,6 +34,7 @@ use crate::model::Model;
 use allium_elab::compose::{compose, ClaimOwner, Composition, LibraryFile};
 use allium_elab::proofs::{read_proof_file, Discharge, ProofFile, Verdict as ProofVerdict};
 use allium_elab::{ClaimRole, Elaborated, NoteKind};
+use allium_kernel::{Admission, TrustedAdmission};
 use allium_surface::ast::{Item, Member, Spec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
@@ -113,6 +114,35 @@ impl Word {
             Word::HoldsAssuming => "proof-assuming",
             Word::ProbabilityExactly | Word::ProbabilityBetween => "exact-computation-within-scope",
         }
+    }
+}
+
+/// The permission for what the search establishes without the proof kernel: a run that fails, no
+/// violation within a scope, a search cut short, this run. One of the places listed in the
+/// kernel's tripwire test (`allium-kernel/tests/trusted_admission_sites.rs`).
+fn searched() -> TrustedAdmission {
+    TrustedAdmission::grant("the search, this run")
+}
+
+/// The permission for a probability the explorer computes without the proof kernel. Listed in
+/// the kernel's tripwire test.
+fn computed_probability() -> TrustedAdmission {
+    TrustedAdmission::grant("a probability computed by the explorer, this run")
+}
+
+/// How a verdict entered: a proof the kernel checked, one resting on something weaker (assumed),
+/// or a result the kernel did not check (trusted). A proof resting on a trusted constant is
+/// trusted.
+fn entered(v: &CellVerdict) -> Option<Admission> {
+    if let Some((_, by)) = v.kernel_trusted.first() {
+        return Some(Admission::Trusted(by.clone()));
+    }
+    match v.word {
+        Word::Holds | Word::ProvedComputed | Word::Refuted => Some(Admission::Checked),
+        Word::HoldsAssuming => Some(Admission::Assumed),
+        Word::ProbabilityExactly | Word::ProbabilityBetween => Some(Admission::Trusted(computed_probability())),
+        Word::NotClaimed | Word::NotElaborated => None,
+        Word::Fails | Word::FailsLoop | Word::Inconclusive | Word::NoViolationWithin | Word::Vacuous | Word::UnknownWithin => Some(Admission::Trusted(searched())),
     }
 }
 
@@ -363,6 +393,13 @@ pub struct CellVerdict {
     /// A violation partial-order reduction found in a run longer than the bound: a real run, but
     /// never a verdict within the scope.
     pub beyond: Option<Trace>,
+    /// What the kernel-checked proof behind the verdict rests on that the kernel took without
+    /// checking, each with why (`trusted_of`). Empty for a verdict with no proof.
+    pub kernel_trusted: Vec<(String, TrustedAdmission)>,
+    /// How the verdict entered (night plan item 22): checked by the proof kernel, assumed, or
+    /// trusted (taken without the kernel); `None` where nothing was established (not claimed,
+    /// not elaborated). Set once the verdicts are final ([`Ledger::record_entries`]).
+    pub entered: Option<Admission>,
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +534,11 @@ pub struct Ledger {
     /// Pairs of runs a claim's condition does not cover, and what happens in them (PRIN-11,
     /// "not promised"), rendered.
     pub not_promised: Vec<String>,
+    /// What the run took without the proof kernel, by why, each with the claims or obligations
+    /// concerned (night plan item 22). Empty for a clean run.
+    pub trusted: Vec<String>,
+    /// Proof-search results taken from the failed-proofs file this run, by obligation.
+    pub reused: Vec<(String, TrustedAdmission)>,
 }
 
 struct ProofRun {
@@ -951,6 +993,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     // The proof record, carried from cell to cell.
     let mut record = RecordRun::read(&opts, &mut tool);
     let (mut failed_found, mut failed_hits): (Vec<(String, String)>, usize) = (Vec::new(), 0);
+    let mut reused: Vec<(String, TrustedAdmission)> = Vec::new();
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         e.engine = engine.clone();
@@ -958,7 +1001,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         if let (Some(text), Some(build)) = (&opts.failed_proofs, build_identity()) {
             let key = failed_key(src, given, engine, &build);
             let known = text.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| k.starts_with(&key)).map(|(k, m)| (k.to_string(), unescape(m))).collect();
-            e.failed = allium_elab::FailedProofs { enabled: true, key, known, found: Vec::new(), hits: 0 };
+            e.failed = allium_elab::FailedProofs { enabled: true, key, known, found: Vec::new(), hits: 0, reused: Vec::new() };
         }
         let t = Instant::now();
         // Claims decided by computation first (2026-12-13): the proof search is not run on them.
@@ -976,6 +1019,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         record.leave(&opts, &e);
         failed_found.extend(e.failed.found.drain(..));
         failed_hits += e.failed.hits;
+        reused.extend(e.failed.reused.drain(..));
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
         let t = Instant::now();
@@ -1104,6 +1148,8 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         ledger.limits_hit();
         ledger.timing.push(("re-checking each claim without each assumption it rests on (R1)", t.elapsed()));
     }
+    ledger.reused = reused;
+    ledger.record_entries();
     Ok(ledger)
 }
 
@@ -2256,6 +2302,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 warnings.push(format!("the explorer could not run the claim: {e}"));
             }
             let rests_on = rests_on(d, name, word, trace.as_ref(), &co.fired, &scope_text);
+            // What the proofs behind the verdict rest on that the kernel took without checking.
+            let kernel_trusted: Vec<(String, TrustedAdmission)> = d.computed.iter().filter(|c| &c.claim == name).flat_map(|c| c.trusted.clone()).chain(proved.iter().flat_map(|(_, v)| v.trusted.clone())).collect();
             // Weakness is contagious (PRIN-11 as amended 2026-12-16): a proof resting on anything
             // weaker than a proof is a proof assuming it.
             let assuming = if matches!(word, Word::Holds | Word::ProvedComputed) { weaker_pieces(&kernel_axioms, &rests_on) } else { Vec::new() };
@@ -2289,6 +2337,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 to_raise: raise,
                 random: o.random.clone(),
                 beyond: if o.violation.is_none() { o.beyond.clone() } else { None },
+                kernel_trusted,
+                entered: None,
             });
         }
         let mut lines = Vec::new();
@@ -2406,6 +2456,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 to_raise: None,
                 random: None,
                 beyond: None,
+                kernel_trusted: Vec::new(),
+                entered: None,
             });
         }
         let response = designs.iter().find_map(|d| d.model.live.iter().find(|l| &l.name == name).and_then(|l| l.response.clone()));
@@ -2533,6 +2585,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 to_raise: None,
                 random: None,
                 beyond: None,
+                kernel_trusted: Vec::new(),
+                entered: None,
             });
         }
         entries.push(ClaimEntry {
@@ -2580,6 +2634,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 to_raise: None,
                 random: None,
                 beyond: None,
+                kernel_trusted: Vec::new(),
+                entered: None,
             });
         }
         entries.push(ClaimEntry {
@@ -2757,6 +2813,8 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         run_rests_on: Vec::new(),
         pairs: Vec::new(),
         not_promised: Vec::new(),
+        trusted: Vec::new(),
+        reused: Vec::new(),
     }
 }
 
@@ -3582,6 +3640,70 @@ impl Ledger {
     /// The TL;DR (2026-12-14): one short table, claim, verdict, steps, first; then what the whole
     /// run rests on, the pairs of runs searched and what conditions leave out. Every verdict's
     /// full detail follows, unchanged.
+    /// Record how each verdict entered, and what the run took without the proof kernel (night
+    /// plan item 22). Run once the verdicts are final.
+    pub fn record_entries(&mut self) {
+        for e in &mut self.entries {
+            for v in &mut e.cells {
+                v.entered = entered(v);
+            }
+        }
+        let mut by_why: Vec<(&'static str, Vec<String>)> = Vec::new();
+        let mut note = |by: &TrustedAdmission, what: String| match by_why.iter_mut().find(|(w, _)| *w == by.why()) {
+            Some((_, xs)) => {
+                if !xs.contains(&what) {
+                    xs.push(what);
+                }
+            }
+            None => by_why.push((by.why(), vec![what])),
+        };
+        for e in &self.entries {
+            for v in &e.cells {
+                if let Some(Admission::Trusted(by)) = &v.entered {
+                    note(by, format!("`{}`", e.name));
+                }
+                for (n, by) in &v.kernel_trusted {
+                    note(by, format!("`{n}`, in the proof of `{}`", e.name));
+                }
+            }
+        }
+        for x in &self.extensions {
+            for c in &x.claims {
+                note(&searched(), format!("`{}` (about `{}`)", c.name, x.provider));
+            }
+        }
+        for (n, by) in &self.reused {
+            note(by, format!("`{n}`"));
+        }
+        self.trusted = by_why.into_iter().map(|(why, xs)| format!("{why}: {}", xs.join(", "))).collect();
+    }
+
+    /// How the verdicts entered, and whether the run is clean (night plan item 22).
+    fn entered_lines(&self, o: &mut String) {
+        let vs: Vec<&Admission> = self.entries.iter().flat_map(|e| &e.cells).filter_map(|v| v.entered.as_ref()).collect();
+        let n = |w: &str| vs.iter().filter(|a| a.word() == w).count();
+        let _ = writeln!(
+            o,
+            "\nhow the verdicts entered: {} checked by the proof kernel, {} assumed (a proof resting on something weaker), {} trusted (taken without the proof kernel)",
+            n("checked"),
+            n("assumed"),
+            n("trusted")
+        );
+        if self.clean() {
+            let _ = writeln!(o, "clean: nothing in this run was taken without the proof kernel");
+        } else {
+            let _ = writeln!(o, "not clean: taken without the proof kernel:");
+            for l in &self.trusted {
+                let _ = writeln!(o, "- {l}");
+            }
+        }
+    }
+
+    /// Nothing in the run was taken without the proof kernel.
+    pub fn clean(&self) -> bool {
+        self.trusted.is_empty()
+    }
+
     /// The limits a run hit beyond the search's caps (the cold review of 14: the report said
     /// "none" while every proof search ran out of budget, re-checks were not made, and claims held
     /// only because nothing they speak of happened).
@@ -3675,6 +3797,7 @@ impl Ledger {
         for l in &self.pairs {
             let _ = writeln!(o, "- {l}");
         }
+        self.entered_lines(o);
         let watch = self.worth_monitoring();
         if !watch.is_empty() {
             let _ = writeln!(o, "\nworth monitoring in production: each assumption a verdict rests on, listed only for the claims that rest on it, decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it) or by the claim's footprint (what the claim reads can be changed by what the assumption is about); monitoring itself is outside the tool:");
@@ -3992,6 +4115,7 @@ impl Ledger {
                                         ("cell", cell(&v.cell)),
                                         ("verdict", J::s(v.word.text())),
                                         ("trust", J::s(v.word.trust())),
+                                        ("entered", J::opt(v.entered.as_ref(), |a| J::s(a.word()))),
                                         ("bound", J::s(&v.bound)),
                                         ("depends_on", J::strs(v.depends_on.iter().cloned())),
                                         ("rests_on", J::strs(v.rests_on.iter().cloned())),
@@ -4035,6 +4159,8 @@ impl Ledger {
             ("scope_origin", J::strs(self.scope_lines.iter().cloned())),
             ("asked_for_with", J::opt(self.asked.as_ref(), J::s)),
             ("types_built_by_filtering", J::strs(self.filtered.iter().cloned())),
+            ("clean", J::Bool(self.clean())),
+            ("taken_without_the_kernel", J::strs(self.trusted.iter().cloned())),
             (
                 "cells_by_trust",
                 J::obj(vec![
