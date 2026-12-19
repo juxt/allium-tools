@@ -187,6 +187,8 @@ pub struct PairStats {
     pub classes: u64,
     pub pairs: u64,
     pub capped: bool,
+    /// Per two-run claim with a condition (by index): pairs evaluated that met all of it.
+    pub met: std::collections::HashMap<usize, u64>,
 }
 
 /// What the exact computation of probabilities found for one claim in one cell.
@@ -1226,6 +1228,9 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
             cell.pairs.classes = cell.pairs.classes.max(o.classes as u64);
             cell.pairs.pairs += o.pairs;
             cell.pairs.capped |= o.capped;
+            for (i, n) in &o.met {
+                *cell.pairs.met.entry(*i).or_default() += n;
+            }
             for (i, c) in m.claims.iter().enumerate() {
                 if c.role == allium_elab::ClaimRole::TwoRun {
                     cell.claims[i].claimed += 1;

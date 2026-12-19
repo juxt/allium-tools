@@ -904,7 +904,9 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         // what elaborating took.
         // The helpers build the same variant (R1's re-check drops an assumption while composing).
         let dropped_now = allium_elab::compose::system::current_dropped();
-        let rebuild_choice = || allium_elab::compose::system::with_dropped(dropped_now.clone(), || rebuild(src, given, req, &choice));
+        // And in the surface this thread reads (a test reading a dated surface; 2026-12-19).
+        let surface = allium_surface::parser::current_surface();
+        let rebuild_choice = || allium_surface::parser::reading_surface_of(surface, || allium_elab::compose::system::with_dropped(dropped_now.clone(), || rebuild(src, given, req, &choice)));
         let helpers = crate::explore::Helpers { rebuild: &rebuild_choice, cost: elaborating };
         let exploration = match &targets {
             // R1's re-check: only the claims resting on the dropped assumption are searched, and
@@ -949,7 +951,24 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
             }
         }
     }
+    let mut view_owners: Vec<(String, String)> = Vec::new();
+    for d in &designs {
+        for x in d.composition().map(|c| c.basis.view_owners.clone()).unwrap_or_default() {
+            if !view_owners.contains(&x) {
+                view_owners.push(x);
+            }
+        }
+    }
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
+    for e in ledger.entries.iter_mut() {
+        let owner_contract = e.owner.strip_prefix("contract `").and_then(|x| x.split('`').next()).map(str::to_string);
+        let Some(k) = e.contract.clone().or(owner_contract) else { continue };
+        for (c, line) in &view_owners {
+            if c == &k && !e.lines.contains(line) {
+                e.lines.push(line.clone());
+            }
+        }
+    }
     ledger.run_rests_on = run_rests_on;
     ledger.worlds = worlds;
     // A budget narrows every search: the whole run rests on it, and so does every verdict the
@@ -977,6 +996,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         }
     }
     ledger.extensions = extensions;
+    ledger.findings.extend(unused_givens(&spec));
     ledger.scope_lines = choice.lines;
     ledger.filtered = filtered;
     if !req.asked.is_empty() {
@@ -1035,6 +1055,53 @@ fn worlds_exist(designs: &[Design], scope: &Scope) -> Result<Vec<String>, Vec<St
         }
     }
     if errs.is_empty() { Ok(out) } else { Err(errs) }
+}
+
+/// Givens nothing reads, and assumptions only about them (cold review R11: declarations that
+/// look load-bearing and are not used). A given is read where its name appears anywhere in the
+/// spec other than its own declaration and the named assumptions; an assumption whose givens are
+/// all unread constrains nothing a verdict depends on. Said, not refused.
+fn unused_givens(spec: &Spec) -> Vec<String> {
+    use allium_surface::ast::ClaimKind;
+    let words = |text: &str| -> BTreeSet<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).filter(|w| !w.is_empty()).map(str::to_string).collect()
+    };
+    let givens: Vec<String> = spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Member(Member::Given(g)) if g.fact.is_none() => Some(g.name.text.clone()),
+            _ => None,
+        })
+        .collect();
+    let assumption = |i: &Item| matches!(i, Item::Member(Member::Claim(k)) if k.kind == ClaimKind::Asserts);
+    let mut out = Vec::new();
+    let mut unread: BTreeSet<String> = BTreeSet::new();
+    for g in &givens {
+        let rest = Spec {
+            items: spec.items.iter().filter(|i| !assumption(i) && !matches!(i, Item::Member(Member::Given(x)) if &x.name.text == g)).cloned().collect(),
+        };
+        if !words(&allium_surface::printer::print(&rest)).contains(g) {
+            unread.insert(g.clone());
+            out.push(format!("given `{g}` is declared and read by nothing: no claim, step, definition or other given uses it (cold review R11)"));
+        }
+    }
+    for i in &spec.items {
+        let Item::Member(Member::Claim(k)) = i else { continue };
+        if k.kind != ClaimKind::Asserts {
+            continue;
+        }
+        let Some(body) = &k.body else { continue };
+        let mentioned: Vec<String> = givens.iter().filter(|g| words(&allium_surface::printer::expr(body)).contains(*g)).cloned().collect();
+        if !mentioned.is_empty() && mentioned.iter().all(|g| unread.contains(g)) {
+            out.push(format!(
+                "assumption `{}` is only about {}, which nothing else reads: it constrains nothing a verdict depends on (cold review R11)",
+                k.name.text,
+                allium_elab::system::and_list(&mentioned.iter().map(|g| format!("`{g}`")).collect::<Vec<_>>())
+            ));
+        }
+    }
+    out
 }
 
 /// The assumption a re-check drops, in a few words, for "without ...".
@@ -2546,7 +2613,13 @@ fn run_lines(designs: &[Design]) -> RunLines {
             pairs.push(line.clone());
             for (i, c) in d.model.claims.iter().enumerate() {
                 if c.role == ClaimRole::TwoRun {
-                    search.push((c.name.clone(), line.clone()));
+                    // How many pairs met the claim's condition (cold review H8).
+                    let met = match cell.pairs.met.get(&i) {
+                        Some(n) => format!("; {n} of the {} pairs met its condition", cell.pairs.pairs),
+                        None if d.model.claims.iter().any(|k| k.name.starts_with(&format!("{}.$if-", c.name))) => format!("; none of the {} pairs met its condition", cell.pairs.pairs),
+                        None => String::new(),
+                    };
+                    search.push((c.name.clone(), format!("{line}{met}")));
                 }
                 let Some(shown) = cell.not_promised.get(&i) else { continue };
                 for (part, t, concl) in shown {

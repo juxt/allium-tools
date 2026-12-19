@@ -316,6 +316,9 @@ pub struct Basis {
     /// review Q3): that the frame advances, in words, as a named assumption of the claim ("these
     /// events keep coming"), not a line of its own.
     pub own_frames: HashMap<String, String>,
+    /// Per contract a component satisfies: each parameter mapped to a published view, and whose
+    /// events the view holds, in words (cold review H6), shown beside the contract's claims.
+    pub view_owners: Vec<(String, String)>,
     /// Per step that draws (2026-12-13): the guard conditions (by position) that weigh a drawn
     /// value, `Drawn (probability d x)`, and the drawn parameter. The explorer reads the step's
     /// choices of those parameters as a probabilistic choice.

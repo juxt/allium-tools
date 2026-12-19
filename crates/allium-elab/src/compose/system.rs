@@ -2906,6 +2906,17 @@ impl<'a> Design<'a> {
                     if let ExprKind::Field { target, field } = &a.kind {
                         match self.published_view(&inst, target, field, p) {
                             Ok(v) => {
+                                // Whose events the view holds, beside the claim that reads it
+                                // (cold review H6: the mapping chooses what a claim is about).
+                                let whose = if v.owners.is_empty() {
+                                    "the events of no component".to_string()
+                                } else {
+                                    format!("the events of {}", crate::system::and_list(&v.owners.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>()))
+                                };
+                                self.basis.view_owners.push((k.name.text.clone(), format!(
+                                    "view: `{}` is `{}`, {whose} (as `{}` satisfies `{}`)",
+                                    p.name.text, v.shown, inst.comp.name.text, k.name.text
+                                )));
                                 sub.insert(p.name.text.clone(), name_e(&v.state, a.span));
                                 viewed.insert(p.name.text.clone(), v);
                             }

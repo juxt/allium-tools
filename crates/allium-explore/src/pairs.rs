@@ -35,6 +35,9 @@ pub struct PairOutcome {
     /// Per two-run claim: per part of its condition, the shortest pair where that part fails,
     /// with whether the conclusion held there.
     pub not_promised: HashMap<usize, Vec<(String, Trace, bool)>>,
+    /// Per two-run claim with a condition: how many of the pairs evaluated met every part of it
+    /// (cold review H8: a premise that is almost never true shows as such).
+    pub met: HashMap<usize, u64>,
     /// States reached, classes of them the claims tell apart, pairs evaluated.
     pub states: usize,
     pub classes: usize,
@@ -151,8 +154,11 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
                     let p = mach.apply(v.clone(), sv.clone());
                     held.push(mach.decide(&p)?);
                 }
-                if held.iter().all(|h| *h) && covered.is_none_or(|(l, _, _)| len < l) {
-                    covered = Some((len, *a, *b));
+                if held.iter().all(|h| *h) {
+                    *out.met.entry(ci).or_default() += 1;
+                    if covered.is_none_or(|(l, _, _)| len < l) {
+                        covered = Some((len, *a, *b));
+                    }
                 }
                 for k in 0..conds.len() {
                     if held[k] {
