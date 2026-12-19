@@ -3682,6 +3682,11 @@ impl Ledger {
     fn entered_lines(&self, o: &mut String) {
         let vs: Vec<&Admission> = self.entries.iter().flat_map(|e| &e.cells).filter_map(|v| v.entered.as_ref()).collect();
         let n = |w: &str| vs.iter().filter(|a| a.word() == w).count();
+        // With no verdict, there is nothing to call clean.
+        if vs.is_empty() {
+            let _ = writeln!(o, "\nhow the verdicts entered: no verdict was reached");
+            return;
+        }
         let _ = writeln!(
             o,
             "\nhow the verdicts entered: {} checked by the proof kernel, {} assumed (a proof resting on something weaker), {} trusted (taken without the proof kernel)",
@@ -4159,7 +4164,7 @@ impl Ledger {
             ("scope_origin", J::strs(self.scope_lines.iter().cloned())),
             ("asked_for_with", J::opt(self.asked.as_ref(), J::s)),
             ("types_built_by_filtering", J::strs(self.filtered.iter().cloned())),
-            ("clean", J::Bool(self.clean())),
+            ("clean", J::opt(self.entries.iter().flat_map(|e| &e.cells).any(|v| v.entered.is_some()).then(|| self.clean()), J::Bool)),
             ("taken_without_the_kernel", J::strs(self.trusted.iter().cloned())),
             (
                 "cells_by_trust",

@@ -107,3 +107,20 @@ fn a_verdict_of_the_search_is_trusted_and_the_run_is_not_clean() {
     assert!(s.contains("mutual`"), "{s}");
     assert!(l.json().contains("\"clean\": false") && l.json().contains("\"entered\": \"trusted\""), "{}", l.json());
 }
+
+/// A run that reaches no verdict is not called clean: there is nothing to call clean.
+#[test]
+fn a_run_with_no_verdict_is_not_called_clean() {
+    // A spec that claims nothing: the run reaches no verdict.
+    let none = PARTNERS.replace("  guarantee mutual : Account |> all(a -> partner(partner(a)) == a)\n", "");
+    assert_ne!(none, PARTNERS);
+    let l = run(&none);
+    if l.entries.iter().flat_map(|e| &e.cells).all(|v| v.entered.is_none()) {
+        let s = summary(&l);
+        assert!(s.contains("how the verdicts entered: no verdict was reached"), "{s}");
+        assert!(!s.contains("clean: nothing"), "{s}");
+        assert!(l.json().contains("\"clean\": null"), "{}", l.json());
+    } else {
+        panic!("expected no verdict:\n{}", l.human());
+    }
+}
