@@ -527,8 +527,9 @@ fn the_naive_04_invariant_is_never_proved_and_its_counterexample_names_forget() 
 
 /// The message of the naive 04 invariant's open obligation, pinned (step 10).
 /// Since downtime (2026-12-18, R2) the step holds only while the server is ready, so that is
-/// among what the step gives.
-const FORGET_OPEN: &str = "action `server.forget [some(t)](k)` preserves `recorded-means-debited-once` (the search found no proof: no rule applied; left to prove after the step `server.forget [some(t)]`, for `recorded-means-debited-once`: `1 = 0`, given `s.server.$ready`, `(t'9 + 8) <= s.server.taken`, `s.server.recorded-at(key(p)) = some(t'9)`, `every p : Payment. (match s.server.answer(key(p)) ...)`, `0 < amount(p).n`, `s.server.answer(key(p)) = some(paid)`, `(a fold over (a fold over s.postings.contents)) = 1`)";
+/// among what the step gives; since crash placement is required (2026-12-18), the ledger store is
+/// placed on the server's machine and stops with it, so its readiness is too.
+const FORGET_OPEN: &str = "action `server.forget [some(t)](k)` preserves `recorded-means-debited-once` (the search found no proof: no rule applied; left to prove after the step `server.forget [some(t)]`, for `recorded-means-debited-once`: `1 = 0`, given `s.ledger.$ready`, `s.server.$ready`, `(t'9 + 8) <= s.server.taken`, `s.server.recorded-at(key(p)) = some(t'9)`, `every p : Payment. (match s.server.answer(key(p)) ...)`, `0 < amount(p).n`, `s.server.answer(key(p)) = some(paid)`, `(a fold over (a fold over s.postings.contents)) = 1`)";
 
 // ---- The proof record on specimen 04 with its folds ---------------------------------------------
 

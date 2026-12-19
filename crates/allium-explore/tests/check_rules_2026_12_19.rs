@@ -131,6 +131,29 @@ fn no_world_is_an_error_not_a_pass() {
     assert!(!e.contains("no violation"), "{e}");
 }
 
+// ---- Rules 5 and 9: crash placement required where there is a world; none without one ---------
+
+/// A spec with no world runs without placement, and says what is not modelled (2026-12-18: the
+/// world is opt-in).
+#[test]
+fn a_spec_with_no_world_runs_without_placement() {
+    let src = WORKER.replace("component System(host : Host)\n  worker = Worker(limit := 2) |> fails-with(host)", "component System(limit : Natural)\n  worker = Worker(limit := limit)").replace("def production = System(host := machine)", "def production = System(limit := 2)").replace("given site : Site\n\ndef machine = CrashingHost(site)\n", "");
+    assert_ne!(src, WORKER);
+    let l = ledger(&src, 4);
+    assert!(l.contains("no world: no machine is modelled and nothing is placed on one, so nothing crashes; `worker` (Worker) can crash and is run without placement"), "{l}");
+}
+
+/// Where the design places components on machines, one that can crash and is placed on none is
+/// an error (2026-12-18, cold review Q1 and Q2; `fails-alone` deleted).
+#[test]
+fn an_unplaced_crashable_component_is_an_error_where_there_is_a_world() {
+    let src = WORKER.replace("  worker = Worker(limit := 2) |> fails-with(host)\n", "  worker = Worker(limit := 2) |> fails-with(host)\n  spare = Worker(limit := 1)\n");
+    assert_ne!(src, WORKER);
+    let e = errors(&src, &same);
+    assert!(e.contains("`spare` (Worker) can crash and is placed on no machine"), "{e}");
+    assert!(!e.contains("`worker` (Worker) can crash and is placed"), "{e}");
+}
+
 // ---- Rule 2: behaviour-named contracts state their guarantee -----------------------------------
 
 /// A contract with no guarantee is a shape: the report says so for each one the design takes on,

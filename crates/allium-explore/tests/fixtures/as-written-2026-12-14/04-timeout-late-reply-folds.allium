@@ -278,7 +278,7 @@ def production = PaymentSystem(
   replies :=      Queue(Reply, capacity := bounded(8), full := drop-newest, delivery := push),
   timer :=        AnyTimeTimeout(Payment) |> fails-with(desk-machine),
   desk-scratch := DurableStore |> fails-with(desk-machine),
-  ledger :=       TransactionalStore,
+  ledger :=       TransactionalStore |> fails-with(server-machine),
   window :=       8,
   retry :=        fixed(1),
   postings :=     Kafka-3-7-1(acks := all-in-sync, min-in-sync-replicas := 2, replicas := 3, unclean-leader-election-enabled := false,

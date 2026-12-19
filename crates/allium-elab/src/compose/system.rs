@@ -6349,6 +6349,55 @@ impl<'a> Design<'a> {
             self.note(NoteKind::Assumed, span, line.clone());
             self.basis.failure_domains.push(line);
         }
+        self.placement_required(&hosts, span);
+    }
+
+    /// The contracts a placement function asks of what it places (`fails-with(host, member :
+    /// Crashable)`): a component taking one on can crash. Read from the libraries by no name
+    /// (PRIN-14).
+    fn placement_contracts(&self) -> BTreeSet<String> {
+        self.lib.defs.values().filter_map(|d| d.params.last().and_then(|p| p.ty.as_ref())).map(|t| t.name.text.clone()).filter(|n| self.lib.contracts.contains_key(n)).collect()
+    }
+
+    /// The instances that can crash: each takes on a contract a placement function asks for.
+    fn crashable(&self) -> Vec<String> {
+        let wanted = self.placement_contracts();
+        self.instances
+            .values()
+            .filter(|i| !self.composites.contains(&i.name) && !self.is_core_queue(&i.name))
+            .filter(|i| std::iter::once(i.comp).chain(i.exts.iter().copied()).any(|c| c.satisfies.iter().any(|s| wanted.iter().any(|w| self.contract_reaches(&s.name.text, w, 0)))))
+            .map(|i| i.name.clone())
+            .collect()
+    }
+
+    /// Crash placement is required where the spec has a world (decided 2026-12-18, cold review
+    /// Q1 and Q2; `fails-alone` deleted the same evening, a machine written inline failing with
+    /// nothing else): a component that can crash and is placed on no machine is an error.
+    /// Without a world the spec runs without placement, and the report says what is not
+    /// modelled (decided 2026-12-18: the world is opt-in; nothing left out is silent).
+    fn placement_required(&mut self, hosts: &[String], span: Span) {
+        let crashable = self.crashable();
+        let unplaced: Vec<String> = crashable.iter().filter(|n| !hosts.contains(n) && !self.wirings.iter().any(|w| &w.member == *n)).cloned().collect();
+        if unplaced.is_empty() {
+            return;
+        }
+        let shown = |this: &Self, n: &str| format!("`{n}` ({})", this.instances[n].comp.name.text);
+        if hosts.is_empty() {
+            let line = format!(
+                "no world: no machine is modelled and nothing is placed on one, so nothing crashes; {} can crash and {} run without placement (decided 2026-12-18: the world is opt-in)",
+                crate::system::and_list(&unplaced.iter().map(|n| shown(self, n)).collect::<Vec<_>>()),
+                if unplaced.len() == 1 { "is" } else { "are" }
+            );
+            self.note(NoteKind::Assumed, span, line.clone());
+            self.basis.failure_domains.push(line);
+            return;
+        }
+        for n in unplaced {
+            let what = shown(self, &n);
+            self.error(span, "the deployment", format!(
+                "{what} can crash and is placed on no machine, while this design places others on machines: place it beside its instance (`|> fails-with(machine)`, a machine from the world, or one written inline, which fails with nothing else). Forgetting placement is an error (decided 2026-12-18)"
+            ));
+        }
     }
 
     /// The readiness a wired input sets (decided 2026-12-18, R2): a stopping input marks the member

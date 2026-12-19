@@ -234,7 +234,7 @@ def production = PaymentSystem(
   replies :=      queue(Reply, capacity := bounded(8)),
   timer :=        AnyTimeTimeout(Payment) |> fails-with(desk-machine),
   desk-scratch := DurableStore |> fails-with(desk-machine),
-  ledger :=       TransactionalStore,
+  ledger :=       TransactionalStore |> fails-with(server-machine),
   window :=       8,
   retry :=        fixed(1),
   postings :=     queue(Posting, capacity := unbounded),

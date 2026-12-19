@@ -226,7 +226,7 @@ fn the_ledger_leads_with_a_summary_naming_the_versions_run() {
     assert!(summary < detail);
     assert!(h[summary..detail].contains("library versions run: kafka-3-7-1 4, network 6, queue 3, store 5, time 4"), "{h}");
     assert!(h[summary..detail].contains("failure domain `desk-machine`"), "{h}");
-    assert!(h[summary..detail].contains("failing alone (placed on no host; METHOD-6): `ledger`, `outcomes`, `postings`, `replies`, `requests`"), "{h}");
+    assert!(h[summary..detail].contains("failing alone (placed on no host; METHOD-6): `outcomes`, `postings`, `replies`, `requests`"), "{h}");
     assert!(h[summary..detail].contains("pairs of runs: every reachable state without symmetry"), "{h}");
     // The detail is kept in full.
     assert!(h[detail..].contains("rests on:"), "{h}");
