@@ -273,6 +273,25 @@ fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSet
     allium_elab::record::sha256_hex(text.as_bytes())
 }
 
+/// The budgets and caps a run's results were found within (night plan item 40, H9): the search's
+/// caps, and each proof search's budgets with how many searches ran with them, so a result found
+/// within a budget never reads as full coverage.
+fn budget_lines(scope: &Scope, budgets: &BTreeMap<String, u64>, reused: &BTreeMap<String, u64>) -> Vec<String> {
+    let mut out = vec![format!(
+        "the search: at most {} states in one exploration and {} s for the whole search{}",
+        scope.state_cap,
+        scope.time_cap.as_secs_f64(),
+        if scope.random_runs > 0 { format!("; {} random runs, each up to {} steps", scope.random_runs, scope.random_depth) } else { String::new() }
+    )];
+    for (b, n) in budgets {
+        out.push(format!("proof search: {b} ({n} search{})", if *n == 1 { "" } else { "es" }));
+    }
+    for (b, n) in reused {
+        out.push(format!("proof search taken from the failed-proofs file, as stored with it: {b} ({n} search{})", if *n == 1 { "" } else { "es" }));
+    }
+    out
+}
+
 /// A failed search's message, on one line of the file.
 fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
@@ -540,6 +559,9 @@ pub struct Ledger {
     /// Pairs of runs a claim's condition does not cover, and what happens in them (PRIN-11,
     /// "not promised"), rendered.
     pub not_promised: Vec<String>,
+    /// The budgets and caps every result of the run was found within (night plan item 40, H9:
+    /// every stored result states its budgets and caps), in words.
+    pub budgets: Vec<String>,
     /// What the run took from outside itself, by why, each with the claims or obligations
     /// concerned (decided 2026-12-19, item 22). Empty for a clean run.
     pub trusted: Vec<String>,
@@ -998,7 +1020,8 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     let mut designs = Vec::new();
     // The proof record, carried from cell to cell.
     let mut record = RecordRun::read(&opts, &mut tool);
-    let (mut failed_found, mut failed_hits): (Vec<(String, String)>, usize) = (Vec::new(), 0);
+    let (mut failed_found, mut failed_hits): (Vec<(String, String, String)>, usize) = (Vec::new(), 0);
+    let (mut budgets, mut reused_budgets): (BTreeMap<String, u64>, BTreeMap<String, u64>) = (BTreeMap::new(), BTreeMap::new());
     let mut reused: Vec<(String, TrustedAdmission)> = Vec::new();
     for (choice, mut e, model) in built {
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
@@ -1006,8 +1029,18 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         record.enter(&opts, &mut e, &tag);
         if let (Some(text), Some(build)) = (&opts.failed_proofs, build_identity()) {
             let key = failed_key(src, given, engine, &build);
-            let known = text.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| k.starts_with(&key)).map(|(k, m)| (k.to_string(), unescape(m))).collect();
-            e.failed = allium_elab::FailedProofs { enabled: true, key, known, found: Vec::new(), hits: 0, reused: Vec::new() };
+            // Each line: key, the budgets the search ran with, its message (H9). A line without
+            // its budgets (written before 2026-12-19, item 40) is not read.
+            let known = text
+                .lines()
+                .filter_map(|l| {
+                    let mut f = l.splitn(3, '\t');
+                    Some((f.next()?, f.next()?, f.next()?))
+                })
+                .filter(|(k, _, _)| k.starts_with(&key))
+                .map(|(k, b, m)| (k.to_string(), (unescape(b), unescape(m))))
+                .collect();
+            e.failed = allium_elab::FailedProofs { enabled: true, key, known, ..Default::default() };
         }
         let t = Instant::now();
         // Claims decided by computation first (2026-12-13): the proof search is not run on them.
@@ -1025,6 +1058,12 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         record.leave(&opts, &e);
         failed_found.extend(e.failed.found.drain(..));
         failed_hits += e.failed.hits;
+        for (b, n) in &e.budgets {
+            *budgets.entry(b.clone()).or_insert(0) += n;
+        }
+        for (b, n) in &e.failed.reused_budgets {
+            *reused_budgets.entry(b.clone()).or_insert(0) += n;
+        }
         reused.extend(e.failed.reused.drain(..));
         // The search runs in full where a proof covers a claim too (proof first, 2026-12-11): the
         // ledger shows both, and a violation of a proved claim is a soundness bug, reported.
@@ -1140,7 +1179,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         }
     }
     if opts.failed_proofs.is_some() {
-        let mut lines: Vec<String> = failed_found.iter().map(|(k, m)| format!("{k}\t{}", escape(m))).collect();
+        let mut lines: Vec<String> = failed_found.iter().map(|(k, b, m)| format!("{k}\t{}\t{}", escape(b), escape(m))).collect();
         lines.sort();
         lines.dedup();
         ledger.failed_proofs_text = Some(lines.join("\n") + "\n");
@@ -1155,6 +1194,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         ledger.timing.push(("re-checking each claim without each assumption it rests on (R1)", t.elapsed()));
     }
     ledger.reused = reused;
+    ledger.budgets = budget_lines(&opts.scope, &budgets, &reused_budgets);
     ledger.record_entries();
     Ok(ledger)
 }
@@ -2819,6 +2859,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         run_rests_on: Vec::new(),
         pairs: Vec::new(),
         not_promised: Vec::new(),
+        budgets: Vec::new(),
         trusted: Vec::new(),
         reused: Vec::new(),
     }
@@ -3442,6 +3483,9 @@ impl Ledger {
             }
         }
         let _ = writeln!(o, "scope: {}", self.scope);
+        for b in &self.budgets {
+            let _ = writeln!(o, "  within: {b}");
+        }
         match &self.asked {
             Some(asked) => {
                 let _ = writeln!(o, "  asked for with: `{asked}`, the same as `{}`", self.scope_options.join(" "));
@@ -4160,6 +4204,7 @@ impl Ledger {
         J::obj(vec![
             ("component", J::s(&self.component)),
             ("scope", J::s(&self.scope)),
+            ("budgets_and_caps", J::strs(self.budgets.iter().cloned())),
             ("scope_options", J::strs(self.scope_options.iter().cloned())),
             ("scope_is_default", J::Bool(self.scope_is_default)),
             ("scope_origin", J::strs(self.scope_lines.iter().cloned())),

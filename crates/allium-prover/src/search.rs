@@ -213,6 +213,20 @@ pub struct Options {
 }
 
 impl Options {
+    /// Its budgets in words, for what is stored and reported (night plan item 40, H9: every
+    /// stored result states its budgets and caps).
+    pub fn budget(&self) -> String {
+        format!(
+            "depth {}, {} goals, {} cases along a path, {} costly moves{}{}",
+            self.depth,
+            self.steps,
+            self.splits,
+            self.allowance,
+            if self.proof_moves.is_some() { ", moves for proofs" } else { "" },
+            if self.extended { ", extended moves" } else { "" }
+        )
+    }
+
     /// A bookkeeping obligation: at most [`SEARCH_STEPS`] goals and [`PLAIN_ALLOWANCE`] costly
     /// moves.
     pub fn plain(depth: u32) -> Options {
@@ -255,6 +269,8 @@ pub struct Outcome {
     /// has within them, so a larger budget would find nothing more), and what was left to prove
     /// where it got furthest.
     pub open: Option<Open>,
+    /// The budgets it ran with, in words ([`Options::budget`]).
+    pub budget: String,
 }
 
 impl Outcome {
@@ -309,7 +325,7 @@ pub fn run(core: &mut Core, given: &[(Ex, Ex)], goal: &Ex, opts: &Options) -> Ou
         }
         Open { reached, residual: s.residual.take().map(|(_, r)| r) }
     });
-    Outcome { proof, used, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, open }
+    Outcome { proof, used, goals: opts.steps - s.steps, costly: opts.allowance - s.allowance, open, budget: opts.budget() }
 }
 
 /// One proof search: the core it works in, and its own state.

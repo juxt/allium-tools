@@ -200,6 +200,9 @@ pub struct Elaborated {
     /// Proof searches that found nothing on exactly these inputs before (2026-12-19): skipped,
     /// their open obligation reported as it was. Off unless the caller fills it.
     pub failed: FailedProofs,
+    /// The proof searches run, by their budgets in words, with how many ran with each (night plan
+    /// item 40, H9).
+    pub budgets: std::collections::BTreeMap<String, u64>,
 }
 
 /// Proof searches that found nothing, keyed so that a hit can only stand for the same search on
@@ -211,14 +214,17 @@ pub struct Elaborated {
 pub struct FailedProofs {
     pub enabled: bool,
     pub key: String,
-    /// Known failures: key and obligation, to the message the search gave.
-    pub known: HashMap<String, String>,
-    /// Failures found in this run, and hits, for the caller to keep.
-    pub found: Vec<(String, String)>,
+    /// Known failures: key and obligation, to the budgets the search ran with and the message it
+    /// gave (night plan item 40, H9: every stored result states its budgets and caps).
+    pub known: HashMap<String, (String, String)>,
+    /// Failures found in this run, and hits, for the caller to keep: key, budgets, message.
+    pub found: Vec<(String, String, String)>,
     pub hits: usize,
     /// Each obligation whose open result was taken from the file this run, by kernel name, with
     /// its permission (taken without searching: the run is not clean).
     pub reused: Vec<(String, allium_kernel::TrustedAdmission)>,
+    /// The budgets the reused searches ran with when they found nothing, with how many of each.
+    pub reused_budgets: std::collections::BTreeMap<String, u64>,
 }
 
 /// Elaborate one point of a composed design.
@@ -442,6 +448,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         internal: Vec::new(),
         record: record::Book::default(),
         failed: FailedProofs::default(),
+        budgets: std::collections::BTreeMap::new(),
         proof_hows: HashMap::new(),
         open_reads: HashMap::new(),
         engine: engine::EngineSettings::default(),

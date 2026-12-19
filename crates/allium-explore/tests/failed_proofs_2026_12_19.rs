@@ -49,8 +49,20 @@ fn a_rerun_skips_the_failed_searches_and_reports_the_same() {
     assert!(!findings(&first).contains(reuse), "{}", findings(&first));
     assert!(findings(&second).contains(reuse), "{}", findings(&second));
     assert!(!second.clean() && findings(&second).contains("not clean: taken from outside the run:"), "{}", findings(&second));
-    let without_reuse = |l: &Ledger| findings(l).lines().filter(|x| !x.starts_with(reuse) && !x.starts_with("clean: ") && !x.starts_with("not clean: ")).collect::<Vec<_>>().join("\n");
+    // The budgets lines differ by design (H9): the second run lists the searches it took from
+    // the file, with the budgets stored with them, in place of searches it ran.
+    let without_reuse = |l: &Ledger| {
+        findings(l)
+            .lines()
+            .filter(|x| !x.starts_with(reuse) && !x.starts_with("clean: ") && !x.starts_with("not clean: ") && !x.starts_with("  within: proof search"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     assert_eq!(without_reuse(&first), without_reuse(&second));
+    // Every stored failure states the budgets its search ran with, and the second run says so.
+    assert!(kept.lines().all(|l| l.split('\t').nth(1).is_some_and(|b| b.starts_with("depth "))), "{kept}");
+    assert!(findings(&second).contains("  within: proof search taken from the failed-proofs file, as stored with it: depth 12, "), "{}", findings(&second));
+    assert!(findings(&first).contains("  within: proof search: depth 12, "), "{}", findings(&first));
     // Proving takes less the second time.
     let proving = |l: &Ledger| l.timing.iter().find(|(p, _)| p.starts_with("proving")).unwrap().1;
     assert!(proving(&second) < proving(&first), "{:?} then {:?}", proving(&first), proving(&second));

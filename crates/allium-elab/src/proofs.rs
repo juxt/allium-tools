@@ -417,9 +417,10 @@ impl Elaborated {
                         // again (`FailedProofs`): its open obligation is reported as it was.
                         let key = self.failed.enabled.then(|| format!("{} {name} {}", self.failed.key, crate::record::sha256_hex(format!("{:?}", self.core.zonk(&target)).as_bytes())));
                         match key.as_ref().and_then(|k| self.failed.known.get(k).cloned()) {
-                            Some(why) => {
+                            Some((budget, why)) => {
                                 self.failed.hits += 1;
-                                self.failed.found.push((key.clone().unwrap(), why.clone()));
+                                self.failed.found.push((key.clone().unwrap(), budget.clone(), why.clone()));
+                                *self.failed.reused_budgets.entry(budget).or_insert(0) += 1;
                                 // Taken from the file, not searched: it can leave the obligation
                                 // open, never prove it, but the run is not clean.
                                 self.failed.reused.push((name.clone(), allium_kernel::TrustedAdmission::grant("a proof search not run again: the failed-proofs file says it found nothing on exactly these inputs")));
@@ -435,7 +436,7 @@ impl Elaborated {
                                     None => {
                                         let why = self.why_open("no proof given, and the search found none", &out, Some(&ob));
                                         if let Some(k) = key {
-                                            self.failed.found.push((k, why.clone()));
+                                            self.failed.found.push((k, out.budget.clone(), why.clone()));
                                         }
                                         Discharge::Open(why)
                                     }

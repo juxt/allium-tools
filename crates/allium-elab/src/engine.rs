@@ -170,6 +170,7 @@ impl Elaborated {
             }
         }
         let mut out = search::run(&mut self.core, &given, goal, &opts);
+        *self.budgets.entry(out.budget.clone()).or_insert(0) += 1;
         if self.engine.wrong_proofs && out.proof.is_some() {
             out.proof = Some(core::cnst("True.intro"));
         }
