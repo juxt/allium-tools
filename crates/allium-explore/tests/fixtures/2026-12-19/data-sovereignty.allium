@@ -223,10 +223,10 @@ component IndianProcessor(
 
   on instructions.receive
     pay(p) ->
-      kept(p, domestic-part) := some(record(p, domestic-part)),
-      custody.send(holds(p, domestic-part, india)),
+      kept(p, domestic-part) := some(record(p, domestic-part))
+      custody.send(holds(p, domestic-part, india))
       match route(p)
-        cross-border -> kept(p, foreign-part) := some(record(p, foreign-part)),
+        cross-border -> kept(p, foreign-part) := some(record(p, foreign-part))
                         custody.send(holds(p, foreign-part, india))
         domestic     -> ()
       end
@@ -236,9 +236,9 @@ component IndianProcessor(
   -- sent again, at once (no back-off).
   on custody-kept.receive
     holds(p, part, _) ->
-      stored(p, part) := true,
+      stored(p, part) := true
       match goes-abroad(routing, p) and stored(p, domestic-part) and (route(p) == domestic or stored(p, foreign-part))
-        true  -> to-abroad.send(process(record(p, domestic-part))),
+        true  -> to-abroad.send(process(record(p, domestic-part)))
                  abroad-since(p) := some(hour)
         false -> ()
       end
@@ -255,13 +255,13 @@ component IndianProcessor(
 
   on from-abroad.receive
     processed(p, o) ->
-      back(p) := some(o),
+      back(p) := some(o)
       match resolved(p)
         true  -> abroad-since(p) := none
         false -> ()
       end
     deleted(p) ->
-      confirmed-deleted(p) := true,
+      confirmed-deleted(p) := true
       match resolved(p)
         true  -> abroad-since(p) := none
         false -> ()
@@ -275,7 +275,7 @@ component IndianProcessor(
   -- Escalation is a step of its own, per payment, once 24 hours have passed (the tool reads no send under `iter`).
   action escalates
     p -> when abroad-since(p) |> any(t -> hour >= t + 24) and not resolved(p)
-         then escalations.send(overdue(p)),
+         then escalations.send(overdue(p))
               abroad-since(p) := none
          end
   end
@@ -319,9 +319,9 @@ component ForeignProcessor(
 
   on to-abroad.receive
     process(r) ->
-      copy(r.p) := some(r),
-      custody.send(holds(r.p, r.part, abroad)),
-      from-abroad.send(processed(r.p, settled)),
+      copy(r.p) := some(r)
+      custody.send(holds(r.p, r.part, abroad))
+      from-abroad.send(processed(r.p, settled))
       match route(r.p)
         domestic     -> done-at(r.p) := some(hour)
         cross-border -> ()
@@ -335,9 +335,9 @@ component ForeignProcessor(
   -- Deletion is a step of its own, per payment, once 23 hours have passed (the tool reads no send under `iter`).
   action deletes-copy
     p -> when done-at(p) |> any(t -> hour >= t + 23)
-         then copy(p) := none,
-              done-at(p) := none,
-              custody.send(deletes(p, domestic-part, abroad)),
+         then copy(p) := none
+              done-at(p) := none
+              custody.send(deletes(p, domestic-part, abroad))
               from-abroad.send(deleted(p))
          end
   end
@@ -443,8 +443,8 @@ end
 given mumbai   : Site
 given overseas : Site
 
-asserts mumbai-is-in-india : territory(mumbai) == india
-asserts overseas-is-abroad : territory(overseas) == abroad
+assume mumbai-is-in-india : territory(mumbai) == india
+assume overseas-is-abroad : territory(overseas) == abroad
 
 def india-machine   = CrashingHost(mumbai)
 def foreign-machine = CrashingHost(overseas)
@@ -476,3 +476,5 @@ def production = PaymentNetwork(
   abroad-b1     := abroad-1,
   abroad-b2     := abroad-2,
   abroad-b3     := abroad-3)
+
+-- (surface: 2026-12-19)

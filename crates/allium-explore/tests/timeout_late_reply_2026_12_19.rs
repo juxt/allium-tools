@@ -104,14 +104,12 @@ fn on_current_libraries_the_desk_breaks_its_bound_through_its_scratch_store() {
     assert!(h.contains("library versions run: network 6, store 5, time 9"), "{h}");
 }
 
-/// Placing the ledger on the server's machine moves it into that failure domain and out of the
-/// "failing alone" list; no verdict changes (the transactional store loses nothing in a crash).
+/// The ledger is placed with the server (check-rules rule 5 placed it in `04-queues-core` too, so
+/// after the rebase both variants have it): it is in that failure domain, not failing alone.
 #[test]
 fn the_ledger_is_placed_with_the_server() {
     let (src, dir) = variant("placed");
     let h = ledger(&src, dir, "fast", Some(6)).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
     assert!(!h.contains("failing alone (placed on no host; METHOD-6): `ledger`"), "{h}");
-    let (src, dir) = variant("libraries");
-    let h = ledger(&src, dir, "fast", Some(6)).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
-    assert!(h.contains("failing alone (placed on no host; METHOD-6): `ledger`"), "{h}");
+    assert!(h.contains("components on `server-machine` (`ledger` and `server`)"), "{h}");
 }

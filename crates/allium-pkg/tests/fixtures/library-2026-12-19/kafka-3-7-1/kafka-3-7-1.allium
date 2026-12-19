@@ -63,7 +63,7 @@ contract Kafka-3-7-1(
   reads         : Outgoing(Entry),
   isr           : Outgoing(IsrChange))
 
-  asserts enough-brokers : 1 <= settings.min-in-sync-replicas and settings.min-in-sync-replicas <= 3
+  assume enough-brokers : 1 <= settings.min-in-sync-replicas and settings.min-in-sync-replicas <= 3
 
   -- Always.
   guarantee nothing-invented :
@@ -102,33 +102,33 @@ contract Kafka-3-7-1(
   state last-standing(b : Broker) : Boolean := false
 
   on first-broker.crashes
-    () -> down(first) := true,
+    () -> down(first) := true
           match in-sync(first) and in-sync-count >= 1
-            true  -> in-sync(first) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(first) := in-sync-count == 0,
+            true  -> in-sync(first) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(first) := in-sync-count == 0
                      isr.send(left(first, crashed))
             false -> ()
           end
   end
 
   on second-broker.crashes
-    () -> down(second) := true,
+    () -> down(second) := true
           match in-sync(second) and in-sync-count >= 1
-            true  -> in-sync(second) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(second) := in-sync-count == 0,
+            true  -> in-sync(second) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(second) := in-sync-count == 0
                      isr.send(left(second, crashed))
             false -> ()
           end
   end
 
   on third-broker.crashes
-    () -> down(third) := true,
+    () -> down(third) := true
           match in-sync(third) and in-sync-count >= 1
-            true  -> in-sync(third) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(third) := in-sync-count == 0,
+            true  -> in-sync(third) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(third) := in-sync-count == 0
                      isr.send(left(third, crashed))
             false -> ()
           end
@@ -155,8 +155,8 @@ contract Kafka-3-7-1(
              match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
                true  -> refused.send(e)
                false ->
-                 at(log-end) := some(e),
-                 log-end := log-end + 1,
+                 at(log-end) := some(e)
+                 log-end := log-end + 1
                  match settings.acks == all-in-sync
                    true  -> waiting(e) := true
                    false -> acknowledged.send(e)
@@ -168,9 +168,9 @@ contract Kafka-3-7-1(
   -- The high watermark passes one record; with acks=all its producer is answered in the same step.
   action commits
     e -> when settled < log-end and at(settled) == some(e) and in-sync-count >= settings.min-in-sync-replicas
-         then settled := settled + 1,
+         then settled := settled + 1
               match waiting(e) and settings.acks == all-in-sync
-                true  -> waiting(e) := false,
+                true  -> waiting(e) := false
                          acknowledged.send(e)
                 false -> ()
               end
@@ -181,7 +181,7 @@ contract Kafka-3-7-1(
   action refuses-after-append
     e -> when waiting(e) and settings.acks == all-in-sync and in-sync-count >= 1
               and in-sync-count < settings.min-in-sync-replicas
-         then waiting(e) := false,
+         then waiting(e) := false
               refused.send(e)
          end
   end
@@ -189,7 +189,7 @@ contract Kafka-3-7-1(
   -- `delivery.timeout.ms` ran out: the producer does not know whether the record was kept.
   action times-out
     e -> when waiting(e)
-         then waiting(e) := false,
+         then waiting(e) := false
               timed-out.send(e)
          end
   end
@@ -197,14 +197,14 @@ contract Kafka-3-7-1(
   -- Without idempotence, a producer's retry may append a record a second time.
   action duplicates
     e -> when not settings.idempotent and waiting(e) and in-sync-count >= 1
-         then at(log-end) := some(e),
+         then at(log-end) := some(e)
               log-end := log-end + 1
          end
   end
 
   action hands
     e -> when handed < settled and at(handed) == some(e)
-         then reads.send(e),
+         then reads.send(e)
               handed := handed + 1
          end
   end
@@ -212,8 +212,8 @@ contract Kafka-3-7-1(
   -- A follower falls out of sync: its machine promises no progress (no world promises that machines run).
   action falls-behind
     b -> when in-sync(b) and in-sync-count >= 1 and in-sync-count > 1 and not down(b)
-         then in-sync(b) := false,
-              in-sync-count := in-sync-count - 1,
+         then in-sync(b) := false
+              in-sync-count := in-sync-count - 1
               isr.send(left(b, fell-behind))
          end
   end
@@ -221,9 +221,9 @@ contract Kafka-3-7-1(
   -- A broker that is up catches up from the leader; with none in sync, only the last one in sync may lead again.
   action catches-up
     b -> when not in-sync(b) and not down(b) and (in-sync-count >= 1 or last-standing(b))
-         then in-sync(b) := true,
-              in-sync-count := in-sync-count + 1,
-              last-standing(b) := false,
+         then in-sync(b) := true
+              in-sync-count := in-sync-count + 1
+              last-standing(b) := false
               isr.send(rejoined(b))
          end
   end
@@ -231,8 +231,8 @@ contract Kafka-3-7-1(
   -- A new leader from the in-sync set: what was not yet committed may be cut back.
   action leader-changes
     keep -> when in-sync-count >= 1 and settled <= keep and keep < log-end
-            then log-end := keep,
-                 Offset |> all(o -> match o >= keep
+            then log-end := keep
+                 Offset |> iter(o -> match o >= keep
                                       true  -> at(o) := none
                                       false -> ()
                                     end)
@@ -244,18 +244,18 @@ contract Kafka-3-7-1(
   action elects-uncleanly
     (b, keep) -> when settings.unclean-leader-election-enabled and in-sync-count == 0 and not down(b)
                       and not last-standing(b) and keep < log-end
-                 then log-end := keep,
-                      settled := smaller(settled, keep),
-                      handed := smaller(handed, keep),
-                      Offset |> all(o -> match o >= keep
+                 then log-end := keep
+                      settled := smaller(settled, keep)
+                      handed := smaller(handed, keep)
+                      Offset |> iter(o -> match o >= keep
                                            true  -> at(o) := none
                                            false -> ()
-                                         end),
-                      in-sync(b) := true,
-                      in-sync-count := 1,
-                      last-standing(first) := false,
-                      last-standing(second) := false,
-                      last-standing(third) := false,
+                                         end)
+                      in-sync(b) := true
+                      in-sync-count := 1
+                      last-standing(first) := false
+                      last-standing(second) := false
+                      last-standing(third) := false
                       isr.send(rejoined(b))
                  end
   end
@@ -293,14 +293,14 @@ component Kafka-3-7-1-replicas(
   state diverged(b : Broker) : Boolean := false
 
   on first-broker.crashes
-    () -> down(first) := true,
+    () -> down(first) := true
           match in-sync(first) and in-sync-count >= 1
-            true  -> in-sync(first) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(first) := in-sync-count == 0,
+            true  -> in-sync(first) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(first) := in-sync-count == 0
                      isr.send(left(first, crashed))
             false -> ()
-          end,
+          end
           match leader == some(first)
             true  -> leader := none
             false -> ()
@@ -308,14 +308,14 @@ component Kafka-3-7-1-replicas(
   end
 
   on second-broker.crashes
-    () -> down(second) := true,
+    () -> down(second) := true
           match in-sync(second) and in-sync-count >= 1
-            true  -> in-sync(second) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(second) := in-sync-count == 0,
+            true  -> in-sync(second) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(second) := in-sync-count == 0
                      isr.send(left(second, crashed))
             false -> ()
-          end,
+          end
           match leader == some(second)
             true  -> leader := none
             false -> ()
@@ -323,14 +323,14 @@ component Kafka-3-7-1-replicas(
   end
 
   on third-broker.crashes
-    () -> down(third) := true,
+    () -> down(third) := true
           match in-sync(third) and in-sync-count >= 1
-            true  -> in-sync(third) := false,
-                     in-sync-count := in-sync-count - 1,
-                     last-standing(third) := in-sync-count == 0,
+            true  -> in-sync(third) := false
+                     in-sync-count := in-sync-count - 1
+                     last-standing(third) := in-sync-count == 0
                      isr.send(left(third, crashed))
             false -> ()
-          end,
+          end
           match leader == some(third)
             true  -> leader := none
             false -> ()
@@ -356,8 +356,8 @@ component Kafka-3-7-1-replicas(
              match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
                true  -> refused.send(e)
                false ->
-                 rep(l, rep-end(l)) := some(e),
-                 rep-end(l) := rep-end(l) + 1,
+                 rep(l, rep-end(l)) := some(e)
+                 rep-end(l) := rep-end(l) + 1
                  match settings.acks == all-in-sync
                    true  -> waiting(e) := true
                    false -> acknowledged.send(e)
@@ -370,7 +370,7 @@ component Kafka-3-7-1-replicas(
   action fetches
     (b, l, e) -> when leader == some(l) and b != l and not down(b) and rep-end(b) < rep-end(l)
                       and rep(l, rep-end(b)) == some(e) and not diverged(b)
-                 then rep(b, rep-end(b)) := some(e),
+                 then rep(b, rep-end(b)) := some(e)
                       rep-end(b) := rep-end(b) + 1
                  end
   end
@@ -379,11 +379,11 @@ component Kafka-3-7-1-replicas(
   -- (KIP-101's truncation, to the high watermark).
   action truncates
     b -> when not in-sync(b) and not down(b) and rep-end(b) > high-water
-         then Offset |> all(o -> match o >= high-water
+         then Offset |> iter(o -> match o >= high-water
                                    true  -> rep(b, o) := none
                                    false -> ()
-                                 end),
-              rep-end(b) := high-water,
+                                 end)
+              rep-end(b) := high-water
               diverged(b) := false
          end
   end
@@ -393,9 +393,9 @@ component Kafka-3-7-1-replicas(
     (l, e) -> when leader == some(l) and high-water < rep-end(l) and rep(l, high-water) == some(e)
                    and in-sync-count >= settings.min-in-sync-replicas
                    and Broker |> all(b -> not in-sync(b) or rep-end(b) > high-water)
-              then high-water := high-water + 1,
+              then high-water := high-water + 1
                    match waiting(e) and settings.acks == all-in-sync
-                     true  -> waiting(e) := false,
+                     true  -> waiting(e) := false
                               acknowledged.send(e)
                      false -> ()
                    end
@@ -405,36 +405,36 @@ component Kafka-3-7-1-replicas(
   action refuses-after-append
     e -> when waiting(e) and settings.acks == all-in-sync and leader != none
               and in-sync-count < settings.min-in-sync-replicas
-         then waiting(e) := false,
+         then waiting(e) := false
               refused.send(e)
          end
   end
 
   action times-out
     e -> when waiting(e)
-         then waiting(e) := false,
+         then waiting(e) := false
               timed-out.send(e)
          end
   end
 
   action duplicates
     (l, e) -> when not settings.idempotent and waiting(e) and leader == some(l)
-              then rep(l, rep-end(l)) := some(e),
+              then rep(l, rep-end(l)) := some(e)
                    rep-end(l) := rep-end(l) + 1
               end
   end
 
   action hands
     (l, e) -> when leader == some(l) and handed < high-water and rep(l, handed) == some(e)
-              then reads.send(e),
+              then reads.send(e)
                    handed := handed + 1
               end
   end
 
   action falls-behind
     b -> when in-sync(b) and in-sync-count >= 1 and in-sync-count > 1 and not down(b) and leader != some(b)
-         then in-sync(b) := false,
-              in-sync-count := in-sync-count - 1,
+         then in-sync(b) := false
+              in-sync-count := in-sync-count - 1
               isr.send(left(b, fell-behind))
          end
   end
@@ -442,8 +442,8 @@ component Kafka-3-7-1-replicas(
   action catches-up
     (b, l) -> when leader == some(l) and not in-sync(b) and not down(b) and rep-end(b) == rep-end(l)
                    and not diverged(b)
-              then in-sync(b) := true,
-                   in-sync-count := in-sync-count + 1,
+              then in-sync(b) := true
+                   in-sync-count := in-sync-count + 1
                    isr.send(rejoined(b))
               end
   end
@@ -451,18 +451,18 @@ component Kafka-3-7-1-replicas(
   -- With no leader, one in sync and up leads; with none in sync, the last one in sync, once it is back.
   action elects
     b -> when leader == none and not down(b) and in-sync(b)
-         then leader := some(b),
-              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water)
+         then leader := some(b)
+              Broker |> iter(x -> diverged(x) := x != b and rep-end(x) > high-water)
          end
   end
 
   action returns-to-lead
     b -> when leader == none and not down(b) and in-sync-count == 0 and last-standing(b)
-         then leader := some(b),
-              in-sync(b) := true,
-              in-sync-count := 1,
-              last-standing(b) := false,
-              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water),
+         then leader := some(b)
+              in-sync(b) := true
+              in-sync-count := 1
+              last-standing(b) := false
+              Broker |> iter(x -> diverged(x) := x != b and rep-end(x) > high-water)
               isr.send(rejoined(b))
          end
   end
@@ -472,16 +472,18 @@ component Kafka-3-7-1-replicas(
   action elects-uncleanly
     b -> when settings.unclean-leader-election-enabled and leader == none and in-sync-count == 0 and not down(b)
               and not last-standing(b)
-         then leader := some(b),
-              high-water := smaller(high-water, rep-end(b)),
-              handed := smaller(handed, rep-end(b)),
-              in-sync(b) := true,
-              in-sync-count := 1,
-              last-standing(first) := false,
-              last-standing(second) := false,
-              last-standing(third) := false,
-              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water),
+         then leader := some(b)
+              high-water := smaller(high-water, rep-end(b))
+              handed := smaller(handed, rep-end(b))
+              in-sync(b) := true
+              in-sync-count := 1
+              last-standing(first) := false
+              last-standing(second) := false
+              last-standing(third) := false
+              Broker |> iter(x -> diverged(x) := x != b and rep-end(x) > high-water)
               isr.send(rejoined(b))
          end
   end
 end
+
+-- (surface: 2026-12-19)

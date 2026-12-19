@@ -111,9 +111,9 @@ component PaymentDesk(
 
   action send
     p -> when step(p) == idle
-         then requests.send(pay(p)),
-              timer.set(p),
-              step(p) := waiting,
+         then requests.send(pay(p))
+              timer.set(p)
+              step(p) := waiting
               sends(p) := 1
          end
   end
@@ -121,7 +121,7 @@ component PaymentDesk(
   on replies.receive
     answered(p, _) ->
       match step(p)
-        waiting -> step(p) := done,
+        waiting -> step(p) := done
                    timer.cancel(p)
         _       -> ()
       end
@@ -132,10 +132,10 @@ component PaymentDesk(
       match step(p)
         waiting ->
           match sends(p) < sends-allowed(retry)
-            true  -> requests.send(pay(p)),
-                     timer.set(p),
+            true  -> requests.send(pay(p))
+                     timer.set(p)
                      sends(p) := sends(p) + 1
-            false -> step(p) := done,
+            false -> step(p) := done
                      outcomes.send(gave-up(p))
           end
         _ -> ()
@@ -166,21 +166,21 @@ component PaymentServer(
 
   on requests.receive
     pay(p) ->
-      taken := taken + 1,
+      taken := taken + 1
       match answer(p.key)
         some(a) ->
           replies.send(answered(p, a))
         none ->
           match balance(from(p)) >= amount(p)
             true ->
-              balance(from(p)) := balance(from(p)) - amount(p),
-              answer(p.key) := some(paid),
-              recorded-at(p.key) := some(taken),
-              postings.send(debited(p, from(p), amount(p))),
+              balance(from(p)) := balance(from(p)) - amount(p)
+              answer(p.key) := some(paid)
+              recorded-at(p.key) := some(taken)
+              postings.send(debited(p, from(p), amount(p)))
               replies.send(answered(p, paid))
             false ->
-              answer(p.key) := some(declined),
-              recorded-at(p.key) := some(taken),
+              answer(p.key) := some(declined)
+              recorded-at(p.key) := some(taken)
               replies.send(answered(p, declined))
           end
       end
@@ -188,7 +188,7 @@ component PaymentServer(
 
   action forget
     k -> when recorded-at(k) |> any(t -> taken >= t + window)
-         then answer(k) := none,
+         then answer(k) := none
               recorded-at(k) := none
          end
   end
@@ -242,3 +242,5 @@ def production = PaymentSystem(
   outcomes :=     queue(Outcome, capacity := unbounded),
   desk-host :=    desk-machine,
   server-host :=  server-machine)
+
+-- (surface: 2026-12-19)

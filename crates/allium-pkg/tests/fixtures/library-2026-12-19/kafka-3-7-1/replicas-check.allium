@@ -12,7 +12,7 @@ component Producer(writes : Outgoing(Entry), acknowledged : Incoming(Entry), ref
 
   action writes-once
     e -> when not sent(e)
-         then writes.send(e),
+         then writes.send(e)
               sent(e) := true
          end
   end
@@ -112,3 +112,5 @@ def leader-only-acks = Cluster(
 def unclean-one-in-sync = Cluster(
   settings := settings(all-in-sync, 1, true, true),
   first-host := b1, second-host := b2, third-host := b3)
+
+-- (surface: 2026-12-19)
