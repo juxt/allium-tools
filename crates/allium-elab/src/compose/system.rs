@@ -1292,6 +1292,11 @@ impl<'a> Design<'a> {
         (n == super::CORE_QUEUE).then_some((&self.lib.core_queue, None))
     }
 
+    /// Does `c` take a queue slot (`Incoming(T)` or `Outgoing(T)`) as a parameter?
+    fn has_slots(c: &Component) -> bool {
+        c.header().iter().any(|p| p.ty.as_ref().is_some_and(|t| matches!(t.name.text.as_str(), "Incoming" | "Outgoing")))
+    }
+
     /// Is the instance `q` a core queue (2026-12-17)?
     fn is_core_queue(&self, q: &str) -> bool {
         self.instances.get(q).is_some_and(|i| std::ptr::eq(i.comp, &self.lib.core_queue))
@@ -1349,7 +1354,9 @@ impl<'a> Design<'a> {
                 // A library component held by the composition the deployment calls is a provider,
                 // as before; a library composite, or a library process held inside a composite
                 // (one with parameters), is held as a component.
-                None => head == super::CORE_QUEUE || self.component(head).is_some_and(|(c, _)| !Self::is_composite(c) && (depth == 0 || c.params.is_none())),
+                // A library process with queue slots (`Kafka-3-7-1(..., writes := writes, ...)`) is
+                // wired to the composition's queues by name, so it is held as a component too.
+                None => head == super::CORE_QUEUE || self.component(head).is_some_and(|(c, _)| !Self::is_composite(c) && !Self::has_slots(c) && (depth == 0 || c.params.is_none())),
             };
             if provider {
                 // Placed on a host the composition is given (`Worker |> fails-with(host)`): the
@@ -1406,7 +1413,7 @@ impl<'a> Design<'a> {
                     let (uc, library) = match self.local.get(head).copied() {
                         Some(c) => (c, None),
                         None => match self.component(head) {
-                            Some((c, l)) if depth > 0 || Self::is_composite(c) => (c, l),
+                            Some((c, l)) if depth > 0 || Self::is_composite(c) || Self::has_slots(c) => (c, l),
                             _ => {
                                 self.error(i.call.span, &decl, format!("`{head}` is not a component of this spec"));
                                 continue;
@@ -1997,8 +2004,11 @@ impl<'a> Design<'a> {
             let mut fresh = 0usize;
             // Its own inputs: those of the contracts it satisfies (`on crash` of `Crashable`),
             // which only something wiring them (a placement) causes.
+            // A contract's handlers of its parameters' events (`on writes.receive`,
+            // `on first-broker.crashes`) belong to its description of its runs, not to inputs it
+            // declares for whoever takes it on: each satisfier handles those parameters itself.
             let own: Vec<(String, String)> = inst.comp.satisfies.iter().flat_map(|k| {
-                let mut v: Vec<String> = self.contract_inputs(k).into_iter().collect();
+                let mut v: Vec<String> = self.contract_inputs(k).into_iter().filter(|y| !y.contains('.')).collect();
                 v.sort();
                 v.into_iter().map(move |y| (y, k.name.text.clone()))
             }).collect();
@@ -2756,7 +2766,9 @@ impl<'a> Design<'a> {
     /// one declaration however many instances run (a type is a set of values, shared), and a name
     /// the spec declares itself is the spec's.
     fn provider_worlds(&mut self) {
-        let models: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::Model && !i.local).map(|i| i.name.clone()).collect();
+        // A library process held as a component (`Kafka-3-7-1(..., writes := writes)`) brings its library's
+        // types as a provider does.
+        let models: Vec<String> = self.instances.values().filter(|i| matches!(i.kind, Kind::Model | Kind::User) && !i.local).map(|i| i.name.clone()).collect();
         let mut added: Vec<(String, String)> = Vec::new();
         for n in models {
             let inst = self.instances[&n].clone();
@@ -2905,6 +2917,10 @@ impl<'a> Design<'a> {
                 // Parameters bound to a published view (2026-12-13): the state keeping it, its
                 // message type, and the instances whose events it holds.
                 let mut viewed: HashMap<String, ViewOf> = HashMap::new();
+                // A contract over queue slots (`Kafka-3-7-1(..., reads : Outgoing(Entry), ...)`), taken
+                // on by a component or run as itself: its guarantees read the slots' histories
+                // (`reads.sent`), each a published view of the queue the slot is given.
+                let mut slots: HashSet<String> = HashSet::new();
                 for (p, a) in header.iter().zip(&args) {
                     let a = *a;
                     if let ExprKind::Field { target, field } = &a.kind {
@@ -2937,6 +2953,18 @@ impl<'a> Design<'a> {
                         _ => None,
                     };
                     match target {
+                        // A described contract run as itself (`Kafka-3-7-1(...)`): its guarantees
+                        // read its slots' histories (`reads.sent`) as the wiring gives them.
+                        Some(Bound::Inst(_)) if p.ty.as_ref().is_some_and(|t| matches!(t.name.text.as_str(), "Incoming" | "Outgoing")) => {
+                            slots.insert(p.name.text.clone());
+                            for view in ["sent", "received"] {
+                                if let Ok(v) = self.published_view(&inst, &name_e(&p.name.text, a.span), view, p) {
+                                    let key = format!("{}.{view}", p.name.text);
+                                    sub.insert(key.clone(), name_e(&v.state, a.span));
+                                    viewed.insert(key, v);
+                                }
+                            }
+                        }
                         Some(Bound::Inst(j)) => {
                             // A log no guarantee reads is not kept: its contents would only
                             // multiply the states.
@@ -2981,6 +3009,10 @@ impl<'a> Design<'a> {
                         Some(Bound::Placeholder(t)) => {
                             placeholders.insert(p.name.text.clone(), t);
                         }
+                        // A type parameter passed on (`satisfies Kafka-3-7-1(Entry, ...)`).
+                        Some(Bound::Type(t)) => {
+                            sub.insert(p.name.text.clone(), name_e(&t, a.span));
+                        }
                         _ => self.error(a.span, &decl, format!("`{}` is not a parameter of `{}`", printer::expr(a), inst.comp.name.text)),
                     }
                 }
@@ -2989,6 +3021,13 @@ impl<'a> Design<'a> {
                     let taken = self.claims.contains_key(&c.name.text) || self.basis.liveness.iter().any(|l| l.name == c.name.text) || self.basis.probabilities.iter().any(|p| p.name == c.name.text) || self.basis.fairness.values().any(|(_, n)| n == &c.name.text);
                     let name = if taken { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
+                    let qualified;
+                    let body = if slots.is_empty() {
+                        body
+                    } else {
+                        qualified = super::qualify_fields(body, &slots);
+                        &qualified
+                    };
                     let cdecl = format!("guarantee `{name}` of `{}`, as `{}` satisfies it", k.name.text, inst.comp.name.text);
                     // Merges: only of views that share one order (PRIN-8), decided here from the
                     // mapping, never by trust; each becomes one kept sequence.

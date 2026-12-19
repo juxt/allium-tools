@@ -1,0 +1,487 @@
+-- LIBRARY kafka-3-7-1, version 7: Kafka 3.7.1 as a promise about three brokers that live in the user's world.
+-- source: https://kafka.apache.org/37/design/design/ (replication; availability and durability guarantees; unclean
+--         leader election)
+-- source: https://kafka.apache.org/37/configuration/broker-configs/ (min.insync.replicas,
+--         unclean.leader.election.enable, replica.lag.time.max.ms), .../producer-configs/ (enable.idempotence,
+--         delivery.timeout.ms)
+-- source: KIP-966 (eligible leader replicas; not in 3.7.1), KIP-106 (unclean election off by default)
+--
+-- The contract `Kafka-3-7-1` is what users wire in. Its machine below the guarantees describes how its runs are
+-- produced and is not part of the promise (2026-12-17). The model `Kafka-3-7-1-replicas` is the author's: one log per
+-- broker, a leader, followers that fetch, a high watermark. It is checked against the contract's guarantees by the
+-- author's check (`replicas-check.allium` beside this file) and never run by users.
+--
+-- Simplifications, each stated: one partition; brokers equal replicas, three of them; the controller quorum stays
+-- up; a crash keeps what a broker wrote (fail-stop), so the KIP-966 loss after a power cut is not reachable until
+-- crash kinds and racks reach the world (`Leaving` has no `lost-power` yet).
+
+library kafka-3-7-1
+import network refer [Host]
+
+type Acks      = all-in-sync | leader-only | fire-and-forget
+type Broker    = first | second | third
+type Leaving   = crashed | fell-behind
+type IsrChange = left(b : Broker, why : Leaving) | rejoined(b : Broker)
+
+type KafkaSettings = settings(
+  acks                            : Acks,
+  min-in-sync-replicas            : Natural,
+  unclean-leader-election-enabled : Boolean,
+  idempotent                      : Boolean)
+
+def smaller(a : Offset, b : Offset) : Offset =
+  match a <= b
+    true  -> a
+    false -> b
+  end
+
+-- Kafka's condition for unclean election, in what Kafka publishes: some broker stays in sync at all times. All three
+-- start in sync; a broker leaving while it is the last one in sync breaks it.
+def some-broker-stays-in-sync(h : Sequence(Event(IsrChange))) : Boolean =
+  h |> all(e -> match e
+                  left(_, _)  -> (h |> take-before(e) |> filter(x -> match x
+                                                                         left(_, _)  -> true
+                                                                         rejoined(_) -> false
+                                                                       end) |> count) + 1
+                                   < 3 + (h |> take-before(e) |> filter(x -> match x
+                                                                         left(_, _)  -> false
+                                                                         rejoined(_) -> true
+                                                                       end) |> count)
+                  rejoined(_) -> true
+                end)
+
+contract Kafka-3-7-1(
+  Entry         : Type,
+  first-broker  : Host,
+  second-broker : Host,
+  third-broker  : Host,
+  settings      : KafkaSettings,
+  writes        : Incoming(Entry),
+  acknowledged  : Outgoing(Entry),
+  refused       : Outgoing(Entry),
+  timed-out     : Outgoing(Entry),
+  reads         : Outgoing(Entry),
+  isr           : Outgoing(IsrChange))
+
+  asserts enough-brokers : 1 <= settings.min-in-sync-replicas and settings.min-in-sync-replicas <= 3
+
+  -- Always.
+  guarantee nothing-invented :
+    reads.sent |> all(r -> writes.received |> contains(w -> w == r))
+
+  guarantee answers-only-writes :
+    acknowledged.sent |> all(e -> writes.received |> contains(w -> w == e))
+      and refused.sent |> all(e -> writes.received |> contains(w -> w == e))
+      and timed-out.sent |> all(e -> writes.received |> contains(w -> w == e))
+
+  -- With idempotence on, a record is read no more often than it was written: a producer's own retries add nothing.
+  guarantee once-per-write :
+    settings.idempotent implies
+      Entry |> all(e -> (reads.sent |> filter(r -> r == e) |> count) <= (writes.received |> filter(w -> w == e) |> count))
+
+  -- Under its conditions: with acks=all, once a record acknowledged later than another has been read, the earlier
+  -- one has been read too (no acknowledged record is skipped); with unclean election on, only while some broker
+  -- stays in sync. A record not yet read at the end of a run is no gap: nothing promises progress.
+  guarantee acknowledged-kept :
+    (settings.acks == all-in-sync
+       and (not settings.unclean-leader-election-enabled or some-broker-stays-in-sync(isr.sent)))
+      implies acknowledged.sent |> all(y -> not (reads.sent |> contains(r -> r == y))
+                                      or (acknowledged.sent |> take-before(y)
+                                            |> all(x -> reads.sent |> contains(r -> r == x))))
+
+  -- The description: one log, how much of it is committed (`settled`) and handed to the reader, which brokers are in
+  -- sync. Not part of the promise.
+  state at(o : Offset) : Entry? := none
+  state log-end : Offset := 0
+  state settled : Offset := 0
+  state handed : Offset := 0
+  state waiting(e : Entry) : Boolean := false
+  state in-sync(b : Broker) : Boolean := true
+  state in-sync-count : Natural := 3
+  state down(b : Broker) : Boolean := false
+  state last-standing(b : Broker) : Boolean := false
+
+  on first-broker.crashes
+    () -> down(first) := true,
+          match in-sync(first) and in-sync-count >= 1
+            true  -> in-sync(first) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(first) := in-sync-count == 0,
+                     isr.send(left(first, crashed))
+            false -> ()
+          end
+  end
+
+  on second-broker.crashes
+    () -> down(second) := true,
+          match in-sync(second) and in-sync-count >= 1
+            true  -> in-sync(second) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(second) := in-sync-count == 0,
+                     isr.send(left(second, crashed))
+            false -> ()
+          end
+  end
+
+  on third-broker.crashes
+    () -> down(third) := true,
+          match in-sync(third) and in-sync-count >= 1
+            true  -> in-sync(third) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(third) := in-sync-count == 0,
+                     isr.send(left(third, crashed))
+            false -> ()
+          end
+  end
+
+  on first-broker.recovers
+    () -> down(first) := false
+  end
+
+  on second-broker.recovers
+    () -> down(second) := false
+  end
+
+  on third-broker.recovers
+    () -> down(third) := false
+  end
+
+  -- No broker in sync: no leader, so the producer retries and in the end times out. Too few in sync with acks=all:
+  -- refused before append. Otherwise appended; with acks=1 or acks=0 the producer is answered at once.
+  on writes.receive
+    e -> match in-sync-count == 0
+           true  -> waiting(e) := true
+           false ->
+             match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
+               true  -> refused.send(e)
+               false ->
+                 at(log-end) := some(e),
+                 log-end := log-end + 1,
+                 match settings.acks == all-in-sync
+                   true  -> waiting(e) := true
+                   false -> acknowledged.send(e)
+                 end
+             end
+         end
+  end
+
+  -- The high watermark passes one record; with acks=all its producer is answered in the same step.
+  action commits
+    e -> when settled < log-end and at(settled) == some(e) and in-sync-count >= settings.min-in-sync-replicas
+         then settled := settled + 1,
+              match waiting(e) and settings.acks == all-in-sync
+                true  -> waiting(e) := false,
+                         acknowledged.send(e)
+                false -> ()
+              end
+         end
+  end
+
+  -- Appended, then too few in sync: refused, though the record stays in the log and may still be committed and read.
+  action refuses-after-append
+    e -> when waiting(e) and settings.acks == all-in-sync and in-sync-count >= 1
+              and in-sync-count < settings.min-in-sync-replicas
+         then waiting(e) := false,
+              refused.send(e)
+         end
+  end
+
+  -- `delivery.timeout.ms` ran out: the producer does not know whether the record was kept.
+  action times-out
+    e -> when waiting(e)
+         then waiting(e) := false,
+              timed-out.send(e)
+         end
+  end
+
+  -- Without idempotence, a producer's retry may append a record a second time.
+  action duplicates
+    e -> when not settings.idempotent and waiting(e) and in-sync-count >= 1
+         then at(log-end) := some(e),
+              log-end := log-end + 1
+         end
+  end
+
+  action hands
+    e -> when handed < settled and at(handed) == some(e)
+         then reads.send(e),
+              handed := handed + 1
+         end
+  end
+
+  -- A follower falls out of sync: its machine promises no progress (no world promises that machines run).
+  action falls-behind
+    b -> when in-sync(b) and in-sync-count >= 1 and in-sync-count > 1 and not down(b)
+         then in-sync(b) := false,
+              in-sync-count := in-sync-count - 1,
+              isr.send(left(b, fell-behind))
+         end
+  end
+
+  -- A broker that is up catches up from the leader; with none in sync, only the last one in sync may lead again.
+  action catches-up
+    b -> when not in-sync(b) and not down(b) and (in-sync-count >= 1 or last-standing(b))
+         then in-sync(b) := true,
+              in-sync-count := in-sync-count + 1,
+              last-standing(b) := false,
+              isr.send(rejoined(b))
+         end
+  end
+
+  -- A new leader from the in-sync set: what was not yet committed may be cut back.
+  action leader-changes
+    keep -> when in-sync-count >= 1 and settled <= keep and keep < log-end
+            then log-end := keep,
+                 Offset |> all(o -> match o >= keep
+                                      true  -> at(o) := none
+                                      false -> ()
+                                    end)
+            end
+  end
+
+  -- Unclean election (design docs): with none in sync, a broker that is up but behind leads; the log is cut back to
+  -- what it had, committed records included.
+  action elects-uncleanly
+    (b, keep) -> when settings.unclean-leader-election-enabled and in-sync-count == 0 and not down(b)
+                      and not last-standing(b) and keep < log-end
+                 then log-end := keep,
+                      settled := smaller(settled, keep),
+                      handed := smaller(handed, keep),
+                      Offset |> all(o -> match o >= keep
+                                           true  -> at(o) := none
+                                           false -> ()
+                                         end),
+                      in-sync(b) := true,
+                      in-sync-count := 1,
+                      last-standing(first) := false,
+                      last-standing(second) := false,
+                      last-standing(third) := false,
+                      isr.send(rejoined(b))
+                 end
+  end
+end
+
+-- The author's model: one log per broker, a leader, followers that fetch from it, and a high watermark that passes a
+-- record once every broker in sync has it. Checked against `Kafka-3-7-1`'s guarantees by the author; never run by
+-- users, who wire in the contract.
+component Kafka-3-7-1-replicas(
+  Entry         : Type,
+  first-broker  : Host,
+  second-broker : Host,
+  third-broker  : Host,
+  settings      : KafkaSettings,
+  writes        : Incoming(Entry),
+  acknowledged  : Outgoing(Entry),
+  refused       : Outgoing(Entry),
+  timed-out     : Outgoing(Entry),
+  reads         : Outgoing(Entry),
+  isr           : Outgoing(IsrChange))
+  satisfies Kafka-3-7-1(Entry, first-broker, second-broker, third-broker, settings, writes, acknowledged, refused,
+                        timed-out, reads, isr)
+
+  state rep(b : Broker, o : Offset) : Entry? := none
+  state rep-end(b : Broker) : Offset := 0
+  state leader : Broker? := some(first)
+  state high-water : Offset := 0
+  state handed : Offset := 0
+  state waiting(e : Entry) : Boolean := false
+  state in-sync(b : Broker) : Boolean := true
+  state in-sync-count : Natural := 3
+  state down(b : Broker) : Boolean := false
+  state last-standing(b : Broker) : Boolean := false
+  -- A follower whose log may run past the high watermark with records the leader does not have.
+  state diverged(b : Broker) : Boolean := false
+
+  on first-broker.crashes
+    () -> down(first) := true,
+          match in-sync(first) and in-sync-count >= 1
+            true  -> in-sync(first) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(first) := in-sync-count == 0,
+                     isr.send(left(first, crashed))
+            false -> ()
+          end,
+          match leader == some(first)
+            true  -> leader := none
+            false -> ()
+          end
+  end
+
+  on second-broker.crashes
+    () -> down(second) := true,
+          match in-sync(second) and in-sync-count >= 1
+            true  -> in-sync(second) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(second) := in-sync-count == 0,
+                     isr.send(left(second, crashed))
+            false -> ()
+          end,
+          match leader == some(second)
+            true  -> leader := none
+            false -> ()
+          end
+  end
+
+  on third-broker.crashes
+    () -> down(third) := true,
+          match in-sync(third) and in-sync-count >= 1
+            true  -> in-sync(third) := false,
+                     in-sync-count := in-sync-count - 1,
+                     last-standing(third) := in-sync-count == 0,
+                     isr.send(left(third, crashed))
+            false -> ()
+          end,
+          match leader == some(third)
+            true  -> leader := none
+            false -> ()
+          end
+  end
+
+  on first-broker.recovers
+    () -> down(first) := false
+  end
+
+  on second-broker.recovers
+    () -> down(second) := false
+  end
+
+  on third-broker.recovers
+    () -> down(third) := false
+  end
+
+  on writes.receive
+    e -> match leader
+           none    -> waiting(e) := true
+           some(l) ->
+             match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
+               true  -> refused.send(e)
+               false ->
+                 rep(l, rep-end(l)) := some(e),
+                 rep-end(l) := rep-end(l) + 1,
+                 match settings.acks == all-in-sync
+                   true  -> waiting(e) := true
+                   false -> acknowledged.send(e)
+                 end
+             end
+         end
+  end
+
+  -- A follower copies the leader's next record, where its log agrees with the leader's so far.
+  action fetches
+    (b, l, e) -> when leader == some(l) and b != l and not down(b) and rep-end(b) < rep-end(l)
+                      and rep(l, rep-end(b)) == some(e) and not diverged(b)
+                 then rep(b, rep-end(b)) := some(e),
+                      rep-end(b) := rep-end(b) + 1
+                 end
+  end
+
+  -- A follower out of sync whose log runs past the high watermark cuts it back there before fetching again
+  -- (KIP-101's truncation, to the high watermark).
+  action truncates
+    b -> when not in-sync(b) and not down(b) and rep-end(b) > high-water
+         then Offset |> all(o -> match o >= high-water
+                                   true  -> rep(b, o) := none
+                                   false -> ()
+                                 end),
+              rep-end(b) := high-water,
+              diverged(b) := false
+         end
+  end
+
+  -- The high watermark passes a record once every broker in sync has it; with acks=all its producer is answered.
+  action advances
+    (l, e) -> when leader == some(l) and high-water < rep-end(l) and rep(l, high-water) == some(e)
+                   and in-sync-count >= settings.min-in-sync-replicas
+                   and Broker |> all(b -> not in-sync(b) or rep-end(b) > high-water)
+              then high-water := high-water + 1,
+                   match waiting(e) and settings.acks == all-in-sync
+                     true  -> waiting(e) := false,
+                              acknowledged.send(e)
+                     false -> ()
+                   end
+              end
+  end
+
+  action refuses-after-append
+    e -> when waiting(e) and settings.acks == all-in-sync and leader != none
+              and in-sync-count < settings.min-in-sync-replicas
+         then waiting(e) := false,
+              refused.send(e)
+         end
+  end
+
+  action times-out
+    e -> when waiting(e)
+         then waiting(e) := false,
+              timed-out.send(e)
+         end
+  end
+
+  action duplicates
+    (l, e) -> when not settings.idempotent and waiting(e) and leader == some(l)
+              then rep(l, rep-end(l)) := some(e),
+                   rep-end(l) := rep-end(l) + 1
+              end
+  end
+
+  action hands
+    (l, e) -> when leader == some(l) and handed < high-water and rep(l, handed) == some(e)
+              then reads.send(e),
+                   handed := handed + 1
+              end
+  end
+
+  action falls-behind
+    b -> when in-sync(b) and in-sync-count >= 1 and in-sync-count > 1 and not down(b) and leader != some(b)
+         then in-sync(b) := false,
+              in-sync-count := in-sync-count - 1,
+              isr.send(left(b, fell-behind))
+         end
+  end
+
+  action catches-up
+    (b, l) -> when leader == some(l) and not in-sync(b) and not down(b) and rep-end(b) == rep-end(l)
+                   and not diverged(b)
+              then in-sync(b) := true,
+                   in-sync-count := in-sync-count + 1,
+                   isr.send(rejoined(b))
+              end
+  end
+
+  -- With no leader, one in sync and up leads; with none in sync, the last one in sync, once it is back.
+  action elects
+    b -> when leader == none and not down(b) and in-sync(b)
+         then leader := some(b),
+              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water)
+         end
+  end
+
+  action returns-to-lead
+    b -> when leader == none and not down(b) and in-sync-count == 0 and last-standing(b)
+         then leader := some(b),
+              in-sync(b) := true,
+              in-sync-count := 1,
+              last-standing(b) := false,
+              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water),
+              isr.send(rejoined(b))
+         end
+  end
+
+  -- Unclean election: with none in sync, a broker that is up but behind leads, and the high watermark falls to its
+  -- log's end. Records committed past it are gone once the others truncate.
+  action elects-uncleanly
+    b -> when settings.unclean-leader-election-enabled and leader == none and in-sync-count == 0 and not down(b)
+              and not last-standing(b)
+         then leader := some(b),
+              high-water := smaller(high-water, rep-end(b)),
+              handed := smaller(handed, rep-end(b)),
+              in-sync(b) := true,
+              in-sync-count := 1,
+              last-standing(first) := false,
+              last-standing(second) := false,
+              last-standing(third) := false,
+              Broker |> all(x -> diverged(x) := x != b and rep-end(x) > high-water),
+              isr.send(rejoined(b))
+         end
+  end
+end

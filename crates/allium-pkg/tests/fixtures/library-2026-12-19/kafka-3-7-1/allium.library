@@ -1,0 +1,11 @@
+-- the manifest of library `kafka-3-7-1` (provisional format, 2026-12-11)
+-- version 6 (2026-12-17): core forms; `all-in-sync`; `unclean-leader-election-enabled`.
+-- version 7 (2026-12-19, night item 7b): a contract with its conditions inside the promise, over three brokers that
+-- are hosts in the user's world (decided 2026-12-18: libraries are roughened like anything else; conditions inside the
+-- promise; a spec wires in the contract). Writes, answers (acknowledged, refused, timed out), reads and the in-sync
+-- set's changes are core queues. The author's model `Kafka-3-7-1-replicas` is checked against the contract's guarantees
+-- (`replicas-check.allium`); its evidence record is `evidence.txt`. Consumer groups, commits, retention and compaction
+-- (version 6) are not carried over: they do not touch the brokers.
+library kafka-3-7-1
+version 7
+uses network 6

@@ -784,6 +784,15 @@ impl<'s> Elab<'s> {
             cx.locals.truncate(mark);
             return Ok(self.core.lam(x, r?));
         }
+        // `filter(is-left)`, `is-left` a definition: as a pattern, a bare name binds the message and
+        // matches every one, which would keep everything silently. Names are never shadowed.
+        if let ExprKind::Name(n) = &pat.kind {
+            if n != "_" && self.is_unbound(cx, n) && self.definition(n).is_some() {
+                return Err(self.le(cx, pat.span, format!(
+                    "`{n}` names a definition, and a bare name here is a pattern that would match every message (names are never shadowed): write the test out, `filter(x -> match x ... end)`"
+                )));
+            }
+        }
         let r = self.select_match(cx, core::local(x), a.clone(), pat, &core::cnst("Bool"), Some(&core::cnst("Bool.false")), &mut |_, _| Ok(core::cnst("Bool.true")));
         cx.locals.truncate(mark);
         Ok(self.core.lam(x, r?))

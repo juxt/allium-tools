@@ -586,7 +586,41 @@ impl<'a> Lib<'a> {
             lib.specs.push(s);
             lib.paths.push(path.to_string());
         }
+        lib.wire_described_contracts();
         lib
+    }
+
+    /// A library contract that describes its runs (state below its guarantees) can be wired in by
+    /// name: `kafka = Kafka-3-7-1(...)` runs the contract's description, never the author's model
+    /// (decided 2026-12-18, Kafka sketch question 2; the description is how the contract's runs are
+    /// produced, not part of the promise, 2026-12-17). The instance takes on the contract itself, so
+    /// its guarantees are checked in the user's runs like any provider's, each over the histories the
+    /// wiring gives it. Only where no provider has the name; a contract with no state has nothing to
+    /// run and stays a contract only, and so does one with no queue slots (the older `DurableLog`
+    /// and `RecordStore` drafts, read as types a component requires).
+    fn wire_described_contracts(&mut self) {
+        let described: Vec<(&'a Component, usize)> = self
+            .contracts
+            .values()
+            .filter(|(c, i)| {
+                *i > 0
+                    && c.members.iter().any(|m| matches!(m, Member::State(_)))
+                    && c.header().iter().any(|p| p.ty.as_ref().is_some_and(|t| matches!(t.name.text.as_str(), "Incoming" | "Outgoing")))
+                    && !self.providers.contains_key(&c.name.text)
+            })
+            .copied()
+            .collect();
+        for (c, i) in described {
+            let mut run = c.clone();
+            let span = c.name.span;
+            let args = c.header().iter().map(|p| Expr { kind: ExprKind::Name(p.name.text.clone()), span }).collect();
+            run.satisfies = vec![TypeExpr { name: c.name.clone(), args, labelled: Vec::new(), maybe: false, to: None, span }];
+            // Its guarantees are checked through that `satisfies`, over the histories the wiring gives it.
+            run.members.retain(|m| !matches!(m, Member::Claim(_)));
+            // One small copy per elaboration, for the whole run: the tables hold references.
+            let run: &'a Component = Box::leak(Box::new(run));
+            self.providers.insert(c.name.text.clone(), (run, i));
+        }
     }
 
     fn version_of(&self, provider: &str) -> Option<(String, u32)> {

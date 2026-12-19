@@ -1,0 +1,114 @@
+-- The library author's check of Kafka-3-7-1 version 7 (night item 7b): the contract's guarantees on its own
+-- description, with one producer, one reader and three brokers that may crash and recover.
+import kafka-3-7-1 refer [Kafka-3-7-1, KafkaSettings, Acks, IsrChange]
+import network refer [Site, Host, CrashingHost]
+
+@[check fast := 2, thorough := 2]
+entity Entry(n : Natural)
+
+component Producer(writes : Outgoing(Entry), acknowledged : Incoming(Entry), refused : Incoming(Entry),
+                  timed-out : Incoming(Entry))
+  state sent(e : Entry) : Boolean := false
+
+  action writes-once
+    e -> when not sent(e)
+         then writes.send(e),
+              sent(e) := true
+         end
+  end
+
+  on acknowledged.receive
+    _ -> ()
+  end
+
+  on refused.receive
+    _ -> ()
+  end
+
+  on timed-out.receive
+    _ -> ()
+  end
+end
+
+component Reader(reads : Incoming(Entry))
+  on reads.receive
+    _ -> ()
+  end
+end
+
+component Watcher(isr : Incoming(IsrChange))
+  on isr.receive
+    _ -> ()
+  end
+end
+
+-- Not promised (decided 2026-12-17, question 8): concrete counter-claims, each expected to fail, so the runs that break
+-- them show the description reaches the failures the documentation describes.
+contract NotPromised(
+  acked     : Sequence(Event(Entry)),
+  refusals  : Sequence(Event(Entry)),
+  time-outs : Sequence(Event(Entry)),
+  handed    : Sequence(Event(Entry)))
+
+  guarantee never-refused : refusals |> count == 0
+
+  guarantee never-times-out : time-outs |> count == 0
+
+  guarantee refused-never-read : refusals |> all(e -> not (handed |> contains(r -> r == e)))
+
+  guarantee acknowledged-never-skipped :
+    acked |> all(y -> not (handed |> contains(r -> r == y))
+                        or (acked |> take-before(y) |> all(x -> handed |> contains(r -> r == x))))
+end
+
+component Cluster(settings : KafkaSettings, first-host : Host, second-host : Host, third-host : Host)
+  satisfies NotPromised(
+    acked     := acknowledged.sent,
+    refusals  := refused.sent,
+    time-outs := timed-out.sent,
+    handed    := reads.sent)
+
+  writes  = queue(Entry, capacity := bounded(2))
+  acknowledged = queue(Entry, capacity := bounded(2))
+  refused      = queue(Entry, capacity := bounded(2))
+  timed-out    = queue(Entry, capacity := bounded(2))
+  reads   = queue(Entry, capacity := bounded(2))
+  isr     = queue(IsrChange, capacity := bounded(3))
+
+  producer = Producer(writes := writes, acknowledged := acknowledged, refused := refused, timed-out := timed-out)
+  kafka    = Kafka-3-7-1(Entry := Entry, first-broker := first-host, second-broker := second-host,
+                         third-broker := third-host, settings := settings, writes := writes,
+                         acknowledged := acknowledged, refused := refused, timed-out := timed-out, reads := reads,
+                         isr := isr)
+  reader   = Reader(reads := reads)
+  watcher  = Watcher(isr := isr)
+end
+
+given site : Site
+
+def b1 = CrashingHost(site)
+def b2 = CrashingHost(site)
+def b3 = CrashingHost(site)
+
+@[check fast := 10, thorough := 16]
+def clean = Cluster(
+  settings := settings(all-in-sync, 2, false, true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- Unclean election on: the documented trade of consistency for availability.
+@[check fast := 10, thorough := 16]
+def unclean = Cluster(
+  settings := settings(all-in-sync, 2, true, true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- acks=1: the leader alone answers.
+@[check fast := 10, thorough := 16]
+def leader-only-acks = Cluster(
+  settings := settings(leader-only, 1, false, true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- Unclean election on, with one replica enough to commit: the shortest route to the documented loss.
+@[check fast := 12, thorough := 16]
+def unclean-one-in-sync = Cluster(
+  settings := settings(all-in-sync, 1, true, true),
+  first-host := b1, second-host := b2, third-host := b3)
