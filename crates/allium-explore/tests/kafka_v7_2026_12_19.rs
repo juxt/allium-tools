@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 const CONTRACT: &str = include_str!("fixtures/2026-12-19/kafka-contract-check.allium");
 const REPLICAS: &str = include_str!("fixtures/2026-12-19/kafka-replicas-check.allium");
+const SOVEREIGNTY: &str = include_str!("fixtures/2026-12-19/data-sovereignty.allium");
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-19");
 
 fn loaded(dir: &str) -> Loaded {
@@ -74,6 +75,7 @@ fn whole(name: &str) -> String {
     match name {
         "contract" => CONTRACT.to_string(),
         "replicas" => REPLICAS.to_string(),
+        "sovereignty" => SOVEREIGNTY.to_string(),
         other => panic!("no spec {other}"),
     }
 }
@@ -152,4 +154,17 @@ fn a_definition_named_as_a_filter_pattern_is_an_error() {
     let req = Request { scope: Some("fast".into()), ..Request::default() };
     let e = run_with(src, &options, &req).err().unwrap_or_default().join("\n");
     assert!(e.contains("`is-left` names a definition, and a bare name here is a pattern that would match every message"), "{e}");
+}
+
+/// Specimen 14 on the Kafka contract reads and runs. Within 4 steps no claim fails, every Kafka
+/// instance's guarantees are checked in the user's run, and the three-run claim, which the tool
+/// does not read, is listed as not elaborated rather than dropped.
+#[test]
+fn specimen_14_runs_on_the_kafka_contract() {
+    let l = ledger(&spec("sovereignty"), "fast", Some(4)).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "acknowledged-kept"] {
+        assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
+    }
+    let h = l.human();
+    assert!(h.contains("guarantee `foreign-view-independent-of-domestic`"), "{h}");
 }
