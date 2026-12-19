@@ -300,6 +300,10 @@ pub fn check_libraries(libs: &[compose::LibraryFile]) -> Vec<ElabError> {
             out.push(e);
         }
     }
+    for (path, mut e) in scope::library_aliases(libs) {
+        e.message = format!("in library file `{path}`: {}", e.message);
+        out.push(e);
+    }
     out
 }
 

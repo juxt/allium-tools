@@ -53,8 +53,8 @@ fn cancellable_is_over_timer() {
 /// none.
 #[test]
 fn a_contract_with_no_guarantee_draws_a_warning_and_slot_types_do_not() {
-    let src = SPEC.replacen("\ncontract Desk(", "\ncontract Shaped(n : Natural)\nend\n\ncontract Desk(", 1);
-    let src = src.replacen("  satisfies Desk(", "  satisfies Shaped(1), Desk(", 1);
+    let src = SPEC.replacen("\ncontract Desk(", "\ncontract Shaped\nend\n\ncontract Desk(", 1);
+    let src = src.replacen("  satisfies Desk(", "  satisfies Shaped, Desk(", 1);
     assert_ne!(src, SPEC);
     let l = run(&src, &same).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert!(l.findings.iter().any(|f| f.contains("warning: contract `Shaped` states no guarantee: a shape")), "{:?}", l.findings);
@@ -62,4 +62,21 @@ fn a_contract_with_no_guarantee_draws_a_warning_and_slot_types_do_not() {
     for slot in ["Incoming", "Outgoing"] {
         assert!(!l.human().contains(&format!("contract `{slot}`")), "{}", l.human());
     }
+}
+
+/// The old form, `Cancellable` over `Timeout` reading `o.set-for`, is now an error where the
+/// library is loaded: `Timeout` has no `set-for` (the library check now reads `extends K as k`
+/// in library files too, as it always did in specs).
+#[test]
+fn cancellable_over_timeout_reading_set_for_is_an_error() {
+    let old = |name: &str, t: String| {
+        if name != "time" {
+            return t;
+        }
+        t.replace("contract Cancellable(Key : Type, clock : Clock)\n  extends Timer(Key, clock) as o", "contract Cancellable(Key : Type)\n  extends Timeout(Key) as o")
+            .replace("Cancellable(t.Key, t.clock)", "Cancellable(t.Key)")
+            .replace("Cancellable(Key, clock)", "Cancellable(Key)")
+    };
+    let e = run(SPEC, &old).map(|_| ()).unwrap_err().join("\n");
+    assert!(e.contains("`o.set-for`: `Timeout`, which `Cancellable` extends as `o`, has no `set-for`"), "{e}");
 }

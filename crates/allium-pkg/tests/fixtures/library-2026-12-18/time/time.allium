@@ -212,9 +212,10 @@ contract Timeout(Key : Type)
     <placeholder: fires(k) happens only after a set(k), at most once per set(k)>
 end
 
--- A firing that never follows a cancel with no set between.
-contract Cancellable(Key : Type)
-  extends Timeout(Key) as o
+-- A firing that never follows a cancel with no set between. Over `Timer`, whose `set-for` it reads (corrected
+-- 2026-12-19, C5: over `Timeout` it named an input `Timeout` lacks, unseen until library files were checked for it).
+contract Cancellable(Key : Type, clock : Clock)
+  extends Timer(Key, clock) as o
 
   guarantee never-fires-after-cancel :
     Key |> all(k -> merge([o.heard, o.fired]) |> all(e -> match e
@@ -310,7 +311,6 @@ end
 
 -- A timeout in its user's own event loop: a cancel always stops it.
 component LoopTimeout extends AnyTimeTimeout as a
-  satisfies Cancellable(a.Key)
   asserts cancel-wins : never(a.escapes-cancel)
 end
 
@@ -376,7 +376,7 @@ end
 
 -- A timer that reads the design's own clock and stops on cancel.
 component FaithfulTimer extends ClockTimer as t
-  satisfies Timer(t.Key, t.clock), Cancellable(t.Key)
+  satisfies Timer(t.Key, t.clock), Cancellable(t.Key, t.clock)
   asserts cancel-wins : never(t.escapes-cancel)
   asserts reads-its-own-clock : never(t.own-clock-runs-ahead)
 end
@@ -385,7 +385,7 @@ end
 -- waits until every key due by more than `lateness` has fired, so it holds back only its own time. Its ticks agree
 -- with `clock` only by the clock's promise. It is never lost and a cancel always stops it.
 component PromptTimer(Key : Type, clock : Clock, lateness : Natural)
-  satisfies Timeout(Key), Cancellable(Key), Prompt(Key, clock, lateness)
+  satisfies Timeout(Key), Cancellable(Key, clock), Prompt(Key, clock, lateness)
 
   state due(k : Key) : Ticks? := none
   state now : Ticks := 0

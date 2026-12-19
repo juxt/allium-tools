@@ -1568,6 +1568,26 @@ pub(crate) fn extension_aliases(spec: &mut Spec, libs: &mut [LibraryFile]) -> Ve
     errors
 }
 
+/// The `extends K as k` check (S-11) on each library file, against every library loaded: a
+/// library is a file like any other (scoping stock-take SC-6), so `o.set-for` in a contract
+/// extending `Timeout as o`, which has no `set-for`, is an error there too (it went unseen in
+/// `time`'s `Cancellable` until 2026-12-19, C5).
+pub(crate) fn library_aliases(libs: &[LibraryFile]) -> Vec<(String, ElabError)> {
+    let comps: HashMap<String, &Component> = libs
+        .iter()
+        .flat_map(|l| l.spec.items.iter())
+        .filter_map(|i| if let Item::Component(c) = i { Some((c.name.text.clone(), c)) } else { None })
+        .collect();
+    let mut out = Vec::new();
+    for l in libs {
+        let mut spec = l.spec.clone();
+        for e in read_aliases(&mut spec, &comps) {
+            out.push((l.path.clone(), e));
+        }
+    }
+    out
+}
+
 fn read_aliases(spec: &mut Spec, comps: &HashMap<String, &Component>) -> Vec<ElabError> {
     let mut errors = Vec::new();
     for item in &mut spec.items {
