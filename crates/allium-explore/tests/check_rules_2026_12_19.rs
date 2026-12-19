@@ -96,8 +96,31 @@ fn a_library_model_with_a_todo_is_an_error() {
     assert!(e.contains("Using a library whose model contains a `todo` is an error"), "{e}");
 }
 
+/// The same with the surface's `todo`, in a step and in state. Written bare: the surface reads no
+/// quoted note yet (`todo("...")` comes with the surface clean-up, night plan item 6).
+#[test]
+fn a_library_model_with_todo_in_a_step_or_state_is_an_error() {
+    let step = |name: &str, t: String| if name == "network" { t.replacen("then up := false", "then up := todo", 1) } else { t };
+    let e = errors(WORKER, &step);
+    assert!(e.contains("uses `CrashingHost` (library network, version 6), whose model is not complete: it contains `todo`"), "{e}");
+    let state = |name: &str, t: String| if name == "network" { t.replacen("state up : Boolean := true", "state up : Boolean := todo", 1) } else { t };
+    let e = errors(WORKER, &state);
+    assert!(e.contains("uses `CrashingHost` (library network, version 6), whose model is not complete: it contains `todo`"), "{e}");
+}
+
+/// A free-standing note among a model's members is not a step, state or definition: the spec
+/// runs, and the note is listed as not elaborated.
+#[test]
+fn a_free_standing_note_in_a_library_model_is_listed_not_refused() {
+    let note = |name: &str, t: String| if name == "network" { t.replacen("  state up : Boolean := true\n", "  state up : Boolean := true\n  <placeholder: a host that loses power is not modelled>\n", 1) } else { t };
+    let l = run_in(WORKER, &note, 4).unwrap_or_else(|e| panic!("{e}"));
+    let listed = l.split("== not elaborated (nothing silent) ==").nth(1).unwrap().split("\n==").next().unwrap();
+    assert!(listed.contains("a host that loses power is not modelled"), "{l}");
+}
+
 /// Race-gallery 01 as of 2026-12-12 uses Kafka-3-7-1 version 2, whose `leader-changes` has a
-/// placeholder among its effects: refused, where it was checked before.
+/// placeholder among its effects: read now, it is refused. Its dated tests read it as before the
+/// rule (`models_before_the_todo_rule`), so their ground truth stands.
 #[test]
 fn race_01_on_kafka_2_is_refused() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");

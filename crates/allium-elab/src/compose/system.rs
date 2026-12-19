@@ -142,6 +142,49 @@ fn sequence_message(t: &TypeExpr) -> Option<String> {
 /// question 2): placement is a library function at the deployment. Read only to say so.
 const WITHDRAWN_PLACEMENT_LABEL: &str = "fails-with";
 
+static BEFORE_THE_TODO_RULE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Read library models as they were read before the rule that a library model containing a
+/// `todo` is an error (decided 2026-12-18): only for the dated fixtures written before it (race
+/// gallery 01 and 04 on Kafka-3-7-1 version 2, 2026-12-12), whose ground truth stands, as
+/// allium-pkg's `seed_published_before_the_placeholder_rule` does for publishing. For the whole
+/// process, from the call on.
+pub fn models_before_the_todo_rule() {
+    BEFORE_THE_TODO_RULE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `todo`, or `todo(...)` with its note, in a printed member (the surface's spelling of "not yet
+/// written", decided 2026-12-18), as written, where there is one.
+fn todo_call(t: &str) -> Option<String> {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '-' || ch == '_';
+    let mut from = 0;
+    while let Some(k) = t[from..].find("todo") {
+        let at = from + k;
+        let after = t[at + 4..].chars().next();
+        if t[..at].chars().next_back().is_none_or(|ch| !ident(ch)) && after.is_none_or(|ch| !ident(ch)) {
+            if after != Some('(') {
+                return Some("todo".to_string());
+            }
+            let mut depth = 0usize;
+            for (j, ch) in t[at..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(t[at..at + j + 1].to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Some(t[at..].to_string());
+        }
+        from = at + 4;
+    }
+    None
+}
+
 /// The message for the withdrawn label.
 fn withdrawn_placement(call: &Expr) -> String {
     format!(
@@ -1059,6 +1102,9 @@ impl<'a> Design<'a> {
     /// each library component the design runs, and of every extension it is bound as; a
     /// component written in the spec is the author's own draft, reported as such elsewhere.
     fn library_models_complete(&mut self) {
+        if BEFORE_THE_TODO_RULE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let mut reported: BTreeSet<String> = BTreeSet::new();
         let insts: Vec<Inst<'a>> = self.instances.values().cloned().collect();
         for i in insts {
@@ -1075,7 +1121,8 @@ impl<'a> Design<'a> {
                 // listed as not elaborated, as before (which counts is for the authority).
                 let Some((m, text)) = c.members.iter().filter(|m| matches!(m, Member::Action(_) | Member::State(_) | Member::Definition(_) | Member::Supply(_))).find_map(|m| {
                     let t = printer::member(m);
-                    t.find("<placeholder:").map(|at| (m, t[at..].split_inclusive('>').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")))
+                    let gap = t.find("<placeholder:").map(|at| t[at..].split_inclusive('>').next().unwrap_or("").to_string()).or_else(|| todo_call(&t));
+                    gap.map(|g| (m, g.split_whitespace().collect::<Vec<_>>().join(" ")))
                 }) else {
                     continue;
                 };

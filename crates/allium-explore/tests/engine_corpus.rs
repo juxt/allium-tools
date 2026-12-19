@@ -75,6 +75,8 @@ fn plain(libs: Vec<LibrarySource>) -> Options {
 
 /// Every specimen of the corpus.
 pub fn specimens() -> Vec<Specimen> {
+    // Every specimen here was written before the rule that a library model with a `todo` is an error (2026-12-18): read as then.
+    allium_elab::compose::system::models_before_the_todo_rule();
     let evening = |names: &[&str]| libraries("library-2026-12-12-evening", names);
     let d11 = || libraries("library-2026-12-11", &["log", "kafka-3-7-1", "store"]);
     let race04 = |file: &str| Specimen {
@@ -121,6 +123,8 @@ pub fn specimens() -> Vec<Specimen> {
 }
 
 pub fn specimen(name: &str) -> Specimen {
+    // Every specimen here was written before the rule that a library model with a `todo` is an error (2026-12-18): read as then.
+    allium_elab::compose::system::models_before_the_todo_rule();
     specimens().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no specimen {name}"))
 }
 
@@ -305,7 +309,6 @@ fn the_corpus_reproduces_the_intake_of_2026_12_11() {
 }
 
 #[test]
-#[ignore = "Kafka-3-7-1 version 2 has todos in its steps: using it is an error since 2026-12-18 (a library model with a todo); see check_rules_2026_12_19"]
 fn the_corpus_reproduces_race_01() {
     check_against_corpus("race-01");
 }
