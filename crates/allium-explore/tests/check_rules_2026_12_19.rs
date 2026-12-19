@@ -197,3 +197,40 @@ fn a_definition_with_parameters_is_a_recipe() {
     assert_eq!(domains.len(), 2, "{l}");
 }
 
+// ---- Rule 4: a deadline in the promiser's own events -------------------------------------------
+
+const SPEC_04: &str = include_str!("fixtures/2026-12-17/04-queues-core.allium");
+const QUEUES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18-queues");
+
+fn ledger_04(steps: u32) -> String {
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(QUEUES).unwrap() {
+        let d = entry.unwrap().path();
+        let name = d.file_name().unwrap().to_string_lossy().to_string();
+        let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
+        let m = LibraryManifest::parse("allium.library", &manifest).unwrap();
+        let file = d.join(format!("{name}.allium"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    let imports = Loaded { project: PathBuf::from(QUEUES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries };
+    let mut scope = Scope { state_cap: 5_000_000, ..Scope::default() };
+    scope.jobs = Some(4);
+    let options = Options { scope, imports: Some(imports), no_recheck: true, ..Options::default() };
+    let req = Request { scope: Some("fast".into()), overrides: allium_explore::ledger::Overrides { steps: Some(steps), ..Default::default() }, asked: vec![format!("--steps {steps}")], ..Request::default() };
+    run_with(SPEC_04, &options, &req).map(|l| l.human()).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+}
+
+/// Specimen 04's desk counts "within 2 sends" in its own sends (2026-12-18, cold review Q3): that
+/// its frame advances is a named assumption of the claim, shown with the run in which the desk
+/// stops sending, not a line of its own; and the tool says so.
+#[test]
+fn a_deadline_in_the_promisers_own_events_is_an_assumption_of_the_claim() {
+    let l = ledger_04(5);
+    assert!(!l.contains("answered-or-given-up: frame advances"), "{l}");
+    assert!(l.contains("without the frame of `answered-or-given-up` advances: these events keep coming, `desk`'s own"), "{l}");
+    assert!(l.contains("`answered-or-given-up` counts its deadline in the promiser's own events"), "{l}");
+    let watch = l.split("worth monitoring in production").nth(1).unwrap_or_else(|| panic!("{l}"));
+    assert!(watch.contains("the frame of `answered-or-given-up` advances"), "{l}");
+}

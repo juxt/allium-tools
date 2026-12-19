@@ -2162,6 +2162,49 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         entries.push(ClaimEntry { kind: kind.into(), contract, private: false, owner: owner_text, name: name.clone(), text, cells: vs, word: None, lines: vec![line] });
         claim_names.push((name.clone(), ClaimRole::Guarantee));
     }
+    // A deadline counted in the promiser's own events (decided 2026-12-18, cold review Q3): that
+    // its frame advances is a named assumption of the claim, shown with the run that breaks it
+    // (the promiser stops counting), not a line of its own; and the tool warns.
+    let mut own_frame_findings: Vec<String> = Vec::new();
+    {
+        let mut own: Vec<(String, String)> = Vec::new();
+        for d in &designs {
+            let Some(c) = d.composition() else { continue };
+            let mut xs: Vec<(&String, &String)> = c.basis.own_frames.iter().collect();
+            xs.sort();
+            for (r, w) in xs {
+                if !own.iter().any(|(x, _)| x == r) {
+                    own.push((r.clone(), w.clone()));
+                }
+            }
+        }
+        for (r, words) in own {
+            let Some(live_name) = designs.iter().find_map(|d| d.model.live.iter().find(|l| l.response.as_deref() == Some(r.as_str())).map(|l| l.name.clone())) else { continue };
+            let (Some(li), Some(_)) = (entries.iter().position(|e| e.name == live_name), entries.iter().position(|e| e.name == r)) else { continue };
+            let live = entries.remove(li);
+            claim_names.retain(|(n, _)| n != &live_name);
+            let ri = entries.iter().position(|e| e.name == r).unwrap();
+            let e = &mut entries[ri];
+            for v in e.cells.iter_mut() {
+                let lv = live.cells.iter().find(|x| x.cell == v.cell);
+                let (run, without) = match lv {
+                    Some(x) if x.word == Word::FailsLoop => (x.trace.clone(), format!("the frame stops advancing: {} ({})", x.bound, x.search)),
+                    Some(x) => (None, format!("{}: {}", x.word.text(), x.search)),
+                    None => (None, "not checked in this cell".into()),
+                };
+                v.breaking.push(Breaking { assumption: words.clone(), run, without });
+                if !v.assuming.contains(&words) {
+                    v.assuming.push(words.clone());
+                }
+                if v.word == Word::Holds {
+                    v.word = Word::HoldsAssuming;
+                }
+            }
+            own_frame_findings.push(format!(
+                "`{r}` counts its deadline in the promiser's own events: it is kept only while those events keep coming, so the claim reads as assuming they do, shown with the run in which they stop (decided 2026-12-18)"
+            ));
+        }
+    }
     // Probabilities (2026-12-13): exact, over every state reachable within the bound, the least
     // and greatest over schedulers.
     let mut prob_names: Vec<String> = Vec::new();
@@ -2299,7 +2342,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         claim_names.push((name, ClaimRole::Guarantee));
     }
     // Everything recorded instead of elaborated, assumed or found, across designs.
-    let mut findings = Vec::new();
+    let mut findings = own_frame_findings;
     let mut assumed = Vec::new();
     let mut seen_notes: Vec<(String, Vec<String>)> = Vec::new();
     for d in &designs {
@@ -3227,7 +3270,7 @@ impl Ledger {
                 let name = if self.cells.len() > 1 { format!("{} ({})", e.name, v.cell.values().join(", ")) } else { e.name.clone() };
                 let steps = v.trace.as_ref().map(|t| t.len.to_string()).unwrap_or_else(|| "-".into());
                 // A search verdict an assumption carries (R1): "no violation within, assuming".
-                let word = if !matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed) && v.breaking.iter().any(|b| b.run.is_some()) { format!("{}, assuming", v.word.text()) } else { v.word.text().to_string() };
+                let word = if !matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed | Word::Fails | Word::FailsLoop | Word::Refuted) && v.breaking.iter().any(|b| b.run.is_some()) { format!("{}, assuming", v.word.text()) } else { v.word.text().to_string() };
                 rows.push([name, word, steps]);
             }
         }

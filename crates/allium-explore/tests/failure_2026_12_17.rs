@@ -132,7 +132,8 @@ fn the_crash_is_the_members_own_handler() {
             "idempotent no violation within -",
             "debited-at-most-once no violation within -",
             "same-key-same-answer no violation within -",
-            "answered-or-given-up: frame advances fails (model): a run ending in a loop 1",
+            // Its frame is the desk's own sends: that the frame advances is an assumption of the
+            // claim, no longer a line of its own (decided 2026-12-18, cold review Q3).
             "20231712 states over 72 explorations",
         ]
     );

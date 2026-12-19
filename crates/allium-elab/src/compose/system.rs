@@ -772,6 +772,8 @@ type NarrowedWhen = (Vec<String>, Expr);
 struct Merged {
     state: String,
     sum: String,
+    /// The component whose own events it holds, in that component's order.
+    order: String,
     /// Each source: its state, its constructor in the sum, its message type.
     sources: Vec<(String, String, String)>,
 }
@@ -3263,7 +3265,7 @@ impl<'a> Design<'a> {
             printer::expr(e),
             crate::system::and_list(&views.iter().map(|(_, v)| format!("`{}`", v.shown)).collect::<Vec<_>>())
         ));
-        let m = Merged { state, sum, sources };
+        let m = Merged { state, sum, order, sources };
         self.merges.push(m.clone());
         Some(m)
     }
@@ -3526,6 +3528,7 @@ impl<'a> Design<'a> {
                 }
             };
             self.basis.responses.insert(name.to_string(), format!("frame: {frame_text}; bound: {} advances; an obligation starts at each message matching `{}` and is answered by a later one matching `{}`", shown(&frame.1), written(trigger), written(outcomes)));
+            self.own_frame(name, owner, view, &frame_text);
             let premise = with_premise(waiting.clone());
             let goal = ex(ExprKind::Not(Box::new(waiting)), span);
             self.loop_check(name, contract, owner, body, close(premise, &binders), close(goal, &binders), span);
@@ -3570,6 +3573,20 @@ impl<'a> Design<'a> {
         ));
         self.loop_check(name, contract, owner, body, close(waiting.clone(), &typed), close(answered, &typed), span);
         close(apply_e("$within", vec![waiting, elapsed, frame.1.clone()], span), &typed)
+    }
+
+    /// A deadline counted in the promiser's own events (decided 2026-12-18, cold review Q3):
+    /// allowed, and that its frame advances becomes a named assumption of the claim ("these events
+    /// keep coming"), shown with the run that breaks it, not a line of its own. Read where the
+    /// view is a merge of the promiser's own events (its order); a view another component's
+    /// events advance is left as before.
+    fn own_frame(&mut self, name: &str, owner: &str, view: &Expr, frame_text: &str) {
+        let shown = printer::expr(view);
+        let Some(m) = self.merges.iter().find(|m| m.state == shown) else { return };
+        if m.order != owner {
+            return;
+        }
+        self.basis.own_frames.insert(name.to_string(), format!("the frame of `{name}` advances: these events keep coming, `{owner}`'s own ({frame_text})"));
     }
 
     /// `probability(C) <= r` with one argument (provisional, 2026-12-13): the probability that a
