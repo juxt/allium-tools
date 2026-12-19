@@ -362,3 +362,31 @@ fn proving_time_from_the_record_is_measured() {
     assert!(e.record.notes.iter().all(|n| n.kind == Kind::Same));
     eprintln!("proving by search {searched:?}; from the record {replayed:?}");
 }
+
+/// The proof record is keyed by a 64-bit checksum, not a cryptographic hash, because nothing in
+/// it is trusted (soundness hardening, 2026-12-19): a cached term goes through the kernel before it
+/// is used. Here every fact's fingerprint still matches, but one obligation's cached term is
+/// another obligation's proof. The kernel must refuse it, and the obligation must not be
+/// discharged by that term.
+#[test]
+fn a_recorded_term_is_never_accepted_without_the_kernel() {
+    let mut entries = first_record();
+    assert!(entries.len() >= 2, "the test needs two recorded obligations");
+    let wrong = entries.iter().find(|x| x.term.is_some()).unwrap().clone();
+    let target = entries.iter_mut().find(|x| x.obligation != wrong.obligation && x.term.is_some() && x.term != wrong.term).expect("another obligation with another term");
+    target.term = wrong.term.clone();
+    let headline = target.obligation.clone();
+    let bogus = allium_kernel::format::print_term(&allium_elab::record::codec::decode(wrong.term.as_deref().unwrap()).unwrap(), &[]);
+
+    let mut e = design(&spec(), DUAL).unwrap();
+    e.record = recorded(entries);
+    let v = prove(&mut e, &["same-key-same-answer"]).remove(0);
+    // Whatever discharged the obligation, it was not the swapped term.
+    for (h, value) in declared(&e, &v) {
+        if h == headline {
+            assert_ne!(value, bogus, "{h}: the swapped term was accepted");
+        }
+    }
+    let notes: Vec<String> = e.record.notes.iter().filter(|n| n.obligation == headline).map(|n| n.line()).collect();
+    assert!(!notes.is_empty() && notes.iter().all(|l| !l.contains("replays as recorded")), "{notes:?}");
+}
