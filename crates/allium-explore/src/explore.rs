@@ -1037,6 +1037,12 @@ fn run_all(main: &mut Worker, plan: &Plan, items: &[usize], helpers: Option<&Hel
                     return;
                 }
                 drop(waited);
+                // A rebuild cannot be cut short, and the run waits for it: start one only where
+                // an instance is left to take and it can finish before the time cap (a re-check's
+                // cap was overrun by a whole rebuild, 2026-12-19).
+                if next.load(Ordering::Relaxed) >= items.len() || Instant::now() + helpers.cost >= plan.deadline {
+                    return;
+                }
                 let model = match (helpers.rebuild)() {
                     Ok(model) if model.fingerprint() == fingerprint => model,
                     Ok(_) => {
