@@ -258,7 +258,10 @@ impl Elaborated {
     /// all checked by the kernel.
     pub fn check_proofs(&mut self, file: &ProofFile, guarantees: &[&str]) -> Result<Vec<Verdict>, String> {
         let (cfg, opens, covers) = self.cell(file)?;
-        let tag = self.core.env.names().len();
+        // Which run of the proofs in this elaboration: a count, not the size of the environment,
+        // so the names of proofs do not move when the spec grows elsewhere (night plan item 24).
+        let tag = self.proof_runs;
+        self.proof_runs += 1;
         // Lemmas.
         for (name, ty, proof, line) in &file.lemmas {
             let alias = self.alias_owned();
@@ -384,7 +387,8 @@ impl Elaborated {
         for o in &info.obligations {
             let ob = self.obligations[*o].clone();
             if !done.contains_key(o) {
-                let name = format!("{}.proof.{tag}.{o}", self.component);
+                let stem = ob.kname.split_once(".obligation.").map_or_else(|| o.to_string(), |(_, s)| s.to_string());
+                let name = format!("{}.proof.{tag}.{stem}", self.component);
                 let stmt = core::app(core::cnst(&ob.kname), cfg.clone());
                 let target = self.core.pis(opens, stmt);
                 let how = match file.proofs.iter().find(|(h, _, _)| *h == ob.headline) {

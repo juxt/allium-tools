@@ -203,6 +203,8 @@ pub struct Elaborated {
     /// The proof searches run, by their budgets in words, with how many ran with each (night plan
     /// item 40, H9).
     pub budgets: std::collections::BTreeMap<String, u64>,
+    /// How many times the proofs were checked in this elaboration (names each run's proofs).
+    pub proof_runs: usize,
 }
 
 /// Proof searches that found nothing, keyed so that a hit can only stand for the same search on
@@ -449,6 +451,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
         record: record::Book::default(),
         failed: FailedProofs::default(),
         budgets: std::collections::BTreeMap::new(),
+        proof_runs: 0,
         proof_hows: HashMap::new(),
         open_reads: HashMap::new(),
         engine: engine::EngineSettings::default(),

@@ -454,7 +454,7 @@ impl<'s> Elab<'s> {
                 let stmt = self.claim_at(&c.name, core::cnst(&self.k("start")));
                 let stmt = self.core.pis(&asm, stmt);
                 let headline = format!("{} holds initially", crate::pending::claim_words(&c.name));
-                let o = self.add_obligation(c, headline, details_common.clone(), stmt, None);
+                let o = self.add_obligation(c, "initially", headline, details_common.clone(), stmt, None);
                 mine.insert(0, obligations.len());
                 obligations.push(o);
             }
@@ -496,7 +496,7 @@ impl<'s> Elab<'s> {
                     Origin::Environment(_) => format!("environment step `{}`", t.signature),
                 };
                 let headline = format!("{what} preserves {}", crate::pending::claim_words(&c.name));
-                let o = self.add_obligation(c, headline, details, stmt, Some(k));
+                let o = self.add_obligation(c, &t.signature, headline, details, stmt, Some(k));
                 mine.insert(1 + k, obligations.len());
                 obligations.push(o);
             }
@@ -660,15 +660,18 @@ impl<'s> Elab<'s> {
         Some((name, Some(in_claim)))
     }
 
-    fn add_obligation(&mut self, c: &ClaimInfo, headline: String, details: Vec<String>, stmt: Ex, step: Option<usize>) -> Obligation {
-        let n = self
-            .core
-            .env
-            .names()
-            .iter()
-            .filter(|x| x.as_str().starts_with(&format!("{}.obligation.{}.", self.comp, c.name)))
-            .count();
-        let kname = format!("{}.obligation.{}.{}", self.comp, c.name, n + 1);
+    /// An obligation of claim `c`, named after the claim and the step that raises it (`stem`:
+    /// `initially`, or the step's signature), never after its position, so a stored proof that
+    /// mentions it survives edits elsewhere in the spec (night plan item 24, after Rattle's
+    /// stable obligation names). Two steps that read the same in a name are told apart by a count.
+    fn add_obligation(&mut self, c: &ClaimInfo, stem: &str, headline: String, details: Vec<String>, stmt: Ex, step: Option<usize>) -> Obligation {
+        let base = format!("{}.obligation.{}.{}", self.comp, c.name, kernel_word(stem));
+        let mut kname = base.clone();
+        let mut n = 1;
+        while self.core.env.get(&allium_kernel::Name::new(&kname)).is_some() {
+            n += 1;
+            kname = format!("{base}~{n}");
+        }
         let settings = core::cnst(&self.k(&self.settings_name));
         let value = self.core.lam(self.cfg_local, stmt);
         let ty = self.core.arrow(settings, core::prop());
@@ -1010,4 +1013,20 @@ pub(crate) fn describe(t: &Transition) -> String {
         Origin::Action | Origin::With(_) => format!("action `{}`", t.name),
         Origin::Environment(_) => format!("environment step `{}`", t.name),
     }
+}
+
+/// Text as one word of a kernel name: the kernel's format ends a name at white space, a
+/// parenthesis or `;`, so each run of those becomes one `-`.
+pub(crate) fn kernel_word(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_whitespace() || matches!(ch, '(' | ')' | ';') {
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_matches('-').to_string()
 }
