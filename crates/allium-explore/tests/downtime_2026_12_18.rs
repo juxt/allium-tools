@@ -6,8 +6,8 @@
 //!
 //! The library says what stops and what starts a component (`on crash stops`, `on recover
 //! starts`, network 6; spelling provisional), and the tool reads it by no name (PRIN-14). On
-//! race-gallery network 6 and time 9 (tool fixture `allium-pkg/tests/fixtures/library-2026-12-18`),
-//! and queue 3 with network 6 (`library-2026-12-14`).
+//! race-gallery network 6 and time 9 (tool fixture `allium-pkg/tests/fixtures/library-2026-12-18`);
+//! its queue test on the core queue (2026-12-19).
 
 use allium_explore::instance::Scope;
 use allium_explore::ledger::{run_with, Options, Request};
@@ -16,7 +16,6 @@ use allium_pkg::{Loaded, LoadedLibrary};
 use std::path::PathBuf;
 
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
-const WITH_QUEUES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-14");
 
 fn loaded(dir: &str, edit: &dyn Fn(&str, String) -> String) -> Loaded {
     let mut libraries = Vec::new();
@@ -156,12 +155,16 @@ fn no_name_of_stopping_or_starting_is_known_to_the_tool() {
 /// (the receiver is never started again); a bounded queue fills and refuses more.
 #[test]
 fn messages_for_a_stopped_component_wait_in_its_queue() {
-    let src = "import queue refer [Queue, QueueIn, QueueOut, FifoQueue]
-import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+    // Migrated 2026-12-19 to the core queue (the library queue withdrawn 2026-12-18). A full core
+    // queue takes nothing more: the send waits, so with the receiver down for good the sender is
+    // stuck, which the deadlock check reports (decided 2026-12-18: "a bounded queue with no
+    // reader fills and its sender waits"). Under the library queue (drop-newest) the full queue
+    // refused the note instead.
+    let src = "import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 
 type Note = note(n : Natural)
 
-component Sender(out : QueueIn(Note))
+component Sender(out : Outgoing(Note))
   state sent : Natural := 0
 
   action send
@@ -172,11 +175,11 @@ component Sender(out : QueueIn(Note))
   end
 end
 
-component Receiver(inbox : QueueOut(Note)) satisfies Crashable
+component Receiver(inbox : Incoming(Note)) satisfies Crashable
   state crashed : Boolean := false
   state after-crash : Boolean := false
 
-  on inbox.deliver
+  on inbox.receive
     note(_) -> after-crash := after-crash or crashed
   end
 
@@ -187,7 +190,7 @@ component Receiver(inbox : QueueOut(Note)) satisfies Crashable
   guarantee nothing-after-crash : after-crash == false
 end
 
-component System(notes : FifoQueue(Note), host : Host)
+component System(notes : Queue(Note), host : Host)
   sender = Sender(out := notes)
   receiver = Receiver(inbox := notes) |> fails-with(host)
 end
@@ -196,14 +199,13 @@ given site : Site
 
 def machine = CrashingHost(site)
 
-def production = System(notes := Queue(Note, capacity := bounded(1), full := drop-newest, delivery := push), host := machine)
+def production = System(notes := queue(Note, capacity := bounded(1)), host := machine)
 ";
-    let l = ledger_in(WITH_QUEUES, src, &same, 6);
+    let l = ledger(src, 6);
     assert!(verdict(&l, "receiver.nothing-after-crash").starts_with("receiver.nothing-after-crash no violation within"), "{l}");
-    // The sender carried on and the full queue refused a note: that step occurs.
-    let occurs = l.split("== does every step occur? ==").nth(1).unwrap_or_else(|| panic!("{l}"));
-    let full = occurs.lines().find(|x| x.contains("sender.send") && x.contains("is full")).unwrap_or_else(|| panic!("{occurs}"));
-    assert!(full.contains("occurs in every cell"), "{full}");
+    // The sender carried on until the queue was full, then waits for a receiver that never
+    // comes back.
+    assert!(verdict(&l, "deadlock-free").starts_with("deadlock-free fails 2"), "{l}");
 }
 
 /// A clock a stopped component listens to keeps ticking: the stopped component misses its ticks
