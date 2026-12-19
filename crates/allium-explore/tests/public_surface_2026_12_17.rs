@@ -42,6 +42,6 @@ fn a_contracts_state_is_labelled_a_description() {
 #[test]
 fn a_component_is_not_a_contract() {
     let e = contract_surface(&files(), "PromptTimer").unwrap_err();
-    assert!(e.contains("`PromptTimer` (time.allium) is a component, not a contract: what it promises is what the contracts it satisfies publish (`Timeout(Key)`, `Cancellable(Key)`, `Prompt(Key, clock, lateness)`)"), "{e}");
+    assert!(e.contains("`PromptTimer` (time.allium) is a component, not a contract: what it promises is what the contracts it satisfies publish (`Timeout(Key)`, `Cancellable(Key, clock)`, `Prompt(Key, clock, lateness)`)"), "{e}");
     assert!(contract_surface(&files(), "Nothing").unwrap_err().contains("no contract `Nothing`"));
 }
