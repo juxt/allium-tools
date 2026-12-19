@@ -177,7 +177,7 @@ def run = scope(sizes := {{ Payment: {payments} }}, depth := {depth})
 }
 
 fn options() -> Options {
-    Options { scope: Scope { state_cap: 5_000_000, ..Scope::default() }, proofs: vec![], libraries: vec![], imports: None, record: None, no_recheck: false }
+    Options { scope: Scope { state_cap: 5_000_000, ..Scope::default() }, ..Options::default() }
 }
 
 pub fn ledger(src: &str) -> Ledger {
