@@ -39,6 +39,7 @@ dependencies = [
  "allium-pkg",
  "allium-surface",
  "num-bigint",
+ "num-integer",
  "num-rational",
  "num-traits",
 ]

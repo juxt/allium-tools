@@ -248,6 +248,69 @@ impl Num for BigRational {
     }
 }
 
+/// The backward induction in whole numbers, where u128 fractions overflow: every weight is
+/// written over one common denominator `D` (the least common multiple of the weights'), so the
+/// values with `k` steps left are whole numbers over `D^k` and each step is a sum of products,
+/// with no greatest common divisor computed until the end. Exact, and much cheaper than
+/// arbitrary-precision fractions, which reduce at every addition (2026-12-19: 55 s against the
+/// whole numbers' few seconds on 42 258 states at odds of 1/1000).
+fn induce_scaled(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> (Exact, Exact) {
+    let mut d = BigInt::from(1);
+    for acts in actions {
+        for a in acts {
+            for (_, q) in a {
+                let qd = BigInt::from(q.d);
+                let g = num_integer::Integer::gcd(&d, &qd);
+                d = &d / &g * qd;
+            }
+        }
+    }
+    let scaled: Vec<Vec<Vec<(u32, BigInt)>>> = actions
+        .iter()
+        .map(|acts| acts.iter().map(|a| a.iter().map(|(t, q)| (*t, BigInt::from(q.n) * (&d / BigInt::from(q.d)))).collect()).collect())
+        .collect();
+    let n = at.len();
+    let one = BigInt::from(1);
+    let zero = BigInt::from(0);
+    let mut lo: Vec<BigInt> = at.iter().map(|&b| if b { one.clone() } else { zero.clone() }).collect();
+    let mut hi = lo.clone();
+    // The denominator of the values so far: D^k.
+    let mut den = one.clone();
+    for k in 1..=steps {
+        let mut lo2: Vec<BigInt> = lo.iter().map(|x| x * &d).collect();
+        let mut hi2: Vec<BigInt> = hi.iter().map(|x| x * &d).collect();
+        for s in 0..n {
+            if at[s] || depth[s] + k > steps {
+                continue;
+            }
+            let acts = &scaled[s];
+            if acts.is_empty() {
+                continue;
+            }
+            let mut best: Option<(BigInt, BigInt)> = None;
+            for a in acts {
+                let (mut l, mut h) = (zero.clone(), zero.clone());
+                for (to, w) in a {
+                    l += w * &lo[*to as usize];
+                    h += w * &hi[*to as usize];
+                }
+                best = Some(match best {
+                    None => (l, h),
+                    Some((bl, bh)) => (if l < bl { l } else { bl }, if bh < h { h } else { bh }),
+                });
+            }
+            let (l, h) = best.unwrap();
+            lo2[s] = l;
+            hi2[s] = h;
+        }
+        lo = lo2;
+        hi = hi2;
+        den *= &d;
+    }
+    let exact = |x: &BigInt| Num::exact(BigRational::new(x.clone(), den.clone()));
+    (exact(&lo[0]), exact(&hi[0]))
+}
+
 /// Backward induction over `steps` steps from the states where the event holds: the least and
 /// greatest probability, over schedulers, of reaching one from the start.
 fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> R<(Exact, Exact)> {
@@ -421,7 +484,7 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
         // Backward induction: the value with k steps left, from k = 0 up; in u128 fractions,
         // again in big ones where a value outgrows them (never rounded).
         let (min, max) = match induce::<Q>(&at, &depth, &actions, steps) {
-            Err(e) if e == TOO_BIG => induce::<BigRational>(&at, &depth, &actions, steps)?,
+            Err(e) if e == TOO_BIG => induce_scaled(&at, &depth, &actions, steps),
             r => r?,
         };
         out.push(Range { min, max });
