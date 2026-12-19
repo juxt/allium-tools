@@ -149,7 +149,7 @@ end
         // The call form (one designed component, bound at the deployment), where the
         // contracts a spec loads are checked against PRIN-9.
         let call = SPEC[..SPEC.find("component Sys").unwrap()].to_string() + "def production = Counter(t := Damped(start := 2))\n";
-        run(&call, &opts)
+        run(&dated(&call), &opts)
     };
     // The call form stops later on its own rule (one component with a header); the contracts
     // must not be among the errors.

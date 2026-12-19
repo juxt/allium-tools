@@ -153,7 +153,7 @@ component Writer(out : Outgoing(Note))
 
   action write
     () -> when written < 1
-          then out.send(paid(1)),
+          then out.send(paid(1))
                written := written + 1
           end
   end

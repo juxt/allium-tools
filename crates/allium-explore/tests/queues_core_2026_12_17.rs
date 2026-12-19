@@ -291,7 +291,8 @@ fn a_component_looks_only_at_an_incoming_slot() {
 fn the_library_queue_is_withdrawn_in_a_current_file() {
     // `nested.allium` binds the library queue (`SteadyQueue`), read as of its surface line; the
     // same spec without that line is of the current surface, where the library queue is withdrawn.
-    let current: String = NESTED.lines().filter(|l| !l.contains("(surface: 2026-12-17)")).collect::<Vec<_>>().join("\n");
+    // Read as of 2026-12-18 (commas between effects still read), after the library queue's withdrawal.
+    let current: String = NESTED.lines().map(|l| if l.contains("(surface: 2026-12-17)") { "-- (surface: 2026-12-18)" } else { l }).collect::<Vec<_>>().join("\n");
     assert_ne!(current.trim_end(), NESTED.trim_end());
     let errs = run(&current).map(|_| ()).unwrap_err().join("\n");
     assert!(errs.contains("the library queue (`Queue`, `FifoQueue`, `delivery := push | pull`, `take`) is withdrawn (decided 2026-12-18)"), "{errs}");

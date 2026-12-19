@@ -1,7 +1,27 @@
 //! The core forms decided on 2026-12-16 (allium-rnd DECISIONS.md, core forms Q2 to Q10): each
 //! test states something the parser must do, and fails if it does otherwise.
 
-use allium_surface::{forms, parse, parse_with_recovery};
+use allium_surface::forms;
+
+/// Read in the surface of 2026-12-18, the one these specs are written in: commas between effects
+/// and guard conditions, `asserts` (withdrawn since, night plan item 6).
+fn dated<R>(f: impl FnOnce() -> R) -> R {
+    allium_surface::parser::reading_surface_of(allium_surface::parser::COMMA_SURFACE, f)
+}
+
+fn parse(src: &str) -> Result<allium_surface::ast::Spec, Vec<allium_surface::ParseError>> {
+    dated(|| allium_surface::parse(src))
+}
+
+fn parse_with_recovery(src: &str) -> allium_surface::Parsed {
+    dated(|| allium_surface::parse_with_recovery(src))
+}
+
+mod migrate {
+    pub fn migrate(src: &str, types: allium_surface::migrate::BinderTypes) -> Result<allium_surface::migrate::Migration, String> {
+        super::dated(|| allium_surface::migrate::migrate(src, types))
+    }
+}
 
 fn errors(src: &str) -> Vec<String> {
     parse_with_recovery(src).errors.iter().map(|e| e.to_string()).collect()
@@ -139,18 +159,18 @@ fn import_lists_are_lists() {
 fn the_migration_rewrites_each_old_form_reads_the_same_and_runs_once() {
     let old = "import queue refer Queue, QueueIn\n\nentity Payment(key : K)\n\ncomponent S(window : Natural, retry : R)\n  state answer(k : K) : A? = none\n  state recorded-at(k : K) : Natural? = none\n  state taken : Natural = 0\n\n  action forget(k)\n    when some(t) <- recorded-at(k), taken >= t + window\n    then answer(k) := none,\n         recorded-at(k) := none\n\n  guarantee g : every p. answer(key(p)) <> none implies taken = 1\nend\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n\ndef production = S(window: 8, retry: fixed(1))\n";
     let types = |n: &str, _: u32, _: u32| (n == "p").then(|| "Payment".to_string());
-    let m = allium_surface::migrate::migrate(old, &types).unwrap();
+    let m = migrate::migrate(old, &types).unwrap();
     assert_eq!(
         m.text,
         "import queue refer [Queue, QueueIn]\n\nentity Payment(key : K)\n\ncomponent S(window : Natural, retry : R)\n  state answer(k : K) : A? := none\n  state recorded-at(k : K) : Natural? := none\n  state taken : Natural := 0\n\n  action forget\n    k -> when recorded-at(k) |> any(t -> taken >= t + window)\n         then answer(k) := none,\n              recorded-at(k) := none\n         end\n  end\n\n  guarantee g : Payment |> all(p -> answer(p.key) != none implies taken == 1)\nend\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n  end\n\ndef production = S(window := 8, retry := fixed(1))\n"
     );
     assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
-    let again = allium_surface::migrate::migrate(&m.text, &types).unwrap();
+    let again = migrate::migrate(&m.text, &types).unwrap();
     assert_eq!(again.text, m.text);
     assert!(again.notes.is_empty());
     // A quantified name whose type the aid does not know is left to the author, listed.
     let none = |_: &str, _: u32, _: u32| None;
-    let e = allium_surface::migrate::migrate("component C\n  guarantee g : every q. q = q\nend\n", &none).unwrap_err();
+    let e = migrate::migrate("component C\n  guarantee g : every q. q = q\nend\n", &none).unwrap_err();
     assert!(e.contains("the type `q` ranges over is not known"), "{e}");
 }
 
@@ -240,7 +260,7 @@ fn extends_as_and_never_when_are_read_and_print_back() {
 fn the_migration_adds_no_end_to_a_match_already_closed() {
     let old = "def max(x : N, y : N) =\n  match x >= y\n    true  -> x\n    false -> y\n  end\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n\ndef g(x : N) = x <> 0\n";
     let none = |_: &str, _: u32, _: u32| None;
-    let m = allium_surface::migrate::migrate(old, &none).unwrap();
+    let m = migrate::migrate(old, &none).unwrap();
     assert_eq!(
         m.text,
         "def max(x : N, y : N) =\n  match x >= y\n    true  -> x\n    false -> y\n  end\n\ndef f(r : R) : Natural =\n  match r\n    none     -> 1\n    fixed(n) -> n + 1\n  end\n\ndef g(x : N) = x != 0\n"
@@ -258,12 +278,12 @@ fn the_migration_adds_no_end_to_a_match_already_closed() {
 fn the_migration_rewrites_old_handlers_and_typed_events() {
     let old = "contract RecordStore\n  type Slot\n  type Value(s : Slot)\n  on write(s : Slot, v : Value(s))\n  on append(r : Slot)\n  action hand(c : Slot, r : Slot)\n  action refused(r : Slot)\nend\n\ncomponent Memory satisfies RecordStore\n  state held(s : Slot) : Value(s)? = none\n  state n : Natural = 0\n\n  on write(s, v)\n    then held(s) := some(v),\n         n := n + 1\n\n  on crash\n    then every s. held(s) := none\n\n  on append(r) then ()\n\n  on hand(c, _)\n    then match held(c) = none\n           true  -> n := 0\n           false -> ()\nend\n";
     let types = |n: &str, _: u32, _: u32| (n == "s").then(|| "Slot".to_string());
-    let m = allium_surface::migrate::migrate(old, &types).unwrap();
+    let m = migrate::migrate(old, &types).unwrap();
     assert_eq!(
         m.text,
         "contract RecordStore\n  type Slot\n  type Value(s : Slot)\n  on write : (s : Slot, v : Value(s))\n  on append : Slot\n  action hand : (c : Slot, r : Slot)\n  action refused : Slot\nend\n\ncomponent Memory satisfies RecordStore\n  state held(s : Slot) : Value(s)? := none\n  state n : Natural := 0\n\n  on write\n    (s, v) -> held(s) := some(v),\n              n := n + 1\n  end\n\n  on crash\n    () -> Slot |> all(s -> held(s) := none)\n  end\n\n  on append r -> () end\n\n  on hand\n    (c, _) -> match held(c) == none\n                true  -> n := 0\n                false -> ()\n              end\n  end\nend\n"
     );
     assert!(errors(&m.text).is_empty(), "{:?}", errors(&m.text));
-    let again = allium_surface::migrate::migrate(&m.text, &types).unwrap();
+    let again = migrate::migrate(&m.text, &types).unwrap();
     assert_eq!(again.text, m.text);
 }

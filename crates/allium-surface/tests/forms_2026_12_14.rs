@@ -2,7 +2,21 @@
 //! 04): scopes as attributes, pattern guards, and the withdrawal of `deploy` and `emitted(...)`.
 
 use allium_surface::ast::{ExprKind, Item, Member};
-use allium_surface::{parse, parse_with_recovery, print};
+use allium_surface::print;
+
+/// Read in the surface of 2026-12-18, the one these specs are written in: commas between effects
+/// and guard conditions, `asserts` (withdrawn since, night plan item 6).
+fn dated<R>(f: impl FnOnce() -> R) -> R {
+    allium_surface::parser::reading_surface_of(allium_surface::parser::COMMA_SURFACE, f)
+}
+
+fn parse(src: &str) -> Result<allium_surface::ast::Spec, Vec<allium_surface::ParseError>> {
+    dated(|| allium_surface::parse(src))
+}
+
+fn parse_with_recovery(src: &str) -> allium_surface::Parsed {
+    dated(|| allium_surface::parse_with_recovery(src))
+}
 
 const SPECIMEN_04: &str = include_str!("../../allium-explore/tests/fixtures/as-written-2026-12-14/04-timeout-late-reply.allium");
 

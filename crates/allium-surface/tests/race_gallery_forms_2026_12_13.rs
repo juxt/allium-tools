@@ -4,7 +4,16 @@
 //! `match` that belongs to the list the match is in.
 
 use allium_surface::ast::*;
-use allium_surface::parse;
+
+/// Read in the surface of 2026-12-18, the one these specs are written in: commas between effects
+/// and guard conditions, `asserts` (withdrawn since, night plan item 6).
+fn dated<R>(f: impl FnOnce() -> R) -> R {
+    allium_surface::parser::reading_surface_of(allium_surface::parser::COMMA_SURFACE, f)
+}
+
+fn parse(src: &str) -> Result<allium_surface::ast::Spec, Vec<allium_surface::ParseError>> {
+    dated(|| allium_surface::parse(src))
+}
 
 fn spec(src: &str) -> Spec {
     parse(src).unwrap_or_else(|e| panic!("{e:?}"))

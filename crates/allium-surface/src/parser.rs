@@ -80,6 +80,11 @@ pub const COMMA_SURFACE: u32 = 20261218;
 /// current surface, `(surface: 2026-12-19)`.
 const COMMAS_WITHDRAWN_BY_DEFAULT: bool = false;
 
+/// Whether a file that declares no surface is read without the withdrawn forms (see above).
+pub fn commas_withdrawn_by_default() -> bool {
+    COMMAS_WITHDRAWN_BY_DEFAULT
+}
+
 /// Are the forms withdrawn on 2026-12-17 and 2026-12-18 read (a file of 2026-12-18 or earlier)?
 fn reading_commas_now() -> bool {
     match surface_now() {

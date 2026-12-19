@@ -5,6 +5,12 @@ mod common;
 use allium_elab::compose::{compose, LibraryFile};
 use common::*;
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 /// The errors of composing the target with `log` in place of the library's log, and elaborating
 /// its first design.
 fn errors_with_log(log: &str) -> Vec<String> {
@@ -106,8 +112,8 @@ fn boolean_is_finite() {
 #[test]
 fn the_count_check_sees_what_earlier_effects_of_the_step_set() {
     let src = "component C\n  state n : Natural := 0\n  state m : Natural := 0\n  action step\n    () -> when n < 2\n          then n := n + 1,\n               m := n - 1\n          end\n  end\n  guarantee small : m <= n\nend\n";
-    allium_elab::elaborate_source(src).unwrap_or_else(|es| panic!("{:?}", es.iter().map(|e| e.to_string()).collect::<Vec<_>>()));
+    allium_elab::elaborate_source(&dated(src)).unwrap_or_else(|es| panic!("{:?}", es.iter().map(|e| e.to_string()).collect::<Vec<_>>()));
     let reset = src.replace("    () -> when n < 2\n          then n := n + 1,", "    () -> when n >= 1\n          then n := 0,");
-    let es: Vec<String> = allium_elab::elaborate_source(&reset).err().expect("an error").iter().map(|e| e.to_string()).collect();
+    let es: Vec<String> = allium_elab::elaborate_source(&dated(&reset)).err().expect("an error").iter().map(|e| e.to_string()).collect();
     assert!(es.iter().any(|e| e.contains("`n - 1` may be negative, and a count is never negative")), "{es:?}");
 }

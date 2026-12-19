@@ -1,5 +1,11 @@
 //! Sums with fields, maybes, truth values and start values (2026-12-11), elaborated standalone.
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 const TOY: &str = "component Toy
   entity Transfer
   type Answer = paid | declined
@@ -33,7 +39,7 @@ end
 
 #[test]
 fn sums_maybes_and_truth_values_elaborate() {
-    match allium_elab::elaborate_source(TOY) {
+    match allium_elab::elaborate_source(&dated(TOY)) {
         Ok(e) => {
             assert!(e.world.iter().any(|w| w == "type Reply = accepted(t : Transfer) | answered(t : Transfer, a : Answer)"), "{:?}", e.world);
             // `replay`'s guard compares with its parameter `a` (2026-12-16: only `<-` binds in a

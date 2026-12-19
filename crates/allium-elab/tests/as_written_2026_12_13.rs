@@ -3,8 +3,14 @@
 //! of a definition (01's `outcome-of`), a product of whole numbers (P1's `power`), and a fact taken
 //! as given (the knowledge demo's `decodes-big-endian`).
 
+/// The spec, read in the surface it was written in (2026-12-18: commas between effects and guard
+/// conditions, `asserts`), withdrawn since (night plan item 6). Appended, so lines keep their numbers.
+fn dated(src: &str) -> String {
+    format!("{src}\n-- (surface: 2026-12-18)\n")
+}
+
 fn elaborate(src: &str) -> Result<allium_elab::Elaborated, String> {
-    allium_elab::elaborate_source(src)
+    allium_elab::elaborate_source(&dated(src))
         .map_err(|es| es.iter().map(|e| format!("{e} {}", e.internal.clone().unwrap_or_default())).collect::<Vec<_>>().join("\n"))
 }
 

@@ -33,7 +33,9 @@ fn every_race_gallery_library_passes_the_scoping_checks() {
         let name = d.file_name().unwrap().to_string_lossy().to_string();
         let file = d.join(format!("{name}.allium"));
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
-        match allium_surface::parse(&text) {
+        // Libraries of the race gallery, written in the surface of 2026-12-18 (commas between effects,
+        // `asserts`): read in it until they are migrated.
+        match allium_surface::parser::reading_surface_of(allium_surface::parser::COMMA_SURFACE, || allium_surface::parse(&text)) {
             Ok(spec) => libs.push(LibraryFile { path: format!("{name}/{name}.allium"), spec }),
             Err(es) => parse_errors.push(format!("{name}: {}", es.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))),
         }

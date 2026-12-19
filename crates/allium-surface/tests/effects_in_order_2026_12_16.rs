@@ -2,7 +2,25 @@
 //! migration lists every effect whose meaning changes (it reads a place an earlier effect of the
 //! same step writes) and rewrites it to keep the meaning it had, never silently.
 
-use allium_surface::migrate;
+/// Read in the surface of 2026-12-18, the one these specs are written in: commas between effects
+/// and guard conditions, `asserts` (withdrawn since, night plan item 6).
+fn dated<R>(f: impl FnOnce() -> R) -> R {
+    allium_surface::parser::reading_surface_of(allium_surface::parser::COMMA_SURFACE, f)
+}
+
+mod migrate {
+    use allium_surface::migrate as m;
+    pub fn effects_in_order(src: &str) -> Result<m::Migration, String> {
+        super::dated(|| m::effects_in_order(src))
+    }
+    pub fn migrate(src: &str, types: m::BinderTypes) -> Result<m::Migration, String> {
+        super::dated(|| m::migrate(src, types))
+    }
+    pub fn changed_effects(src: &str) -> Vec<m::ChangedEffect> {
+        super::dated(|| m::changed_effects(src))
+    }
+}
+
 
 /// Specimen 04's server, written as if its effects still read the state before the step.
 const SERVER: &str = "component PaymentServer(requests : QueueOut(Request))

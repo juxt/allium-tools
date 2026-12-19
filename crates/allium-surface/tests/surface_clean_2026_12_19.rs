@@ -9,6 +9,9 @@ use allium_surface::{parse, print};
 
 const CURRENT: &str = "\n-- (surface: 2026-12-19)\n";
 
+/// The surface the withdrawn forms were last read in.
+const OLD: &str = "\n-- (surface: 2026-12-18)\n";
+
 const LINES: &str = "component Counter(limit : Natural)
   state n : Natural := 0
   state seen : Boolean := false
@@ -60,7 +63,7 @@ fn errors(src: &str) -> Vec<String> {
 #[test]
 fn effects_by_line_and_guards_by_and_read_as_the_commas_did() {
     let lines = parse(LINES).unwrap_or_else(|e| panic!("{e:?}"));
-    let commas = parse(COMMAS).unwrap_or_else(|e| panic!("{e:?}"));
+    let commas = parse(&format!("{COMMAS}{OLD}")).unwrap_or_else(|e| panic!("{e:?}"));
     let (a, b) = (action(&lines), action(&commas));
     assert_eq!(a.guard.len(), 2);
     assert_eq!(print_effects(a.effect_list()), print_effects(b.effect_list()));
@@ -92,11 +95,16 @@ fn the_withdrawn_forms_are_errors_in_the_current_surface() {
     assert!(errors(&format!("{LINES}{CURRENT}")).is_empty());
 }
 
-/// A file declaring no surface still reads them, until every fixture is dated or migrated.
+/// A file of 2026-12-18 still reads them. A file declaring no surface reads them until the
+/// withdrawal becomes the default (every fixture and test spec is dated or migrated, so that is
+/// one change to `COMMAS_WITHDRAWN_BY_DEFAULT`).
 #[test]
-fn a_file_declaring_no_surface_still_reads_them() {
-    assert!(errors(COMMAS).is_empty(), "{:?}", errors(COMMAS));
-    assert!(errors("type Account\ngiven partner(a : Account) : Account\nasserts mutual : Account |> all(a -> partner(partner(a)) == a)\n").is_empty());
+fn a_file_of_the_old_surface_still_reads_them() {
+    let asserts = "type Account\ngiven partner(a : Account) : Account\nasserts mutual : Account |> all(a -> partner(partner(a)) == a)\n";
+    assert!(errors(&format!("{COMMAS}{OLD}")).is_empty(), "{:?}", errors(&format!("{COMMAS}{OLD}")));
+    assert!(errors(&format!("{asserts}{OLD}")).is_empty());
+    let undated = !errors(COMMAS).is_empty() && !errors(asserts).is_empty();
+    assert_eq!(undated, allium_surface::parser::commas_withdrawn_by_default(), "{:?}", errors(COMMAS));
 }
 
 /// `assume` names an assumption (decided 2026-12-18, cold review Q10), read as `asserts` was.
