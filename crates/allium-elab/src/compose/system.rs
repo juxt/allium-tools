@@ -1297,6 +1297,20 @@ impl<'a> Design<'a> {
         c.header().iter().any(|p| p.ty.as_ref().is_some_and(|t| matches!(t.name.text.as_str(), "Incoming" | "Outgoing")))
     }
 
+    /// `Answer(Entry)` with each name the innermost composite binds to a type read as that type.
+    fn applied_type(&self, e: &Expr) -> String {
+        let env = self.env.last().cloned().unwrap_or_default();
+        self.applied_type_in(e, &env)
+    }
+
+    fn applied_type_in(&self, e: &Expr, env: &BTreeMap<String, Bound>) -> String {
+        let f = |n: &str| match env.get(n) {
+            Some(Bound::Type(t)) => Some(super::msg_e(t, e.span)),
+            _ => None,
+        };
+        printer::expr(&super::map_names(e, &mut Vec::new(), &f))
+    }
+
     /// Is the instance `q` a core queue (2026-12-17)?
     fn is_core_queue(&self, q: &str) -> bool {
         self.instances.get(q).is_some_and(|i| std::ptr::eq(i.comp, &self.lib.core_queue))
@@ -1447,6 +1461,7 @@ impl<'a> Design<'a> {
                             ExprKind::Name(n) if siblings.contains_key(n) => siblings[n].clone(),
                             ExprKind::Placeholder(t) => Bound::Placeholder(t.clone()),
                             ExprKind::Name(n) if p.ty.as_ref().is_some_and(|t| t.name.text == "Type") => Bound::Type(n.clone()),
+                            ExprKind::Apply { .. } if p.ty.as_ref().is_some_and(|t| t.name.text == "Type") => Bound::Type(self.applied_type_in(&a.value, args)),
                             _ => Bound::Value(a.value.clone()),
                         };
                         // An end given a connection: the queue it offers as that end.
@@ -1549,6 +1564,9 @@ impl<'a> Design<'a> {
                         Some(Bound::Type(t)) => Bound::Type(t.clone()),
                         _ => Bound::Type(n.clone()),
                     },
+                    // A type applied to types (`Answer(Custody)`, 2026-12-19), its names read as
+                    // the composite binds them.
+                    ExprKind::Apply { .. } => Bound::Type(self.applied_type(&a.value)),
                     _ => {
                         self.error(a.value.span, decl, format!("`{}` is a type; found `{}`", p.name.text, printer::expr(&a.value)));
                         return None;
@@ -3300,7 +3318,7 @@ impl<'a> Design<'a> {
                     // read as the view's `Sequence(Event(Posting))`.
                     let ty = param.as_ref().and_then(|q| q.ty.as_ref()).and_then(|t| match t.args.first() {
                         Some(Expr { kind: ExprKind::Name(m), span }) => {
-                            let ev = Expr { kind: ExprKind::Apply { function: Box::new(name_e("Event", *span)), args: vec![Arg { label: None, value: name_e(m, *span) }] }, span: *span };
+                            let ev = Expr { kind: ExprKind::Apply { function: Box::new(name_e("Event", *span)), args: vec![Arg { label: None, value: super::msg_e(m, *span) }] }, span: *span };
                             let mut seq = TypeExpr::named(nm("Sequence", *span));
                             seq.args = vec![ev];
                             Some(seq)
@@ -3544,7 +3562,7 @@ impl<'a> Design<'a> {
         let sum = format!("Merged-{n}-of-{owner}");
         let sources: Vec<(String, String, String)> = views.iter().map(|(p, v)| (v.state.clone(), format!("{p}-of-merged-{n}"), v.message.clone())).collect();
         let span = e.span;
-        let alts: Vec<Alternative> = sources.iter().map(|(_, c, msg)| Alternative { name: nm(c, span), payload: vec![Param { name: nm("m", span), ty: Some(TypeExpr::named(nm(msg, span))) }] }).collect();
+        let alts: Vec<Alternative> = sources.iter().map(|(_, c, msg)| Alternative { name: nm(c, span), payload: vec![Param { name: nm("m", span), ty: Some(super::msg_ty(msg, span)) }] }).collect();
         for (_, c, _) in &sources {
             self.ctor_sum.insert(c.clone(), sum.clone());
         }
@@ -4250,7 +4268,18 @@ impl<'a> Design<'a> {
                         return self.view_of(j, msg, v, e.span);
                     }
                 }
-                return Err(format!("`{}`: `{v}` takes a log the contract is given", printer::expr(e)));
+                // An alternative the spec declares with that name (`acknowledged(e)` of Kafka's
+                // `Answer`, 2026-12-19) is that alternative, not a log's view.
+                let declares = |m: &Member| matches!(m, Member::Type(TypeDecl { definition: Some(TypeDef::Sum(alts)), .. }) if alts.iter().any(|a| a.name.text == v));
+                let declared = self.sums.values().any(|alts| alts.iter().any(|a| a.name.text == v))
+                    || self.lib.specs.iter().any(|sp| sp.items.iter().any(|i| match i {
+                        Item::Member(m) => declares(m),
+                        Item::Component(c) => c.members.iter().any(declares),
+                        _ => false,
+                    }));
+                if !declared {
+                    return Err(format!("`{}`: `{v}` takes a log the contract is given", printer::expr(e)));
+                }
             }
         }
         if let ExprKind::Name(p) = &e.kind {
@@ -4349,7 +4378,7 @@ impl<'a> Design<'a> {
         let span = self.comp.span;
         for (name, msg) in self.acked.clone() {
             let state = format!("{name}.acknowledged");
-            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
+            let ty = TypeExpr { name: nm("$List", span), args: vec![super::msg_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
             self.states.insert(state.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
             self.members.push(Member::State(State { ghost: false, store: None, name: nm(&state, span), params: None, result: Some(ty), start: Some(name_e("$nil", span)), span }));
             self.note(NoteKind::Assumed, span, format!(
@@ -4358,7 +4387,7 @@ impl<'a> Design<'a> {
             ));
         }
         // A queue's `delivered` view, each merge of views, and the second run's copies (2026-12-14).
-        let list = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
+        let list = |t: &str| TypeExpr { name: nm("$List", span), args: vec![super::msg_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
         let mut kept: Vec<(String, String, Option<String>)> = Vec::new();
         for (q, msg) in self.delivered.clone() {
             kept.push((self.received_state(&q), msg, Some(q)));
@@ -4382,7 +4411,7 @@ impl<'a> Design<'a> {
         }
         for (name, msg) in self.logs.clone() {
             let contents = format!("{name}.contents");
-            let ty = TypeExpr { name: nm("$List", span), args: vec![name_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
+            let ty = TypeExpr { name: nm("$List", span), args: vec![super::msg_e(&msg, span)], labelled: Vec::new(), maybe: false, to: None, span };
             self.states.insert(contents.clone(), StateRole { owner: Some(name.clone()), ..Default::default() });
             self.members.push(Member::State(State { ghost: false, store: None, name: nm(&contents, span), params: None, result: Some(ty), start: Some(name_e("$nil", span)), span }));
             self.note(NoteKind::Assumed, span, format!(
@@ -5869,7 +5898,7 @@ impl<'a> Design<'a> {
                     continue;
                 }
             };
-            let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
+            let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![super::msg_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
             let add = |this: &mut Self, name: &str, ty: TypeExpr, start: Expr, ghost: bool| {
                 let flat = format!("{q}.{name}");
                 this.states.insert(flat.clone(), StateRole { owner: Some(q.clone()), ghost, ..Default::default() });
@@ -5926,7 +5955,7 @@ impl<'a> Design<'a> {
     /// every verdict resting on it rests on (2026-12-17).
     fn core_queue_states(&mut self, q: &str, shape: &QueueShape) {
         let span = self.comp.span;
-        let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![name_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
+        let seq = |t: &str| TypeExpr { name: nm("$List", span), args: vec![super::msg_e(t, span)], labelled: Vec::new(), maybe: false, to: None, span };
         let add = |this: &mut Self, name: &str, ty: TypeExpr, start: Expr, ghost: bool| {
             let flat = format!("{q}.{name}");
             this.states.insert(flat.clone(), StateRole { owner: Some(q.to_string()), ghost, ..Default::default() });

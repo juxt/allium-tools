@@ -416,6 +416,57 @@ fn call_args(e: &Expr) -> Vec<&Arg> {
 
 // ---- Renaming and substitution ----------------------------------------------------------------
 
+/// A message type as the composition keeps it (`Custody`, or applied, `Answer(Custody)`), as an
+/// expression a type's argument can hold (2026-12-19: a queue may carry a generic sum).
+pub(crate) fn msg_e(t: &str, span: Span) -> Expr {
+    fn parse(cs: &[char], at: &mut usize, span: Span) -> Expr {
+        while *at < cs.len() && cs[*at].is_whitespace() {
+            *at += 1;
+        }
+        let start = *at;
+        while *at < cs.len() && !matches!(cs[*at], '(' | ')' | ',') && !cs[*at].is_whitespace() {
+            *at += 1;
+        }
+        let head: String = cs[start..*at].iter().collect();
+        while *at < cs.len() && cs[*at].is_whitespace() {
+            *at += 1;
+        }
+        if *at < cs.len() && cs[*at] == '(' {
+            *at += 1;
+            let mut args = Vec::new();
+            loop {
+                args.push(Arg { label: None, value: parse(cs, at, span) });
+                while *at < cs.len() && cs[*at].is_whitespace() {
+                    *at += 1;
+                }
+                match cs.get(*at) {
+                    Some(',') => *at += 1,
+                    Some(')') => {
+                        *at += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            return Expr { kind: ExprKind::Apply { function: Box::new(name_e(&head, span)), args }, span };
+        }
+        name_e(&head, span)
+    }
+    let cs: Vec<char> = t.chars().collect();
+    parse(&cs, &mut 0, span)
+}
+
+/// A message type as a type: `Answer(Custody)` is `Answer` applied to `Custody`.
+pub(crate) fn msg_ty(t: &str, span: Span) -> TypeExpr {
+    match msg_e(t, span).kind {
+        ExprKind::Apply { function, args } => match function.kind {
+            ExprKind::Name(n) => TypeExpr { name: Name { text: n, span }, args: args.into_iter().map(|a| a.value).collect(), labelled: Vec::new(), maybe: false, to: None, span },
+            _ => TypeExpr::named(Name { text: t.to_string(), span }),
+        },
+        _ => TypeExpr::named(Name { text: t.to_string(), span }),
+    }
+}
+
 /// Rewrite every free occurrence of a name by `f`, without capture (`crate::subst`); the
 /// patterns' constants are only the built-in ones.
 fn map_names(e: &Expr, bound: &mut Vec<String>, f: &dyn Fn(&str) -> Option<Expr>) -> Expr {

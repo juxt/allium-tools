@@ -71,3 +71,54 @@ fn a_constructor_s_fields_by_name_are_checked() {
         assert!(e.contains(says), "{bad}: {e}");
     }
 }
+
+const GENERIC: &str = "type Reply(E : Type) = ok(e : E) | failed(e : E)
+
+contract Answers(answers : Sequence(Event(Reply(Natural))))
+  guarantee answers-are-small :
+    answers |> all(a -> match a
+                          ok(n) -> n <= 2
+                          failed(n) -> n <= 2
+                        end)
+end
+
+component Server(out : Outgoing(Reply(Natural)))
+  state n : Natural := 0
+
+  action answers
+    () -> when n < 2
+          then out.send(ok(n))
+               n := n + 1
+          end
+  end
+end
+
+component Client(inp : Incoming(Reply(Natural)))
+  on inp.receive
+    ok(_) -> ()
+    failed(_) -> ()
+  end
+end
+
+component Pair
+  satisfies Answers(answers := q.sent)
+
+  q = queue(Reply(Natural), capacity := bounded(1))
+  s = Server(out := q)
+  c = Client(inp := q)
+end
+
+@[check fast := 4]
+def production = Pair
+
+-- (surface: 2026-12-19)
+";
+
+/// A queue carries a generic sum (`Reply(Natural)`): before, `queue(Reply(Natural), ...)` was
+/// refused ("`T` is a type").
+#[test]
+fn a_queue_carries_a_generic_sum() {
+    let l = ledger(GENERIC).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert_eq!(word(&l, "answers-are-small"), Word::NoViolationWithin, "{}", l.human());
+    assert!(l.human().contains("non-vacuity: exercised in"), "{}", l.human());
+}

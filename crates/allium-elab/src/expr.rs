@@ -639,7 +639,7 @@ impl<'s> Elab<'s> {
 
     /// One argument of a constructor at type `dom`: in a guard, a name not yet bound binds the
     /// value found there (`parse(r) = some(t)` binds `t`); otherwise an expression.
-    fn ctor_arg(&mut self, cx: &mut Cx, a: &Expr, dom: &Ex) -> R<Ex> {
+    pub(crate) fn ctor_arg(&mut self, cx: &mut Cx, a: &Expr, dom: &Ex) -> R<Ex> {
         if let ExprKind::Name(n) = &a.kind {
             if cx.patterns && self.is_unbound(cx, n) {
                 let id = self.core.fresh_local(n, dom.clone());
@@ -877,6 +877,30 @@ impl<'s> Elab<'s> {
                         .map(|v| (core::apps(core::cnst("Maybe.some"), [a.clone(), v]), core::app(core::cnst("Maybe"), a)))
                 }
             },
+            // An alternative only one sum declares so far (a sum over types used once,
+            // 2026-12-19): that one.
+            _ if self.shared.get(x).is_some_and(|ss| ss.len() == 1) && cx.local(x).is_none() => {
+                let key = crate::elab::shared_ctor_key(&self.shared[x][0], x);
+                let c = self.ctors.get(&key)?.clone();
+                if let Err(m) = arity(c.nfields) {
+                    return Some(Err(self.e(cx, e.span, m)));
+                }
+                let mut t = core::cnst(&c.kname);
+                let mut ty = match self.core.infer(&t) {
+                    Ok(ty) => ty,
+                    Err(m) => return Some(Err(self.e(cx, e.span, m))),
+                };
+                for a in args {
+                    let E::Pi(y, dom, cod) = &*ty.clone() else { unreachable!() };
+                    let v = match self.ctor_arg(cx, a, dom) {
+                        Ok(v) => v,
+                        Err(err) => return Some(Err(err)),
+                    };
+                    ty = core::instantiate(y, cod, &v);
+                    t = core::app(t, v);
+                }
+                Ok((t, ty))
+            }
             _ if self.shared.contains_key(x) && cx.local(x).is_none() => {
                 let sums = self.shared[x].iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(" and ");
                 Err(self.e(cx, e.span, format!(

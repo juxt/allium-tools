@@ -77,12 +77,24 @@ impl<'s> Elab<'s> {
 
     /// `$List(E)`: the sequence type, for a log's contents.
     pub(crate) fn sequence_type(&mut self, cx: &mut Cx, t: &TypeExpr) -> Result<Ex, ()> {
-        let [Expr { kind: ExprKind::Name(entry), span }] = t.args.as_slice() else {
-            let decl = cx.decl.clone();
-            self.err(t.span, &decl, "internal error: a sequence type names one entry type");
-            return Err(());
+        // The entry type: a name, or a type applied to types (`Answer(Custody)`, 2026-12-19).
+        let entry = match t.args.as_slice() {
+            [Expr { kind: ExprKind::Name(entry), span }] => TypeExpr::named(allium_surface::ast::Name { text: entry.clone(), span: *span }),
+            [e] => match crate::elab::type_of_expr(e) {
+                Some(ty) => ty,
+                None => {
+                    let decl = cx.decl.clone();
+                    self.err(t.span, &decl, "internal error: a sequence type names one entry type");
+                    return Err(());
+                }
+            },
+            _ => {
+                let decl = cx.decl.clone();
+                self.err(t.span, &decl, "internal error: a sequence type names one entry type");
+                return Err(());
+            }
         };
-        let et = self.type_expr(cx, &TypeExpr::named(allium_surface::ast::Name { text: entry.clone(), span: *span }))?;
+        let et = self.type_expr(cx, &entry)?;
         Ok(core::app(core::cnst("List"), et))
     }
 
@@ -163,8 +175,10 @@ impl<'s> Elab<'s> {
             }
             ("$snoc", [l, v]) => {
                 let (lt, a) = self.seq(cx, l)?;
-                let (vt, vty) = self.expr(cx, v)?;
-                let vt = self.coerce(cx, vt, &vty, &a, v.span, v)?;
+                // The entry is elaborated against the sequence's entry type, so an alternative two
+                // sums share (`acknowledged` of `Answer(Custody)` and of `Answer(Escalation)`) is
+                // read as the one the queue carries.
+                let vt = self.expr_at(cx, v, &a)?;
                 Ok((core::apps(core::cnst("List.snoc"), [a.clone(), lt, vt]), core::app(core::cnst("List"), a)))
             }
             // `$typed(v, T)`: a value given for a parameter of type `T` (the composition's, never

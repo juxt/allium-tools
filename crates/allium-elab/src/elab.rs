@@ -223,6 +223,10 @@ pub struct Elab<'s> {
     /// Each alternative two or more of the spec's sums declare, with those sums (S-7: resolved by
     /// the expected type, scoping stock-take SC-4).
     pub(crate) shared: HashMap<String, Vec<String>>,
+    /// Sums over types (`type Answer(E : Type) = acknowledged(e : E) | ...`, 2026-12-19), by
+    /// name: each use with its types (`Answer(Custody)`) is declared once as a sum of its own,
+    /// `Answer$Custody`, its alternatives shared between the uses and read by the type expected.
+    pub(crate) generics: HashMap<String, TypeDecl>,
 }
 
 /// The settings record's name: `$Settings` where the spec or a library declares a type
@@ -286,6 +290,7 @@ impl<'s> Elab<'s> {
             arm_tests: false,
             identity_fields: HashMap::new(),
             shared: HashMap::new(),
+            generics: HashMap::new(),
         }
     }
 
@@ -438,6 +443,12 @@ impl<'s> Elab<'s> {
     pub(crate) fn type_decl(&mut self, t: &TypeDecl) {
         let decl = format!("type `{}`", t.name.text);
         if !self.claim_name(&t.name, &decl) {
+            return;
+        }
+        // A sum over types: kept, and declared for each use (`Answer(Custody)`).
+        if !t.params.is_empty() && t.params.iter().all(|p| p.ty.as_ref().is_some_and(|ty| ty.name.text == "Type" && ty.args.is_empty())) && matches!(t.definition, Some(TypeDef::Sum(_))) {
+            self.generics.insert(t.name.text.clone(), t.clone());
+            self.world.push(format!("type {}({}) (a sum over types; declared for each use)", t.name.text, t.params.iter().map(|p| p.name.text.clone()).collect::<Vec<_>>().join(", ")));
             return;
         }
         if !t.params.is_empty() {
@@ -1150,6 +1161,54 @@ impl<'s> Elab<'s> {
             let whole = core::app(core::cnst(name), a);
             return Ok(if t.maybe { core::app(core::cnst("Maybe"), whole) } else { whole });
         }
+        // A use of a sum over types (`Answer(Custody)`): its own sum, declared on first use.
+        if let Some(g) = self.generics.get(name).cloned() {
+            if t.args.len() != g.params.len() {
+                let decl = cx.decl.clone();
+                self.err(t.span, &decl, format!("`{name}` takes {} type(s), found {}", g.params.len(), t.args.len()));
+                return Err(());
+            }
+            let mut shown = Vec::new();
+            let mut by: Vec<(String, TypeExpr)> = Vec::new();
+            for (p, a) in g.params.iter().zip(&t.args) {
+                let Some(at) = type_of_expr(a) else {
+                    let decl = cx.decl.clone();
+                    self.err(t.span, &decl, format!("`{name}(...)` takes types"));
+                    return Err(());
+                };
+                shown.push(allium_surface::printer::type_expr(&at).replace(['(', ')', ',', ' '], "$"));
+                by.push((p.name.text.clone(), at));
+            }
+            let inst = format!("{name}${}", shown.join("$"));
+            if !self.types.contains_key(&inst) {
+                let Some(TypeDef::Sum(alts)) = &g.definition else { return Err(()) };
+                let subst = |ty: &TypeExpr| -> TypeExpr {
+                    match by.iter().find(|(n, _)| *n == ty.name.text) {
+                        Some((_, to)) if ty.args.is_empty() => TypeExpr { maybe: ty.maybe || to.maybe, ..to.clone() },
+                        _ => ty.clone(),
+                    }
+                };
+                let alts: Vec<Alternative> = alts.iter().map(|a| Alternative { name: a.name.clone(), payload: a.payload.iter().map(|p| Param { name: p.name.clone(), ty: p.ty.as_ref().map(subst) }).collect() }).collect();
+                let decl_t = TypeDecl { name: allium_surface::ast::Name { text: inst.clone(), span: g.name.span }, params: Vec::new(), definition: Some(TypeDef::Sum(alts.clone())), span: g.span };
+                // Every use's alternatives are shared (read by the type expected), as two sums
+                // declaring one alternative are (S-7).
+                for a in &alts {
+                    if let Some(info) = self.ctors.remove(&a.name.text) {
+                        self.aliases.remove(&a.name.text);
+                        let key = shared_ctor_key(&info.sum, &a.name.text);
+                        self.aliases.insert(key.clone(), info.kname.clone());
+                        self.shared.entry(a.name.text.clone()).or_default().push(info.sum.clone());
+                        self.ctors.insert(key, info);
+                    } else {
+                        self.shared.entry(a.name.text.clone()).or_default();
+                    }
+                }
+                let d = format!("type `{inst}`");
+                self.sum_type(&decl_t, &alts, &d);
+            }
+            let inst_t = TypeExpr { name: allium_surface::ast::Name { text: inst, span: t.span }, args: Vec::new(), ..t.clone() };
+            return self.type_expr(cx, &inst_t);
+        }
         if name == "Offset" && !self.offset_noted {
             self.offset_noted = true;
             self.note(
@@ -1299,7 +1358,7 @@ impl<'s> Elab<'s> {
 }
 
 /// A type written as an argument (`Alphanumeric`, `List(Alphanumeric)`, `DeskName?`).
-fn type_of_expr(e: &allium_surface::ast::Expr) -> Option<TypeExpr> {
+pub(crate) fn type_of_expr(e: &allium_surface::ast::Expr) -> Option<TypeExpr> {
     use allium_surface::ast::ExprKind;
     match &e.kind {
         ExprKind::Name(n) => Some(TypeExpr::named(allium_surface::ast::Name { text: n.clone(), span: e.span })),
