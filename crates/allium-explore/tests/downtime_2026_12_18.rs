@@ -126,7 +126,7 @@ fn a_recoverable_component_starts_again_when_its_host_recovers() {
     let restart = run.find("worker.recover (restarts)").unwrap_or_else(|| panic!("a run working again without restarting: {run}"));
     let work = run.rfind("worker.work").unwrap();
     assert!(crash < recover && recover < restart && restart < work, "{run}");
-    assert!(l.contains("`worker` restarts by itself with its `recover` once `machine` runs again (`machine.recovers`), after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18); while `machine` is down it cannot"), "{l}");
+    assert!(l.contains("`worker` restarts by itself with its `recover` once `machine` runs again (`machine.recovers`): eventually while `machine` runs, its promise read as fairness (a liveness check assumes it; a run within a scope may end before it); while `machine` is down it cannot (decided 2026-12-19)"), "{l}");
 }
 
 /// PRIN-14: the tool knows no name of the stopping and starting inputs. With every name renamed
@@ -286,13 +286,12 @@ def production = System(host := machine, clock := ReferenceClock)
     assert!(run.contains("machine.crashes / counter, clock.ticks / counter [true] / worker is down: misses it"), "{run}");
 }
 
-/// An opt-in restart bound (time 9's `RestartsWithin`; decided 2026-12-18): the component's own
-/// promise to restart within `bound` of its clock's ticks, assuming a perfect environment. Its
-/// machine interferes from outside: while the machine is down nothing is counted and the clock runs
-/// on. A monitor counts the clock's ticks since the machine came back (`since-back`) and while it
-/// is down (`while-down`).
+/// The restart bound (time 9's `RestartsWithin`, decided 2026-12-18) is withdrawn on 2026-12-19:
+/// a spec makes no wall-clock promise, and a component restarts eventually while its machine runs.
+/// A monitor counts the clock's ticks since the machine came back (`since-back`) and while it is
+/// down (`while-down`).
 #[test]
-fn a_restart_bound_is_the_components_promise_and_its_machine_interferes() {
+fn a_restart_bound_is_withdrawn_and_a_restart_comes_eventually() {
     let src = "import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
 import time refer [Clock, ReferenceClock, RestartsWithin]
 
@@ -361,19 +360,18 @@ def machine = CrashingHost(site)
 
 def production = System(host := machine, clock := ReferenceClock)
 ";
-    let bounded = ledger(&src.replace("RESTART", "RestartsWithin(clock, restart)"), 7);
+    // Withdrawn (decided 2026-12-19, A4: no wall-clock promise in a spec): a restart bound is an
+    // error naming what replaces it. Before, it read as the component's promise and moved the
+    // failing run of `few-since-back` from 5 steps to 6.
+    let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(LIBRARIES, &same)), ..Options::default() };
+    let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(7), numbers: Some(4), ..Default::default() }, ..Request::default() };
+    let err = run_with(&dated(&src.replace("RESTART", "RestartsWithin(clock, restart)")), &opts, &req).err().unwrap_or_default().join("\n");
+    assert!(err.contains("a restart bound is withdrawn (decided 2026-12-19: a spec makes no wall-clock promise)"), "{err}");
+    // Without one, as before: after the machine comes back, ticks pass with the worker still down,
+    // and the report says it restarts eventually while its machine runs.
     let unbounded = ledger(&src.replace("RESTART", "Recoverable"), 7);
-    assert!(bounded.contains("`worker` restarts by itself with its `recover` within 2 of `clock.ticks` once `machine` runs again (`machine.recovers`): its own promise, assuming a perfect environment"), "{bounded}");
-    assert!(bounded.contains("restart bound (opt-in): `worker` restarts within 2 of `clock.ticks` while its machine runs"), "{bounded}");
-    // Unknown by default: after the machine comes back, three ticks with the worker still down.
     let v = verdict(&unbounded, "monitor.few-since-back");
     assert!(v.starts_with("monitor.few-since-back fails 5"), "{unbounded}");
-    // With the bound, the third tick since the machine came back waits for the worker's restart.
-    let v = verdict(&bounded, "monitor.few-since-back");
-    assert!(v.starts_with("monitor.few-since-back fails 6"), "{bounded}");
-    let run = bounded.split("shortest counterexample:").nth(1).unwrap().split("in short:").nth(1).unwrap().lines().next().unwrap().to_string();
-    let restart = run.find("worker.recover (restarts)").unwrap_or_else(|| panic!("{run}"));
-    assert!(run[..restart].matches("clock.ticks").count() <= 2, "{run}");
-    // The machine interferes: while it is down the clock runs on, whatever the worker promised.
-    assert!(verdict(&bounded, "monitor.few-while-down").starts_with("monitor.few-while-down fails"), "{bounded}");
+    assert!(unbounded.contains("`worker` restarts by itself with its `recover` once `machine` runs again (`machine.recovers`): eventually while `machine` runs"), "{unbounded}");
+    assert!(verdict(&unbounded, "monitor.few-while-down").starts_with("monitor.few-while-down fails"), "{unbounded}");
 }

@@ -119,7 +119,7 @@ fn as_written_the_desk_stays_down_after_its_host_crashes() {
 fn recoverable_the_desk_sends_again_only_after_its_host_recovers() {
     let l = ledger(&recoverable_spec(), &recoverable_libraries, "fast", Some(6));
     let h = l.human();
-    assert!(h.contains("`desk` restarts by itself with its `recover` once `desk-machine` runs again (`desk-machine.recovers`), after an unknown time, possibly never"), "{h}");
+    assert!(h.contains("`desk` restarts by itself with its `recover` once `desk-machine` runs again (`desk-machine.recovers`): eventually while `desk-machine` runs"), "{h}");
     let e = l.entries.iter().find(|e| e.name == "answered-or-given-up" && !e.cells.is_empty()).unwrap();
     assert_eq!(e.cells[0].word, Word::Fails, "{h}");
 }

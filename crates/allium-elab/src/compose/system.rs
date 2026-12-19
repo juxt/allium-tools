@@ -2607,7 +2607,7 @@ impl<'a> Design<'a> {
                 chain.push((k, direct));
                 todo.extend(k.extends.iter().map(|x| (x.text.clone(), false)));
             }
-            for (k, direct) in chain {
+            for (k, _direct) in chain {
                 for m in &k.members {
                     let Member::Action(a) = m else { continue };
                     if !a.is_input() || a.name.text != input {
@@ -2616,40 +2616,13 @@ impl<'a> Design<'a> {
                     let Some(r) = &a.readiness else { continue };
                     match r {
                         Readiness::Starts { within: Some(w) } => {
-                            // The contract's parameters, as the satisfies clause gives them.
-                            let mut map: HashMap<String, Expr> = HashMap::new();
-                            if direct {
-                                for (q, arg) in k.header().iter().zip(sat.args.iter()) {
-                                    map.insert(q.name.text.clone(), arg.clone());
-                                }
-                                for (l, arg) in &sat.labelled {
-                                    map.insert(l.text.clone(), arg.clone());
-                                }
-                            }
-                            let w2 = self.subst_expr(w, &mut Vec::new(), &|n| map.get(n).cloned());
-                            let w2 = self.rename(member, &w2, &[]);
-                            let args = call_args(&w2);
-                            let parsed = match (head_name(&w2), args.as_slice()) {
-                                (Some("within"), [frame, n]) => match &frame.value.kind {
-                                    ExprKind::Field { target, field } => match &target.kind {
-                                        ExprKind::Name(j) if self.instances.get(j).is_some_and(|x| x.action(field).is_some()) => Some((j.clone(), field.clone(), n.value.clone())),
-                                        _ => None,
-                                    },
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
-                            match parsed {
-                                Some((instance, event, bound)) => {
-                                    if !self.restart_bounds.iter().any(|b| b.member == member) {
-                                        self.restart_bounds.push(RestartBound { member: member.to_string(), instance, event, bound, written: printer::expr(w), contract: k.name.text.clone() });
-                                    }
-                                }
-                                None => self.error(a.span, decl, format!(
-                                    "`on {input} starts {}` of `{}`: a restart bound is read as `within(clock.event, n)`, an event of an instance the member is given and a count of it (provisional, 2026-12-18); found `{}`",
-                                    printer::expr(w), k.name.text, printer::expr(&w2)
-                                )),
-                            }
+                            // No wall-clock promise in a spec (decided 2026-12-19, A4): a restart
+                            // bound is withdrawn; the component restarts eventually while its machine
+                            // runs, and a figure for how soon is a service level for monitoring.
+                            self.error(a.span, decl, format!(
+                                "`on {input} starts {}` of `{}`: a restart bound is withdrawn (decided 2026-12-19: a spec makes no wall-clock promise). The component restarts eventually while its machine runs; how soon is a service level for monitoring, not something a verdict rests on",
+                                printer::expr(w), k.name.text
+                            ));
                             found = Some(r.clone());
                         }
                         _ => {
@@ -6819,7 +6792,7 @@ impl<'a> Design<'a> {
             let bound = self.restart_bounds.iter().find(|b| &b.member == m).filter(|_| dropped() != Some(Dropped::RestartBound(m.clone())));
             parts.push(match (start, bound) {
                 (None, _) => format!("`{m}` is never started again (nothing wired gives it an input that starts it): after its `{}` it stays down for the rest of the run", stop.input),
-                (Some(s), None) => format!("`{m}` restarts by itself with its `{}` once `{}` runs again (`{}.{}`), after an unknown time, possibly never (no restart bound is stated: decided 2026-12-18); while `{}` is down it cannot", s.input, s.host, s.host, s.event, s.host),
+                (Some(s), None) => format!("`{m}` restarts by itself with its `{}` once `{}` runs again (`{}.{}`): eventually while `{}` runs, its promise read as fairness (a liveness check assumes it; a run within a scope may end before it); while `{}` is down it cannot (decided 2026-12-19)", s.input, s.host, s.host, s.event, s.host, s.host),
                 (Some(s), Some(b)) => format!("`{m}` restarts by itself with its `{}` within {} of `{}.{}` once `{}` runs again (`{}.{}`): its own promise, assuming a perfect environment (an opt-in restart bound stated by `{}`: `{}`); `{}` interferes from outside, delaying the restart while it is down, or preventing it", s.input, printer::expr(&b.bound), b.instance, b.event, s.host, s.host, s.event, b.contract, b.written, s.host),
             });
         }
