@@ -2958,7 +2958,18 @@ impl<'a> Design<'a> {
                         // read its slots' histories (`reads.sent`) as the wiring gives them.
                         Some(Bound::Inst(_)) if p.ty.as_ref().is_some_and(|t| matches!(t.name.text.as_str(), "Incoming" | "Outgoing")) => {
                             slots.insert(p.name.text.clone());
-                            for view in ["sent", "received"] {
+                            // Only the views a guarantee names are kept: each kept view is a growing
+                            // history in every state, so an unread one only multiplies states.
+                            let texts: Vec<String> = k.members.iter().filter_map(|m| match m { Member::Claim(c) => c.body.as_ref().map(printer::expr), _ => None }).collect();
+                            let named = |view: &str| {
+                                let w = format!("{}.{view}", p.name.text);
+                                texts.iter().any(|t| t.match_indices(&w).any(|(i, _)| {
+                                    let before = t[..i].chars().last();
+                                    let after = t[i + w.len()..].chars().next();
+                                    !before.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '.') && !after.is_some_and(|c| c.is_alphanumeric() || c == '-')
+                                }))
+                            };
+                            for view in ["sent", "received"].into_iter().filter(|v| named(v)) {
                                 if let Ok(v) = self.published_view(&inst, &name_e(&p.name.text, a.span), view, p) {
                                     let key = format!("{}.{view}", p.name.text);
                                     sub.insert(key.clone(), name_e(&v.state, a.span));
