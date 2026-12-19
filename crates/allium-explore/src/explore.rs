@@ -316,7 +316,9 @@ pub(crate) fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: 
 
 /// Is the claim exercised in this state: does it hold for a reason other than an empty premise?
 /// An `every` needs some element that exercises it; an implication, a true premise; an
-/// agreement of two truth values, both true; a bound `x <= n`, the bound reached.
+/// agreement of two truth values, both true; a bound `x <= n`, the bound reached above zero; a
+/// sequence claim, an event; a response, its trigger; a conjunction, either part; a disjunction,
+/// a part that is the reason it holds.
 ///
 /// It reads the claim's code, which runs in `frame` (at first `[cfg, s]`); under a binder, the
 /// body runs in the frame of the Π's body.
@@ -353,10 +355,21 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<bool> {
                     let b = mach.eval_in(&args[1], frame);
                     Ok(mach.decide(&a)? && mach.decide(&b)?)
                 }
+                // The bound reached, and above nothing: `0 <= 0` (two empty counts) is no case.
                 ("Nat.le", 2) => {
                     let a = mach.eval_in(&args[0], frame);
                     let b = mach.eval_in(&args[1], frame);
-                    mach.equal(&a, &b)
+                    Ok(mach.equal(&a, &b)? && !matches!(a, V::Nat(0)))
+                }
+                // `s |> all(e -> ... take-before(e) ...)`: exercised where `s` has an event and
+                // the claim holds.
+                ("List.all-prefix", 3) => {
+                    let l = mach.eval_in(&args[2], frame);
+                    if list_elements(mach, &l)?.is_empty() {
+                        return Ok(false);
+                    }
+                    let p = mach.eval_in(code, frame);
+                    mach.decide(&p)
                 }
                 ("Nat.lt", 2) => {
                     let a = mach.eval_in(&args[0], frame);
@@ -366,14 +379,101 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<bool> {
                         _ => Err("a comparison of values that are not numbers".into()),
                     }
                 }
-                ("And", 2) => Ok(exercised(mach, &args[0], frame)? && exercised(mach, &args[1], frame)?),
-                ("Or", 2) => Ok(exercised(mach, &args[0], frame)? || exercised(mach, &args[1], frame)?),
+                // `s |> all(e -> P)`: exercised where some event of `s` exercises `P`. Over an
+                // empty sequence it holds only because nothing happened (the cold review of 14:
+                // such a claim read "exercised in the start state").
+                ("List.all", 3) => {
+                    let l = mach.eval_in(&args[2], frame);
+                    let xs = list_elements(mach, &l)?;
+                    match &*args[1] {
+                        Code::Lam(f) if f.arity == 1 => {
+                            for x in xs {
+                                if exercised(mach, &f.body, &f.frame(vec![x], frame))? {
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        }
+                        _ => {
+                            if xs.is_empty() {
+                                return Ok(false);
+                            }
+                            let p = mach.eval_in(code, frame);
+                            mach.decide(&p)
+                        }
+                    }
+                }
+                // `s |> responds(trigger, outcome, within(f, n))`: exercised where the trigger
+                // occurred.
+                ("List.responds", 6) => {
+                    let l = mach.eval_in(&args[5], frame);
+                    let t = mach.eval_in(&args[1], frame);
+                    for x in list_elements(mach, &l)? {
+                        let b = mach.apply(t.clone(), x);
+                        if is_true(mach, &b)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                // `a and b`, the claim holding: exercised where either part is (three histories
+                // checked side by side are exercised by the one that filled).
+                ("And", 2) => Ok(exercised(mach, &args[0], frame)? || exercised(mach, &args[1], frame)?),
+                // `a or b`: exercised by a disjunct that is exercised and is the reason it holds
+                // (the other fails), or by both. `route(p) == cross-border or R` is not exercised
+                // by a cross-border payment while `R` holds only because nothing happened.
+                ("Or", 2) => {
+                    let (ea, eb) = (exercised(mach, &args[0], frame)?, exercised(mach, &args[1], frame)?);
+                    if ea && eb {
+                        return Ok(true);
+                    }
+                    let pa = mach.eval_in(&args[0], frame);
+                    let pb = mach.eval_in(&args[1], frame);
+                    Ok((ea && !mach.decide(&pb)?) || (eb && !mach.decide(&pa)?))
+                }
                 _ => {
                     let p = mach.eval_in(code, frame);
                     mach.decide(&p)
                 }
             }
         }
+    }
+}
+
+/// The elements of a list value, first to last: a list built by `cons` (head first) or by
+/// `snoc` (the kernel's sequences: the earlier part first, then the last element).
+fn list_elements(mach: &mut Machine, l: &V) -> R<Vec<V>> {
+    let mut rev: Vec<Data> = Vec::new();
+    let mut fwd: Vec<Data> = Vec::new();
+    let mut d = mach.to_data_untyped(l)?;
+    loop {
+        match d {
+            Data::Ctor(c, mut fs) if fs.len() >= 2 && mach.prog.name(c).ends_with("cons") => {
+                let rest = fs.pop().unwrap();
+                fwd.push(fs.pop().unwrap());
+                d = rest;
+            }
+            Data::Ctor(c, mut fs) if fs.len() >= 2 && mach.prog.name(c).ends_with("snoc") => {
+                rev.push(fs.pop().unwrap());
+                d = fs.pop().unwrap();
+            }
+            Data::Ctor(c, _) if mach.prog.name(c).ends_with("nil") => break,
+            Data::Ctor(c, _) => return Err(format!("a sequence that is not a list (`{}`)", mach.prog.name(c))),
+            _ => return Err("a sequence that is not a list".into()),
+        }
+    }
+    rev.reverse();
+    fwd.extend(rev);
+    Ok(fwd.iter().map(|x| mach.from_data(x)).collect())
+}
+
+/// Is a truth value (`Bool`) or a proposition true?
+fn is_true(mach: &mut Machine, b: &V) -> R<bool> {
+    match mach.to_data_untyped(b) {
+        Ok(Data::Ctor(c, _)) if mach.prog.name(c) == "Bool.true" => Ok(true),
+        Ok(Data::Ctor(c, _)) if mach.prog.name(c) == "Bool.false" => Ok(false),
+        Ok(Data::Truth(t)) => Ok(t),
+        _ => mach.decide(b),
     }
 }
 

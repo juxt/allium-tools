@@ -327,6 +327,15 @@ pub struct ClaimEntry {
     pub lines: Vec<String>,
 }
 
+/// Whether, and how, a cell's claim was exercised (see [`Ledger::vacuity`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Vacuity {
+    Exercised,
+    Constant,
+    Law(u64),
+    Vacuous,
+}
+
 #[derive(Clone, Debug)]
 pub struct StepLine {
     pub step: String,
@@ -444,6 +453,8 @@ struct Design {
     computed: Vec<allium_elab::computed::ComputedVerdict>,
     exploration: Exploration,
     e: Elaborated,
+    /// Per claim, the instances its verdict can rest on ([`claim_cones`]).
+    cones: HashMap<String, BTreeSet<String>>,
 }
 
 impl Design {
@@ -927,7 +938,8 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
             None => crate::explore::explore_with(&model, &opts.scope, &search_everything(&model), Some(&helpers)),
         };
         searching += t.elapsed();
-        designs.push(Design { choice, model, runs, computed, exploration, e });
+        let cones = claim_cones(&model);
+        designs.push(Design { choice, model, runs, computed, exploration, e, cones });
     }
     let worlds = worlds_exist(&designs, &opts.scope)?;
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
@@ -1012,6 +1024,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     if !droppable.is_empty() && !given.no_recheck && !RECHECKING.with(|x| x.get()) {
         let t = Instant::now();
         recheck_without_assumptions(&mut ledger, &droppable, src, given, req, engine, searching);
+        ledger.limits_hit();
         ledger.timing.push(("re-checking each claim without each assumption it rests on (R1)", t.elapsed()));
     }
     Ok(ledger)
@@ -1026,6 +1039,88 @@ thread_local! {
     static RECHECK_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
+/// Is the named assumption about givens nothing run reads (the cold review of 14:
+/// `mumbai-is-in-india` was shown as something the run rests on, while `territory`, `mumbai` and
+/// `overseas` were read by nothing)? Then no verdict can rest on it.
+fn unread_assumption(d: &Design, name: &str) -> bool {
+    let Some(c) = d.composition() else { return false };
+    let unread = &d.exploration.run.unread;
+    for item in &c.flat.items {
+        let Item::Component(k) = item else { continue };
+        for m in &k.members {
+            let Member::Given(g) = m else { continue };
+            if g.name.text != name || g.result.name.text != allium_elab::compose::ASSUMPTION {
+                continue;
+            }
+            let Some(f) = &g.fact else { return false };
+            let givens: BTreeSet<String> = k.members.iter().filter_map(|m| if let Member::Given(x) = m { Some(x.name.text.clone()) } else { None }).collect();
+            let mentioned: Vec<String> = allium_elab::compose::names_of(f).into_iter().filter(|n| givens.contains(n)).collect();
+            return !mentioned.is_empty() && mentioned.iter().all(|n| unread.contains(n));
+        }
+    }
+    false
+}
+
+/// A proof that was not found, said plainly (the cold review of 14: leftover goals printed in the
+/// prover's own terms read as counterexamples): which steps could not be shown to keep the claim,
+/// that this is no counterexample, and then the goals themselves in the spec's names (`s.` and `$`
+/// dropped, a fresh variable `p'21` as `p`), marked as the prover's residue.
+fn plain_proof(text: &str) -> Vec<String> {
+    let Some(rest) = text.strip_prefix("not proved: ") else { return vec![text.to_string()] };
+    let Some((head, body)) = rest.split_once(" open with the elaborator's search alone: ") else { return vec![text.to_string()] };
+    let mut steps: Vec<String> = Vec::new();
+    for marker in ["action `", "environment step `"] {
+        let mut at = 0;
+        while let Some(i) = body[at..].find(marker) {
+            let start = at + i + marker.len();
+            let Some(j) = body[start..].find('`') else { break };
+            let step = &body[start..start + j];
+            if body[start + j..].starts_with("` preserves") && !steps.iter().any(|x| x == step) {
+                steps.push(step.to_string());
+            }
+            at = start + j;
+        }
+    }
+    if steps.is_empty() {
+        return vec![text.to_string()];
+    }
+    let shown: Vec<String> = steps.iter().take(4).map(|x| format!("`{x}`")).collect();
+    let more = if steps.len() > 4 { format!(" and {} more", steps.len() - 4) } else { String::new() };
+    vec![
+        format!(
+            "not proved ({head}): no proof was found that {}{more} keep the claim. This is not a counterexample: a violating run, if any, is what the search reports",
+            allium_elab::system::and_list(&shown)
+        ),
+        spec_names(body),
+    ]
+}
+
+/// The prover's terms in the spec's names: `s.india.stored` as `india.stored`, `$ready` as
+/// `ready`, `p'21` as `p`, `any-b` as `contains`.
+fn spec_names(t: &str) -> String {
+    let t = t.replace("any-b(", "contains(").replace('$', "");
+    let cs: Vec<char> = t.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        let prev_word = i > 0 && (cs[i - 1].is_alphanumeric() || matches!(cs[i - 1], '-' | '.' | '_' | '\''));
+        if !prev_word && cs[i] == 's' && cs.get(i + 1) == Some(&'.') && cs.get(i + 2).is_some_and(|c| c.is_ascii_lowercase()) {
+            i += 2;
+            continue;
+        }
+        if cs[i] == '\'' && i > 0 && cs[i - 1].is_alphabetic() && cs.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+            while cs.get(i).is_some_and(|c| c.is_ascii_digit()) {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(cs[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Every check first shows a world exists (decided 2026-12-18, cold review Q6; Alloy's `run`
 /// before `check`, Event-B's axiom feasibility): one instance within the scope in which every
 /// assumption, given and filter holds, shown as the start of a run. None is an error, not a pass:
@@ -1038,9 +1133,11 @@ fn worlds_exist(designs: &[Design], scope: &Scope) -> Result<Vec<String>, Vec<St
         let tag = if d.choice.is_empty() { String::new() } else { format!(" ({})", d.label()) };
         let conditions: Vec<String> = d.model.refinements.iter().map(|r| crate::scopes::refinement_words(&r.name)).collect();
         let held = if conditions.is_empty() { "the givens, with nothing assumed of them".to_string() } else { allium_elab::system::and_list(&conditions) };
+        let idle: Vec<String> = d.model.refinements.iter().filter_map(|r| r.name.strip_suffix(".assumption")).filter(|n| unread_assumption(d, n)).map(|n| format!("`{n}`")).collect();
+        let idle = if idle.is_empty() { String::new() } else { format!(". {} constrain only givens nothing run reads, so no verdict rests on them", allium_elab::system::and_list(&idle)) };
         match &d.exploration.example {
             Some(w) => out.push(format!(
-                "the assumptions can all hold together{tag}: {held}, shown by the start of a run in {}",
+                "the assumptions can all hold together{tag}: {held}, shown by the start of a run in {}{idle}",
                 if w.is_empty() { "the one world within the scope".to_string() } else { format!("the world {w}") }
             )),
             None if d.exploration.census.errors.is_empty() && !RECHECKING.with(|x| x.get()) => {
@@ -1162,6 +1259,7 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
             }
         };
         let mut broken = 0usize;
+        let mut unsettled = 0usize;
         for e in ledger.entries.iter_mut() {
             let ve = variant.entries.iter().find(|x| x.name == e.name);
             for v in e.cells.iter_mut() {
@@ -1183,6 +1281,7 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
                     }
                     Some(w) if !matches!(w.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::ProvedComputed) => {
                         // Not settled without it (the search was cut short): it stays listed.
+                        unsettled += 1;
                         v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("no breaking run found within the re-check's limits ({:.1} s, the scope's state cap): {}; not settled, so it stays listed", cap.as_secs_f64(), w.word.text()) });
                     }
                     Some(w) if proof => {
@@ -1199,7 +1298,13 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
                 }
             }
         }
-        lines.push(format!("without {words}: re-checked; {broken} verdict(s) broken by a run"));
+        // The summary agrees with the claims' own lines (the cold review of 14): a re-check cut
+        // short settles nothing, and says so.
+        lines.push(match (broken, unsettled) {
+            (b, 0) => format!("without {words}: re-checked; {b} verdict(s) broken by a run"),
+            (0, u) => format!("without {words}: re-checked but not settled: cut short for {u} verdict(s), none broken by a run within its limits ({:.1} s)", cap.as_secs_f64()),
+            (b, u) => format!("without {words}: re-checked; {b} verdict(s) broken by a run, {u} not settled (cut short at {:.1} s)", cap.as_secs_f64()),
+        });
     }
     if !lines.is_empty() {
         ledger.run_rests_on.push(format!(
@@ -2816,6 +2921,58 @@ fn influence(c: &allium_elab::compose::Composition) -> HashMap<String, BTreeSet<
 
 /// Everything a verdict rests on (PRIN-11): what its run takes (a failure) or what its search or
 /// proof covers (any other verdict).
+/// The instances whose behaviour can reach what each claim reads (its cone), by claim name: the
+/// fields the claim reads, then every step that writes one of them, and what that step reads,
+/// until nothing is added (the footprints partial-order reduction uses, read off the kernel
+/// terms). An instance is a field's owner, or the instance whose event starts a step (a host's
+/// `crashes`, a clock's `ticks`). A step whose shape is not recognised reaches every field.
+/// A claim with no entry reaches everything, as before.
+pub fn claim_cones(m: &Model) -> HashMap<String, BTreeSet<String>> {
+    use crate::exec::Entry;
+    use crate::footprint::{Analyser, StepFootprint};
+    let analyser = Analyser::new(&m.prog, m.state_mk, m.fields.len());
+    let steps: Vec<StepFootprint> = m
+        .steps
+        .iter()
+        .map(|s| match &m.prog.entries[s.ctor as usize] {
+            Entry::Ctor { ty, .. } => analyser.step(ty, 1 + s.n_params + s.n_hidden, s.n_hyps),
+            _ => StepFootprint::default(),
+        })
+        .collect();
+    let owner = |f: &str| f.split('.').next().unwrap_or(f).to_string();
+    let mut out = HashMap::new();
+    for c in &m.claims {
+        let reads = match &m.prog.entries[c.cid as usize] {
+            Entry::Def { term, .. } => analyser.claim(term),
+            _ => continue,
+        };
+        let mut fields: BTreeSet<usize> = reads.iter().map(|l| l.field).collect();
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
+        loop {
+            let before = (fields.len(), taken.len());
+            for (i, fp) in steps.iter().enumerate() {
+                if taken.contains(&i) {
+                    continue;
+                }
+                if !fp.exact || fp.writes.iter().any(|l| fields.contains(&l.field)) {
+                    taken.insert(i);
+                    if !fp.exact {
+                        fields.extend(0..m.fields.len());
+                    }
+                    fields.extend(fp.reads.iter().chain(fp.hyps.iter().flatten()).map(|l| l.field));
+                }
+            }
+            if (fields.len(), taken.len()) == before {
+                break;
+            }
+        }
+        let mut insts: BTreeSet<String> = fields.iter().filter_map(|f| m.fields.get(*f)).map(|f| owner(f)).collect();
+        insts.extend(taken.iter().map(|i| owner(m.steps[*i].name.split(' ').next().unwrap_or(""))));
+        out.insert(c.name.clone(), insts);
+    }
+    out
+}
+
 fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &[u64], scope: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let push = |out: &mut Vec<String>, x: String| {
@@ -2872,12 +3029,21 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
             },
         }
     }
+    // What the claim's verdict can rest on: the instances in its cone (the cold review of 14:
+    // a claim was listed as resting on queues it cannot see). A claim decided by computation
+    // reads no state and rests on no model.
+    let computed = matches!(word, Word::ProvedComputed | Word::Refuted);
+    let cone = d.cones.get(claim);
+    let reaches = |b: &str| !computed && cone.is_none_or(|k| k.contains(b) || k.contains(b.split('/').next().unwrap_or(b)));
     for p in &c.providers {
         let not_run = p.role.contains("not run");
-        if !not_run && (!failing || insts.contains(&p.binding)) {
+        // Every model the search ran, as before (a model can matter through a step a narrowing
+        // removed, which no footprint shows); its declared simplifications only where the claim's
+        // footprint reaches it.
+        if !not_run && !computed && (!failing || insts.contains(&p.binding)) {
             push(&mut out, format!("model: {} as `{}`", p.describe(), p.binding));
             // What is declared gentler than the real thing about it (METHOD-6).
-            for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten() {
+            for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten().filter(|_| failing || p.role.contains("store") || reaches(&p.binding)) {
                 push(&mut out, format!("declared simplification: {x}"));
             }
             // A written `asserts` that narrows the model (decided 2026-12-13).
@@ -2889,7 +3055,8 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
     // The failure default's simplification (decided 2026-12-17, question 2), wherever the run
     // takes part in a host things are placed on or any of its members (every verdict of a search).
     for (h, (members, x)) in &c.basis.fail_stop {
-        if !failing || insts.contains(h) || members.iter().any(|m| insts.contains(m)) {
+        let near = reaches(h) || members.iter().any(|m| reaches(m));
+        if (!failing && near) || insts.contains(h) || members.iter().any(|m| insts.contains(m)) {
             // An assumption: a proof resting on it reads "proved, assuming" (decided 2026-12-18,
             // R1), and the ledger re-checks the claim without it.
             push(&mut out, format!("failure model (the default, stated): {x}"));
@@ -2897,7 +3064,7 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
     }
     // Opt-in restart bounds (2026-12-18), wherever the run takes part in the member.
     for (m, x) in &c.basis.restart_bounds {
-        if !failing || insts.contains(m) {
+        if (!failing && reaches(m)) || insts.contains(m) {
             push(&mut out, format!("restart bound (opt-in): {x}"));
         }
     }
@@ -2916,7 +3083,7 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
                 push(&mut out, format!("given `{}` where {}", g.name.text, allium_surface::printer::expr(w)));
             }
             // A named assumption of the world narrows every instance too (core forms Q10).
-            if let Some(f) = g.fact.as_ref().filter(|_| g.result.name.text == allium_elab::compose::ASSUMPTION) {
+            if let Some(f) = g.fact.as_ref().filter(|_| g.result.name.text == allium_elab::compose::ASSUMPTION && !unread_assumption(d, &g.name.text)) {
                 push(&mut out, format!("assumption `{}` (asserted, not proved): {}", g.name.text, allium_surface::printer::expr(f)));
             }
             for n in &g.narrowed {
@@ -3333,6 +3500,63 @@ impl Ledger {
     /// The TL;DR (2026-12-14): one short table, claim, verdict, steps, first; then what the whole
     /// run rests on, the pairs of runs searched and what conditions leave out. Every verdict's
     /// full detail follows, unchanged.
+    /// The limits a run hit beyond the search's caps (the cold review of 14: the report said
+    /// "none" while every proof search ran out of budget, re-checks were not made, and claims held
+    /// only because nothing they speak of happened).
+    fn limits_hit(&mut self) {
+        let mut add: Vec<String> = Vec::new();
+        let names = |xs: &[String]| allium_elab::system::and_list(&xs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>());
+        let budget: Vec<String> = self.entries.iter().filter(|e| e.cells.iter().any(|v| v.proof.contains("the budget ran out"))).map(|e| e.name.clone()).collect();
+        if !budget.is_empty() {
+            add.push(format!("the proof search ran out of budget on {} claim(s): {}; their verdicts rest on the search alone", budget.len(), names(&budget)));
+        }
+        let vacuous: Vec<String> = self.entries.iter().filter(|e| e.cells.iter().any(|v| matches!(v.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::UnknownWithin) && self.vacuity(e, v) == Vacuity::Vacuous)).map(|e| e.name.clone()).collect();
+        if !vacuous.is_empty() {
+            add.push(format!("the scope triggers {} claim(s) in no run, so they hold only because nothing they speak of happened (vacuous): {}", vacuous.len(), names(&vacuous)));
+        }
+        for l in &self.run_rests_on {
+            let Some(r) = l.strip_prefix("assumptions re-checked without each (decided 2026-12-18, R1): ") else { continue };
+            let r = r.split(". Not dropped:").next().unwrap_or(r);
+            let skipped = r.split("; without ").filter(|x| x.contains("not made: too costly")).count();
+            let unsettled = r.split("; without ").filter(|x| x.contains("not settled")).count();
+            if skipped > 0 {
+                add.push(format!("{skipped} assumption re-check(s) not made: too costly; the verdicts resting on those assumptions are shown with no breaking run"));
+            }
+            if unsettled > 0 {
+                add.push(format!("{unsettled} assumption re-check(s) cut short, settling nothing"));
+            }
+        }
+        if add.is_empty() {
+            return;
+        }
+        let none = "none: every exploration ran to its bound, within the state cap and the time cap";
+        if let Some(i) = self.tool.iter().position(|t| t == none) {
+            self.tool[i] = "every exploration ran to its bound, within the state cap and the time cap; but:".into();
+        }
+        self.tool.extend(add);
+    }
+
+    /// Why a cell's claim was never exercised (the cold review of 14, 2026-12-19): a claim that
+    /// reads no state has nothing to exercise; a queue's law is checked at every receive; any
+    /// other held only because nothing it speaks of happened, and says so plainly.
+    fn vacuity(&self, e: &ClaimEntry, v: &CellVerdict) -> Vacuity {
+        // The tool's own checks (deadlock) have no premise to exercise.
+        if v.exercised.is_some() || e.kind == "deadlock" {
+            return Vacuity::Exercised;
+        }
+        if v.word == Word::ProvedComputed || v.proof.starts_with("proved by computation") {
+            return Vacuity::Constant;
+        }
+        if let Some(q) = e.name.strip_suffix(".received-is-a-prefix-of-sent") {
+            let prefix = format!("{q}.receive ");
+            let n: u64 = self.steps.iter().filter(|s| s.step.starts_with(&prefix)).flat_map(|s| s.fired.iter().filter(|(c, _)| c == &v.cell).filter_map(|(_, n)| *n)).sum();
+            if n > 0 {
+                return Vacuity::Law(n);
+            }
+        }
+        Vacuity::Vacuous
+    }
+
     fn summary(&self, o: &mut String) {
         let _ = writeln!(o, "\n== summary ==\n");
         let mut rows: Vec<[String; 3]> = vec![["claim".into(), "verdict".into(), "steps".into()]];
@@ -3345,6 +3569,8 @@ impl Ledger {
                 let steps = v.trace.as_ref().map(|t| t.len.to_string()).unwrap_or_else(|| "-".into());
                 // A search verdict an assumption carries (R1): "no violation within, assuming".
                 let word = if !matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed | Word::Fails | Word::FailsLoop | Word::Refuted) && v.breaking.iter().any(|b| b.run.is_some()) { format!("{}, assuming", v.word.text()) } else { v.word.text().to_string() };
+                // A claim held only because nothing it speaks of happened says so here too.
+                let word = if matches!(v.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::UnknownWithin) && self.vacuity(e, v) == Vacuity::Vacuous { format!("{word}, vacuous: never triggered") } else { word };
                 rows.push([name, word, steps]);
             }
         }
@@ -3369,9 +3595,24 @@ impl Ledger {
         }
         let watch = self.worth_monitoring();
         if !watch.is_empty() {
-            let _ = writeln!(o, "\nworth monitoring in production: each assumption a verdict rests on (monitoring itself is outside the tool):");
+            let _ = writeln!(o, "\nworth monitoring in production: each assumption a verdict rests on, listed only for the claims that rest on it, decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it) or by the claim's footprint (what the claim reads can be changed by what the assumption is about); monitoring itself is outside the tool:");
             for (a, cs) in &watch {
-                let _ = writeln!(o, "- {a} (for {})", allium_elab::system::and_list(&cs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()));
+                let broken = |c: &str| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.breaking.iter().any(|b| &b.assumption == a && b.run.is_some()));
+                let names = |xs: Vec<&String>| allium_elab::system::and_list(&xs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>());
+                let proved = |c: &str| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.assuming.iter().any(|x| x == a));
+                let (by_run, rest): (Vec<&String>, Vec<&String>) = cs.iter().partition(|c| broken(c));
+                let (by_proof, by_reach): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| proved(c));
+                let mut parts = Vec::new();
+                if !by_run.is_empty() {
+                    parts.push(format!("for {}, by a re-check: a run without it breaks the claim", names(by_run)));
+                }
+                if !by_proof.is_empty() {
+                    parts.push(format!("for {}, by its proof, which uses it", names(by_proof)));
+                }
+                if !by_reach.is_empty() {
+                    parts.push(format!("for {}, by footprint", names(by_reach)));
+                }
+                let _ = writeln!(o, "- {a} ({})", parts.join("; "));
             }
         }
         if !self.not_promised.is_empty() {
@@ -3391,7 +3632,10 @@ impl Ledger {
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for e in &self.entries {
             for v in &e.cells {
-                for a in v.breaking.iter().map(|b| &b.assumption).chain(&v.assuming) {
+                // A search verdict rests on the declared simplifications and failure models in its
+                // footprint too, not only on what a proof assumed (the cold review of 14).
+                let searched = if matches!(v.word, Word::NoViolationWithin | Word::UnknownWithin) { weaker_pieces(&[], &v.rests_on) } else { Vec::new() };
+                for a in v.breaking.iter().map(|b| &b.assumption).chain(&v.assuming).chain(&searched) {
                     match out.iter_mut().find(|(x, _)| x == a) {
                         Some((_, cs)) => {
                             if !cs.contains(&e.name) {
@@ -3448,10 +3692,23 @@ impl Ledger {
             for (r, cs, w) in groups {
                 let _ = writeln!(o, "    {} ({}): {}", e.name, self.group_label(&cs), w.text());
                 let _ = writeln!(o, "      for confidence: {}", r.line());
+                let v = e.cells.iter().find(|v| v.cell == *cs[0]);
                 for k in &r.known {
-                    let _ = writeln!(o, "      from the search: {k}");
+                    let _ = writeln!(o, "      from the search: {}", v.map_or(k.clone(), |v| self.known_line(e, v, k)));
                 }
             }
+        }
+    }
+
+    /// A "from the search" line, with "never exercised" said as the cell's vacuity says it.
+    fn known_line(&self, e: &ClaimEntry, v: &CellVerdict, k: &str) -> String {
+        if !k.starts_with("never exercised within the scope here") {
+            return k.to_string();
+        }
+        match self.vacuity(e, v) {
+            Vacuity::Law(n) => format!("a queue's law, checked at each of the {n} receives the search took"),
+            Vacuity::Constant => "nothing to exercise: the claim reads no state or history".to_string(),
+            _ => k.to_string(),
         }
     }
 
@@ -3465,7 +3722,11 @@ impl Ledger {
             }
         }
         for (_, vs) in &groups {
-            let body = self.cell_body(vs[0], true);
+            let mut body = self.cell_body(vs[0], true);
+            const NEVER: &str = "never exercised within the scope here (no run where it holds other than through an empty premise), so its search says little; it needs a scope in which it is exercised";
+            if body.contains(NEVER) {
+                body = body.replace(NEVER, &self.known_line(e, vs[0], NEVER));
+            }
             let cs: Vec<&Cell> = vs.iter().map(|v| &v.cell).collect();
             let _ = writeln!(o, "  {}", self.group_label(&cs));
             let mut lines = body.lines();
@@ -3480,10 +3741,14 @@ impl Ledger {
                 }
             }
             if proofs.len() == 1 {
-                let _ = writeln!(o, "      proof: {}", proofs[0].0);
+                for (i, l) in plain_proof(proofs[0].0).iter().enumerate() {
+                    let _ = writeln!(o, "      {}: {l}", if i == 0 { "proof" } else { "proof residue" });
+                }
             } else {
                 for (p, pcs) in &proofs {
-                    let _ = writeln!(o, "      proof ({}): {p}", self.group_label(pcs));
+                    for (i, l) in plain_proof(p).iter().enumerate() {
+                        let _ = writeln!(o, "      {} ({}): {l}", if i == 0 { "proof" } else { "proof residue" }, self.group_label(pcs));
+                    }
                 }
             }
             for l in lines {
@@ -3506,14 +3771,22 @@ impl Ledger {
         let never: Vec<&Cell> = e.cells.iter().filter(|v| v.exercised.is_none() && v.word != Word::NotClaimed).map(|v| &v.cell).collect();
         match ex {
             Some(t) if t.len == 0 => {
-                let _ = writeln!(o, "  non-vacuity: exercised in the start state ({})", t.settings);
+                let _ = writeln!(o, "  non-vacuity: exercised in the start state, where it holds for a reason other than an empty premise ({})", t.settings);
             }
             Some(t) => {
                 let _ = writeln!(o, "  non-vacuity: exercised in {} steps: {} ({})", t.len, t.summary, t.settings);
             }
-            None => {
-                let _ = writeln!(o, "  non-vacuity: {} never exercised within the scope", Word::Vacuous.text());
-            }
+            None => match e.cells.first().map(|v| self.vacuity(e, v)) {
+                Some(Vacuity::Constant) => {
+                    let _ = writeln!(o, "  non-vacuity: nothing to exercise: the claim reads no state or history, so no run enters it");
+                }
+                Some(Vacuity::Law(n)) => {
+                    let _ = writeln!(o, "  non-vacuity: a queue's law, checked at each of the {n} receives the search took");
+                }
+                _ => {
+                    let _ = writeln!(o, "  non-vacuity: VACUOUS: it held only because nothing it speaks of happened within the scope (no run triggers it); the verdict says nothing about that behaviour");
+                }
+            },
         }
         if !never.is_empty() && ex.is_some() {
             let _ = writeln!(o, "    not exercised within the scope in: {}", self.group_label(&never));

@@ -1,0 +1,51 @@
+-- Report fixes (2026-12-19): a claim over a history that never fills is vacuous, and the report says so; a claim
+-- that reads no state has nothing to exercise; a queue's law is checked at every receive.
+type Msg = ping | pong
+
+contract Watch(pings : Sequence(Event(Msg)), pongs : Sequence(Event(Msg)), limit : Natural)
+  guarantee pings-are-pings :
+    pings |> all(m -> match m
+                        ping -> true
+                        pong -> false
+                      end)
+
+  guarantee pongs-are-pongs :
+    pongs |> all(m -> match m
+                        ping -> false
+                        pong -> true
+                      end)
+
+  guarantee small-limit : limit <= 3
+end
+
+component Sender(out : Outgoing(Msg))
+  action pings
+    () -> then out.send(ping)
+          end
+  end
+end
+
+component Sink(inp : Incoming(Msg))
+  on inp.receive
+    _ -> ()
+  end
+end
+
+component Silent(out : Outgoing(Msg))
+end
+
+component Pair(limit : Natural)
+  satisfies Watch(pings := a.sent, pongs := b.sent, limit := limit)
+
+  a = queue(Msg, capacity := bounded(1))
+  b = queue(Msg, capacity := bounded(1))
+  s = Sender(out := a)
+  r = Sink(inp := a)
+  t = Silent(out := b)
+  u = Sink(inp := b)
+end
+
+@[check fast := 3]
+def production = Pair(limit := 2)
+
+-- (surface: 2026-12-19)

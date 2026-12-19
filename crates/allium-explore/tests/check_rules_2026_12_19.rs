@@ -248,7 +248,7 @@ fn assumptions_are_listed_as_worth_monitoring() {
     let l = ledger(PARTNERS, 3);
     let summary = l.split("== full detail ==").next().unwrap();
     let watch = summary.split("worth monitoring in production").nth(1).unwrap_or_else(|| panic!("{l}"));
-    assert!(watch.contains("- the assumption `partners-are-mutual` (asserted, not proved) (for `pairs.mutual`)"), "{l}");
+    assert!(watch.contains("- the assumption `partners-are-mutual` (asserted, not proved) (for `pairs.mutual`, by its proof, which uses it)"), "{l}");
 }
 
 // ---- Rule 6: `assume` talks only about the spec's arguments ------------------------------------
