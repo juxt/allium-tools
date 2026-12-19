@@ -19,11 +19,13 @@ library kafka-3-7-1
 import network refer [Host]
 
 type Acks      = all-in-sync | leader-only | fire-and-forget
+type Refusal   = not-enough-replicas | not-enough-replicas-after-append
+type Answer(E : Type) = acknowledged(e : E) | refused(e : E, why : Refusal) | timed-out(e : E)
 type Broker    = first | second | third
 type Leaving   = crashed | fell-behind
 type IsrChange = left(b : Broker, why : Leaving) | rejoined(b : Broker)
 
-type KafkaSettings = settings(
+type Settings = settings(
   acks                            : Acks,
   min-in-sync-replicas            : Natural,
   unclean-leader-election-enabled : Boolean,
@@ -55,11 +57,9 @@ contract Kafka-3-7-1(
   first-broker  : Host,
   second-broker : Host,
   third-broker  : Host,
-  settings      : KafkaSettings,
+  settings      : Settings,
   writes        : Incoming(Entry),
-  acknowledged  : Outgoing(Entry),
-  refused       : Outgoing(Entry),
-  timed-out     : Outgoing(Entry),
+  answers       : Outgoing(Answer(Entry)),
   reads         : Outgoing(Entry),
   isr           : Outgoing(IsrChange))
 
@@ -70,9 +70,11 @@ contract Kafka-3-7-1(
     reads.sent |> all(r -> writes.received |> contains(w -> w == r))
 
   guarantee answers-only-writes :
-    acknowledged.sent |> all(e -> writes.received |> contains(w -> w == e))
-      and refused.sent |> all(e -> writes.received |> contains(w -> w == e))
-      and timed-out.sent |> all(e -> writes.received |> contains(w -> w == e))
+    answers.sent |> all(a -> match a
+                               acknowledged(e) -> writes.received |> contains(w -> w == e)
+                               refused(e, _)   -> writes.received |> contains(w -> w == e)
+                               timed-out(e)    -> writes.received |> contains(w -> w == e)
+                             end)
 
   -- With idempotence on, a record is read no more often than it was written: a producer's own retries add nothing.
   guarantee once-per-write :
@@ -85,9 +87,16 @@ contract Kafka-3-7-1(
   guarantee acknowledged-kept :
     (settings.acks == all-in-sync
        and (not settings.unclean-leader-election-enabled or some-broker-stays-in-sync(isr.sent)))
-      implies acknowledged.sent |> all(y -> not (reads.sent |> contains(r -> r == y))
-                                      or (acknowledged.sent |> take-before(y)
-                                            |> all(x -> reads.sent |> contains(r -> r == x))))
+      implies answers.sent |> all(later -> match later
+        acknowledged(y) -> not (reads.sent |> contains(r -> r == y))
+                             or (answers.sent |> take-before(later) |> all(earlier -> match earlier
+                                   acknowledged(x) -> reads.sent |> contains(r -> r == x)
+                                   refused(_, _)   -> true
+                                   timed-out(_)    -> true
+                                 end))
+        refused(_, _)   -> true
+        timed-out(_)    -> true
+      end)
 
   -- The description: one log, how much of it is committed (`settled`) and handed to the reader, which brokers are in
   -- sync. Not part of the promise.
@@ -153,13 +162,13 @@ contract Kafka-3-7-1(
            true  -> waiting(e) := true
            false ->
              match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
-               true  -> refused.send(e)
+               true  -> answers.send(refused(e, not-enough-replicas))
                false ->
                  at(log-end) := some(e)
                  log-end := log-end + 1
                  match settings.acks == all-in-sync
                    true  -> waiting(e) := true
-                   false -> acknowledged.send(e)
+                   false -> answers.send(acknowledged(e))
                  end
              end
          end
@@ -171,7 +180,7 @@ contract Kafka-3-7-1(
          then settled := settled + 1
               match waiting(e) and settings.acks == all-in-sync
                 true  -> waiting(e) := false
-                         acknowledged.send(e)
+                         answers.send(acknowledged(e))
                 false -> ()
               end
          end
@@ -182,7 +191,7 @@ contract Kafka-3-7-1(
     e -> when waiting(e) and settings.acks == all-in-sync and in-sync-count >= 1
               and in-sync-count < settings.min-in-sync-replicas
          then waiting(e) := false
-              refused.send(e)
+              answers.send(refused(e, not-enough-replicas-after-append))
          end
   end
 
@@ -190,7 +199,7 @@ contract Kafka-3-7-1(
   action times-out
     e -> when waiting(e)
          then waiting(e) := false
-              timed-out.send(e)
+              answers.send(timed-out(e))
          end
   end
 
@@ -269,15 +278,12 @@ component Kafka-3-7-1-replicas(
   first-broker  : Host,
   second-broker : Host,
   third-broker  : Host,
-  settings      : KafkaSettings,
+  settings      : Settings,
   writes        : Incoming(Entry),
-  acknowledged  : Outgoing(Entry),
-  refused       : Outgoing(Entry),
-  timed-out     : Outgoing(Entry),
+  answers       : Outgoing(Answer(Entry)),
   reads         : Outgoing(Entry),
   isr           : Outgoing(IsrChange))
-  satisfies Kafka-3-7-1(Entry, first-broker, second-broker, third-broker, settings, writes, acknowledged, refused,
-                        timed-out, reads, isr)
+  satisfies Kafka-3-7-1(Entry, first-broker, second-broker, third-broker, settings, writes, answers, reads, isr)
 
   state rep(b : Broker, o : Offset) : Entry? := none
   state rep-end(b : Broker) : Offset := 0
@@ -354,13 +360,13 @@ component Kafka-3-7-1-replicas(
            none    -> waiting(e) := true
            some(l) ->
              match settings.acks == all-in-sync and in-sync-count < settings.min-in-sync-replicas
-               true  -> refused.send(e)
+               true  -> answers.send(refused(e, not-enough-replicas))
                false ->
                  rep(l, rep-end(l)) := some(e)
                  rep-end(l) := rep-end(l) + 1
                  match settings.acks == all-in-sync
                    true  -> waiting(e) := true
-                   false -> acknowledged.send(e)
+                   false -> answers.send(acknowledged(e))
                  end
              end
          end
@@ -396,7 +402,7 @@ component Kafka-3-7-1-replicas(
               then high-water := high-water + 1
                    match waiting(e) and settings.acks == all-in-sync
                      true  -> waiting(e) := false
-                              acknowledged.send(e)
+                              answers.send(acknowledged(e))
                      false -> ()
                    end
               end
@@ -406,14 +412,14 @@ component Kafka-3-7-1-replicas(
     e -> when waiting(e) and settings.acks == all-in-sync and leader != none
               and in-sync-count < settings.min-in-sync-replicas
          then waiting(e) := false
-              refused.send(e)
+              answers.send(refused(e, not-enough-replicas-after-append))
          end
   end
 
   action times-out
     e -> when waiting(e)
          then waiting(e) := false
-              timed-out.send(e)
+              answers.send(timed-out(e))
          end
   end
 

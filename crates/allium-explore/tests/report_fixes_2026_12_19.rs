@@ -72,7 +72,7 @@ fn monitoring_lists_assumptions_for_the_claims_that_rest_on_them() {
     let h = report_14();
     let watch = &h[h.find("worth monitoring in production").expect("no list")..h.find("== full detail ==").unwrap()];
     assert!(!watch.contains("enough-brokers`"), "{watch}");
-    let queue = watch.lines().find(|l| l.contains("`custody-kept` is a perfect queue")).unwrap_or_else(|| panic!("{watch}"));
+    let queue = watch.lines().find(|l| l.contains("`custody-answers` is a perfect queue")).unwrap_or_else(|| panic!("{watch}"));
     assert!(queue.contains("`stored-in-india-before-sent`") && queue.contains("by footprint"), "{queue}");
     assert!(row(h, "abroad-trail.enough-brokers").contains("proved by computation"), "{h}");
 }

@@ -3,7 +3,7 @@
 -- three brokers abroad. The hours logs are gone (D4): each processor hears its clock's hours on a queue, and the
 -- 24-hour claims count what it heard. India waits for Kafka's answer before it treats a part as stored. An auditor
 -- reads the Indian trail.
-import kafka-3-7-1 refer [Kafka-3-7-1, KafkaSettings, Acks, IsrChange]
+import kafka-3-7-1 refer [Kafka-3-7-1, Settings, Acks, IsrChange, Answer, Refusal]
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 import store refer [RecordStore, DurableStore, TransactionalStore]
 import time refer [Clock, ReferenceClock, AgreeingClock]
@@ -50,7 +50,7 @@ contract IndianOperator(
   sent-abroad : Sequence(Event(ToAbroad)),
   heard       : Sequence(Event(FromAbroad)),
   custody     : Sequence(Event(Custody)),
-  kept        : Sequence(Event(Custody)),
+  kept        : Sequence(Event(Answer(Custody))),
   escalations : Sequence(Event(Escalation)),
   hours       : Sequence(Event(Hour)))
 
@@ -73,8 +73,8 @@ contract IndianOperator(
   guarantee stored-in-india-before-sent :
     sent-abroad |> all(e -> match e
       process(r) -> kept |> contains(k -> match k
-                      holds(x, y, t)   -> x == r.p and y == r.part and t == india
-                      deletes(_, _, _) -> false
+                      acknowledged(holds(x, y, t)) -> x == r.p and y == r.part and t == india
+                      _                            -> false
                     end)
     end)
 
@@ -128,10 +128,16 @@ end
 
 -- The trail has no holes: every acknowledged custody record before one the auditor was handed was handed too. Both
 -- histories are the Indian trail's own, so they share its order.
-contract AuditableTrail(acknowledged : Sequence(Event(Custody)), handed : Sequence(Event(Custody)))
+contract AuditableTrail(answers : Sequence(Event(Answer(Custody))), handed : Sequence(Event(Custody)))
   guarantee trail-complete :
-    acknowledged |> all(y -> not (handed |> contains(h -> h == y))
-                               or (acknowledged |> take-before(y) |> all(x -> handed |> contains(h -> h == x))))
+    answers |> all(later -> match later
+      acknowledged(y) -> not (handed |> contains(h -> h == y))
+                           or (answers |> take-before(later) |> all(earlier -> match earlier
+                                 acknowledged(x) -> handed |> contains(h -> h == x)
+                                 _               -> true
+                               end))
+      _               -> true
+    end)
 end
 
 contract DomesticStaysHome(
@@ -194,19 +200,15 @@ component IndianProcessor(
   vault              : RecordStore,
   routing            : Routing,
   custody            : Outgoing(Custody),
-  custody-kept       : Incoming(Custody),
-  custody-refused    : Incoming(Custody),
-  custody-timed-out  : Incoming(Custody),
+  custody-answers    : Incoming(Answer(Custody)),
   escalations        : Outgoing(Escalation),
-  escalation-kept    : Incoming(Escalation),
-  escalation-refused : Incoming(Escalation),
-  escalation-lost    : Incoming(Escalation))
+  escalation-answers : Incoming(Answer(Escalation)))
   satisfies IndianOperator(
     arrived     := instructions.received,
     sent-abroad := to-abroad.sent,
     heard       := from-abroad.received,
     custody     := custody.sent,
-    kept        := custody-kept.received,
+    kept        := custody-answers.received,
     escalations := escalations.sent,
     hours       := hours.received),
     Crashable
@@ -234,23 +236,17 @@ component IndianProcessor(
 
   -- A part counts as stored once the trail acknowledges it; then the payment goes abroad. A refusal or a time-out is
   -- sent again, at once (no back-off).
-  on custody-kept.receive
-    holds(p, part, _) ->
+  on custody-answers.receive
+    acknowledged(holds(p, part, _)) ->
       stored(p, part) := true
       match goes-abroad(routing, p) and stored(p, domestic-part) and (route(p) == domestic or stored(p, foreign-part))
         true  -> to-abroad.send(process(record(p, domestic-part)))
                  abroad-since(p) := some(hour)
         false -> ()
       end
-    deletes(_, _, _) -> ()
-  end
-
-  on custody-refused.receive
-    c -> custody.send(c)
-  end
-
-  on custody-timed-out.receive
-    c -> custody.send(c)
+    acknowledged(deletes(_, _, _)) -> ()
+    refused(c, _) -> custody.send(c)
+    timed-out(c)  -> custody.send(c)
   end
 
   on from-abroad.receive
@@ -280,16 +276,10 @@ component IndianProcessor(
          end
   end
 
-  on escalation-kept.receive
-    _ -> ()
-  end
-
-  on escalation-refused.receive
-    e -> escalations.send(e)
-  end
-
-  on escalation-lost.receive
-    e -> escalations.send(e)
+  on escalation-answers.receive
+    acknowledged(_) -> ()
+    refused(e, _)   -> escalations.send(e)
+    timed-out(e)    -> escalations.send(e)
   end
 
   -- A crash loses nothing here: the processor's state is placed in `vault`, which says what a crash does to it.
@@ -304,9 +294,7 @@ component ForeignProcessor(
   hours           : Incoming(Hour),
   cache           : RecordStore,
   custody         : Outgoing(Custody),
-  custody-kept    : Incoming(Custody),
-  custody-refused : Incoming(Custody),
-  custody-lost    : Incoming(Custody))
+  custody-answers : Incoming(Answer(Custody)))
   satisfies ForeignSite(
     received := to-abroad.received,
     custody  := custody.sent,
@@ -342,16 +330,10 @@ component ForeignProcessor(
          end
   end
 
-  on custody-kept.receive
-    _ -> ()
-  end
-
-  on custody-refused.receive
-    c -> custody.send(c)
-  end
-
-  on custody-lost.receive
-    c -> custody.send(c)
+  on custody-answers.receive
+    acknowledged(_) -> ()
+    refused(c, _)   -> custody.send(c)
+    timed-out(c)    -> custody.send(c)
   end
 
   -- A crash loses nothing here: the processor's state is placed in `cache`, which says what a crash does to it.
@@ -366,7 +348,7 @@ component PaymentNetwork(
   vault           : RecordStore,
   cache           : RecordStore,
   routing         : Routing,
-  kafka           : KafkaSettings,
+  kafka           : Settings,
   india-host      : Host,
   foreign-host    : Host,
   mumbai-b1       : Host,
@@ -379,7 +361,7 @@ component PaymentNetwork(
     instructed  := instructions.sent,
     seen-abroad := to-abroad.received),
     AuditableTrail(
-      acknowledged := custody-kept.sent,
+      answers      := custody-answers.sent,
       handed       := trail.sent)
 
   instructions       = queue(Instruction, capacity := bounded(2))
@@ -388,36 +370,27 @@ component PaymentNetwork(
   india-hours        = queue(Hour, capacity := bounded(1))
   foreign-hours      = queue(Hour, capacity := bounded(1))
   custody            = queue(Custody, capacity := bounded(2))
-  custody-kept       = queue(Custody, capacity := bounded(2))
-  custody-refused    = queue(Custody, capacity := bounded(2))
-  custody-timed-out  = queue(Custody, capacity := bounded(2))
+  custody-answers    = queue(Answer(Custody), capacity := bounded(2))
   trail              = queue(Custody, capacity := bounded(2))
   india-isr          = queue(IsrChange, capacity := bounded(3))
   escalations        = queue(Escalation, capacity := bounded(2))
-  escalation-kept    = queue(Escalation, capacity := bounded(2))
-  escalation-refused = queue(Escalation, capacity := bounded(2))
-  escalation-lost    = queue(Escalation, capacity := bounded(2))
+  escalation-answers = queue(Answer(Escalation), capacity := bounded(2))
   escalation-reads   = queue(Escalation, capacity := bounded(2))
   escalation-isr     = queue(IsrChange, capacity := bounded(3))
   abroad-custody     = queue(Custody, capacity := bounded(2))
-  abroad-kept        = queue(Custody, capacity := bounded(2))
-  abroad-refused     = queue(Custody, capacity := bounded(2))
-  abroad-lost        = queue(Custody, capacity := bounded(2))
+  abroad-answers     = queue(Answer(Custody), capacity := bounded(2))
   abroad-reads       = queue(Custody, capacity := bounded(2))
   abroad-isr         = queue(IsrChange, capacity := bounded(3))
 
   india-trail    = Kafka-3-7-1(Entry := Custody, first-broker := mumbai-b1, second-broker := mumbai-b2,
                                third-broker := mumbai-b3, settings := kafka, writes := custody,
-                               acknowledged := custody-kept, refused := custody-refused,
-                               timed-out := custody-timed-out, reads := trail, isr := india-isr)
+                               answers := custody-answers, reads := trail, isr := india-isr)
   escalation-log = Kafka-3-7-1(Entry := Escalation, first-broker := mumbai-b1, second-broker := mumbai-b2,
                                third-broker := mumbai-b3, settings := kafka, writes := escalations,
-                               acknowledged := escalation-kept, refused := escalation-refused,
-                               timed-out := escalation-lost, reads := escalation-reads, isr := escalation-isr)
+                               answers := escalation-answers, reads := escalation-reads, isr := escalation-isr)
   abroad-trail   = Kafka-3-7-1(Entry := Custody, first-broker := abroad-b1, second-broker := abroad-b2,
                                third-broker := abroad-b3, settings := kafka, writes := abroad-custody,
-                               acknowledged := abroad-kept, refused := abroad-refused, timed-out := abroad-lost,
-                               reads := abroad-reads, isr := abroad-isr)
+                               answers := abroad-answers, reads := abroad-reads, isr := abroad-isr)
 
   customers      = Customers(instructions := instructions)
   india-ticks    = Hours(clock := india-clock, hours := india-hours)
@@ -430,14 +403,11 @@ component PaymentNetwork(
   abroad-isr-log = Unwatched(isr := abroad-isr)
   india          = IndianProcessor(instructions := instructions, to-abroad := to-abroad, from-abroad := from-abroad,
                                    hours := india-hours, vault := vault, routing := routing, custody := custody,
-                                   custody-kept := custody-kept, custody-refused := custody-refused,
-                                   custody-timed-out := custody-timed-out, escalations := escalations,
-                                   escalation-kept := escalation-kept, escalation-refused := escalation-refused,
-                                   escalation-lost := escalation-lost) |> fails-with(india-host)
+                                   custody-answers := custody-answers, escalations := escalations,
+                                   escalation-answers := escalation-answers) |> fails-with(india-host)
   foreign        = ForeignProcessor(to-abroad := to-abroad, from-abroad := from-abroad, hours := foreign-hours,
-                                    cache := cache, custody := abroad-custody, custody-kept := abroad-kept,
-                                    custody-refused := abroad-refused,
-                                    custody-lost := abroad-lost) |> fails-with(foreign-host)
+                                    cache := cache, custody := abroad-custody,
+                                    custody-answers := abroad-answers) |> fails-with(foreign-host)
 end
 
 given mumbai   : Site
@@ -456,8 +426,8 @@ def abroad-2        = CrashingHost(overseas)
 def abroad-3        = CrashingHost(overseas)
 def ist             = ReferenceClock
 
--- acks=all, min.insync.replicas=2, unclean election off, idempotence on.
-def mumbai-kafka = settings(all-in-sync, 2, false, true)
+def mumbai-kafka = settings(acks := all-in-sync, min-in-sync-replicas := 2, unclean-leader-election-enabled := false,
+                            idempotent := true)
 
 -- The quick scope (`fast`) is the largest that runs under 30 s (2026-12-19): one payment, five steps.
 @[check fast := 5, thorough := 40]

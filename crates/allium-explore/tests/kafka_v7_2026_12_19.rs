@@ -35,7 +35,9 @@ fn ledger(src: &str, scope: &str, steps: Option<u32>) -> Result<Ledger, Vec<Stri
     let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
     s.jobs = Some(std::env::var("LEDGER_K7_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
     // `LEDGER_K7_NORECHECK=1`: no re-checks of assumptions (for timing by hand).
-    let options = Options { scope: s, imports: Some(loaded(LIBRARIES)), no_recheck: std::env::var("LEDGER_K7_NORECHECK").is_ok(), ..Options::default() };
+    // `LEDGER_K7_FAILED=path`: keep failed proof searches there, as the command does beside a spec.
+    let failed = std::env::var("LEDGER_K7_FAILED").ok().map(|p| std::fs::read_to_string(p).unwrap_or_default());
+    let options = Options { scope: s, imports: Some(loaded(LIBRARIES)), no_recheck: std::env::var("LEDGER_K7_NORECHECK").is_ok(), failed_proofs: failed, ..Options::default() };
     let mut req = Request { scope: Some(scope.into()), ..Request::default() };
     if let Some(n) = steps {
         req.overrides.steps = Some(n);
@@ -90,7 +92,12 @@ fn print() {
     // `LEDGER_K7_FILE=path`: a spec read from a file (for timing scopes by hand).
     let src = std::env::var("LEDGER_K7_FILE").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_else(|_| spec(&name));
     match ledger(&src, &scope, steps) {
-        Ok(l) => println!("{}\n[{name} {scope}: {:.1} s]", l.human(), t.elapsed().as_secs_f64()),
+        Ok(l) => {
+            if let (Ok(p), Some(text)) = (std::env::var("LEDGER_K7_FAILED"), &l.failed_proofs_text) {
+                std::fs::write(p, text).unwrap();
+            }
+            println!("{}\n[{name} {scope}: {:.1} s]", l.human(), t.elapsed().as_secs_f64())
+        }
         Err(e) => println!("ERRORS:\n{}", e.join("\n")),
     }
 }
