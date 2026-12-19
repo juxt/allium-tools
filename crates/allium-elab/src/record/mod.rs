@@ -42,6 +42,8 @@
 //! no application becomes none.
 
 pub mod codec;
+pub mod sha256;
+pub use sha256::sha256_hex;
 
 use allium_prover::script::{self, Used};
 use std::fmt::Write as _;

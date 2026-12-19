@@ -409,7 +409,7 @@ impl Elaborated {
                         let given = self.assumption_facts();
                         // A search that found nothing on exactly these inputs before is not run
                         // again (`FailedProofs`): its open obligation is reported as it was.
-                        let key = self.failed.enabled.then(|| format!("{} {name} {}", self.failed.key, crate::record::fingerprint(&format!("{:?}", self.core.zonk(&target)))));
+                        let key = self.failed.enabled.then(|| format!("{} {name} {}", self.failed.key, crate::record::sha256_hex(format!("{:?}", self.core.zonk(&target)).as_bytes())));
                         match key.as_ref().and_then(|k| self.failed.known.get(k).cloned()) {
                             Some(why) => {
                                 self.failed.hits += 1;

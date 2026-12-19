@@ -206,25 +206,23 @@ pub struct Options {
     pub failed_proofs: Option<String>,
 }
 
-/// The program's own fingerprint: its executable, hashed once. A change of the program misses
-/// every recorded failed search.
-fn program_fingerprint() -> String {
-    static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// The build's identity: the tool's version and a SHA-256 of its own executable (which holds the
+/// kernel, the prover and the elaborator), hashed once. Any change to the program misses every
+/// recorded failed search (2026-12-19, the Rattle review: "a verdict is only as good as the checker
+/// that gave it"). Where the executable cannot be read, no cache is used at all.
+pub fn build_identity() -> Option<String> {
+    static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let bytes = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in &bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        if bytes.is_empty() { "unknown".into() } else { format!("{h:016x}") }
+        let bytes = std::env::current_exe().and_then(std::fs::read).ok().filter(|b| !b.is_empty())?;
+        Some(format!("allium-explore {} {}", env!("CARGO_PKG_VERSION"), allium_elab::record::sha256_hex(&bytes)))
     })
     .clone()
 }
 
 /// The part of a failed search's key that every input of the run fixes: the spec, every library,
-/// the proof files, the engine's settings and the program.
-fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSettings) -> String {
+/// the proof files, the engine's settings and the build. A SHA-256, never a short checksum: a key
+/// that lets a search be skipped must not collide.
+fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSettings, build: &str) -> String {
     let mut text = String::from(src);
     for l in opts.imports.iter().flat_map(|i| &i.libraries) {
         text.push_str(&format!("\u{0}{}\u{0}{}\u{0}{}", l.name, l.version, l.text));
@@ -235,8 +233,8 @@ fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSet
     for p in &opts.proofs {
         text.push_str(&format!("\u{0}{}\u{0}{}", p.name, p.text));
     }
-    text.push_str(&format!("\u{0}{engine:?}"));
-    allium_elab::record::fingerprint(&format!("{text}\u{0}{}", program_fingerprint()))
+    text.push_str(&format!("\u{0}{engine:?}\u{0}{build}"));
+    allium_elab::record::sha256_hex(text.as_bytes())
 }
 
 /// A failed search's message, on one line of the file.
@@ -957,8 +955,8 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         let tag = if choice.is_empty() { "as written".to_string() } else { choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ") };
         e.engine = engine.clone();
         record.enter(&opts, &mut e, &tag);
-        if let Some(text) = &opts.failed_proofs {
-            let key = failed_key(src, given, engine);
+        if let (Some(text), Some(build)) = (&opts.failed_proofs, build_identity()) {
+            let key = failed_key(src, given, engine, &build);
             let known = text.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| k.starts_with(&key)).map(|(k, m)| (k.to_string(), unescape(m))).collect();
             e.failed = allium_elab::FailedProofs { enabled: true, key, known, found: Vec::new(), hits: 0 };
         }

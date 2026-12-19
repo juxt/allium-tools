@@ -103,6 +103,7 @@ Inputs:
   --recheck-proofs   run automation with every fact even where a recorded proof replays, and
                      report any difference (provisional, 2026-12-16)
   --no-proof-record  keep no proof record
+  --no-cache         read and write no stored proof-search failures (every search runs)
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
                      nearest directory, from the spec's own upwards, holding allium.project)
   --cache DIR        the package cache (default: $ALLIUM_CACHE, or ~/.allium/cache)
@@ -172,7 +173,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--accept-proofs] [--recheck-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--no-cache] [--accept-proofs] [--recheck-proofs] [--json]");
     eprintln!("       allium-explore --migrate FILE...");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
@@ -416,6 +417,7 @@ fn main() -> ExitCode {
     let mut sized = false;
     let mut record_path: Option<String> = None;
     let mut keep_record = true;
+    let mut no_cache = false;
     let mut accept = false;
     let mut recheck = false;
     let mut i = 0;
@@ -438,6 +440,7 @@ fn main() -> ExitCode {
             "--accept-proofs" => accept = true,
             "--recheck-proofs" => recheck = true,
             "--no-proof-record" => keep_record = false,
+            "--no-cache" => no_cache = true,
             "--scope" => {
                 let Some(n) = value() else { return usage() };
                 req.asked.push(format!("--scope {n}"));
@@ -631,7 +634,11 @@ fn main() -> ExitCode {
         opts.record = Some(RecordOptions { spec_name, text, accept, recheck });
         // Proof searches that found nothing, beside the record (2026-12-19): skipped on a rerun
         // with every input unchanged.
-        opts.failed_proofs = Some(std::fs::read_to_string(format!("{record_path}.failed")).unwrap_or_default());
+        // `--no-cache`: none is read or written, so every proof search runs (for a verdict of
+        // record, and the regression gate, which never uses one).
+        if !no_cache {
+            opts.failed_proofs = Some(std::fs::read_to_string(format!("{record_path}.failed")).unwrap_or_default());
+        }
     }
     // Tracing the proof search is for developers, from the environment (the library reads none).
     let engine = allium_elab::engine::EngineSettings {
