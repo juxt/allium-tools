@@ -470,7 +470,8 @@ pub fn resolve(m: &Model, base: &Scope, named: &BTreeMap<String, u32>, depth: u3
             let why = culprits(m, &scope);
             let sizes = m.carriers.iter().map(|c| format!("{} {}", scope.size_of(&c.name), c.name)).collect::<Vec<_>>().join(", ");
             return Err(vec![match short {
-                None => format!("{what} admits no instance at all ({sizes}): {why} every candidate"),
+                // Every check first shows a world exists (decided 2026-12-18, cold review Q6).
+                None => format!("the assumptions cannot all hold together: {what} admits no instance at all ({sizes}): {why} every candidate"),
                 Some(s) => format!(
                     "{what}: {} is a count the spec forbids within this scope: no instance the spec's conditions admit has it, since {why} every candidate that would ({sizes})",
                     s.iter().map(|(t, n)| format!("`{t}: {n}`")).collect::<Vec<_>>().join(", ")

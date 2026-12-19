@@ -1,0 +1,133 @@
+//! Checking rules from allium-rnd `DECISIONS.md` 2026-12-18 (night plan 2026-12-18, build item 4).
+//! Each test names the decision it checks. On race-gallery network 6 and time 9 (tool fixture
+//! `allium-pkg/tests/fixtures/library-2026-12-18`).
+
+use allium_explore::instance::Scope;
+use allium_explore::ledger::{run_with, Options, Request};
+use allium_pkg::formats::LibraryManifest;
+use allium_pkg::{Loaded, LoadedLibrary};
+use std::path::PathBuf;
+
+const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-18");
+
+fn loaded(edit: &dyn Fn(&str, String) -> String) -> Loaded {
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(LIBRARIES).unwrap() {
+        let d = entry.unwrap().path();
+        let name = d.file_name().unwrap().to_string_lossy().to_string();
+        let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
+        let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let file = d.join(format!("{name}.allium"));
+        let text = edit(&name, std::fs::read_to_string(&file).unwrap());
+        libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    Loaded { project: PathBuf::from(LIBRARIES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+}
+
+fn same(_: &str, t: String) -> String {
+    t
+}
+
+fn run_in(src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> Result<String, String> {
+    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
+    let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
+    run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
+}
+
+fn ledger(src: &str, steps: u32) -> String {
+    run_in(src, &same, steps).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn errors(src: &str, edit: &dyn Fn(&str, String) -> String) -> String {
+    match run_in(src, edit, 4) {
+        Ok(l) => panic!("expected errors, got a ledger:\n{l}"),
+        Err(e) => e,
+    }
+}
+
+/// The summary line of a claim, its words single-spaced.
+fn verdict(l: &str, claim: &str) -> String {
+    let summary = l.split("the whole run rests on:").next().unwrap();
+    summary.lines().find(|x| x.split_whitespace().next() == Some(claim)).unwrap_or_else(|| panic!("no `{claim}` in\n{l}")).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A worker placed on a machine, noting whether it ever works after it crashed.
+const WORKER: &str = "import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
+
+component Worker(limit : Natural) satisfies Crashable
+  state crashed : Boolean := false
+  state worked : Natural := 0
+
+  action work
+    () -> when worked < limit
+          then worked := worked + 1
+          end
+  end
+
+  on crash
+    () -> crashed := true
+  end
+
+  guarantee within-limit : worked <= limit
+end
+
+component System(host : Host)
+  worker = Worker(limit := 2) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(host := machine)
+";
+
+// ---- Rule 1: a world exists -------------------------------------------------------------------
+
+/// A world with partners, mutual by a named assumption; `ASSUME` is replaced to make it
+/// impossible.
+const PARTNERS: &str = "entity Account
+given partner(a : Account) : Account
+given limit(a : Account) : Natural
+asserts partners-are-mutual : Account |> all(a -> partner(partner(a)) == a)
+
+component Pairs(limit : Natural)
+  state n : Natural := 0
+
+  action tick
+    () -> when n < limit
+          then n := n + 1
+          end
+  end
+
+  guarantee mutual : Account |> all(a -> partner(partner(a)) == a)
+end
+
+component System(limit : Natural)
+  pairs = Pairs(limit := limit)
+end
+
+def production = System(limit := 1)
+";
+
+/// Every check first shows a world exists (2026-12-18, cold review Q6): "the assumptions can all
+/// hold together", shown as the start of a run in one world within the scope.
+#[test]
+fn a_world_is_shown_before_any_verdict() {
+    let l = ledger(PARTNERS, 3);
+    let summary = l.split("== full detail ==").next().unwrap();
+    assert!(summary.contains("the assumptions can all hold together: the assumption `partners-are-mutual` (asserted, not proved), shown by the start of a run in the world "), "{l}");
+}
+
+/// No world within the scope is an error, not a pass: every verdict would hold of nothing.
+#[test]
+fn no_world_is_an_error_not_a_pass() {
+    let src = PARTNERS.replace("partner(partner(a)) == a)\n\ncomponent", "partner(a) != partner(a))\n\ncomponent");
+    assert_ne!(src, PARTNERS);
+    let e = errors(&src, &same);
+    assert!(e.contains("the assumptions cannot all hold together"), "{e}");
+    assert!(e.contains("partners-are-mutual"), "{e}");
+    assert!(!e.contains("no violation"), "{e}");
+}
+

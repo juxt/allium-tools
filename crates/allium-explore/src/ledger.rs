@@ -420,6 +420,9 @@ pub struct Ledger {
     /// What the whole run rests on (2026-12-14: one list for the run, before the per-verdict
     /// detail): library versions run, failure domains, and what fails alone.
     pub run_rests_on: Vec<String>,
+    /// Per design, that the assumptions can all hold together, shown by a world in which they do
+    /// (decided 2026-12-18, cold review Q6; wording of the evening tail). Before any verdict.
+    pub worlds: Vec<String>,
     /// Claims across two runs (2026-12-14): how the pairs were searched, per design.
     pub pairs: Vec<String>,
     /// Pairs of runs a claim's condition does not cover, and what happens in them (PRIN-11,
@@ -924,6 +927,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
         searching += t.elapsed();
         designs.push(Design { choice, model, runs, computed, exploration, e });
     }
+    let worlds = worlds_exist(&designs, &opts.scope)?;
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
     let filtered = filtered_types(&designs);
@@ -947,6 +951,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     }
     let mut ledger = assemble(designs, &opts, tool, timing, choice.label.as_deref());
     ledger.run_rests_on = run_rests_on;
+    ledger.worlds = worlds;
     // A budget narrows every search: the whole run rests on it, and so does every verdict the
     // search gives that is not a failure (a run found within the budget is a run of the system;
     // [`crate::budget`]). Proofs and exact probabilities are not searches, and the budget does
@@ -999,6 +1004,37 @@ thread_local! {
     static RECHECK_TARGETS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     /// When the re-check of one assumption must end, across every design it searches.
     static RECHECK_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Every check first shows a world exists (decided 2026-12-18, cold review Q6; Alloy's `run`
+/// before `check`, Event-B's axiom feasibility): one instance within the scope in which every
+/// assumption, given and filter holds, shown as the start of a run. None is an error, not a pass:
+/// every verdict would hold of nothing. A re-check without an assumption (R1) only widens what is
+/// allowed, and does not repeat the check.
+fn worlds_exist(designs: &[Design], scope: &Scope) -> Result<Vec<String>, Vec<String>> {
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+    for d in designs {
+        let tag = if d.choice.is_empty() { String::new() } else { format!(" ({})", d.label()) };
+        let conditions: Vec<String> = d.model.refinements.iter().map(|r| crate::scopes::refinement_words(&r.name)).collect();
+        let held = if conditions.is_empty() { "the givens, with nothing assumed of them".to_string() } else { allium_elab::system::and_list(&conditions) };
+        match &d.exploration.example {
+            Some(w) => out.push(format!(
+                "the assumptions can all hold together{tag}: {held}, shown by the start of a run in {}",
+                if w.is_empty() { "the one world within the scope".to_string() } else { format!("the world {w}") }
+            )),
+            None if d.exploration.census.errors.is_empty() && !RECHECKING.with(|x| x.get()) => {
+                let refused: Vec<String> = d.exploration.census.refused.iter().map(|(r, n)| format!("{} discards {n}", crate::scopes::refinement_words(r))).collect();
+                errs.push(format!(
+                    "the assumptions cannot all hold together{tag}: no world within the scope ({}) satisfies {held}{}. Every verdict would hold of nothing, so none is given (decided 2026-12-18: every check first shows a world exists). Widen the scope, or correct what the spec assumes",
+                    scope.options().join(" "),
+                    if refused.is_empty() { String::new() } else { format!(" (candidates discarded: {})", refused.join(", ")) }
+                ));
+            }
+            None => {}
+        }
+    }
+    if errs.is_empty() { Ok(out) } else { Err(errs) }
 }
 
 /// The assumption a re-check drops, in a few words, for "without ...".
@@ -2414,6 +2450,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         never_taken,
         ignored,
         extensions: Vec::new(),
+        worlds: Vec::new(),
         scope_lines: Vec::new(),
         filtered: Vec::new(),
         asked: None,
@@ -3198,6 +3235,12 @@ impl Ledger {
         for r in &rows {
             let _ = writeln!(o, "{:<a$}  {:<b$}  {}", r[0], r[1], r[2], a = w[0], b = w[1]);
         }
+        if !self.worlds.is_empty() {
+            let _ = writeln!(o);
+            for l in &self.worlds {
+                let _ = writeln!(o, "{l}");
+            }
+        }
         if !self.run_rests_on.is_empty() {
             let _ = writeln!(o, "\nthe whole run rests on:");
             for l in &self.run_rests_on {
@@ -3510,6 +3553,7 @@ impl Ledger {
             ("steps", J::Arr(steps)),
             ("findings", J::strs(self.findings.iter().cloned())),
             ("assumed", J::strs(self.assumed.iter().cloned())),
+            ("worlds", J::strs(self.worlds.iter().cloned())),
             ("tool", J::strs(self.tool.iter().cloned())),
             ("performance", J::strs(self.performance.iter().cloned())),
             ("run_details", J::strs(self.run_details.iter().cloned())),

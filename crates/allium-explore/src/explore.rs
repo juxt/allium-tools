@@ -224,6 +224,10 @@ pub struct Exploration {
     pub cells: Vec<CellOutcome>,
     pub census: Census,
     pub instances: usize,
+    /// The first instance within the scope, in words: a world in which the assumptions, givens
+    /// and filters all hold together (decided 2026-12-18, cold review Q6), shown before any
+    /// verdict counts. None where there is none.
+    pub example: Option<String>,
     pub timed_out: Option<String>,
     pub elapsed: Duration,
     pub errors: Vec<String>,
@@ -841,7 +845,8 @@ pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&
         memo,
         memo_stats,
     };
-    Exploration { cells, census, instances: insts.len(), timed_out, elapsed: started.elapsed(), errors, run }
+    let example = insts.first().map(|i| render::instance(m, i));
+    Exploration { cells, census, instances: insts.len(), example, timed_out, elapsed: started.elapsed(), errors, run }
 }
 
 /// The runs each guarantee is claimed for (decision 6, provisional): the whole system, and once

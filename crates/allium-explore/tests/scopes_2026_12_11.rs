@@ -104,7 +104,7 @@ fn a_count_the_spec_s_conditions_forbid_is_an_error() {
     );
     // A transfer's credit account differs from its debit account.
     let e = resolve(&m, &base, &sizes(&[("Account", 1)]), 3, "scope `one-account`").unwrap_err().join("\n");
-    assert!(e.starts_with("scope `one-account` admits no instance at all"), "{e}");
+    assert!(e.starts_with("the assumptions cannot all hold together: scope `one-account` admits no instance at all"), "{e}");
     assert!(e.contains("the filter on the type of `to` discards every candidate"), "{e}");
 }
 
