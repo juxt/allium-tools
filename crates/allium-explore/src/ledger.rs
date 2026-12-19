@@ -1247,7 +1247,11 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
         RECHECKING.with(|x| x.set(true));
         RECHECK_TARGETS.with(|x| *x.borrow_mut() = Some(targets));
         RECHECK_DEADLINE.with(|x| x.set(Some(Instant::now() + cap)));
+        let t_variant = Instant::now();
         let variant = with_dropped(Some(d.clone()), || run_with_engine(src, &capped, req, engine));
+        if std::env::var("ALLIUM_TIMING").is_ok() {
+            eprintln!("R1 without {words}: {:.2} s (cap {:.2} s){}", t_variant.elapsed().as_secs_f64(), cap.as_secs_f64(), variant.as_ref().map(|v| format!("; {}", v.timing.iter().map(|(p, t)| format!("{p} {:.2}", t.as_secs_f64())).collect::<Vec<_>>().join(", "))).unwrap_or_default());
+        }
         RECHECK_DEADLINE.with(|x| x.set(None));
         RECHECK_TARGETS.with(|x| *x.borrow_mut() = None);
         RECHECKING.with(|x| x.set(false));

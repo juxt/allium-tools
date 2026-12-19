@@ -315,8 +315,9 @@ pub(crate) fn build(m: &Model, mach: &mut Machine, codec: &mut Codec, step_choic
         if g.depth[id as usize] >= steps {
             continue;
         }
-        // The time cap: what is left unexpanded keeps every verdict from "no violation".
-        if id % 1024 == 0 && std::time::Instant::now() > deadline {
+        // The time cap: what is left unexpanded keeps every verdict from "no violation". Checked
+        // every 16 states: a state can take long to expand, and a re-check's cap must hold.
+        if id % 16 == 0 && std::time::Instant::now() > deadline {
             g.capped = true;
             g.timed_out = true;
             break;

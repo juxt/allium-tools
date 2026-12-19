@@ -131,7 +131,7 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
                 if ia == ib {
                     continue;
                 }
-                if out.pairs % 4096 == 0 && std::time::Instant::now() > deadline {
+                if out.pairs % 256 == 0 && std::time::Instant::now() > deadline {
                     out.capped = true;
                     break;
                 }

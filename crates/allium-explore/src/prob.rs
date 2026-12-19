@@ -157,7 +157,7 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
         if depth[id as usize] >= steps {
             continue;
         }
-        if id % 1024 == 0 && std::time::Instant::now() > deadline {
+        if id % 16 == 0 && std::time::Instant::now() > deadline {
             return Err("the time cap was hit while building the states for the probabilities".into());
         }
         let row = rows[id as usize].clone();

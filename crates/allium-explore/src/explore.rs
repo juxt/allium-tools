@@ -1585,7 +1585,7 @@ fn bfs(
             count_states(cell, pass, nodes.len());
             return Ok(());
         }
-        if popped.is_multiple_of(256) && Instant::now() > pass.deadline {
+        if popped.is_multiple_of(16) && Instant::now() > pass.deadline {
             let msg = format!("the time cap ({} s) was hit within an exploration", scope.time_cap.as_secs());
             if !cell.capped.contains(&msg) {
                 cell.capped.push(msg);
