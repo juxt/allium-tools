@@ -83,6 +83,46 @@ def machine = CrashingHost(site)
 def production = System(host := machine)
 ";
 
+// ---- Rule 10: a library model containing a `todo` is an error ---------------------------------
+
+/// Using a library whose model contains a `todo` is an error, as publishing one is (2026-12-18,
+/// evening tail). A placeholder is a `todo` by its earlier spelling.
+#[test]
+fn a_library_model_with_a_todo_is_an_error() {
+    let gap = |name: &str, t: String| if name == "network" { t.replacen("then up := false", "then <placeholder: the host goes down>", 1) } else { t };
+    let e = errors(WORKER, &gap);
+    assert!(e.contains("uses `CrashingHost` (library network, version 6), whose model is not complete"), "{e}");
+    assert!(e.contains("<placeholder: the host goes down>"), "{e}");
+    assert!(e.contains("Using a library whose model contains a `todo` is an error"), "{e}");
+}
+
+/// Race-gallery 01 as of 2026-12-12 uses Kafka-3-7-1 version 2, whose `leader-changes` has a
+/// placeholder among its effects: refused, where it was checked before.
+#[test]
+fn race_01_on_kafka_2_is_refused() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-12-evening");
+    let libraries = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|d| d.is_dir())
+        .map(|d| {
+            let l = d.file_name().unwrap().to_string_lossy().to_string();
+            let path = d.join(format!("{l}.allium"));
+            allium_explore::ledger::LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
+        })
+        .collect();
+    let options = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, libraries, ..Options::default() };
+    let e = run_with(include_str!("fixtures/race-gallery/01-lost-update.allium"), &options, &Request::default()).err().expect("refused").join("\n");
+    assert!(e.contains("uses `Kafka-3-7-1` (library kafka-3-7-1, version 2), whose model is not complete: it contains `<placeholder: every o"), "{e}");
+}
+
+/// A placeholder in a library's contract is not a gap in a model: the spec runs.
+#[test]
+fn a_library_contract_with_a_placeholder_still_runs() {
+    let l = ledger(WORKER, 4);
+    assert!(verdict(&l, "worker.within-limit").starts_with("worker.within-limit proved"), "{l}");
+}
+
 // ---- Rule 1: a world exists -------------------------------------------------------------------
 
 /// A world with partners, mutual by a named assumption; `ASSUME` is replaced to make it

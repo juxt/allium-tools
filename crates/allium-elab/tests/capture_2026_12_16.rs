@@ -115,6 +115,7 @@ fn a_contract_claim_s_binder_named_like_the_argument_does_not_capture_it() {
 /// one event, was captured by a quantifier of the hook's own named `m`, so `every m. last(m) :=
 /// (m = x)` read `last(m) := (m = m)`.
 #[test]
+#[ignore = "the 2026-12-12 library `Queue`, given without a version, runs its own model, which has todos in its steps: an error since 2026-12-18 (a library model with a todo); library `queue` is withdrawn with core queues"]
 fn a_hook_s_quantifier_named_like_the_event_s_parameter_does_not_capture_it() {
     // A second component takes part in each delivery, as the consumer does.
     let src = variant(

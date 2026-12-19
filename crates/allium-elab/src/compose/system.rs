@@ -1023,6 +1023,7 @@ impl<'a> Design<'a> {
         if !self.errors.is_empty() {
             return;
         }
+        self.library_models_complete();
         self.assumptions_over_arguments();
         if !self.errors.is_empty() {
             return;
@@ -1049,6 +1050,53 @@ impl<'a> Design<'a> {
         self.kept_logs();
         self.elapsed_updates();
         self.provider_notes();
+    }
+
+    /// Using a library whose model contains a `todo` is an error, as publishing one is (decided
+    /// 2026-12-18, evening tail; question 7 of 2026-12-17 for publishing). Read of what the model
+    /// runs: its steps, state and definitions. A placeholder
+    /// (`<placeholder: ...>`) is the form a `todo` has until the surface takes `todo`. Read of
+    /// each library component the design runs, and of every extension it is bound as; a
+    /// component written in the spec is the author's own draft, reported as such elsewhere.
+    fn library_models_complete(&mut self) {
+        let mut reported: BTreeSet<String> = BTreeSet::new();
+        let insts: Vec<Inst<'a>> = self.instances.values().cloned().collect();
+        for i in insts {
+            // A queue runs as the tool's own model, never its library's bodies.
+            if self.is_core_queue(&i.name) || i.kind == Kind::Queue {
+                continue;
+            }
+            for c in std::iter::once(i.comp).chain(i.exts.iter().copied()) {
+                if self.local.get(&c.name.text).is_some_and(|l| std::ptr::eq(*l, c)) {
+                    continue;
+                }
+                // What runs: steps, state and definitions. A free-standing placeholder among the
+                // members (`<placeholder: lives inside its user's process>`) or in a claim is
+                // listed as not elaborated, as before (which counts is for the authority).
+                let Some((m, text)) = c.members.iter().filter(|m| matches!(m, Member::Action(_) | Member::State(_) | Member::Definition(_) | Member::Supply(_))).find_map(|m| {
+                    let t = printer::member(m);
+                    t.find("<placeholder:").map(|at| (m, t[at..].split_inclusive('>').next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")))
+                }) else {
+                    continue;
+                };
+                if !reported.insert(c.name.text.clone()) {
+                    continue;
+                }
+                let from = match self.lib.version_of(&c.name.text) {
+                    Some((l, v)) => format!("library {l}, version {v}"),
+                    None => "a library".to_string(),
+                };
+                let span = match m {
+                    Member::Action(a) => a.span,
+                    Member::Claim(k) => k.span,
+                    _ => c.span,
+                };
+                self.error(span, &format!("component `{}` ({from})", c.name.text), format!(
+                    "`{}` uses `{}` ({from}), whose model is not complete: it contains `{text}`. Using a library whose model contains a `todo` is an error, as publishing one is (decided 2026-12-18); a placeholder is a `todo` by another spelling",
+                    i.name, c.name.text
+                ));
+            }
+        }
     }
 
     /// A contract named for a behaviour states that behaviour as a guarantee; one with none is

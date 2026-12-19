@@ -275,6 +275,11 @@ fn member_at(m: &Member, col: usize) -> String {
     }
 }
 
+/// A member in full, as written inside a container.
+pub fn member(m: &Member) -> String {
+    member_at(m, 2)
+}
+
 /// A member as named inside a container: a definition without `def` (core forms Q7).
 pub fn member_bare(m: &Member) -> String {
     let s = member_at(m, 2);

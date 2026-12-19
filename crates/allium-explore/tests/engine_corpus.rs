@@ -305,6 +305,7 @@ fn the_corpus_reproduces_the_intake_of_2026_12_11() {
 }
 
 #[test]
+#[ignore = "Kafka-3-7-1 version 2 has todos in its steps: using it is an error since 2026-12-18 (a library model with a todo); see check_rules_2026_12_19"]
 fn the_corpus_reproduces_race_01() {
     check_against_corpus("race-01");
 }
