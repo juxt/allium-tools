@@ -168,3 +168,62 @@ def production = System(out := queue(Note, capacity := unbounded))
     let e = run_04(src, 3).err().expect("an error");
     assert!(e.contains("the arm `paid(x) -> ...` does not match every message it may be given (not covered: `refused`)"), "{e}");
 }
+
+/// `[a, b] |> merge` reads as `merge([a, b])` (2026-12-19): specimen 04's desk claim, piped.
+#[test]
+fn a_piped_merge_reads_as_the_call() {
+    let piped = SPEC_04.replace("merge([sent, heard, outcomes])", "[sent, heard, outcomes] |> merge");
+    assert_ne!(piped, SPEC_04);
+    let (a, b) = (run_04(SPEC_04, 4).unwrap(), run_04(&piped, 4).unwrap_or_else(|e| panic!("{e}")));
+    assert_eq!(verdict(&a, "answered-or-given-up"), verdict(&b, "answered-or-given-up"));
+}
+
+/// A receiver placed on a machine, taking from a bounded core queue.
+const RECEIVER: &str = "import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+component Sender(out : Outgoing(Natural))
+  state sent : Natural := 0
+
+  action send
+    () -> when sent < 2
+          then out.send(sent)
+               sent := sent + 1
+          end
+  end
+end
+
+component Receiver(inbox : Incoming(Natural)) satisfies Crashable
+  state got : Natural := 0
+
+  on inbox.receive
+    _ -> got := got + 1
+  end
+
+  on crash
+    () -> ()
+  end
+
+  guarantee few : got <= 2
+end
+
+component System(host : Host)
+  q = queue(Natural, capacity := bounded(1))
+  sender = Sender(out := q)
+  receiver = Receiver(inbox := q) |> fails-with(host)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+def production = System(host := machine)
+";
+
+/// A stopped component's inputs wait in its queues; on a core queue a full queue makes the
+/// sender wait, and the report says that case, not a refusal (2026-12-19).
+#[test]
+fn the_report_says_a_full_core_queue_makes_its_sender_wait() {
+    let l = ledger(RECEIVER, 4);
+    assert!(l.contains("its inputs wait in their queues, and a sender to a full bounded queue waits for room (a core queue takes nothing more when full)"), "{l}");
+    assert!(!l.contains("or are refused when a bounded queue is full"), "{l}");
+}

@@ -3397,6 +3397,26 @@ impl<'a> Design<'a> {
                 _ => false,
             }
         }
+        // `[a, b] |> merge` reads as `merge([a, b])` (2026-12-19): the piped form of the call.
+        fn unpipe(e: &Expr) -> Expr {
+            if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
+                let bare = match &right.kind {
+                    ExprKind::Name(n) => n == "merge",
+                    ExprKind::Apply { function, args } => head_name(function) == Some("merge") && args.is_empty(),
+                    _ => false,
+                };
+                if bare {
+                    // The list's histories, as the parser keeps `merge([a, b])`'s.
+                    let args = match &left.kind {
+                        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(n) if n == "$list") => args.iter().map(|a| Arg { label: None, value: unpipe(&a.value) }).collect(),
+                        _ => vec![Arg { label: None, value: unpipe(left) }],
+                    };
+                    return ex(ExprKind::Apply { function: Box::new(ex(ExprKind::Name("merge".into()), right.span)), args }, e.span);
+                }
+            }
+            e.map_children(&mut unpipe)
+        }
+        let body = &unpipe(body);
         let mut failure: Option<ElabError> = None;
         let out = self.rewrite_merges(body, viewed, owner, decl, &mut failure, &leaves);
         match failure {
@@ -6703,8 +6723,19 @@ impl<'a> Design<'a> {
             return "each member keeps taking steps while the host is down (no contract it takes on says its crash stops it)".to_string();
         }
         let who = if stopped.len() == 1 { stopped[0].clone() } else { format!("each of {}", crate::system::and_list(&stopped)) };
+        // What a full queue does to its sender, for the queues the stopped members take from: a
+        // core queue takes nothing more, so its sender waits; a library queue refuses (2026-12-19).
+        let taking: BTreeSet<String> = self.wirings.iter().filter(|w| w.host == h && matches!(w.readiness, Some(Readiness::Stops))).map(|w| w.member.clone()).collect();
+        let queues: BTreeSet<String> = self.handlers.iter().filter(|x| taking.contains(&x.comp) && self.instances.get(&x.inst).is_some_and(|i| i.kind == Kind::Queue)).map(|x| x.inst.clone()).collect();
+        let (core, library) = (queues.iter().any(|q| self.is_core_queue(q)), queues.iter().any(|q| !self.is_core_queue(q)));
+        let inputs = match (core, library) {
+            (true, false) => "its inputs wait in their queues, and a sender to a full bounded queue waits for room (a core queue takes nothing more when full)",
+            (false, true) => "its inputs wait in their queues (or are refused when a bounded queue is full)",
+            (true, true) => "its inputs wait in their queues; a sender to a full core queue waits for room, and a full library queue refuses what it cannot take",
+            (false, false) => "its inputs wait in their queues",
+        };
         format!(
-            "from its crash until something starts it, {who} is on but not ready: it takes no steps, its inputs wait in their queues (or are refused when a bounded queue is full), and it misses other components' events, while the rest of the system carries on (downtime, decided 2026-12-18). {}",
+            "from its crash until something starts it, {who} is on but not ready: it takes no steps, {inputs}, and it misses other components' events, while the rest of the system carries on (downtime, decided 2026-12-18). {}",
             parts.join("; ")
         )
     }
