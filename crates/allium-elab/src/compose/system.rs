@@ -763,6 +763,9 @@ struct Design<'a> {
     /// Members some wired input stops (2026-12-18, R2): between that input and one that starts
     /// them, they take no steps.
     stoppable: BTreeSet<String>,
+    /// Core queues whose ends are all on one machine, with the machine: in its memory, lost when
+    /// it crashes (decided 2026-12-18, "where a queue lives follows from its ends").
+    lost_with: Vec<(String, String)>,
     /// Opt-in restart bounds (2026-12-18).
     restart_bounds: Vec<RestartBound>,
     /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
@@ -942,6 +945,7 @@ impl<'a> Design<'a> {
             needs_numbers: false,
             wirings: Vec::new(),
             stoppable: BTreeSet::new(),
+            lost_with: Vec::new(),
             restart_bounds: Vec::new(),
             own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
@@ -5878,6 +5882,14 @@ impl<'a> Design<'a> {
             }
         }
         let domains: BTreeSet<Option<String>> = ends.iter().map(|(_, h)| h.clone()).collect();
+        // Both ends on one machine: the queue is in that machine's memory and is lost with it
+        // (decided 2026-12-18, "where a queue lives follows from its ends"; transient queues are
+        // lost in a crash, Achronic A2). Storage that survives comes from a library.
+        if ends.len() >= 2 && shape.capacity != Some(0) {
+            if let [Some(h)] = domains.iter().collect::<Vec<_>>().as_slice() {
+                self.lost_with.push((q.to_string(), h.clone()));
+            }
+        }
         if domains.len() > 1 {
             let shown: Vec<String> = ends.iter().map(|(u, h)| match h {
                 Some(h) => format!("`{u}` (on `{h}`)"),
@@ -6485,6 +6497,19 @@ impl<'a> Design<'a> {
                         }
                     }
                     effects.extend(self.readiness_effects(w, span));
+                }
+                // A queue whose ends are both on this machine is in its memory: the crash
+                // empties it, and what it held is never received.
+                if ws.iter().any(|w| matches!(w.readiness, Some(Readiness::Stops))) {
+                    for (q, _) in self.lost_with.iter().filter(|(_, m)| m == h) {
+                        effects.push(Effect::Assign { target: name_e(&format!("{q}.held"), span), value: name_e("$nil", span) });
+                        // What was lost will never be received: the law's ghost of what was sent and
+                        // not yet received drops it too, so later receives are checked in order.
+                        if self.laws.contains(q) {
+                            effects.push(Effect::Assign { target: name_e(&format!("{q}.unreceived"), span), value: name_e("$nil", span) });
+                        }
+                        how.push(format!("`{q}` (a queue with both ends on `{h}`, in its memory) loses what it holds"));
+                    }
                 }
                 for x in self.members.iter_mut() {
                     if let Member::Action(a) = x {

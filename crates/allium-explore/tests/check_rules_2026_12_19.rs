@@ -373,3 +373,88 @@ fn a_deadline_in_the_promisers_own_events_is_an_assumption_of_the_claim() {
     let watch = l.split("worth monitoring in production").nth(1).unwrap_or_else(|| panic!("{l}"));
     assert!(watch.contains("the frame of `answered-or-given-up` advances"), "{l}");
 }
+
+// ---- Rule 5, queues: a queue with both ends on one machine is lost with it ---------------------
+
+/// A sender and a receiver that crash and restart, each placed on a machine.
+const SAME_MACHINE: &str = "import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
+
+component Sender(out : Outgoing(Natural)) satisfies Recoverable
+  state sent : Natural := 0
+
+  action send
+    () -> when sent < 2
+          then out.send(sent)
+               sent := sent + 1
+          end
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+component Receiver(inbox : Incoming(Natural)) satisfies Recoverable
+  state got : Natural := 0
+
+  on inbox.receive
+    _ -> got := got + 1
+  end
+
+  on crash
+    () -> ()
+  end
+
+  on recover
+    () -> ()
+  end
+end
+
+contract Delivery(sent : Sequence(Event(Natural)), got : Sequence(Event(Natural)))
+  guarantee in-order-without-loss :
+    got |> all(e -> sent |> take-while(x -> x != e) |> all(x -> got |> contains(y -> y == x)))
+end
+
+component System(a : Host, b : Host)
+  satisfies Delivery(sent := q.sent, got := q.received)
+  q = queue(Natural, capacity := bounded(2))
+  sender = Sender(out := q) |> fails-with(a) |> recovers-with(a)
+  receiver = Receiver(inbox := q) |> fails-with(b) |> recovers-with(b)
+end
+
+given site : Site
+
+def one = CrashingHost(site)
+def other = CrashingHost(site)
+
+@[check loss := 8]
+def production = System(ARGS)
+";
+
+/// The same-machine spec at its own scope (`@[check loss := 8]`: runs of eight steps).
+fn ledger_at_loss(src: &str) -> String {
+    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(&same)), ..Options::default() };
+    let req = Request { scope: Some("loss".into()), ..Request::default() };
+    run_with(src, &options, &req).map(|l| l.human()).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+}
+
+/// Both ends on one machine: the queue is in its memory, and a crash loses what it holds, so an
+/// item is received after one sent before it was lost (decided 2026-12-18).
+#[test]
+fn a_queue_with_both_ends_on_one_machine_is_lost_with_it() {
+    let l = ledger_at_loss(&SAME_MACHINE.replace("ARGS", "a := one, b := one"));
+    assert!(l.contains("`q` (a queue with both ends on `one`, in its memory) loses what it holds"), "{l}");
+    assert!(verdict(&l, "in-order-without-loss").starts_with("in-order-without-loss fails"), "{l}");
+}
+
+/// Ends on two machines: not lost with either (the link is a separate matter).
+#[test]
+fn a_queue_between_two_machines_is_not_lost_with_either() {
+    let l = ledger_at_loss(&SAME_MACHINE.replace("ARGS", "a := one, b := other"));
+    assert!(!l.contains("loses what it holds"), "{l}");
+    assert!(!verdict(&l, "in-order-without-loss").contains("fails"), "{l}");
+}
