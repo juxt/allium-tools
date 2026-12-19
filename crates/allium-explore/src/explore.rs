@@ -194,8 +194,8 @@ pub struct PairStats {
 /// What the exact computation of probabilities found for one claim in one cell.
 #[derive(Clone, Debug, Default)]
 pub struct ProbCell {
-    pub min: Option<crate::prob::Q>,
-    pub max: Option<crate::prob::Q>,
+    pub min: Option<crate::prob::Exact>,
+    pub max: Option<crate::prob::Exact>,
     pub explorations: u64,
     pub states: u64,
     pub errors: BTreeSet<String>,
@@ -1377,8 +1377,14 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
             for (pc, r) in cell.probability.iter_mut().zip(ranges) {
                 pc.explorations += 1;
                 pc.states += n as u64;
-                pc.min = Some(pc.min.map_or(r.min, |x| x.min(r.min)));
-                pc.max = Some(pc.max.map_or(r.max, |x| x.max(r.max)));
+                pc.min = Some(match pc.min.take() {
+                    None => r.min.clone(),
+                    Some(x) => x.min(r.min.clone()),
+                });
+                pc.max = Some(match pc.max.take() {
+                    None => r.max.clone(),
+                    Some(x) => x.max(r.max.clone()),
+                });
             }
         }
     }

@@ -2486,25 +2486,25 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             let Some(co) = outcome_of(d, asg) else { continue };
             let pc = &co.probability[pi];
             let bound_q = crate::prob::Q::new(p.bound.0 as u128, p.bound.1 as u128).unwrap_or(crate::prob::Q::ZERO);
-            let (word, bound, search) = match (pc.min, pc.max, pc.errors.is_empty()) {
+            let (word, bound, search) = match (pc.min.clone(), pc.max.clone(), pc.errors.is_empty()) {
                 (Some(lo), Some(hi), true) => {
-                    let ok = |q: crate::prob::Q| match p.op.as_str() {
-                        "<=" => q.compare(bound_q).is_le(),
-                        "<" => q.compare(bound_q).is_lt(),
-                        ">=" => q.compare(bound_q).is_ge(),
-                        ">" => q.compare(bound_q).is_gt(),
-                        _ => q == bound_q,
+                    let ok = |q: &crate::prob::Exact| match p.op.as_str() {
+                        "<=" => q.compare_q(bound_q).is_le(),
+                        "<" => q.compare_q(bound_q).is_lt(),
+                        ">=" => q.compare_q(bound_q).is_ge(),
+                        ">" => q.compare_q(bound_q).is_gt(),
+                        _ => q.compare_q(bound_q).is_eq(),
                     };
-                    let judged = if ok(lo) && ok(hi) {
+                    let judged = if ok(&lo) && ok(&hi) {
                         "holds under every scheduler"
-                    } else if !ok(lo) && !ok(hi) {
+                    } else if !ok(&lo) && !ok(&hi) {
                         "fails under every scheduler"
                     } else {
                         "holds under some schedulers and fails under others"
                     };
                     let claimed = format!("claimed {} {}", p.op, bound_q);
-                    let factor = if bound_q.n > 0 && hi.compare(bound_q).is_gt() {
-                        crate::prob::Q::new(hi.n * bound_q.d, hi.d * bound_q.n).map(|f| format!(", {f} times the bound")).unwrap_or_default()
+                    let factor = if bound_q.n > 0 && hi.compare_q(bound_q).is_gt() {
+                        format!(", {} times the bound", hi.over(bound_q))
                     } else {
                         String::new()
                     };

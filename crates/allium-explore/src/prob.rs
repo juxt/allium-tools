@@ -26,6 +26,8 @@ use crate::explore::Choice;
 use crate::fx::FxHashMap;
 use crate::model::Model;
 use crate::state::{Codec, Row};
+use num_bigint::BigInt;
+use num_rational::BigRational;
 use std::collections::VecDeque;
 
 /// An exact non-negative rational, in lowest terms.
@@ -109,11 +111,181 @@ impl std::fmt::Display for Q {
     }
 }
 
+/// An exact probability: a u128 fraction where it fits, an arbitrary-precision one (num-rational,
+/// pure Rust) where it does not (2026-12-19: the spike measured u128 overflowing past about 38
+/// digits). Never rounded either way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exact {
+    Small(Q),
+    Big(BigRational),
+}
+
+impl Exact {
+    fn big(&self) -> BigRational {
+        match self {
+            Exact::Small(q) => BigRational::new(BigInt::from(q.n), BigInt::from(q.d)),
+            Exact::Big(b) => b.clone(),
+        }
+    }
+
+    /// Against another exact value.
+    pub fn compare(&self, o: &Exact) -> std::cmp::Ordering {
+        match (self, o) {
+            (Exact::Small(a), Exact::Small(b)) => a.compare(*b),
+            _ => self.big().cmp(&o.big()),
+        }
+    }
+
+    /// Against a u128 fraction (a claim's bound).
+    pub fn compare_q(&self, q: Q) -> std::cmp::Ordering {
+        self.compare(&Exact::Small(q))
+    }
+
+    pub fn min(self, o: Exact) -> Exact {
+        if self.compare(&o).is_le() { self } else { o }
+    }
+
+    pub fn max(self, o: Exact) -> Exact {
+        if self.compare(&o).is_ge() { self } else { o }
+    }
+
+    /// This value divided by `q` (`q` not zero), exactly.
+    pub fn over(&self, q: Q) -> Exact {
+        if let Exact::Small(a) = self {
+            if let (Some(n), Some(d)) = (a.n.checked_mul(q.d), a.d.checked_mul(q.n)) {
+                if let Ok(r) = Q::new(n, d) {
+                    return Exact::Small(r);
+                }
+            }
+        }
+        Exact::Big(self.big() / BigRational::new(BigInt::from(q.n), BigInt::from(q.d)))
+    }
+}
+
+impl std::fmt::Display for Exact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exact::Small(q) => write!(f, "{q}"),
+            Exact::Big(b) => {
+                if b.denom() == &BigInt::from(1) {
+                    write!(f, "{}", b.numer())
+                } else {
+                    write!(f, "{}/{}", b.numer(), b.denom())
+                }
+            }
+        }
+    }
+}
+
 /// The least and greatest probability over schedulers, in one exploration.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Range {
-    pub min: Q,
-    pub max: Q,
+    pub min: Exact,
+    pub max: Exact,
+}
+
+/// A number the backward induction runs on: u128 fractions (an error on overflow) or big ones.
+trait Num: Clone {
+    fn zero() -> Self;
+    fn one() -> Self;
+    fn of(q: Q) -> Self;
+    fn add(&self, o: &Self) -> R<Self>;
+    fn mul(&self, o: &Self) -> R<Self>;
+    fn less(&self, o: &Self) -> bool;
+    fn exact(self) -> Exact;
+}
+
+impl Num for Q {
+    fn zero() -> Self {
+        Q::ZERO
+    }
+    fn one() -> Self {
+        Q::ONE
+    }
+    fn of(q: Q) -> Self {
+        q
+    }
+    fn add(&self, o: &Self) -> R<Self> {
+        self.plus(*o)
+    }
+    fn mul(&self, o: &Self) -> R<Self> {
+        self.times(*o)
+    }
+    fn less(&self, o: &Self) -> bool {
+        self.compare(*o).is_lt()
+    }
+    fn exact(self) -> Exact {
+        Exact::Small(self)
+    }
+}
+
+impl Num for BigRational {
+    fn zero() -> Self {
+        BigRational::from_integer(BigInt::from(0))
+    }
+    fn one() -> Self {
+        BigRational::from_integer(BigInt::from(1))
+    }
+    fn of(q: Q) -> Self {
+        BigRational::new(BigInt::from(q.n), BigInt::from(q.d))
+    }
+    fn add(&self, o: &Self) -> R<Self> {
+        Ok(self + o)
+    }
+    fn mul(&self, o: &Self) -> R<Self> {
+        Ok(self * o)
+    }
+    fn less(&self, o: &Self) -> bool {
+        self < o
+    }
+    fn exact(self) -> Exact {
+        // Back to u128 where the value fits (most do), so equal values print and compare alike.
+        use num_traits::ToPrimitive;
+        match (self.numer().to_u128(), self.denom().to_u128()) {
+            (Some(n), Some(d)) => Q::new(n, d).map(Exact::Small).unwrap_or(Exact::Big(self)),
+            _ => Exact::Big(self),
+        }
+    }
+}
+
+/// Backward induction over `steps` steps from the states where the event holds: the least and
+/// greatest probability, over schedulers, of reaching one from the start.
+fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> R<(Exact, Exact)> {
+    let n = at.len();
+    let w: Vec<Vec<Vec<(u32, N)>>> = actions.iter().map(|acts| acts.iter().map(|a| a.iter().map(|(t, q)| (*t, N::of(*q))).collect()).collect()).collect();
+    let mut lo: Vec<N> = at.iter().map(|&b| if b { N::one() } else { N::zero() }).collect();
+    let mut hi = lo.clone();
+    for k in 1..=steps {
+        let mut lo2 = lo.clone();
+        let mut hi2 = hi.clone();
+        for s in 0..n {
+            if at[s] || depth[s] + k > steps {
+                continue;
+            }
+            let acts = &w[s];
+            if acts.is_empty() {
+                continue;
+            }
+            let mut best: Option<(N, N)> = None;
+            for a in acts {
+                let (mut l, mut h) = (N::zero(), N::zero());
+                for (to, wt) in a {
+                    l = l.add(&wt.mul(&lo[*to as usize])?)?;
+                    h = h.add(&wt.mul(&hi[*to as usize])?)?;
+                }
+                best = Some(match best {
+                    None => (l, h),
+                    Some((bl, bh)) => (if l.less(&bl) { l } else { bl }, if bh.less(&h) { h } else { bh }),
+                });
+            }
+            let (l, h) = best.unwrap();
+            lo2[s] = l;
+            hi2[s] = h;
+        }
+        lo = lo2;
+        hi = hi2;
+    }
+    Ok((lo[0].clone().exact(), hi[0].clone().exact()))
 }
 
 /// One action in a state: the successors and their weights.
@@ -246,40 +418,13 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
             let p = mach.apply(ev.clone(), sv);
             at.push(mach.decide(&p).map_err(|e| format!("cannot evaluate `{}`: {e}", pm.name))?);
         }
-        // Backward induction: the value with k steps left, from k = 0 up.
-        let mut lo: Vec<Q> = at.iter().map(|&b| if b { Q::ONE } else { Q::ZERO }).collect();
-        let mut hi = lo.clone();
-        for k in 1..=steps {
-            let mut lo2 = lo.clone();
-            let mut hi2 = hi.clone();
-            for s in 0..n {
-                if at[s] || depth[s] + k > steps {
-                    continue;
-                }
-                let acts = &actions[s];
-                if acts.is_empty() {
-                    continue;
-                }
-                let mut best: Option<(Q, Q)> = None;
-                for a in acts {
-                    let (mut l, mut h) = (Q::ZERO, Q::ZERO);
-                    for (to, w) in a {
-                        l = l.plus(w.times(lo[*to as usize])?)?;
-                        h = h.plus(w.times(hi[*to as usize])?)?;
-                    }
-                    best = Some(match best {
-                        None => (l, h),
-                        Some((bl, bh)) => (bl.min(l), bh.max(h)),
-                    });
-                }
-                let (l, h) = best.unwrap();
-                lo2[s] = l;
-                hi2[s] = h;
-            }
-            lo = lo2;
-            hi = hi2;
-        }
-        out.push(Range { min: lo[0], max: hi[0] });
+        // Backward induction: the value with k steps left, from k = 0 up; in u128 fractions,
+        // again in big ones where a value outgrows them (never rounded).
+        let (min, max) = match induce::<Q>(&at, &depth, &actions, steps) {
+            Err(e) if e == TOO_BIG => induce::<BigRational>(&at, &depth, &actions, steps)?,
+            r => r?,
+        };
+        out.push(Range { min, max });
     }
     Ok((out, n))
 }
