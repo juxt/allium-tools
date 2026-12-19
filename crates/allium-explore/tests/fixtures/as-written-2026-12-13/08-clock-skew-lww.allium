@@ -386,3 +386,4 @@ def one-order = scope(sizes := { StandingOrder: 1, Payee: 2 }, depth := 24)
 -- The slack axis changes no verdict in any cell. The tool should say so. The catalogue's failure needs B's clock to
 -- be behind; this model gets the same loss from B's reading being old, and no frame exists in which to say that the
 -- gap between reading a clock and using the reading is short next to the drift.
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

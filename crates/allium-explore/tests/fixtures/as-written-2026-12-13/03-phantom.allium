@@ -311,3 +311,4 @@ def two-officers = scope(sizes := { Facility: 1, Drawdown: 4 }, depth := 14)
 -- forbids the phantom READ (A3: the same predicate read twice gives the same answer), but this minimal run is
 -- predicate write skew, which snapshot isolation allows. A run that separates the two levels needs a promise about
 -- reading a predicate twice in one transaction, which is a promise about the store, not about the bank (F3-06).
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

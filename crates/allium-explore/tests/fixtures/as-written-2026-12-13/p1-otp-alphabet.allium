@@ -160,3 +160,4 @@ def one-token = scope(sizes := { OtpRequest: 1 }, depth := 2)
 --             construction.
 --
 -- The axis `length` changes the size of the refutation (32 or 64 times), not its kind.
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

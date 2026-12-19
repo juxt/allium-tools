@@ -458,3 +458,4 @@ no-write-from-an-earlier-holder by tokens-under-highest
 -- the lock heard; I read a clock's reading as one event every reader takes part in, which rules it out, so the
 -- no-check and token-check cells would pass with a shared clock and fail with a drifting one. The clock axis would
 -- then decide the verdicts, as the catalogue expects; the per-runner inboxes above are why it does not.
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

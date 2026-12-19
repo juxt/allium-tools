@@ -2424,6 +2424,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
             members,
             span,
         })],
+        surface: 0,
     };
     let composition = Composition {
         component: c.name.text.clone(),

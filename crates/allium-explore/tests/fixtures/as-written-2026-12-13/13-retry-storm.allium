@@ -580,3 +580,4 @@ def storm = scope(sizes := { Authorisation: 24 }, depth := 400)
 -- completions after recovery (between a quarter and a half, by phase), and `useful-work-resumes` holds, because one
 -- completion within 24 ticks is enough for the bounded response, as one was enough for `eventually`.
 -- The promise the bank means ("throughput returns to normal") is a rate, and only the watch says it.
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

@@ -217,9 +217,9 @@ contract Cancellable(Key : Type)
   extends Timeout(Key) as o
 
   guarantee never-fires-after-cancel :
-    Key |> all(k -> merge(o.heard, o.fired) |> all(e -> match e
+    Key |> all(k -> merge([o.heard, o.fired]) |> all(e -> match e
       o.fires(j) ->
-        j != k or not(merge(o.heard, o.fired)
+        j != k or not(merge([o.heard, o.fired])
                         |> take-before(e)
                         |> reduce(false, (cancelled, x) -> match x
                                                              o.cancel(i)     -> i == k or cancelled
@@ -253,7 +253,7 @@ contract Prompt(Key : Type, clock : Clock, lateness : Natural)
     <placeholder: this timer's own `ticks`, in order>
 
   guarantee fires-in-time :
-    Key |> all(k -> Ticks |> all(d -> merge(r.heard, r.fired, ticked)
+    Key |> all(k -> Ticks |> all(d -> merge([r.heard, r.fired, ticked])
       |> responds(
            e -> match e
                   r.set-for(j, x) -> j == k and x == d

@@ -602,6 +602,8 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
             match &function.kind {
                 // `[a, b]` and `do x <- d ... end`, kept under internal names (2026-12-13).
                 ExprKind::Name(n) if n == "$list" => format!("[{}]", args.join(", ")),
+                // `merge([a, b])`, kept as `merge(a, b)` (2026-12-18).
+                ExprKind::Name(n) if n == crate::parser::MERGE && args.len() >= 2 => format!("merge([{}])", args.join(", ")),
                 ExprKind::Name(n) if n == crate::parser::BIND_GUARD && args.len() == 2 => format!("{} <- {}", args[0], args[1]),
                 ExprKind::Name(n) if n == "$pure" && args.len() == 1 => format!("do {} end", args[0]),
                 ExprKind::Name(n) if n == "$bind" && args.len() == 2 => {

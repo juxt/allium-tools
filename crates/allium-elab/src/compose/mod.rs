@@ -513,17 +513,22 @@ struct Lib<'a> {
     versions: Vec<Option<(String, u32)>>,
     paths: Vec<String>,
     /// The core queue (2026-12-17), as a header the tool reads arguments by: `queue(T,
-    /// capacity := ..., delivery := ...)`. It has no body: the tool runs it.
+    /// capacity := ...)` (`delivery` withdrawn 2026-12-18). It has no body: the tool runs it.
     core_queue: Component,
 }
 
 /// The core queue's name (decided 2026-12-17, evening: the core construct `queue`).
 pub const CORE_QUEUE: &str = "queue";
-/// The types of a component's parameters holding one end of a queue, and of a whole queue
-/// (provisional, 2026-12-17: "the sending end and the receiving end"; the names are the
-/// authority's to choose, `frontier/increments/provisional-names.md`).
-pub const SENDING_END: &str = "SendingEnd";
-pub const RECEIVING_END: &str = "ReceivingEnd";
+/// The types of a component's slots on a queue, and of a whole queue (decided 2026-12-18: a
+/// slot's direction is its type, the queue seen through one of two contracts; `Outgoing(T)` and
+/// `Incoming(T)` provisional; `SendingEnd`/`ReceivingEnd` gone).
+pub const SENDING_END: &str = "Outgoing";
+pub const RECEIVING_END: &str = "Incoming";
+/// The look (decided 2026-12-18: one step returning a maybe, `some(item)`, which takes it, or
+/// `none`). `try-receive` is the working name, not chosen (`LEXICON.md`, take and look).
+pub const LOOK: &str = "try-receive";
+/// The withdrawn slot types (2026-12-18), reported with their replacements.
+pub const WITHDRAWN_ENDS: &[(&str, &str)] = &[("SendingEnd", "Outgoing"), ("ReceivingEnd", "Incoming")];
 pub const WHOLE_QUEUE: &str = "Queue";
 
 fn core_queue() -> Component {
@@ -533,7 +538,7 @@ fn core_queue() -> Component {
     Component {
         kind: ComponentKind::Component,
         name: name(CORE_QUEUE),
-        params: Some(vec![param("T", "Type"), param("capacity", "Capacity"), param("delivery", "Delivery")]),
+        params: Some(vec![param("T", "Type"), param("capacity", "Capacity")]),
         satisfies: Vec::new(),
         extends: Vec::new(),
         extends_args: Vec::new(),
@@ -956,7 +961,7 @@ impl<'a> Flattener<'a> {
             .collect();
         Composition {
             component: self.comp.name.text.clone(),
-            flat: Spec { items },
+            flat: Spec { items, surface: 0 },
             choice,
             steps: self.steps,
             states: self.states,

@@ -43,6 +43,9 @@ pub struct Name {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Spec {
     pub items: Vec<Item>,
+    /// The surface the file was read in, as `yyyymmdd` from its `(surface: ...)` line; 0 for
+    /// the current surface. Withdrawn forms read in an older file are accepted there only.
+    pub surface: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -45,3 +45,4 @@ end
 
 @[check small := 8]
 def production = Pipeline(q := SteadyQueue(Msg, capacity := bounded(1), full := drop-newest, delivery := push))
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

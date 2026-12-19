@@ -1,6 +1,6 @@
 //! Race-gallery specimen 04 moved to core queues (queues as core, 2026-12-17; allium-tools
 //! `queues-core`). The fixture is the 2026-12-14 tool copy (`as-written-2026-12-14`) with every
-//! connection a core queue: ends typed `SendingEnd`/`ReceivingEnd`, histories `sent` and
+//! connection a core queue: slots typed `Outgoing`/`Incoming` (2026-12-18; were `SendingEnd`/`ReceivingEnd`), histories `sent` and
 //! `received`, no `Order` parameters, no Kafka instances bought for visibility. Two deployments:
 //!
 //! * `perfect`: every connection a perfect core queue (capacity 8 for requests and replies,
@@ -40,8 +40,8 @@ fn loaded() -> Loaded {
 fn rough() -> String {
     let s = SPEC
         .replace("import time refer [Timeout, AnyTimeTimeout]", "import connection refer [RoughQueue]\nimport time refer [Timeout, AnyTimeTimeout]")
-        .replace("requests :=     queue(Request, capacity := bounded(8), delivery := push)", "requests :=     RoughQueue(Request, capacity := 8)")
-        .replace("replies :=      queue(Reply, capacity := bounded(8), delivery := push)", "replies :=      RoughQueue(Reply, capacity := 8)");
+        .replace("requests :=     queue(Request, capacity := bounded(8))", "requests :=     RoughQueue(Request, capacity := 8)")
+        .replace("replies :=      queue(Reply, capacity := bounded(8))", "replies :=      RoughQueue(Reply, capacity := 8)");
     assert_ne!(s, SPEC);
     s
 }

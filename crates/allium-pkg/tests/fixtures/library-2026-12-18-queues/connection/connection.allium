@@ -7,7 +7,7 @@ import core exclude [count]
 -- A buffer holding up to `capacity` items: full, it drops the newest; it may lose any item it holds, and may deliver
 -- again an item it delivered. Delivers first in first out. Items are kept at the position they arrived in; `head` is
 -- the next position to deliver, and a position emptied by a loss is passed over (`skips`).
-component RoughBuffer(T : Type, capacity : Natural, input : ReceivingEnd(T), output : SendingEnd(T))
+component RoughBuffer(T : Type, capacity : Natural, input : Incoming(T), output : Outgoing(T))
   state held(n : Natural) : T? := none
   state delivered(n : Natural) : T? := none
   state head : Natural := 0
@@ -59,8 +59,8 @@ end
 -- A rough queue: a rendezvous in, the buffer, a rendezvous out. It offers the first queue's sending end and the last
 -- queue's receiving end, so a deployment can put it where a perfect queue was.
 component RoughQueue(T : Type, capacity : Natural)
-  into   = queue(T, capacity := bounded(0), delivery := push)
-  out-of = queue(T, capacity := bounded(0), delivery := push)
+  into   = queue(T, capacity := bounded(0))
+  out-of = queue(T, capacity := bounded(0))
   buffer = RoughBuffer(T := T, capacity := capacity, input := into, output := out-of)
   sending-end   = into
   receiving-end = out-of

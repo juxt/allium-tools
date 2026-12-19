@@ -125,6 +125,23 @@ pub fn marks_of_old_forms<R>(f: impl FnOnce() -> R) -> (R, Vec<Mark>) {
     (out, marks)
 }
 
+/// The combinator of ordered histories (decided 2026-12-18: `merge` keeps its name).
+pub const MERGE: &str = "merge";
+
+/// The message for `merge` written other than over a list.
+pub const MERGE_TAKES_A_LIST: &str = "`merge` takes a list (decided 2026-12-18, minimalist D5): `merge([sent, heard, outcomes])`, the histories it combines in one list";
+
+/// `merge`'s arguments as written: one list of at least two histories, kept as the histories
+/// themselves. A file read in the old forms (the migration aid) keeps `merge(a, b)` as written.
+fn merge_list(args: Vec<Arg>, at: Span) -> Result<Vec<Arg>, Span> {
+    match args.as_slice() {
+        [Arg { label: None, value: Expr { kind: ExprKind::Apply { function, args: xs }, .. } }] if matches!(&function.kind, ExprKind::Name(n) if n == "$list") && xs.len() >= 2 => Ok(xs.clone()),
+        _ if old_forms() || reading_withdrawn_deploy_now() => Ok(args),
+        [a] => Err(a.value.span),
+        _ => Err(at),
+    }
+}
+
 fn old_forms() -> bool {
     OLD_FORMS.with(|c| c.get())
 }
@@ -780,7 +797,7 @@ impl Parser {
                 }
             }
         }
-        let mut spec = Spec { items };
+        let mut spec = Spec { items, surface: SURFACE.with(|c| c.get()) };
         if !old_forms() {
             crate::forms::read_as_before(&mut spec);
         }
@@ -3384,6 +3401,11 @@ impl Parser {
                         }
                         break;
                     }
+                }
+                // `merge([a, b, c])`: one `merge`, taking a list (decided 2026-12-18, minimalist
+                // D5), kept as `merge(a, b, c)`; the printer shows the list.
+                if matches!(&e.kind, ExprKind::Name(n) if n == MERGE) {
+                    args = merge_list(args, e.span).map_err(|at| self.fail_at(at, MERGE_TAKES_A_LIST.to_string()))?;
                 }
                 e = Expr {
                     span: Span { end: self.prev_end(), ..e.span },

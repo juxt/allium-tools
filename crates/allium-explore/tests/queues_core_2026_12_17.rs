@@ -152,12 +152,12 @@ fn many_readers_each_receive_a_distinct_item() {
     // which item it took; no item is told twice.
     let src = CORE
         .replace(
-            "component Consumer(inbox : ReceivingEnd(Msg))\n  state got : Natural := 0\n\n  on inbox.receive\n    item(_) -> got := 1\n  end\nend",
-            "type Reader = first | second\ntype Took = took(by : Reader, i : Item)\n\ncomponent Consumer(me : Reader, inbox : ReceivingEnd(Msg), done : SendingEnd(Took))\n  on inbox.receive\n    item(i) -> done.send(took(me, i))\n  end\nend\n\ncontract Once(told : Sequence(Event(Took)))\n  guarantee each-item-taken-once :\n    Item |> all(i -> told |> filter(t -> t.i == i) |> count <= 1)\nend",
+            "component Consumer(inbox : Incoming(Msg))\n  state got : Natural := 0\n\n  on inbox.receive\n    item(_) -> got := 1\n  end\nend",
+            "type Reader = first | second\ntype Took = took(by : Reader, i : Item)\n\ncomponent Consumer(me : Reader, inbox : Incoming(Msg), done : Outgoing(Took))\n  on inbox.receive\n    item(i) -> done.send(took(me, i))\n  end\nend\n\ncontract Once(told : Sequence(Event(Took)))\n  guarantee each-item-taken-once :\n    Item |> all(i -> told |> filter(t -> t.i == i) |> count <= 1)\nend",
         )
         .replace(
             "component Pipeline(q : Queue(Msg))\n  satisfies Delivery(sent := q.sent, got := q.received)\n\n  producer = Producer(out := q)\n  consumer = Consumer(inbox := q)\nend",
-            "component Pipeline(q : Queue(Msg))\n  satisfies Delivery(sent := q.sent, got := q.received), Once(told := done.sent)\n\n  done = queue(Took, capacity := unbounded, delivery := push)\n  producer = Producer(out := q)\n  reader-1 = Consumer(me := first, inbox := q, done := done)\n  reader-2 = Consumer(me := second, inbox := q, done := done)\nend",
+            "component Pipeline(q : Queue(Msg))\n  satisfies Delivery(sent := q.sent, got := q.received), Once(told := done.sent)\n\n  done = queue(Took, capacity := unbounded)\n  producer = Producer(out := q)\n  reader-1 = Consumer(me := first, inbox := q, done := done)\n  reader-2 = Consumer(me := second, inbox := q, done := done)\nend",
         );
     assert_ne!(src, CORE);
     let l = core_ledger(&src);
@@ -170,7 +170,7 @@ fn many_readers_each_receive_a_distinct_item() {
 
 #[test]
 fn a_lossy_process_between_perfect_queues_loses_with_a_run() {
-    let src = CORE.replace("def production = Pipeline(q := queue(Msg, capacity := bounded(1), delivery := push))", "def production = Pipeline(q := LossyLink)");
+    let src = CORE.replace("def production = Pipeline(q := queue(Msg, capacity := bounded(1)))", "def production = Pipeline(q := LossyLink)");
     assert_ne!(src, CORE);
     let l = core_ledger(&src);
     let v = verdict(&l, "in-order-without-loss");
@@ -191,7 +191,7 @@ fn a_lossy_process_between_perfect_queues_loses_with_a_run() {
 fn a_corrupting_process_breaks_content_equality() {
     // The process may put out an item it holds with other content.
     let src = CORE
-        .replace("def production = Pipeline(q := queue(Msg, capacity := bounded(1), delivery := push))", "def production = Pipeline(q := LossyLink)")
+        .replace("def production = Pipeline(q := queue(Msg, capacity := bounded(1)))", "def production = Pipeline(q := LossyLink)")
         .replace(
             "  action lose\n    m -> when holding == some(m)\n         then holding := none\n         end\n  end\n",
             "  action corrupts\n    (m, i) -> when holding == some(m), m != item(i)\n              then output.send(item(i)),\n                   holding := none\n              end\n  end\n",
@@ -204,22 +204,95 @@ fn a_corrupting_process_breaks_content_equality() {
 }
 
 #[test]
-fn a_component_sends_only_through_a_sending_end() {
-    let src = CORE.replace("component Producer(out : SendingEnd(Msg))", "component Producer(out : ReceivingEnd(Msg))");
+fn a_component_sends_only_on_an_outgoing_slot() {
+    let src = CORE.replace("component Producer(out : Outgoing(Msg))", "component Producer(out : Incoming(Msg))");
     let errs = core_errors(&src);
-    assert!(errs.contains("`out.send`: `out` is a receiving end"), "{errs}");
+    assert!(errs.contains("`out.send`: `out` is incoming"), "{errs}");
+}
+
+#[test]
+fn the_end_types_are_withdrawn() {
+    let src = CORE.replace("component Producer(out : Outgoing(Msg))", "component Producer(out : SendingEnd(Msg))");
+    let errs = core_errors(&src);
+    assert!(errs.contains("`SendingEnd` is withdrawn (decided 2026-12-18): a slot's direction is its type, `out : Outgoing(...)`"), "{errs}");
 }
 
 #[test]
 fn a_full_queue_takes_nothing_more_so_there_is_no_full_policy() {
-    let src = CORE.replace("capacity := bounded(1), delivery := push", "capacity := bounded(1), full := drop-newest, delivery := push");
+    let src = CORE.replace("capacity := bounded(1)", "capacity := bounded(1), full := drop-newest");
     let errs = core_errors(&src);
     assert!(errs.contains("a full queue takes nothing more (decided 2026-12-17)"), "{errs}");
 }
 
 #[test]
-fn a_queue_states_its_delivery() {
-    let src = CORE.replace("capacity := bounded(1), delivery := push", "capacity := bounded(1)");
+fn delivery_is_withdrawn() {
+    let src = CORE.replace("capacity := bounded(1)", "capacity := bounded(1), delivery := push");
     let errs = core_errors(&src);
-    assert!(errs.contains("a queue states its delivery"), "{errs}");
+    assert!(errs.contains("`delivery :=` is withdrawn (decided 2026-12-18)"), "{errs}");
+}
+
+// ---- Step 3: the look (decided 2026-12-18; `try-receive` a working name) ------------------------
+
+/// The consumer as a job that wakes and drains its queue with the look until it is empty
+/// (`sketch-queue-reading.md` 2b, without the timer): no `on inbox.receive`.
+fn drainer(arms: &str) -> String {
+    let src = CORE.replace(
+        "component Consumer(inbox : Incoming(Msg))\n  state got : Natural := 0\n\n  on inbox.receive\n    item(_) -> got := 1\n  end\nend",
+        &format!("type Mode = asleep | draining\n\ncomponent Consumer(inbox : Incoming(Msg))\n  state mode : Mode := asleep\n  state got  : Natural := 0\n\n  action wakes\n    () -> when mode == asleep\n          then mode := draining\n          end\n  end\n\n  action drains\n    () -> when mode == draining\n          then\n            match inbox.try-receive\n{arms}\n            end\n          end\n  end\nend"),
+    );
+    assert_ne!(src, CORE);
+    src
+}
+
+const DRAIN: &str = "              some(_) -> got := 1\n              none    -> mode := asleep";
+
+#[test]
+fn a_look_takes_the_next_item_or_finds_the_queue_empty() {
+    let l = core_ledger(&drainer(DRAIN));
+    for c in [LAW, "nothing-invented", "in-order-without-loss"] {
+        assert_eq!(verdict(&l, c).word, Word::NoViolationWithin, "{c}\n{}", l.human());
+    }
+    let f = fired(&l);
+    assert!(f.iter().any(|s| s.contains("q looked at: some")), "{f:?}");
+    assert!(f.iter().any(|s| s.contains("q looked at: none")), "{f:?}");
+    // The look is the only read: the queue has no receive step of its own.
+    assert!(!l.steps.iter().any(|s| s.step.starts_with("q.receive")), "{:?}", l.steps.iter().map(|s| &s.step).collect::<Vec<_>>());
+}
+
+#[test]
+fn what_a_look_takes_is_received_and_can_break_a_promise() {
+    // The drainer sends back what it takes, into a queue whose promise says nothing comes back.
+    let src = drainer("              some(m) -> echo.send(m)\n              none    -> mode := asleep")
+        .replace("component Consumer(inbox : Incoming(Msg))", "component Consumer(inbox : Incoming(Msg), echo : Outgoing(Msg))")
+        .replace("  consumer = Consumer(inbox := q)", "  back = queue(Msg, capacity := unbounded)\n  consumer = Consumer(inbox := q, echo := back)")
+        .replace("  satisfies Delivery(sent := q.sent, got := q.received)", "  satisfies Delivery(sent := q.sent, got := q.received), Silent(back := back.sent)")
+        .replace("component Pipeline", "contract Silent(back : Sequence(Event(Msg)))\n  guarantee says-nothing :\n    back |> all(_ -> false)\nend\n\ncomponent Pipeline");
+    let l = core_ledger(&src);
+    let v = verdict(&l, "says-nothing");
+    assert_eq!(v.word, Word::Fails, "{}", l.human());
+    assert!(v.trace.unwrap().summary.contains("q looked at: some"), "{}", l.human());
+    assert_eq!(verdict(&l, "in-order-without-loss").word, Word::NoViolationWithin, "{}", l.human());
+}
+
+#[test]
+fn a_look_takes_both_some_and_none() {
+    let errs = core_errors(&drainer("              some(_) -> got := 1"));
+    assert!(errs.contains("a match on `inbox.try-receive` takes both"), "{errs}");
+}
+
+#[test]
+fn a_component_looks_only_at_an_incoming_slot() {
+    let src = drainer(DRAIN).replace("component Consumer(inbox : Incoming(Msg))", "component Consumer(inbox : Outgoing(Msg))");
+    let errs = core_errors(&src);
+    assert!(errs.contains("`inbox.try-receive`: `inbox` is outgoing"), "{errs}");
+}
+
+#[test]
+fn the_library_queue_is_withdrawn_in_a_current_file() {
+    // `nested.allium` binds the library queue (`SteadyQueue`), read as of its surface line; the
+    // same spec without that line is of the current surface, where the library queue is withdrawn.
+    let current: String = NESTED.lines().filter(|l| !l.contains("(surface: 2026-12-17)")).collect::<Vec<_>>().join("\n");
+    assert_ne!(current.trim_end(), NESTED.trim_end());
+    let errs = run(&current).map(|_| ()).unwrap_err().join("\n");
+    assert!(errs.contains("the library queue (`Queue`, `FifoQueue`, `delivery := push | pull`, `take`) is withdrawn (decided 2026-12-18)"), "{errs}");
 }

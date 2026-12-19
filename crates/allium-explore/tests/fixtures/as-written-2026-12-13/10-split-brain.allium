@@ -560,3 +560,4 @@ def two-debits = scope(sizes := { Debit: 2, Account: 1 }, depth := 12)
 --                   NEW. predicted: stalls (model run ending in a loop: the clock never ticks); rests on:
 --                   ReferenceClock, which promises nothing about ticking. While it stalls every bounded promise above
 --                   holds (PB-18).
+-- (surface: 2026-12-17): written with the library queue model, withdrawn 2026-12-18; read as of that surface until migrated to core queues.

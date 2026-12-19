@@ -63,6 +63,13 @@ pub const NUMBERS: &str = "$numbers";
 /// What a queue says about its delivery (decided 2026-12-13: push and pull are both first class).
 pub(crate) const DELIVERY: &str = "a queue states its delivery: `delivery := push` (delivery is the queue's own output; the receiver cannot refuse it) or `delivery := pull` (taking the next message is the consumer's own event, `q.take`) (PRIN-12, 2026-12-13)";
 
+/// The last surface that read the library queue model (`Queue`, `FifoQueue`, `delivery := push |
+/// pull`, `q.take`), withdrawn 2026-12-18.
+const LIBRARY_QUEUE_SURFACE: u32 = 20261217;
+
+/// The message for a library queue in a file of the current surface.
+const LIBRARY_QUEUE_WITHDRAWN: &str = "the library queue (`Queue`, `FifoQueue`, `delivery := push | pull`, `take`) is withdrawn (decided 2026-12-18): use the core `queue(T, capacity := bounded(n))` (or `capacity := unbounded`), its slots typed `Incoming(T)` and `Outgoing(T)`; a reader takes with `on q.receive` or looks with `match q.try-receive` (working name). A queue that loses or delivers again is a library process placed between core queues. A file written before 2026-12-18 says so with `-- (surface: 2026-12-17)`";
+
 /// The members of a composite naming the ends it offers as a connection (provisional,
 /// 2026-12-17: the decided words "the sending end and the receiving end"; see
 /// `frontier/increments/provisional-names.md`).
@@ -652,6 +659,8 @@ fn collect_axes(e: &Expr, path: &str, top: bool, binds: &[(&Name, &[Expr], Span)
 
 /// One point of the design space, being flattened.
 struct Design<'a> {
+    /// The surface the spec was read in (`Spec::surface`): 0 for the current one.
+    surface: u32,
     spec: &'a Spec,
     lib: &'a Lib<'a>,
     local: &'a HashMap<String, &'a Component>,
@@ -849,6 +858,7 @@ impl<'a> Design<'a> {
             }
         }
         Design {
+            surface: spec.surface,
             spec,
             lib,
             local,
@@ -975,7 +985,7 @@ impl<'a> Design<'a> {
         }
         Composition {
             component: self.comp.name.text.clone(),
-            flat: Spec { items },
+            flat: Spec { items, surface: 0 },
             choice,
             steps: self.steps,
             states: self.states,
@@ -1283,7 +1293,7 @@ impl<'a> Design<'a> {
                     self.basis.inferred.push(inferred_order(path, &p.name.text));
                     continue;
                 }
-                if p.name.text == "delivery" && (c.name.text == "Queue" || c.name.text == super::CORE_QUEUE) {
+                if p.name.text == "delivery" && c.name.text == "Queue" {
                     self.error(call.span, decl, format!("`{}`: {DELIVERY}", printer::expr(call)));
                     return None;
                 }
@@ -1411,8 +1421,12 @@ impl<'a> Design<'a> {
                                         self.error(a.value.span, decl, "a full queue takes nothing more (decided 2026-12-17): a send into it waits for room. Dropping or rejecting when full is a library process placed in front of a queue");
                                         return None;
                                     }
+                                    Some("delivery") => {
+                                        self.error(a.value.span, decl, "`delivery :=` is withdrawn (decided 2026-12-18): a queue promises no delivery; a reader takes the next item with `on q.receive`, enabled only when an item is there. Remove the setting");
+                                        return None;
+                                    }
                                     Some(l) if !pc.header().iter().any(|p| p.name.text == l) => {
-                                        self.error(a.value.span, decl, format!("`queue` has no setting `{l}`: it takes the type it carries, `capacity` and `delivery`"));
+                                        self.error(a.value.span, decl, format!("`queue` has no setting `{l}`: it takes the type it carries and `capacity`"));
                                         return None;
                                     }
                                     _ => {}
@@ -1449,6 +1463,13 @@ impl<'a> Design<'a> {
                         } else if pc.satisfies.iter().any(|s| s.name.text == "RecordStore") {
                             Kind::Store
                         } else if (pc.name.text == "Queue" && library.as_ref().is_some_and(|(l, _)| l == "queue")) || std::ptr::eq(pc, &self.lib.core_queue) {
+                            // The library queue model (`Queue`, `FifoQueue`, push and pull) is
+                            // withdrawn (decided 2026-12-18); a file of an earlier surface still
+                            // reads it.
+                            if !std::ptr::eq(pc, &self.lib.core_queue) && (self.surface == 0 || self.surface > LIBRARY_QUEUE_SURFACE) {
+                                self.error(e.span, decl, format!("`{}`: {LIBRARY_QUEUE_WITHDRAWN}", printer::expr(e)));
+                                return None;
+                            }
                             Kind::Queue
                         } else {
                             Kind::Model
@@ -1672,19 +1693,22 @@ impl<'a> Design<'a> {
                 }
             }
             let emitted: HashSet<(String, String)> = emitted.into_iter().collect();
-            // The end a component holds decides what it may do there (2026-12-17): send through a
-            // sending end, receive through a receiving end.
+            // A slot's type decides what a component may do there (2026-12-18): send on an
+            // `Outgoing` slot, receive from an `Incoming` one.
             for p in inst.comp.header() {
                 let Some(t) = &p.ty else { continue };
                 let x = &p.name.text;
+                if let Some((old, new)) = super::WITHDRAWN_ENDS.iter().find(|(o, _)| *o == t.name.text) {
+                    self.error(t.name.span, &format!("component `{cname}`"), format!("`{x} : {old}(...)`: `{old}` is withdrawn (decided 2026-12-18): a slot's direction is its type, `{x} : {new}(...)`"));
+                }
                 if t.name.text == super::RECEIVING_END {
                     if let Some((_, y)) = emitted.iter().find(|(px, _)| px == x) {
-                        self.error(inst.comp.span, &format!("component `{cname}`"), format!("`{x}.{y}`: `{x}` is a receiving end ({}); a component sends only through a sending end", printer::type_expr(t)));
+                        self.error(inst.comp.span, &format!("component `{cname}`"), format!("`{x}.{y}`: `{x}` is incoming ({}); a component sends only on an outgoing slot", printer::type_expr(t)));
                     }
                 }
                 if t.name.text == super::SENDING_END {
                     if let Some(a) = inst.comp.members.iter().find_map(|m| match m { Member::Action(a) if a.on.as_ref().and_then(split_call).is_some_and(|(px, _, _)| &px == x) => Some(a), _ => None }) {
-                        self.error(a.span, &format!("component `{cname}`"), format!("`on {x}.…`: `{x}` is a sending end ({}); a component receives only through a receiving end", printer::type_expr(t)));
+                        self.error(a.span, &format!("component `{cname}`"), format!("`on {x}.…`: `{x}` is outgoing ({}); a component receives only from an incoming slot", printer::type_expr(t)));
                     }
                 }
             }
@@ -1836,6 +1860,12 @@ impl<'a> Design<'a> {
                 for (y, tys) in ins {
                     let hs: Vec<&Handler> = mine.iter().filter(|h| &h.via == x && &h.event == y).collect();
                     let decl = format!("component `{cname}`");
+                    // A component that reads an incoming slot by looking (`match x.try-receive`,
+                    // 2026-12-18) reads it with its own steps: the take is not an input it must
+                    // handle (`sketch-queue-reading.md` 2b).
+                    if hs.is_empty() && k == super::RECEIVING_END && y == "receive" && component_looks_at(inst.comp, x) {
+                        continue;
+                    }
                     if hs.is_empty() {
                         let arm = match tys.len() {
                             0 => "()".to_string(),
@@ -1873,8 +1903,8 @@ impl<'a> Design<'a> {
     /// The events a contract publishes, its own and those of the contracts it extends, each with
     /// the types of its arguments in the terms of the use (`ChannelOut(Reply)`: `deliver(m : Reply)`).
     fn contract_events(&self, ty: &TypeExpr) -> Option<Vec<Event>> {
-        // The ends of a core queue (2026-12-17): the receiving end's input is `receive`; the
-        // sending end accepts nothing.
+        // The slots on a core queue (2026-12-18): an incoming slot's input is `receive`; an
+        // outgoing slot accepts nothing.
         let carried = || ty.args.first().map(|a| match &a.kind {
             ExprKind::Name(n) => TypeExpr::named(nm(n, a.span)),
             _ => TypeExpr::named(nm(&printer::expr(a), a.span)),
@@ -4477,6 +4507,110 @@ impl<'a> Design<'a> {
         Ok(out)
     }
 
+    /// The paths through `match slot.try-receive` (the look, 2026-12-18), each following one of
+    /// `paths`: where the queue holds an item, it is taken as the core queue's receive takes it
+    /// (the first item, the law's record, the `received` history) and the `some` arm runs with
+    /// it; where the queue is empty, the `none` arm runs and nothing is recorded.
+    fn look(&mut self, inst: &str, m: &Match, params: &[String], paths: &[Piece], decl: &str) -> Result<Vec<Piece>, ElabError> {
+        let (slot, at) = look_slot(&m.scrutinee).unwrap();
+        let shown = format!("{slot}.{}", super::LOOK);
+        let i = &self.instances[inst];
+        let typed = i.comp.header().iter().chain(i.exts.iter().flat_map(|c| c.header())).find(|p| p.name.text == slot).and_then(|p| p.ty.clone());
+        let q = match (i.args.get(&slot), &typed) {
+            (Some(Bound::Inst(q)), Some(t)) if t.name.text == super::RECEIVING_END && self.is_core_queue(q) => q.clone(),
+            (Some(Bound::Inst(_)), Some(t)) if t.name.text == super::SENDING_END => {
+                return Err(err(at, decl, format!("`{shown}`: `{slot}` is outgoing ({}); a component looks only at an incoming slot", printer::type_expr(t))));
+            }
+            _ => return Err(err(at, decl, format!("`{shown}`: the look reads a slot typed `{}(T)` bound to a queue (decided 2026-12-18)", super::RECEIVING_END))),
+        };
+        let shape = self.queue_shape(&q).map_err(|x| err(at, decl, x))?;
+        if shape.capacity == Some(0) {
+            return Err(err(at, decl, format!("`{shown}`: `{q}` is a rendezvous (capacity 0), which holds nothing to look at; a look on a rendezvous is not yet supported")));
+        }
+        // The arms: `some(x)` (or `some(_)`), `none`, and `_` for whichever is left.
+        let mut some_arm: Option<(Option<String>, &Arm)> = None;
+        let mut none_arm: Option<&Arm> = None;
+        for arm in &m.arms {
+            match &arm.pattern.kind {
+                ExprKind::Apply { function, args } if head_name(function) == Some("some") && args.len() == 1 && some_arm.is_none() => match &args[0].value.kind {
+                    ExprKind::Name(x) if x == "_" => some_arm = Some((None, arm)),
+                    ExprKind::Name(x) => some_arm = Some((Some(x.clone()), arm)),
+                    _ => return Err(err(arm.pattern.span, decl, format!("`{}`: an arm of the look on `{slot}` is `some(x)`, binding the item taken, or `none`; match on the item inside the arm", printer::expr(&arm.pattern)))),
+                },
+                ExprKind::Name(n) if n == "none" && none_arm.is_none() => none_arm = Some(arm),
+                ExprKind::Name(n) if n == "_" => {
+                    if some_arm.is_none() {
+                        some_arm = Some((None, arm));
+                    }
+                    if none_arm.is_none() {
+                        none_arm = Some(arm);
+                    }
+                }
+                _ => return Err(err(arm.pattern.span, decl, format!("`{}`: the look on `{slot}` gives `some(x)`, the item taken, or `none`; this arm takes neither, or one already taken", printer::expr(&arm.pattern)))),
+            }
+        }
+        let (Some((x, some_arm)), Some(none_arm)) = (some_arm, none_arm) else {
+            return Err(err(m.span, decl, format!("the look on `{slot}` gives `some(x)` or `none`: a match on `{shown}` takes both")));
+        };
+        let span = m.span;
+        let held = name_e(&format!("{q}.held"), span);
+        let mut out = Vec::new();
+        // `some(x)`: the core queue's receive, with the item a parameter of the step.
+        self.renamed_arms += 1;
+        let k = self.renamed_arms;
+        let item = format!("{}'{k}", x.as_deref().unwrap_or("item"));
+        let recv = self.queue_events(&q).into_iter().find(|a| a.name.text == "receive").ok_or_else(|| err(at, decl, format!("internal error: `{q}` has no receive")))?;
+        let to_item = |n: &str| (n == "m").then(|| name_e(&item, span));
+        let guards: Vec<Expr> = recv.guard.iter().map(|g| self.subst_expr(g, &mut Vec::new(), &to_item)).collect();
+        let effects: Vec<Effect> = recv.effect_list().iter().map(|e| self.subst_effect(e, &mut Vec::new(), &to_item)).collect();
+        let mut reads = BTreeSet::new();
+        let mut writes = BTreeSet::new();
+        for g in &guards {
+            self.state_names(g, &mut reads);
+        }
+        for e in &effects {
+            if let Effect::Assign { target, value } = e {
+                if let Some(h) = head_name(target) {
+                    writes.insert(h.to_string());
+                }
+                self.state_names(value, &mut reads);
+            }
+        }
+        let mut appended = Vec::new();
+        if self.delivered.contains_key(&q) {
+            appended.push((self.received_state(&q), name_e(&item, span)));
+        }
+        let head = Piece {
+            params: vec![Param { name: nm(&item, span), ty: None }],
+            guards,
+            effects,
+            labels: vec![format!("{PART}{q} looked at: some")],
+            reads,
+            writes,
+            appended,
+            parts: [q.clone()].into_iter().collect(),
+            ..Default::default()
+        };
+        let ren = |n: &str| (Some(n) == x.as_deref()).then(|| name_e(&item, span));
+        let arm_effects: Vec<Effect> = some_arm.effects.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &ren)).collect();
+        let mut bound = params.to_vec();
+        bound.push(item.clone());
+        for inner in self.expand(inst, &arm_effects, &bound, decl)? {
+            for p in paths {
+                out.push(p.then(&head, decl, span)?.then(&inner, decl, span)?);
+            }
+        }
+        // `none`: the queue is empty at this step; nothing is taken or recorded.
+        let empty = bin(BinaryOp::Eq, apply_e("$length", vec![held], span), ex(ExprKind::Number("0".into()), span));
+        let head = Piece { guards: vec![empty], labels: vec![format!("{PART}{q} looked at: none")], reads: [format!("{q}.held")].into_iter().collect(), parts: [q.clone()].into_iter().collect(), ..Default::default() };
+        for inner in self.expand(inst, &none_arm.effects, params, decl)? {
+            for p in paths {
+                out.push(p.then(&head, decl, span)?.then(&inner, decl, span)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Guards with the settings decided: `keep-for(8) = keep-for(n)` holds and binds `n` to 8;
     /// `off = keep-for(n)` is false. None where the guard is false in this design.
     fn decide_guards(&self, guards: Vec<Expr>, decl: &str, span: Span) -> Result<Option<Vec<Expr>>, ElabError> {
@@ -4647,6 +4781,13 @@ impl<'a> Design<'a> {
                             next.push(p.then(&head, decl, m.span)?.then(&inner, decl, m.span)?);
                         }
                     }
+                    paths = next;
+                }
+                // The look (decided 2026-12-18; `try-receive` a working name): `match
+                // q.try-receive` with arms `some(x)`, the item, now taken, and `none`, the queue
+                // empty at this step. An empty look is not recorded.
+                Effect::Match(m) if look_slot(&m.scrutinee).is_some() => {
+                    let next = self.look(inst, m, params, &paths, decl)?;
                     paths = next;
                 }
                 Effect::Match(m) => {
@@ -4892,7 +5033,7 @@ impl<'a> Design<'a> {
         if ji.kind == Kind::Queue {
             let shape = self.queue_shape(&j).map_err(|x| err(span, decl, x))?;
             if shape.core && action != "send" {
-                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`, and receives from it with `on {target}.receive`; under pull the receive is the reader's own event (2026-12-17)")));
+                return Err(err(span, decl, format!("`{target}.{action}`: a component sends into a queue with `send`, and receives from it with `on {target}.receive`; the receive is the reader's own step, enabled only when an item is there (2026-12-18)")));
             }
             // Pull: the consumer takes the next message as its own event (decided 2026-12-13).
             if action == "take" {
@@ -5323,7 +5464,7 @@ impl<'a> Design<'a> {
         let i = &self.instances[q];
         let message = match i.args.get("T") {
             Some(Bound::Type(t)) => t.clone(),
-            _ => return Err(format!("`{q}`: a queue names the type of message it carries (`queue(Request, capacity := bounded(8), delivery := push)`)")),
+            _ => return Err(format!("`{q}`: a queue names the type of message it carries (`queue(Request, capacity := bounded(8))`)")),
         };
         let capacity = match i.args.get("capacity") {
             Some(Bound::Value(Expr { kind: ExprKind::Number(n), .. })) => Some(n.parse::<u64>().map_err(|_| format!("`{q}`: capacity `{n}` is not a whole number"))?),
@@ -5344,6 +5485,8 @@ impl<'a> Design<'a> {
             _ => return Err(format!("`{q}`: a queue states its full policy: `block`, `reject`, `drop-newest` or `drop-oldest` (PRIN-12)")),
         };
         let pull = match i.args.get("delivery") {
+            // The core queue has no delivery setting (withdrawn 2026-12-18).
+            _ if core => false,
             Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if n == "push" => false,
             Some(Bound::Value(Expr { kind: ExprKind::Name(n), .. })) if n == "pull" => true,
             _ => return Err(format!("`{q}`: {DELIVERY}")),
@@ -5475,9 +5618,8 @@ impl<'a> Design<'a> {
             ));
         }
         self.note(NoteKind::Assumed, span, format!(
-            "`{q}` (the core queue): a queue of `{}`, {cap}, delivery: {}; perfect: it never loses, duplicates, reorders, corrupts or invents (2026-12-17)",
+            "`{q}` (the core queue): a queue of `{}`, {cap}; perfect: it never loses, duplicates, reorders, corrupts or invents (2026-12-17)",
             shape.message,
-            if shape.pull { "pull" } else { "push" }
         ));
     }
 
@@ -6616,4 +6758,28 @@ fn merged_source(e: &Expr, merged: &HashSet<String>) -> Option<String> {
     let p = arm_pattern(e);
     let c = head_name(p).filter(|c| merged.contains(*c) && matches!(p.kind, ExprKind::Apply { .. }))?;
     c.split_once("-of-merged-").map(|(v, _)| v.to_string())
+}
+
+/// `slot.try-receive`, the look (decided 2026-12-18; `try-receive` a working name): the slot
+/// and where it is written.
+fn look_slot(e: &Expr) -> Option<(String, Span)> {
+    match &e.kind {
+        ExprKind::Field { target, field } if field == super::LOOK => match &target.kind {
+            ExprKind::Name(n) => Some((n.clone(), e.span)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Does component `c` look at its slot `slot` (`match slot.try-receive`) in any action?
+fn component_looks_at(c: &Component, slot: &str) -> bool {
+    fn in_effects(es: &[Effect], slot: &str) -> bool {
+        es.iter().any(|e| match e {
+            Effect::Match(m) => look_slot(&m.scrutinee).is_some_and(|(s, _)| s == slot) || m.arms.iter().any(|a| in_effects(&a.effects, slot)),
+            Effect::Every { effect, .. } => in_effects(std::slice::from_ref(effect.as_ref()), slot),
+            _ => false,
+        })
+    }
+    c.members.iter().any(|m| matches!(m, Member::Action(a) if in_effects(a.effect_list(), slot)))
 }

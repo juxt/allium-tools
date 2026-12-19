@@ -16,7 +16,7 @@ contract Delivery(sent : Sequence(Event(Msg)), got : Sequence(Event(Msg)))
     got |> all(e -> sent |> take-while(x -> x != e) |> all(x -> got |> contains(y -> y == x)))
 end
 
-component Producer(out : SendingEnd(Msg))
+component Producer(out : Outgoing(Msg))
   state done(i : Item) : Boolean := false
 
   action send
@@ -27,7 +27,7 @@ component Producer(out : SendingEnd(Msg))
   end
 end
 
-component Consumer(inbox : ReceivingEnd(Msg))
+component Consumer(inbox : Incoming(Msg))
   state got : Natural := 0
 
   on inbox.receive
@@ -36,7 +36,7 @@ component Consumer(inbox : ReceivingEnd(Msg))
 end
 
 -- A process that may lose what it holds: between two perfect queues it makes a lossy connection.
-component Lossy(input : ReceivingEnd(Msg), output : SendingEnd(Msg))
+component Lossy(input : Incoming(Msg), output : Outgoing(Msg))
   state holding : Msg? := none
 
   on input.receive
@@ -59,8 +59,8 @@ end
 
 -- A connection made of a process between two rendezvous queues; it offers `a`'s sending end and `b`'s receiving end.
 component LossyLink
-  a = queue(Msg, capacity := bounded(0), delivery := push)
-  b = queue(Msg, capacity := bounded(0), delivery := push)
+  a = queue(Msg, capacity := bounded(0))
+  b = queue(Msg, capacity := bounded(0))
   medium = Lossy(input := a, output := b)
   sending-end = a
   receiving-end = b
@@ -74,4 +74,4 @@ component Pipeline(q : Queue(Msg))
 end
 
 @[check small := 6]
-def production = Pipeline(q := queue(Msg, capacity := bounded(1), delivery := push))
+def production = Pipeline(q := queue(Msg, capacity := bounded(1)))

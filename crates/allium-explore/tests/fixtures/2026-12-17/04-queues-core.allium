@@ -1,5 +1,5 @@
 -- Race-gallery specimen 04 (as written 2026-12-14), moved to core queues (2026-12-18, allium-tools `queues-core`):
--- every connection is a core queue; ends are `SendingEnd` / `ReceivingEnd`; histories `sent` and `received`.
+-- every connection is a core queue; slots are `Outgoing` / `Incoming` (2026-12-18); histories `sent` and `received`.
 -- `@[budget thorough := 1]` as in the 2026-12-14 tool copy.
 import time refer [Timeout, AnyTimeTimeout]
 import store refer [RecordStore, DurableStore, TransactionalStore]
@@ -78,7 +78,7 @@ contract Desk(
   outcomes : Sequence(Event(Outcome)))
 
   guarantee answered-or-given-up :
-    Payment |> all(p -> merge(merge(sent, heard), outcomes)
+    Payment |> all(p -> merge([sent, heard, outcomes])
       |> responds(pay(x) -> x == p, (answered(x, _) | gave-up(x)) -> x == p, within(sent |> filter(x -> x.p == p), 2)))
 end
 
@@ -93,12 +93,12 @@ def sends-allowed(r : Retry) : Natural =
 type Step = idle | waiting | done
 
 component PaymentDesk(
-  requests   : SendingEnd(Request),
-  replies    : ReceivingEnd(Reply),
+  requests   : Outgoing(Request),
+  replies    : Incoming(Reply),
   timer      : Timeout(Payment),
   scratch    : RecordStore,
   retry      : Retry,
-  outcomes   : SendingEnd(Outcome))
+  outcomes   : Outgoing(Outcome))
   satisfies Desk(
     sent     := requests.sent,
     heard    := replies.received,
@@ -148,11 +148,11 @@ component PaymentDesk(
 end
 
 component PaymentServer(
-  requests : ReceivingEnd(Request),
-  replies  : SendingEnd(Reply),
+  requests : Incoming(Request),
+  replies  : Outgoing(Reply),
   ledger   : RecordStore,
   window   : Natural,
-  postings : SendingEnd(Posting))
+  postings : Outgoing(Posting))
   satisfies PaymentService(
     debits  := postings.sent,
     answers := replies.sent),
@@ -230,14 +230,14 @@ def server-machine = CrashingHost(server-site)
 @[check fast := 12, thorough := 24]
 @[budget thorough := 1]
 def production = PaymentSystem(
-  requests :=     queue(Request, capacity := bounded(8), delivery := push),
-  replies :=      queue(Reply, capacity := bounded(8), delivery := push),
+  requests :=     queue(Request, capacity := bounded(8)),
+  replies :=      queue(Reply, capacity := bounded(8)),
   timer :=        AnyTimeTimeout(Payment) |> fails-with(desk-machine),
   desk-scratch := DurableStore |> fails-with(desk-machine),
   ledger :=       TransactionalStore,
   window :=       8,
   retry :=        fixed(1),
-  postings :=     queue(Posting, capacity := unbounded, delivery := push),
-  outcomes :=     queue(Outcome, capacity := unbounded, delivery := push),
+  postings :=     queue(Posting, capacity := unbounded),
+  outcomes :=     queue(Outcome, capacity := unbounded),
   desk-host :=    desk-machine,
   server-host :=  server-machine)
