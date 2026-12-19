@@ -164,7 +164,7 @@ fn a_definition_named_as_a_filter_pattern_is_an_error() {
 #[test]
 fn specimen_14_runs_on_the_kafka_contract() {
     let l = ledger(&spec("sovereignty"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "acknowledged-kept"] {
+    for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "abroad-trail.acknowledged-kept"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }
     let h = l.human();

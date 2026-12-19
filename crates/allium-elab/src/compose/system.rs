@@ -2894,6 +2894,7 @@ impl<'a> Design<'a> {
     /// in.
     fn claims_of_contracts(&mut self) {
         let users: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::User).map(|i| i.name.clone()).collect();
+        let users_all = users.clone();
         for u in users {
             let inst = self.instances[&u].clone();
             for s in &inst.comp.satisfies {
@@ -3019,7 +3020,14 @@ impl<'a> Design<'a> {
                 for m in &k.members {
                     let Member::Claim(c) = m else { continue };
                     let taken = self.claims.contains_key(&c.name.text) || self.basis.liveness.iter().any(|l| l.name == c.name.text) || self.basis.probabilities.iter().any(|p| p.name == c.name.text) || self.basis.fairness.values().any(|(_, n)| n == &c.name.text);
-                    let name = if taken { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
+                    // A library contract several instances take on names each one's claims by its instance,
+                    // the first included (the cold review of 14: the abroad trail's claims read as
+                    // Kafka's in general).
+                    // Only a library's contract, taken on by several components (not the composites
+                    // around them): a spec's own contract keeps its plain names.
+                    let from_library = self.lib.contracts.get(&k.name.text).is_some_and(|(_, i)| *i > 0);
+                    let shared = from_library && users_all.iter().filter(|x| !Self::is_composite(self.instances[*x].comp) && self.instances[*x].comp.satisfies.iter().any(|t| t.name.text == k.name.text)).count() > 1;
+                    let name = if taken || shared { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
                     let Some(body) = &c.body else { continue };
                     let qualified;
                     let body = if slots.is_empty() {
