@@ -321,7 +321,7 @@ fn parse_term_in(s: &Sexp, scope: &mut Vec<Name>) -> Result<Term, ParseError> {
             _ if is_ident(a) => {
                 let name = Name::new(a);
                 match scope.iter().rposition(|n| *n == name) {
-                    Some(p) => Ok(Term::var((scope.len() - 1 - p) as u32)),
+                    Some(p) => Ok(Term::var(u32::try_from(scope.len() - 1 - p).expect("a de Bruijn index beyond u32: refused rather than wrapped"))),
                     None => Ok(Term::constant(name, vec![])),
                 }
             }

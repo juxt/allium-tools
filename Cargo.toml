@@ -20,3 +20,8 @@ opt-level = 3
 # The proof engine, split from the elaborator on 2026-12-16: the same reason as the elaborator's.
 [profile.dev.package.allium-prover]
 opt-level = 3
+
+# Arithmetic that wraps silently can make a checker say yes wrongly (AnTT proved false twice
+# through wrapped 32-bit counters; the Rattle review, 2026-12-19): release builds panic instead.
+[profile.release]
+overflow-checks = true

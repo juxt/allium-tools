@@ -324,7 +324,7 @@ impl Core {
             name: name.to_string(),
             ty,
         });
-        (self.locals.len() - 1) as u32
+        u32::try_from(self.locals.len() - 1).expect("more locals than u32: refused rather than wrapped")
     }
 
     pub fn local_info(&self, id: u32) -> &LocalInfo {
@@ -339,11 +339,11 @@ impl Core {
         self.metas.push(MetaInfo {
             ty,
             solution: None,
-            scope: self.locals.len() as u32,
+            scope: u32::try_from(self.locals.len()).expect("more locals than u32: refused rather than wrapped"),
             excluded: Vec::new(),
             what: what.to_string(),
         });
-        Rc::new(E::Meta((self.metas.len() - 1) as u32))
+        Rc::new(E::Meta(u32::try_from(self.metas.len() - 1).expect("more metavariables than u32: refused rather than wrapped")))
     }
 
     pub fn meta_info(&self, id: u32) -> &MetaInfo {
@@ -433,7 +433,7 @@ impl Core {
         let mut excluded = info.excluded.clone();
         excluded.push(x);
         self.metas.push(MetaInfo { ty: nty, solution: None, scope: info.scope, excluded, what: info.what.clone() });
-        let n = Rc::new(E::Meta((self.metas.len() - 1) as u32));
+        let n = Rc::new(E::Meta(u32::try_from(self.metas.len() - 1).expect("more metavariables than u32: refused rather than wrapped")));
         self.set_solution(m, Some(app(n, local(x))));
     }
 
@@ -576,7 +576,7 @@ impl Core {
             E::Const(n, ls) => Term::constant(n.clone(), ls.clone()),
             E::BVar(i) => Term::var(*i),
             E::Local(x) => match outer.iter().rposition(|y| y == x) {
-                Some(pos) => Term::var(depth + (outer.len() - 1 - pos) as u32),
+                Some(pos) => Term::var(depth + u32::try_from(outer.len() - 1 - pos).expect("a de Bruijn index beyond u32: refused rather than wrapped")),
                 None => Term::constant(format!("{LOCAL_PREFIX}{x}").as_str(), vec![]),
             },
             E::Meta(m) => Term::constant(format!("{META_PREFIX}{m}").as_str(), vec![]),
