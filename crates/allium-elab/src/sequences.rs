@@ -800,10 +800,14 @@ impl<'s> Elab<'s> {
         }
         // `filter(is-left)`, `is-left` a definition: as a pattern, a bare name binds the message and
         // matches every one, which would keep everything silently. Names are never shadowed.
+        // The same for any name already in scope that is not an alternative (a given, a state,
+        // a parameter: `filter(limit)`, Rattle's `Some LIMIT`, 2026-12-19).
         if let ExprKind::Name(n) = &pat.kind {
-            if n != "_" && self.is_unbound(cx, n) && self.definition(n).is_some() {
+            let alternative = self.ctors.contains_key(n.as_str()) || self.shared.contains_key(n.as_str()) || matches!(n.as_str(), "some" | "none" | "true" | "false");
+            let what = if self.definition(n).is_some() { Some("a definition") } else if !alternative && !self.is_unbound(cx, n) { Some("something already in scope") } else { None };
+            if let (true, Some(what)) = (n != "_", what) {
                 return Err(self.le(cx, pat.span, format!(
-                    "`{n}` names a definition, and a bare name here is a pattern that would match every message (names are never shadowed): write the test out, `filter(x -> match x ... end)`"
+                    "`{n}` names {what}, and a bare name here is a pattern that would match every message (names are never shadowed): write the test out, `filter(x -> match x ... end)`, or compare, `filter(x -> x == {n})`"
                 )));
             }
         }
