@@ -402,10 +402,10 @@ impl Search<'_> {
     fn new_meta(&mut self, ty: Ex, what: &str) -> Ex {
         self.core.new_meta(ty, what)
     }
-    fn snapshot(&self) -> Vec<Option<Ex>> {
+    fn snapshot(&self) -> core::Snapshot {
         self.core.snapshot()
     }
-    fn restore(&mut self, snap: Vec<Option<Ex>>) {
+    fn restore(&mut self, snap: core::Snapshot) {
         self.core.restore(snap)
     }
     fn lam(&mut self, x: u32, body: Ex) -> Ex {

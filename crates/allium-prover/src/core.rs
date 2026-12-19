@@ -213,10 +213,21 @@ pub enum ArgKind {
     Motive { abstracts: usize },
 }
 
+/// A mark in the trail of solutions, for [`Core::restore`].
+#[derive(Clone, Copy, Debug)]
+pub struct Snapshot {
+    trail: usize,
+    metas: usize,
+}
+
 pub struct Core {
     pub env: Environment,
     locals: Vec<LocalInfo>,
     metas: Vec<MetaInfo>,
+    /// Every change to a metavariable's solution, with the solution it replaced, so a snapshot is
+    /// a mark in this trail and restoring undoes back to it (2026-12-19: copying every solution
+    /// at each snapshot made long searches quadratic).
+    trail: Vec<(u32, Option<Ex>)>,
     pub implicits: HashMap<Name, Vec<ArgKind>>,
     /// The environment comparisons of numbers stay whole in ([`Core::normalise_arith`]), with the
     /// number of constants it was made from.
@@ -272,6 +283,7 @@ impl Core {
             env,
             locals: Vec::new(),
             metas: Vec::new(),
+            trail: Vec::new(),
             implicits: HashMap::new(),
             opaque_env: None,
             readable_env: None,
@@ -338,14 +350,26 @@ impl Core {
         &self.metas[id as usize]
     }
 
-    pub fn snapshot(&self) -> Vec<Option<Ex>> {
-        self.metas.iter().map(|m| m.solution.clone()).collect()
+    /// Where the solutions stand: restoring to it gives every metavariable that existed then the
+    /// solution it had then; one made since keeps whatever it has (as when the snapshot copied
+    /// the solutions of the metavariables it saw).
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot { trail: self.trail.len(), metas: self.metas.len() }
     }
 
-    pub fn restore(&mut self, snap: Vec<Option<Ex>>) {
-        for (m, s) in self.metas.iter_mut().zip(snap) {
-            m.solution = s;
+    pub fn restore(&mut self, snap: Snapshot) {
+        while self.trail.len() > snap.trail {
+            let (m, old) = self.trail.pop().expect("a change after the mark");
+            if (m as usize) < snap.metas {
+                self.metas[m as usize].solution = old;
+            }
         }
+    }
+
+    /// Set a metavariable's solution, keeping the one it replaces on the trail.
+    fn set_solution(&mut self, m: u32, v: Option<Ex>) {
+        let old = std::mem::replace(&mut self.metas[m as usize].solution, v);
+        self.trail.push((m, old));
     }
 
     /// A binder opened: a fresh local named as the binder, of type `dom`, and the body with
@@ -410,7 +434,7 @@ impl Core {
         excluded.push(x);
         self.metas.push(MetaInfo { ty: nty, solution: None, scope: info.scope, excluded, what: info.what.clone() });
         let n = Rc::new(E::Meta((self.metas.len() - 1) as u32));
-        self.metas[m as usize].solution = Some(app(n, local(x)));
+        self.set_solution(m, Some(app(n, local(x))));
     }
 
     /// `fun (x : ty) => body` over the local `x`.
@@ -901,12 +925,12 @@ impl Core {
         if self.escapes(&v, m) {
             return false;
         }
-        self.metas[m as usize].solution = Some(v.clone());
+        self.set_solution(m, Some(v.clone()));
         // Keep the types in step, which is what solves metavariables in binder types.
         let mty = self.metas[m as usize].ty.clone();
         if let Ok(vty) = self.infer_in(&v, tr) {
             if !self.unify_at(&mty, &vty, 1, tr) {
-                self.metas[m as usize].solution = None;
+                self.set_solution(m, None);
                 return false;
             }
         }
@@ -1018,11 +1042,11 @@ impl Core {
         if self.escapes(&v, m) {
             return false;
         }
-        self.metas[m as usize].solution = Some(v.clone());
+        self.set_solution(m, Some(v.clone()));
         let mty = self.metas[m as usize].ty.clone();
         if let Ok(vty) = self.infer_in(&v, tr) {
             if !self.unify_at(&mty, &vty, 1, tr) {
-                self.metas[m as usize].solution = None;
+                self.set_solution(m, None);
                 return false;
             }
         }
