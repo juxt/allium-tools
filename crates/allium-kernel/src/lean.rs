@@ -1,12 +1,13 @@
 //! A second re-check path (allium-rnd night plan item 25, after Rattle): checked declarations
 //! exported as a Lean 4 file, so Lean's kernel can check them again without Allium's elaborator or
-//! kernel. The file is a `prelude` file: it declares everything it needs itself, under Allium's own
-//! names (`Nat`, `Eq`, `List`, ...), so no name means one thing to Allium and another to Lean's
-//! library. Inductive families are written as `inductive` declarations and Lean generates their
-//! recursors, which must agree with Allium's (same arguments, in the same order: parameters,
-//! motive, minor premises, indices, major premise), or the re-check fails. Number literals are raw
-//! literals (`nat_lit 5`) of the `Nat` the file declares, which Lean's kernel reads as Allium's
-//! does.
+//! kernel. Every declaration is declared again under `Allium.` (`Allium.Eq`, `Allium.List`), so no
+//! name means one thing to Allium and another to Lean's library, except the kernel's reference
+//! declarations of numbers (`Nat`, its constructors and recursor, `Nat.add`, `Nat.mul`, `Nat.pred`,
+//! `Nat.sub`, `True`, `False`), which are Lean's own by construction (`crate::nat`) and are read as
+//! Lean's, so that number literals are Lean's literals and compute as Allium's do. Inductive
+//! families are written as `inductive` declarations and Lean generates their recursors, which
+//! must agree with Allium's (the same arguments in the same order: parameters, motive, minor
+//! premises, indices, major premise), or the re-check fails.
 //!
 //! Every application is written with `@` and every argument explicit, so Lean infers nothing:
 //! what Lean checks is the term Allium checked.
@@ -27,6 +28,19 @@ const RESERVED: &[&str] = &[
     "notation", "infix", "infixl", "infixr", "postfix", "prefix", "for", "unless", "return", "try", "catch", "finally", "mut",
     "break", "continue", "nat_lit", "true", "false",
 ];
+
+/// The reference declarations Lean has under the same names and meanings ([`crate::nat`]).
+const LEANS_OWN: &[&str] = &["Nat", "Nat.zero", "Nat.succ", "Nat.rec", "Nat.add", "Nat.mul", "Nat.pred", "Nat.sub", "True", "True.intro", "True.rec", "False", "False.rec"];
+
+/// Is this constant Lean's own: one of the reference declarations, recognised as such (a
+/// constructor or recursor through its inductive)?
+fn leans_own(env: &Environment, n: &Name) -> bool {
+    if !LEANS_OWN.contains(&n.as_str()) {
+        return false;
+    }
+    let owner = n.as_str().split('.').next().unwrap_or("");
+    env.is_recognised(n) || env.is_recognised(&Name::new(owner))
+}
 
 /// A name as Lean reads it: each dot-separated part bare where it is an ordinary identifier,
 /// else in `«»`, so `Eq.refl` stays `Eq.refl` (Lean's recursor naming depends on it) and
@@ -56,8 +70,26 @@ fn sort(l: &Level) -> Result<String, String> {
     Ok(if n == 0 { "Prop".to_string() } else { format!("Sort {n}") })
 }
 
+/// Constants whose Lean name is not their Allium name: a constructor not named under its inductive
+/// (`make_system` of `System`), which Lean names `System.make_system`.
+type Renamed = std::collections::HashMap<Name, String>;
+
+/// How a constant is written in the export: Lean's own under its root name, every other under
+/// `Allium.`, a renamed constructor as renamed.
+fn written(n: &Name, renamed: &Renamed) -> String {
+    match renamed.get(n) {
+        Some(r) => r.clone(),
+        None => format!("Allium.{}", lean_name(n)),
+    }
+}
+
 /// A term, its bound variables named by de Bruijn level (`x0` outermost), `depth` binders deep.
 pub fn lean_term(t: &Term, depth: u32) -> Result<String, String> {
+    term(t, depth, &Renamed::new())
+}
+
+fn term(t: &Term, depth: u32, renamed: &Renamed) -> Result<String, String> {
+    let lean_term = |t: &Term, d: u32| term(t, d, renamed);
     Ok(match t.kind() {
         TermKind::Var(i) => {
             let lvl = depth.checked_sub(i + 1).ok_or_else(|| format!("a variable (index {i}) outside its binders"))?;
@@ -65,10 +97,11 @@ pub fn lean_term(t: &Term, depth: u32) -> Result<String, String> {
         }
         TermKind::Sort(l) => format!("({})", sort(l)?),
         TermKind::Const(n, ls) => {
+            let name = written(n, renamed);
             if ls.is_empty() {
-                format!("@{}", lean_name(n))
+                format!("@{name}")
             } else {
-                format!("@{}.{{{}}}", lean_name(n), ls.iter().map(level).collect::<Result<Vec<_>, _>>()?.join(", "))
+                format!("@{name}.{{{}}}", ls.iter().map(level).collect::<Result<Vec<_>, _>>()?.join(", "))
             }
         }
         // One application with every argument: `(@f a b c)`. Lean's `@` makes every argument
@@ -93,19 +126,19 @@ pub fn lean_term(t: &Term, depth: u32) -> Result<String, String> {
         TermKind::Lam(_, ty, body) => format!("(fun (x{depth} : {}) => {})", lean_term(ty, depth)?, lean_term(body, depth + 1)?),
         TermKind::Pi(_, ty, body) => format!("((x{depth} : {}) → {})", lean_term(ty, depth)?, lean_term(body, depth + 1)?),
         TermKind::Let(_, ty, v, body) => format!("(let x{depth} : {} := {}; {})", lean_term(ty, depth)?, lean_term(v, depth)?, lean_term(body, depth + 1)?),
-        TermKind::NatLit(n) => format!("(nat_lit {n})"),
+        TermKind::NatLit(n) => format!("({n} : _root_.Nat)"),
     })
 }
 
 /// The type of a Π-type's codomain after `n` binders, and those binders as Lean writes them
 /// before a colon: `(x0 : A) (x1 : B)`.
-fn split_binders(t: &Term, n: usize) -> Result<(String, Term), String> {
+fn split_binders(t: &Term, n: usize, renamed: &Renamed) -> Result<(String, Term), String> {
     let mut out = String::new();
     let mut cur = t.clone();
     for k in 0..n {
         let next = match cur.kind() {
             TermKind::Pi(_, ty, body) => {
-                let _ = write!(out, " (x{k} : {})", lean_term(ty, k as u32)?);
+                let _ = write!(out, " (x{k} : {})", term(ty, k as u32, renamed)?);
                 body.clone()
             }
             _ => return Err("an inductive's type has fewer parameters than it declares".into()),
@@ -115,9 +148,10 @@ fn split_binders(t: &Term, n: usize) -> Result<(String, Term), String> {
     Ok((out, cur))
 }
 
-/// The declarations `names` rest on, in the order the environment added them, as a Lean 4
-/// `prelude` file that declares each one again. Constructors and recursors are left to Lean,
-/// which generates them with their inductive.
+/// The declarations `names` rest on, in the order the environment added them, as a Lean 4 file
+/// that declares each one again. Constructors and recursors are left to Lean, which generates
+/// them with their inductive; Lean is told not to promote an index to a parameter (it would, for a
+/// family no constructor fixes), so its recursors take their arguments as Allium's do.
 pub fn export(env: &Environment, names: &[Name]) -> Result<String, String> {
     // Everything the names depend on, through types and values, and an inductive's constructors.
     let mut need: BTreeSet<Name> = BTreeSet::new();
@@ -142,29 +176,50 @@ pub fn export(env: &Environment, names: &[Name]) -> Result<String, String> {
         }
         stack.extend(mentioned);
     }
-    // `genCtorIdx`: Lean's constructor index needs `casesOn` and `Nat` from its own library, which a
-    // `prelude` file does not have; it is not part of what is checked.
-    let mut out = String::from("prelude\n-- Exported from Allium's kernel (night plan item 25): checked again by Lean, with nothing inferred.\nset_option genCtorIdx false\n\n");
+    // Lean's own reference declarations keep their root names; a constructor not named under its
+    // inductive gets the inductive's prefix in Lean.
+    let mut renamed = Renamed::new();
+    for n in &need {
+        if leans_own(env, n) {
+            renamed.insert(n.clone(), format!("_root_.{}", lean_name(n)));
+        }
+    }
+    for n in &need {
+        if let Some(ConstantKind::Inductive(i)) = env.get(n).map(|c| &c.kind) {
+            for c in &i.ctors {
+                if !c.as_str().starts_with(&format!("{}.", n.as_str())) {
+                    renamed.insert(c.clone(), format!("Allium.{}.{}", lean_name(n), lean_part(c.as_str())));
+                }
+            }
+        }
+    }
+    let mut out = String::from("-- Exported from Allium's kernel (night plan item 25): checked again by Lean, with nothing inferred.\nset_option linter.unusedVariables false\nset_option linter.defProp false\nset_option inductive.autoPromoteIndices false\n\n");
     for n in env.names() {
         if !need.contains(n) {
             continue;
         }
         let info = env.get(n).expect("a declared name");
+        if leans_own(env, n) {
+            continue;
+        }
         match &info.kind {
             ConstantKind::Axiom => {
-                let _ = writeln!(out, "axiom {} : {}\n", lean_name(n), lean_term(&info.ty, 0)?);
+                let _ = writeln!(out, "axiom Allium.{} : {}\n", lean_name(n), term(&info.ty, 0, &renamed)?);
             }
             ConstantKind::Definition { value, .. } => {
-                let _ = writeln!(out, "noncomputable def {} : {} :=\n  {}\n", lean_name(n), lean_term(&info.ty, 0)?, lean_term(value, 0)?);
+                // Reducible: Lean's elaborator unfolds only reducible definitions to see that a type
+                // is a function type; the kernel's check is the same either way.
+                let _ = writeln!(out, "@[reducible] noncomputable def Allium.{} : {} :=\n  {}\n", lean_name(n), term(&info.ty, 0, &renamed)?, term(value, 0, &renamed)?);
             }
             ConstantKind::Inductive(i) => {
-                let (params, rest) = split_binders(&info.ty, i.nparams)?;
-                let _ = writeln!(out, "inductive {}{} : {} where", lean_name(n), params, lean_term(&rest, i.nparams as u32)?);
+                let (params, rest) = split_binders(&info.ty, i.nparams, &renamed)?;
+                let _ = writeln!(out, "inductive Allium.{}{} : {} where", lean_name(n), params, term(&rest, i.nparams as u32, &renamed)?);
                 for c in &i.ctors {
-                    let short = c.as_str().strip_prefix(&format!("{}.", n.as_str())).ok_or_else(|| format!("constructor `{c}` is not named under `{n}`, as Lean names it"))?;
+                    let short = c.as_str().strip_prefix(&format!("{}.", n.as_str())).unwrap_or(c.as_str());
                     let cinfo = env.get(c).ok_or_else(|| format!("unknown constructor `{c}`"))?;
-                    let (_, ctype) = split_binders(&cinfo.ty, i.nparams)?;
-                    let _ = writeln!(out, "  | {} : {}", lean_part(short), lean_term(&ctype, i.nparams as u32)?);
+                    let (_, ctype) = split_binders(&cinfo.ty, i.nparams, &renamed)?;
+                    let short_name = if renamed.contains_key(c) { lean_part(short) } else { lean_name(&Name::new(short)) };
+                    let _ = writeln!(out, "  | {} : {}", short_name, term(&ctype, i.nparams as u32, &renamed)?);
                 }
                 out.push('\n');
             }

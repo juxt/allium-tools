@@ -31,7 +31,8 @@ fn the_standard_library_s_proofs_check_again_in_lean() {
     let mut env = Environment::new();
     env.add_source(STD).unwrap();
     let text = export(&env, &[Name::new("two_plus_two"), Name::new("two_times_two"), Name::new("Eq.trans"), Name::new("False.elim")]).unwrap();
-    assert!(text.contains("inductive Nat : (Sort 1) where"), "{text}");
+    // Lean's own `Nat` is used, not declared again; `Eq` is declared under `Allium.`.
+    assert!(!text.contains("inductive Allium.Nat ") && text.contains("inductive Allium.Eq "), "{text}");
     match lean_check(&text, "std") {
         None => eprintln!("lean is not installed: the export was not checked again"),
         Some(r) => r.unwrap_or_else(|e| panic!("{e}\n--- export ---\n{text}")),
@@ -47,7 +48,7 @@ fn lean_refuses_a_wrong_proof_written_into_the_export() {
     let text = export(&env, &[Name::new("two_plus_two")]).unwrap();
     let wrong: String = text
         .lines()
-        .map(|l| if l.starts_with("noncomputable def two_plus_two") { l.replace("@four) :=", "@three) :=") } else { l.to_string() })
+        .map(|l| if l.starts_with("@[reducible] noncomputable def Allium.two_plus_two") { l.replace("@Allium.four) :=", "@Allium.three) :=") } else { l.to_string() })
         .collect::<Vec<_>>()
         .join("\n");
     assert_ne!(wrong, text, "{text}");
