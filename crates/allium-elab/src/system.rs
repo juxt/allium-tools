@@ -1016,11 +1016,11 @@ pub(crate) fn describe(t: &Transition) -> String {
 }
 
 /// Text as one word of a kernel name: the kernel's format ends a name at white space, a
-/// parenthesis or `;`, so each run of those becomes one `-`.
+/// parenthesis or `;`, and a dump reads `name: ...`, so each run of those and `:` becomes one `-`.
 pub(crate) fn kernel_word(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
-        if ch.is_whitespace() || matches!(ch, '(' | ')' | ';') {
+        if ch.is_whitespace() || matches!(ch, '(' | ')' | ';' | ':') {
             if !out.ends_with('-') {
                 out.push('-');
             }

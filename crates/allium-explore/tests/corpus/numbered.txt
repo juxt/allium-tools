@@ -2,49 +2,49 @@ specimen numbered
 
 == design as written
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.first-slot-first.1 Shelf.Settings.mk)
+  goal (Shelf.obligation.first-slot-first.initially Shelf.Settings.mk)
   proved: 1 goals, 0 costly; proof 1d30b3264683db1d (10 chars)
-declare Shelf.proof.280.0: accepted; type 1da407c46f42ff64 (55 chars); value 1d30b3264683db1d (10 chars)
+declare Shelf.proof.0.first-slot-first.initially: accepted; type b9d4c85df08ee028 (63 chars); value 1d30b3264683db1d (10 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.first-slot-first.2 Shelf.Settings.mk)
+  goal (Shelf.obligation.first-slot-first.keeper.put-t Shelf.Settings.mk)
   open: 28 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.first-slot-first.3 Shelf.Settings.mk)
+  goal (Shelf.obligation.first-slot-first.keeper.takes-back-i,-t Shelf.Settings.mk)
   proved: 6 goals, 0 costly; proof 46b1d38d40d34264 (209 chars)
-declare Shelf.proof.280.2: accepted; type cff015d9e4dab8ce (55 chars); value 46b1d38d40d34264 (209 chars)
+declare Shelf.proof.0.first-slot-first.keeper.takes-back-i,-t: accepted; type d505dcbe1f3feb16 (76 chars); value 46b1d38d40d34264 (209 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.within-two.1 Shelf.Settings.mk)
+  goal (Shelf.obligation.within-two.initially Shelf.Settings.mk)
   proved: 1 goals, 0 costly; proof 1d30b3264683db1d (10 chars)
-declare Shelf.proof.280.3: accepted; type 52a6ab546b37b046 (49 chars); value 1d30b3264683db1d (10 chars)
+declare Shelf.proof.0.within-two.initially: accepted; type a0756d36094f5156 (57 chars); value 1d30b3264683db1d (10 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.within-two.2 Shelf.Settings.mk)
+  goal (Shelf.obligation.within-two.keeper.put-t Shelf.Settings.mk)
   open: 18 goals, 22 costly; the budget ran out (depth of argument (12))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.within-two.3 Shelf.Settings.mk)
+  goal (Shelf.obligation.within-two.keeper.takes-back-i,-t Shelf.Settings.mk)
   proved: 6 goals, 0 costly; proof 5e608b9800f5d46e (191 chars)
-declare Shelf.proof.280.5: accepted; type 408a5c51cfb8defc (49 chars); value 5e608b9800f5d46e (191 chars)
+declare Shelf.proof.0.within-two.keeper.takes-back-i,-t: accepted; type cb3eac773868c5cc (70 chars); value 5e608b9800f5d46e (191 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.first-slot-first.1 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.first-slot-first.initially Shelf.Settings.mk)
   proved: 1 goals, 0 costly; proof 1d30b3264683db1d (10 chars)
-declare Shelf.proof.280.6: accepted; type aeba5824479f16b9 (62 chars); value 1d30b3264683db1d (10 chars)
+declare Shelf.proof.0.system.first-slot-first.initially: accepted; type 984284f381a4bfdd (70 chars); value 1d30b3264683db1d (10 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.first-slot-first.2 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.first-slot-first.keeper.put-t Shelf.Settings.mk)
   open: 28 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.first-slot-first.3 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.first-slot-first.keeper.takes-back-i,-t Shelf.Settings.mk)
   proved: 6 goals, 0 costly; proof e48e5ab1e3d27b13 (230 chars)
-declare Shelf.proof.280.8: accepted; type 105c6479e63cba5b (62 chars); value e48e5ab1e3d27b13 (230 chars)
+declare Shelf.proof.0.system.first-slot-first.keeper.takes-back-i,-t: accepted; type e20861f927f033f9 (83 chars); value e48e5ab1e3d27b13 (230 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.within-two.1 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.within-two.initially Shelf.Settings.mk)
   proved: 1 goals, 0 costly; proof 1d30b3264683db1d (10 chars)
-declare Shelf.proof.280.9: accepted; type 2375925e2d6f88e3 (56 chars); value 1d30b3264683db1d (10 chars)
+declare Shelf.proof.0.system.within-two.initially: accepted; type e9b1e1d410146413 (64 chars); value 1d30b3264683db1d (10 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.within-two.2 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.within-two.keeper.put-t Shelf.Settings.mk)
   open: 18 goals, 22 costly; the budget ran out (depth of argument (12))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Shelf.obligation.system.within-two.3 Shelf.Settings.mk)
+  goal (Shelf.obligation.system.within-two.keeper.takes-back-i,-t Shelf.Settings.mk)
   proved: 6 goals, 0 costly; proof f73c6a861fd8cdd5 (212 chars)
-declare Shelf.proof.280.11: accepted; type c8ac2810bce534e1 (56 chars); value f73c6a861fd8cdd5 (212 chars)
+declare Shelf.proof.0.system.within-two.keeper.takes-back-i,-t: accepted; type ca667d50d4be4937 (77 chars); value f73c6a861fd8cdd5 (212 chars)
 run the elaborator's search alone []
   verdict first-slot-first (): open; rests on []
     `first-slot-first` holds initially: search

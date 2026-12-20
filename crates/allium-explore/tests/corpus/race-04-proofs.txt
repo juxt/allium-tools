@@ -2,241 +2,241 @@ specimen race-04-proofs
 
 == design as written
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.1 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.initially PaymentSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 9e2a3118dc780bc6 (44 chars)
-declare PaymentSystem.proof.688.0: accepted; type da40b66761da6eeb (75 chars); value 9e2a3118dc780bc6 (44 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.initially: accepted; type bb607295379b9eeb (83 chars); value 9e2a3118dc780bc6 (44 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.2 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk.send-/-requests-takes-it-p PaymentSystem.Settings.mk)
   open: 15 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.3 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk.send-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   open: 15 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof 3fcd36b2ff0eef1f (549 chars)
-declare PaymentSystem.proof.688.3: accepted; type 1a8243afba69efa2 (75 chars); value 3fcd36b2ff0eef1f (549 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.server.forget-[some-t-]-k: accepted; type 1a4c052c1b9666dd (99 chars); value 3fcd36b2ff0eef1f (549 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.5 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.server.forget-[none]-k PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 5bde1aece91a1065 (484 chars)
-declare PaymentSystem.proof.688.4: accepted; type 01381ab4ab944d5f (75 chars); value 5bde1aece91a1065 (484 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.server.forget-[none]-k: accepted; type ca2756022bc39d51 (96 chars); value 5bde1aece91a1065 (484 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.6 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 5d8e87583576b6de (193 chars)
-declare PaymentSystem.proof.688.5: accepted; type 256cf6ad1c17ef9c (75 chars); value 5d8e87583576b6de (193 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-machine.crashes: accepted; type b531ca4ce3428040 (94 chars); value 5d8e87583576b6de (193 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.7 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 1ad627fe206b7321 (194 chars)
-declare PaymentSystem.proof.688.6: accepted; type 690689ba6040a599 (75 chars); value 1ad627fe206b7321 (194 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-machine.recovers: accepted; type 3de242e9c0ad5e32 (95 chars); value 1ad627fe206b7321 (194 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.8 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m' PaymentSystem.Settings.mk)
   open: 19 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.9 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m' PaymentSystem.Settings.mk)
   open: 20 goals, 18 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.10 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.replies.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 632be9fa8b668789 (283 chars)
-declare PaymentSystem.proof.688.9: accepted; type fbc93e736f6bab73 (76 chars); value 632be9fa8b668789 (283 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.replies.lose-m: accepted; type 320c6b202774d34b (88 chars); value 632be9fa8b668789 (283 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.11 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.replies.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 9fbd644cafb7c86e (292 chars)
-declare PaymentSystem.proof.688.10: accepted; type 95b738ebb379ace6 (76 chars); value 9fbd644cafb7c86e (292 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.replies.redelivers-m: accepted; type 0adc7d673e22524d (94 chars); value 9fbd644cafb7c86e (292 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.12 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 56245c76fe8d5594 (762 chars)
-declare PaymentSystem.proof.688.11: accepted; type 7ff6dd9c8066de7d (76 chars); value 56245c76fe8d5594 (762 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m': accepted; type 9210180de8ad2e7f (139 chars); value 56245c76fe8d5594 (762 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.13 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 361add3fe1d9aa1b (762 chars)
-declare PaymentSystem.proof.688.12: accepted; type ba6099b16522aa70 (76 chars); value 361add3fe1d9aa1b (762 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m': accepted; type fc3b29c460e38530 (150 chars); value 361add3fe1d9aa1b (762 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof a97e5c3555926a01 (979 chars)
-declare PaymentSystem.proof.688.13: accepted; type a349fbb7b0c348c7 (76 chars); value a97e5c3555926a01 (979 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type b1e4c5bd321ff161 (142 chars); value a97e5c3555926a01 (979 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof df8010bbe4f83592 (979 chars)
-declare PaymentSystem.proof.688.14: accepted; type fff9a2dd7910d22a (76 chars); value df8010bbe4f83592 (979 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type 7ae93bbcb6d80efa (153 chars); value df8010bbe4f83592 (979 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 0614d69faa1839d7 (985 chars)
-declare PaymentSystem.proof.688.15: accepted; type a52be995d678a081 (76 chars); value 0614d69faa1839d7 (985 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type 460c69263bfc3a8a (143 chars); value 0614d69faa1839d7 (985 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 63a2203f660cb950 (985 chars)
-declare PaymentSystem.proof.688.16: accepted; type 79b085a7c1c7fd04 (76 chars); value 63a2203f660cb950 (985 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 53064efaf37eae63 (154 chars); value 63a2203f660cb950 (985 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.18 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof dcbc8894364ed022 (290 chars)
-declare PaymentSystem.proof.688.17: accepted; type 312f512e4593d6db (76 chars); value dcbc8894364ed022 (290 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.lose-m: accepted; type 398b5a496804e467 (89 chars); value dcbc8894364ed022 (290 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.19 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 7bf1f8349b85fc4b (299 chars)
-declare PaymentSystem.proof.688.18: accepted; type 8407a9d0cd4f6f8e (76 chars); value 7bf1f8349b85fc4b (299 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.redelivers-m: accepted; type 4c360c0cc6008a81 (95 chars); value 7bf1f8349b85fc4b (299 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.20 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.server-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 6d3c151326039ae4 (195 chars)
-declare PaymentSystem.proof.688.19: accepted; type f1428dd650bd679e (76 chars); value 6d3c151326039ae4 (195 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.server-machine.crashes: accepted; type 9c20a2be6f7b271a (96 chars); value 6d3c151326039ae4 (195 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.21 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.server-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 51f080d9ed6a7367 (196 chars)
-declare PaymentSystem.proof.688.20: accepted; type 213a62313c6f20ab (76 chars); value 51f080d9ed6a7367 (196 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.server-machine.recovers: accepted; type 07ae10443f21ded0 (97 chars); value 51f080d9ed6a7367 (196 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.22 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.escapes-cancel-k PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 615021725d840cbe (267 chars)
-declare PaymentSystem.proof.688.21: accepted; type 62fb89a11e4d8008 (76 chars); value 615021725d840cbe (267 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.timer.escapes-cancel-k: accepted; type 8459c5838fe3bdfc (96 chars); value 615021725d840cbe (267 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.23 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   open: 19 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.24 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   open: 19 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.25 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
   open: 25 goals, 24 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.26 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
   proved: 8 goals, 0 costly; proof 5a94a8c66739b8d7 (461 chars)
-declare PaymentSystem.proof.688.25: accepted; type 939a1411e1f3245c (76 chars); value 5a94a8c66739b8d7 (461 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.timer.fires-/-desk-ignores-it-[_]-p: accepted; type 437d7bde64a8f1bd (109 chars); value 5a94a8c66739b8d7 (461 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.27 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-is-down-misses-it-p PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 05c6481364dcf26d (367 chars)
-declare PaymentSystem.proof.688.26: accepted; type 4da93f13da065d59 (76 chars); value 05c6481364dcf26d (367 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.timer.fires-/-desk-is-down-misses-it-p: accepted; type df7680fa0183b9d8 (112 chars); value 05c6481364dcf26d (367 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.28 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.write-lands-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof f69cc0d5011785f3 (341 chars)
-declare PaymentSystem.proof.688.27: accepted; type c43adb47ca6a94f6 (76 chars); value f69cc0d5011785f3 (341 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.write-lands-desk.step-p: accepted; type 9342b3c7040654ad (110 chars); value f69cc0d5011785f3 (341 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.29 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.write-lands-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 6c832c536522152b (328 chars)
-declare PaymentSystem.proof.688.28: accepted; type 350b47a9a9d42643 (76 chars); value 6c832c536522152b (328 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.write-lands-desk.sends-p: accepted; type b4a1f81d044d38ec (111 chars); value 6c832c536522152b (328 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.30 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof e6a70dd2709bf49f (197 chars)
-declare PaymentSystem.proof.688.29: accepted; type e406978d0a368629 (76 chars); value e6a70dd2709bf49f (197 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.process-restarts: accepted; type d6c37ea33775644a (103 chars); value e6a70dd2709bf49f (197 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.31 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.write-fails-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof f69cc0d5011785f3 (341 chars)
-declare PaymentSystem.proof.688.30: accepted; type 1d5ea8d16f708e6c (76 chars); value f69cc0d5011785f3 (341 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.write-fails-desk.step-p: accepted; type 2925e815744ce840 (110 chars); value f69cc0d5011785f3 (341 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.32 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.write-fails-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 6c832c536522152b (328 chars)
-declare PaymentSystem.proof.688.31: accepted; type 64c91dabf7537baf (76 chars); value 6c832c536522152b (328 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.write-fails-desk.sends-p: accepted; type 1eb95730171f5f8b (111 chars); value 6c832c536522152b (328 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.33 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.tears-desk.step-p,-desk-step-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof a9ddc0a2c3020b97 (377 chars)
-declare PaymentSystem.proof.688.32: accepted; type 8f2e8af27a64ab72 (76 chars); value a9ddc0a2c3020b97 (377 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.tears-desk.step-p,-desk-step-torn: accepted; type 64845733e259d46b (120 chars); value a9ddc0a2c3020b97 (377 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.34 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.tears-desk.sends-p,-desk-sends-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 5d96be9117bf5216 (350 chars)
-declare PaymentSystem.proof.688.33: accepted; type ae29c1db90c3a305 (76 chars); value 5d96be9117bf5216 (350 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.tears-desk.sends-p,-desk-sends-torn: accepted; type 6daa8dcdf50c9207 (122 chars); value 5d96be9117bf5216 (350 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.35 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.disk-loses-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 2b2e064134b8acde (335 chars)
-declare PaymentSystem.proof.688.34: accepted; type fa6fca8733818d98 (76 chars); value 2b2e064134b8acde (335 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.disk-loses-desk.step-p: accepted; type 415dbbd5c1d8e11d (109 chars); value 2b2e064134b8acde (335 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.36 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.desk-scratch.disk-loses-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 2518f34f8e51bea0 (299 chars)
-declare PaymentSystem.proof.688.35: accepted; type cb0b126d18e758fb (76 chars); value 2518f34f8e51bea0 (299 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.desk-scratch.disk-loses-desk.sends-p: accepted; type ebaaa2f44104031c (110 chars); value 2518f34f8e51bea0 (299 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.37 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.ledger.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 473f403c53446a34 (191 chars)
-declare PaymentSystem.proof.688.36: accepted; type 92e824a5610e992e (76 chars); value 473f403c53446a34 (191 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.ledger.process-restarts: accepted; type dc655387fea48215 (97 chars); value 473f403c53446a34 (191 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.1 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.initially PaymentSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof c6f35169b45ceb26 (669 chars)
-declare PaymentSystem.proof.688.148: accepted; type 4f3ff7150a2ee705 (82 chars); value c6f35169b45ceb26 (669 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.initially: accepted; type ddd86b340f9bfd39 (90 chars); value c6f35169b45ceb26 (669 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.2 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk.send-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof f5dfcbdbc6f98991 (516 chars)
-declare PaymentSystem.proof.688.149: accepted; type 33fe59deda79dd2e (82 chars); value f5dfcbdbc6f98991 (516 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk.send-/-requests-takes-it-p: accepted; type eeff4ff5a936f0f8 (112 chars); value f5dfcbdbc6f98991 (516 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.3 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk.send-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof 73610b070d2e402a (516 chars)
-declare PaymentSystem.proof.688.150: accepted; type 6c2147a692529cfb (82 chars); value 73610b070d2e402a (516 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk.send-/-requests-is-full-it-drops-it-p: accepted; type ffa9dc8771568a9b (123 chars); value 73610b070d2e402a (516 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   open: 15 goals, 21 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   open: 19 goals, 24 costly; no rule applied
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.5 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.server.forget-[none]-k PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 34c713b3aed3d185 (505 chars)
-declare PaymentSystem.proof.688.152: accepted; type 851cccc683a1ca29 (82 chars); value 34c713b3aed3d185 (505 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.server.forget-[none]-k: accepted; type d2ab79c06d048f87 (103 chars); value 34c713b3aed3d185 (505 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.6 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 855c42962c4106a4 (214 chars)
-declare PaymentSystem.proof.688.153: accepted; type 3044c02bf3cfef72 (82 chars); value 855c42962c4106a4 (214 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-machine.crashes: accepted; type 440f7da19d211552 (101 chars); value 855c42962c4106a4 (214 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.7 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 266c4f01924968d1 (215 chars)
-declare PaymentSystem.proof.688.154: accepted; type 05df52e570bebfaf (82 chars); value 266c4f01924968d1 (215 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-machine.recovers: accepted; type 6bcce08121fd98b8 (102 chars); value 266c4f01924968d1 (215 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.8 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof f4134cf2be3dd470 (706 chars)
-declare PaymentSystem.proof.688.155: accepted; type e7a39565c3268390 (82 chars); value f4134cf2be3dd470 (706 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m': accepted; type 453b0ee96d2e0bc6 (132 chars); value f4134cf2be3dd470 (706 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.9 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m' PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof a547e602e9a3985a (605 chars)
-declare PaymentSystem.proof.688.156: accepted; type b346963a0e54961d (82 chars); value a547e602e9a3985a (605 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m': accepted; type e68bb9be669ecd4c (137 chars); value a547e602e9a3985a (605 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.10 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.replies.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 7520f16d28f2f509 (304 chars)
-declare PaymentSystem.proof.688.157: accepted; type dd3449ab70cee9b9 (83 chars); value 7520f16d28f2f509 (304 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.replies.lose-m: accepted; type 142b330373da0c15 (95 chars); value 7520f16d28f2f509 (304 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.11 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.replies.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 769a40e0834f5e34 (313 chars)
-declare PaymentSystem.proof.688.158: accepted; type 63bace7ac5d54c3c (83 chars); value 769a40e0834f5e34 (313 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.replies.redelivers-m: accepted; type 64502dc016d9ae67 (101 chars); value 769a40e0834f5e34 (313 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.12 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof ffc5f2d4b73acd12 (783 chars)
-declare PaymentSystem.proof.688.159: accepted; type 5132f7c7fb4c0d7f (83 chars); value ffc5f2d4b73acd12 (783 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m': accepted; type fffb0988d02a32b9 (146 chars); value ffc5f2d4b73acd12 (783 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.13 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 35dbfab3ce48a6f3 (783 chars)
-declare PaymentSystem.proof.688.160: accepted; type f4a2659eefff7ac2 (83 chars); value 35dbfab3ce48a6f3 (783 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m': accepted; type a3cd067a70374732 (157 chars); value 35dbfab3ce48a6f3 (783 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 18 goals, 22 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 88 goals, 161 costly; proof 97d6380916bb8d50 (480336 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -267,18 +267,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.688.161: accepted; type dbaa7656740d9815 (83 chars); value 97d6380916bb8d50 (480336 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type b51d8cd677c3d767 (149 chars); value 97d6380916bb8d50 (480336 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 18 goals, 22 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 88 goals, 161 costly; proof a07bb00639a98a5d (480336 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -309,18 +309,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.688.162: accepted; type d476fa7e9f1001e8 (83 chars); value a07bb00639a98a5d (480336 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type 409409e795e95af8 (160 chars); value a07bb00639a98a5d (480336 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 26 goals, 47 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 47 goals, 50 costly; proof 82e6fb748f08f3f8 (230573 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -340,18 +340,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.688.163: accepted; type 38c32abb81fc9d0b (83 chars); value 82e6fb748f08f3f8 (230573 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type f61219719d8ecf40 (150 chars); value 82e6fb748f08f3f8 (230573 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 26 goals, 47 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 47 goals, 50 costly; proof a1864c08267a20c3 (230573 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -371,127 +371,127 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.688.164: accepted; type 01afb672a1b2dc7e (83 chars); value a1864c08267a20c3 (230573 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 32d4482670f14929 (161 chars); value a1864c08267a20c3 (230573 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.18 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 2710ee35fe136f38 (311 chars)
-declare PaymentSystem.proof.688.165: accepted; type 7fcf04454ecb6531 (83 chars); value 2710ee35fe136f38 (311 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.lose-m: accepted; type 01f72066822982e1 (96 chars); value 2710ee35fe136f38 (311 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.19 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 48b35e1aa9dad863 (320 chars)
-declare PaymentSystem.proof.688.166: accepted; type be230f045c6cd1b4 (83 chars); value 48b35e1aa9dad863 (320 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.redelivers-m: accepted; type 373fba05cc7383eb (102 chars); value 48b35e1aa9dad863 (320 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.20 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.server-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof a0b4de1c70c526e2 (216 chars)
-declare PaymentSystem.proof.688.167: accepted; type 170c0fb550696470 (83 chars); value a0b4de1c70c526e2 (216 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.server-machine.crashes: accepted; type 181520ff8bf80a34 (103 chars); value a0b4de1c70c526e2 (216 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.21 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.server-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 548e5add365463cf (217 chars)
-declare PaymentSystem.proof.688.168: accepted; type dca253a06bad987d (83 chars); value 548e5add365463cf (217 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.server-machine.recovers: accepted; type c915674da3af5d56 (104 chars); value 548e5add365463cf (217 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.22 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.escapes-cancel-k PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 4c40782818df4504 (288 chars)
-declare PaymentSystem.proof.688.169: accepted; type f262aeef9ec066e6 (83 chars); value 4c40782818df4504 (288 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.escapes-cancel-k: accepted; type 9cb6bd03a08c0dbe (103 chars); value 4c40782818df4504 (288 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.23 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 0ff5645def68634f (802 chars)
-declare PaymentSystem.proof.688.170: accepted; type 5874b4775ab26573 (83 chars); value 0ff5645def68634f (802 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type e681568036cadf22 (137 chars); value 0ff5645def68634f (802 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.24 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 265f1a93edcb9410 (802 chars)
-declare PaymentSystem.proof.688.171: accepted; type d65bfbabad0eb704 (83 chars); value 265f1a93edcb9410 (802 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type d54b4c921f120a0d (148 chars); value 265f1a93edcb9410 (802 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.25 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof 01c4ec5b7f30053a (721 chars)
-declare PaymentSystem.proof.688.172: accepted; type 01d75f99c1bf5a81 (83 chars); value 01c4ec5b7f30053a (721 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-false]-p: accepted; type f71e0e6f97389c0d (118 chars); value 01c4ec5b7f30053a (721 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.26 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
   proved: 8 goals, 0 costly; proof f933f761fba41bbf (482 chars)
-declare PaymentSystem.proof.688.173: accepted; type 5ca518e164578c2a (83 chars); value f933f761fba41bbf (482 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-ignores-it-[_]-p: accepted; type c6ab8a68c893222b (116 chars); value f933f761fba41bbf (482 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.27 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-is-down-misses-it-p PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 6ce7d6a71100c47d (388 chars)
-declare PaymentSystem.proof.688.174: accepted; type fff571bb9c0a02c7 (83 chars); value 6ce7d6a71100c47d (388 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-is-down-misses-it-p: accepted; type d1109fd0a8f3d26a (119 chars); value 6ce7d6a71100c47d (388 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.28 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.write-lands-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 59be3f6d4cccddbb (362 chars)
-declare PaymentSystem.proof.688.175: accepted; type ba613a0af61c2d78 (83 chars); value 59be3f6d4cccddbb (362 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.write-lands-desk.step-p: accepted; type cd326fdfb330ecf7 (117 chars); value 59be3f6d4cccddbb (362 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.29 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.write-lands-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 310aab768a9d78c3 (349 chars)
-declare PaymentSystem.proof.688.176: accepted; type eb25e89ebc789165 (83 chars); value 310aab768a9d78c3 (349 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.write-lands-desk.sends-p: accepted; type 32efc1beb9315cc2 (118 chars); value 310aab768a9d78c3 (349 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.30 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof c22569429bc29977 (218 chars)
-declare PaymentSystem.proof.688.177: accepted; type f93a648076746903 (83 chars); value c22569429bc29977 (218 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.process-restarts: accepted; type bd25af4bc802715c (110 chars); value c22569429bc29977 (218 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.31 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.write-fails-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 59be3f6d4cccddbb (362 chars)
-declare PaymentSystem.proof.688.178: accepted; type 291aa586eb74b1b6 (83 chars); value 59be3f6d4cccddbb (362 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.write-fails-desk.step-p: accepted; type b89b24a4ac9b9632 (117 chars); value 59be3f6d4cccddbb (362 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.32 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.write-fails-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 310aab768a9d78c3 (349 chars)
-declare PaymentSystem.proof.688.179: accepted; type 5386b18f9697a94d (83 chars); value 310aab768a9d78c3 (349 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.write-fails-desk.sends-p: accepted; type 12d6904c21090af9 (118 chars); value 310aab768a9d78c3 (349 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.33 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.tears-desk.step-p,-desk-step-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 98f99433b6927a7f (398 chars)
-declare PaymentSystem.proof.688.180: accepted; type 1dcfe9144defe980 (83 chars); value 98f99433b6927a7f (398 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.tears-desk.step-p,-desk-step-torn: accepted; type 5c6c6f9a9c5c266d (127 chars); value 98f99433b6927a7f (398 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.34 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.tears-desk.sends-p,-desk-sends-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 6c48bde7bb54d12c (371 chars)
-declare PaymentSystem.proof.688.181: accepted; type 351c2d09f695c757 (83 chars); value 6c48bde7bb54d12c (371 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.tears-desk.sends-p,-desk-sends-torn: accepted; type 211370aa6cd920f1 (129 chars); value 6c48bde7bb54d12c (371 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.35 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.disk-loses-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof ee87f2ded157a8a4 (356 chars)
-declare PaymentSystem.proof.688.182: accepted; type 88000a969c4d533a (83 chars); value ee87f2ded157a8a4 (356 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.disk-loses-desk.step-p: accepted; type 81462c59b88aebb7 (116 chars); value ee87f2ded157a8a4 (356 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.36 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.desk-scratch.disk-loses-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 3678764fac10d85e (320 chars)
-declare PaymentSystem.proof.688.183: accepted; type 4e1cbc91f7d5ef11 (83 chars); value 3678764fac10d85e (320 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.desk-scratch.disk-loses-desk.sends-p: accepted; type 6905f47c2a629c82 (117 chars); value 3678764fac10d85e (320 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.37 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.ledger.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof a0cf07c091ca8632 (212 chars)
-declare PaymentSystem.proof.688.184: accepted; type acc6b050c60af814 (83 chars); value a0cf07c091ca8632 (212 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.ledger.process-restarts: accepted; type 6d0851277630cd27 (104 chars); value a0cf07c091ca8632 (212 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -507,178 +507,178 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used an every-value fact at the values in scope
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.688.recorded-means-debited-once.complete: accepted; type a0b59b4d0b54cc50 (225 chars); value 68fb689a28d3086e (76285 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.complete: accepted; type a0b59b4d0b54cc50 (225 chars); value 68fb689a28d3086e (76285 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.1 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.initially PaymentSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 9e2a3118dc780bc6 (44 chars)
-declare PaymentSystem.proof.688.74: accepted; type 764bac42ac165bec (75 chars); value 9e2a3118dc780bc6 (44 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.initially: accepted; type e0dab58cb5f8d590 (83 chars); value 9e2a3118dc780bc6 (44 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.2 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk.send-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof 44571ce66643fcfa (495 chars)
-declare PaymentSystem.proof.688.75: accepted; type bdb6211d33f9492f (75 chars); value 44571ce66643fcfa (495 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk.send-/-requests-takes-it-p: accepted; type 07915fa36180a461 (105 chars); value 44571ce66643fcfa (495 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.3 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk.send-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof 32477a0f46e2a0e7 (495 chars)
-declare PaymentSystem.proof.688.76: accepted; type e81b8e63b70a78f2 (75 chars); value 32477a0f46e2a0e7 (495 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk.send-/-requests-is-full-it-drops-it-p: accepted; type 5c05fdc915220fa0 (116 chars); value 32477a0f46e2a0e7 (495 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof f195a1d8071525c0 (549 chars)
-declare PaymentSystem.proof.688.77: accepted; type 0716c54ccd697085 (75 chars); value f195a1d8071525c0 (549 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.server.forget-[some-t-]-k: accepted; type a7209add317ed4ee (99 chars); value f195a1d8071525c0 (549 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.5 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.server.forget-[none]-k PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof bd7604328fbf6ee6 (484 chars)
-declare PaymentSystem.proof.688.78: accepted; type 535ccdf870275b18 (75 chars); value bd7604328fbf6ee6 (484 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.server.forget-[none]-k: accepted; type 39b4753336cccf50 (96 chars); value bd7604328fbf6ee6 (484 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.6 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 6824a1cf2b1c8c89 (193 chars)
-declare PaymentSystem.proof.688.79: accepted; type 23f815de558d267b (75 chars); value 6824a1cf2b1c8c89 (193 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-machine.crashes: accepted; type 774355b2840e2485 (94 chars); value 6824a1cf2b1c8c89 (193 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.7 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 4933b190e783df3a (194 chars)
-declare PaymentSystem.proof.688.80: accepted; type ebd528169db466ae (75 chars); value 4933b190e783df3a (194 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-machine.recovers: accepted; type 757b1405c73c2175 (95 chars); value 4933b190e783df3a (194 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.8 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 591184ae5515ec3d (685 chars)
-declare PaymentSystem.proof.688.81: accepted; type d29b567d9e54fa21 (75 chars); value 591184ae5515ec3d (685 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m': accepted; type ebfc5c6a6c8f5b1f (125 chars); value 591184ae5515ec3d (685 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.9 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m' PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof e9f12fb455540537 (584 chars)
-declare PaymentSystem.proof.688.82: accepted; type b75725e440be7024 (75 chars); value e9f12fb455540537 (584 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m': accepted; type b50db5d77ff99a7f (130 chars); value e9f12fb455540537 (584 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.10 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.replies.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 81be051ea5bb2212 (283 chars)
-declare PaymentSystem.proof.688.83: accepted; type b838cd0fd9866b0a (76 chars); value 81be051ea5bb2212 (283 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.replies.lose-m: accepted; type d398fd1f6394521a (88 chars); value 81be051ea5bb2212 (283 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.11 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.replies.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 65ee35ad5c2d2df9 (292 chars)
-declare PaymentSystem.proof.688.84: accepted; type 24bab38f322ecc27 (76 chars); value 65ee35ad5c2d2df9 (292 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.replies.redelivers-m: accepted; type b9553af55569d6b0 (94 chars); value 65ee35ad5c2d2df9 (292 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.12 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.13 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 22 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 22 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.18 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof b0a9d175f25340c5 (290 chars)
-declare PaymentSystem.proof.688.91: accepted; type 4e1befb249041cb2 (76 chars); value b0a9d175f25340c5 (290 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.requests.lose-m: accepted; type 6e33c9f8383bcdac (89 chars); value b0a9d175f25340c5 (290 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.19 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 873eb7daf51b34e4 (299 chars)
-declare PaymentSystem.proof.688.92: accepted; type 7da5ac35e7d846ef (76 chars); value 873eb7daf51b34e4 (299 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.requests.redelivers-m: accepted; type cbd93f528afec262 (95 chars); value 873eb7daf51b34e4 (299 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.20 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.server-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof fb9978eb0e16347f (195 chars)
-declare PaymentSystem.proof.688.93: accepted; type bec2f7c5aafdf58f (76 chars); value fb9978eb0e16347f (195 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.server-machine.crashes: accepted; type 3c9ae922ef8b43bf (96 chars); value fb9978eb0e16347f (195 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.21 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.server-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 1a87a8b82796cef8 (196 chars)
-declare PaymentSystem.proof.688.94: accepted; type b8a0133f5e389252 (76 chars); value 1a87a8b82796cef8 (196 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.server-machine.recovers: accepted; type 6c72bf3d33a3ef3b (97 chars); value 1a87a8b82796cef8 (196 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.22 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.escapes-cancel-k PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 41d12af15f3d7269 (267 chars)
-declare PaymentSystem.proof.688.95: accepted; type 678881dfd6f23589 (76 chars); value 41d12af15f3d7269 (267 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.escapes-cancel-k: accepted; type f2e6e35cdd1ad691 (96 chars); value 41d12af15f3d7269 (267 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.23 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof eb73a767e9d48978 (781 chars)
-declare PaymentSystem.proof.688.96: accepted; type 39baa21ca46a274c (76 chars); value eb73a767e9d48978 (781 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type 8a1d93566b57450d (130 chars); value eb73a767e9d48978 (781 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.24 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof f49e53bc57f9965d (781 chars)
-declare PaymentSystem.proof.688.97: accepted; type c7cc9872c46c34db (76 chars); value f49e53bc57f9965d (781 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type dbb6b71c5c9dc984 (141 chars); value f49e53bc57f9965d (781 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.25 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof 9093e2d93cc8d797 (700 chars)
-declare PaymentSystem.proof.688.98: accepted; type 1aa4f1154c27cd8e (76 chars); value 9093e2d93cc8d797 (700 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-false]-p: accepted; type ad220c546b64e720 (111 chars); value 9093e2d93cc8d797 (700 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.26 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
   proved: 8 goals, 0 costly; proof a57e260a6db2fec8 (461 chars)
-declare PaymentSystem.proof.688.99: accepted; type 2517b9df500a3565 (76 chars); value a57e260a6db2fec8 (461 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-ignores-it-[_]-p: accepted; type e076a8b22e81451a (109 chars); value a57e260a6db2fec8 (461 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.27 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-is-down-misses-it-p PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof fbcc6d8c82860e5e (367 chars)
-declare PaymentSystem.proof.688.100: accepted; type f4530b4b89add178 (76 chars); value fbcc6d8c82860e5e (367 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-is-down-misses-it-p: accepted; type e9e2e39ddf87d259 (112 chars); value fbcc6d8c82860e5e (367 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.28 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.write-lands-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof dfb960d5dcc1507c (341 chars)
-declare PaymentSystem.proof.688.101: accepted; type 39e742fc2f9ba6c7 (76 chars); value dfb960d5dcc1507c (341 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.write-lands-desk.step-p: accepted; type eff7b11675953790 (110 chars); value dfb960d5dcc1507c (341 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.29 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.write-lands-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 838f7672dbd2cbc4 (328 chars)
-declare PaymentSystem.proof.688.102: accepted; type 9696ea21f7e9302a (76 chars); value 838f7672dbd2cbc4 (328 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.write-lands-desk.sends-p: accepted; type 5d14a4336eb9305b (111 chars); value 838f7672dbd2cbc4 (328 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.30 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 986f78f778a22b40 (197 chars)
-declare PaymentSystem.proof.688.103: accepted; type 9dac9fbb5966f03c (76 chars); value 986f78f778a22b40 (197 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.process-restarts: accepted; type 33811e83bc8d4651 (103 chars); value 986f78f778a22b40 (197 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.31 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.write-fails-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof dfb960d5dcc1507c (341 chars)
-declare PaymentSystem.proof.688.104: accepted; type 17261aec04608db9 (76 chars); value dfb960d5dcc1507c (341 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.write-fails-desk.step-p: accepted; type ebffc534d7c3e14d (110 chars); value dfb960d5dcc1507c (341 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.32 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.write-fails-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 838f7672dbd2cbc4 (328 chars)
-declare PaymentSystem.proof.688.105: accepted; type 2e9436df83911ec2 (76 chars); value 838f7672dbd2cbc4 (328 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.write-fails-desk.sends-p: accepted; type 386acfbef145f38c (111 chars); value 838f7672dbd2cbc4 (328 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.33 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.tears-desk.step-p,-desk-step-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 20866e753fb2c688 (377 chars)
-declare PaymentSystem.proof.688.106: accepted; type 8b24c9088eddb17f (76 chars); value 20866e753fb2c688 (377 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.tears-desk.step-p,-desk-step-torn: accepted; type 1cd05beab8e9fd1a (120 chars); value 20866e753fb2c688 (377 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.34 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.tears-desk.sends-p,-desk-sends-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 5aaff4882dfaae51 (350 chars)
-declare PaymentSystem.proof.688.107: accepted; type 0e68cbbf32a1a5e8 (76 chars); value 5aaff4882dfaae51 (350 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.tears-desk.sends-p,-desk-sends-torn: accepted; type 21c5645a977106a2 (122 chars); value 5aaff4882dfaae51 (350 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.35 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.disk-loses-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 35c420b82a5e8289 (335 chars)
-declare PaymentSystem.proof.688.108: accepted; type 159c4797079f3c15 (76 chars); value 35c420b82a5e8289 (335 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.disk-loses-desk.step-p: accepted; type 40a5791a8e79dd3e (109 chars); value 35c420b82a5e8289 (335 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.36 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.desk-scratch.disk-loses-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof f046a12f7aaa1583 (299 chars)
-declare PaymentSystem.proof.688.109: accepted; type 3ba187b33544807e (76 chars); value f046a12f7aaa1583 (299 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.desk-scratch.disk-loses-desk.sends-p: accepted; type 89ae26b2719c0c95 (110 chars); value f046a12f7aaa1583 (299 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.37 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.ledger.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof ed11e646a4d744af (191 chars)
-declare PaymentSystem.proof.688.110: accepted; type 72b4fbfc158e410b (76 chars); value ed11e646a4d744af (191 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.ledger.process-restarts: accepted; type f6b52de362a62572 (97 chars); value ed11e646a4d744af (191 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.1 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.initially PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof ed6016c79703de80 (8752 chars)
-declare PaymentSystem.proof.688.185: accepted; type 098c68eec05beee2 (79 chars); value ed6016c79703de80 (8752 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.initially: accepted; type 5753bd05557a5c92 (87 chars); value ed6016c79703de80 (8752 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.2 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk.send-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof 82e4e86d87ebc4a4 (507 chars)
-declare PaymentSystem.proof.688.186: accepted; type 48ac62422e90ecd9 (79 chars); value 82e4e86d87ebc4a4 (507 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk.send-/-requests-takes-it-p: accepted; type dbaf77a11039c2a3 (109 chars); value 82e4e86d87ebc4a4 (507 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.3 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk.send-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 9 goals, 0 costly; proof dcd98025a9911ab1 (507 chars)
-declare PaymentSystem.proof.688.187: accepted; type 8e9d3740367db3dc (79 chars); value dcd98025a9911ab1 (507 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk.send-/-requests-is-full-it-drops-it-p: accepted; type 47e80e73186bf3ca (120 chars); value dcd98025a9911ab1 (507 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   open: 14 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.4 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.server.forget-[some-t-]-k PaymentSystem.Settings.mk)
   proved: 149 goals, 199 costly; proof cbb219a517efab85 (4974511 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -724,60 +724,60 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on whether two `IdempotencyKey` are equal
   used an every-value fact at the values in scope
   used cases on a `Bool`
-declare PaymentSystem.proof.688.188: accepted; type 1c3d855f90f9b02b (79 chars); value cbb219a517efab85 (4974511 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.server.forget-[some-t-]-k: accepted; type cb059916b46f43e8 (103 chars); value cbb219a517efab85 (4974511 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.5 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.server.forget-[none]-k PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 7504ddda2b7b44b0 (496 chars)
-declare PaymentSystem.proof.688.189: accepted; type ec45b104a547f71e (79 chars); value 7504ddda2b7b44b0 (496 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.server.forget-[none]-k: accepted; type 024c5ca95e1f3d3a (100 chars); value 7504ddda2b7b44b0 (496 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.6 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 0814d7db66596a97 (205 chars)
-declare PaymentSystem.proof.688.190: accepted; type db4377024a448fb5 (79 chars); value 0814d7db66596a97 (205 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-machine.crashes: accepted; type 131e7fab4953b9d3 (98 chars); value 0814d7db66596a97 (205 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.7 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof ec63dc14e56bede4 (206 chars)
-declare PaymentSystem.proof.688.191: accepted; type 5dfeaccf72d80f88 (79 chars); value ec63dc14e56bede4 (206 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-machine.recovers: accepted; type d6c0fb02d7c02b7f (99 chars); value ec63dc14e56bede4 (206 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.8 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 6def5ccc2118809b (697 chars)
-declare PaymentSystem.proof.688.192: accepted; type f8a73a32ccd78517 (79 chars); value 6def5ccc2118809b (697 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.replies.deliver-/-desk-[answered-p,-_-,-waiting]-m': accepted; type b431495ab0c9939d (129 chars); value 6def5ccc2118809b (697 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.9 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m' PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof e5b4fe765a343741 (596 chars)
-declare PaymentSystem.proof.688.193: accepted; type 99f41c57c0f707fa (79 chars); value e5b4fe765a343741 (596 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.replies.deliver-/-desk-ignores-it-[answered-p,-_-,-_]-m': accepted; type eac4fa28869d8f15 (134 chars); value e5b4fe765a343741 (596 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.10 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.replies.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 9aa7dd85639577dc (295 chars)
-declare PaymentSystem.proof.688.194: accepted; type 9221b87913bc01ac (80 chars); value 9aa7dd85639577dc (295 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.replies.lose-m: accepted; type 36ebdd48b909bef0 (92 chars); value 9aa7dd85639577dc (295 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.11 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.replies.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 9817bc22068ff707 (304 chars)
-declare PaymentSystem.proof.688.195: accepted; type ffe7691fff32eb69 (80 chars); value 9817bc22068ff707 (304 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.replies.redelivers-m: accepted; type be90a43dcdf526be (98 chars); value 9817bc22068ff707 (304 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.12 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.12 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 228 goals, 152 costly; proof 888492c0e05b061f (8939449 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -840,18 +840,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.196: accepted; type a4f39b982b58c3b2 (80 chars); value 888492c0e05b061f (8939449 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-takes-it-m': accepted; type ae666f7aeec2a256 (143 chars); value 888492c0e05b061f (8939449 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.13 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.13 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 228 goals, 152 costly; proof ff3cbfbffb2d7cfe (8939641 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -914,18 +914,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.197: accepted; type d47d581bca2cedef (80 chars); value ff3cbfbffb2d7cfe (8939641 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m': accepted; type 153c710126e0b727 (154 chars); value ff3cbfbffb2d7cfe (8939641 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.14 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 698 goals, 1283 costly; proof 9e8dcf1d0235978c (18569331 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1102,18 +1102,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.198: accepted; type 769f6daa967b1ad8 (80 chars); value 9e8dcf1d0235978c (18569331 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type 63654f8f6716d022 (146 chars); value 9e8dcf1d0235978c (18569331 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.15 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 698 goals, 1283 costly; proof b1f281b9e1a2ba83 (18569523 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1290,18 +1290,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.199: accepted; type 1de46e0831277745 (80 chars); value b1f281b9e1a2ba83 (18569523 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type b5d87a7c9cd285fb (157 chars); value b1f281b9e1a2ba83 (18569523 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 16 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.16 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 568 goals, 964 costly; proof a7a37a2c3fcd55e4 (15680190 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1453,18 +1453,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.200: accepted; type e1a48539c207f46e (80 chars); value a7a37a2c3fcd55e4 (15680190 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type 927b5f493705f1ef (147 chars); value a7a37a2c3fcd55e4 (15680190 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 16 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.17 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 568 goals, 964 costly; proof 3b9c1d6cfd3ee775 (15680382 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1616,127 +1616,127 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.201: accepted; type 85133feb9a1cd73b (80 chars); value 3b9c1d6cfd3ee775 (15680382 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 23fd767f8674da40 (158 chars); value 3b9c1d6cfd3ee775 (15680382 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.18 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 0b0af18da81918a3 (302 chars)
-declare PaymentSystem.proof.688.202: accepted; type c0d5f52a46debce4 (80 chars); value 0b0af18da81918a3 (302 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.lose-m: accepted; type 6ba4808dc2422fea (93 chars); value 0b0af18da81918a3 (302 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.19 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.redelivers-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof 3d87c8fe9e76575a (311 chars)
-declare PaymentSystem.proof.688.203: accepted; type 5dfad7a234947be1 (80 chars); value 3d87c8fe9e76575a (311 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.redelivers-m: accepted; type 305898249d65ad20 (99 chars); value 3d87c8fe9e76575a (311 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.20 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.server-machine.crashes PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 47a657392bca45a9 (207 chars)
-declare PaymentSystem.proof.688.204: accepted; type b22c287f2c929175 (80 chars); value 47a657392bca45a9 (207 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.server-machine.crashes: accepted; type 6c575a3dfbb0dfb5 (100 chars); value 47a657392bca45a9 (207 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.21 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.server-machine.recovers PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 33d01e442d28f00e (208 chars)
-declare PaymentSystem.proof.688.205: accepted; type d866ae9810448748 (80 chars); value 33d01e442d28f00e (208 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.server-machine.recovers: accepted; type fd19abd3ec743aa5 (101 chars); value 33d01e442d28f00e (208 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.22 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.escapes-cancel-k PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 1bb7c3626df1b5f7 (279 chars)
-declare PaymentSystem.proof.688.206: accepted; type 168cee9de93511eb (80 chars); value 1bb7c3626df1b5f7 (279 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.escapes-cancel-k: accepted; type 62a17777486d0a2f (100 chars); value 1bb7c3626df1b5f7 (279 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.23 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 4eedb9840da2e28e (793 chars)
-declare PaymentSystem.proof.688.207: accepted; type ac9df4d148d8adde (80 chars); value 4eedb9840da2e28e (793 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type be5266dce2509043 (134 chars); value 4eedb9840da2e28e (793 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.24 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 829fdc6d838a263b (793 chars)
-declare PaymentSystem.proof.688.208: accepted; type a552c1f0e79b4899 (80 chars); value 829fdc6d838a263b (793 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type 0f051e0fd88d2dea (145 chars); value 829fdc6d838a263b (793 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.25 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof e9e9467e83b09da1 (712 chars)
-declare PaymentSystem.proof.688.209: accepted; type 61b92ee3a372929c (80 chars); value e9e9467e83b09da1 (712 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-false]-p: accepted; type bce48674b91f5fde (115 chars); value e9e9467e83b09da1 (712 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.26 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
   proved: 8 goals, 0 costly; proof 4d3c8132c309c79e (473 chars)
-declare PaymentSystem.proof.688.210: accepted; type 3d8452eb32eef05f (80 chars); value 4d3c8132c309c79e (473 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-ignores-it-[_]-p: accepted; type 53fe83f2e05aef9c (113 chars); value 4d3c8132c309c79e (473 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.27 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-is-down-misses-it-p PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 7780a21b8a41d528 (379 chars)
-declare PaymentSystem.proof.688.211: accepted; type 56ce7be641c492a2 (80 chars); value 7780a21b8a41d528 (379 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-is-down-misses-it-p: accepted; type dd7f21e800638aaf (116 chars); value 7780a21b8a41d528 (379 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.28 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.write-lands-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 8a17d0d2c0367f12 (353 chars)
-declare PaymentSystem.proof.688.212: accepted; type 46e846363563f4cd (80 chars); value 8a17d0d2c0367f12 (353 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.write-lands-desk.step-p: accepted; type 3d210259e5c7ff86 (114 chars); value 8a17d0d2c0367f12 (353 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.29 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.write-lands-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof fb77e91f8e5833ba (340 chars)
-declare PaymentSystem.proof.688.213: accepted; type 11317dbaecbc3500 (80 chars); value fb77e91f8e5833ba (340 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.write-lands-desk.sends-p: accepted; type e10a57c0be95cc1d (115 chars); value fb77e91f8e5833ba (340 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.30 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 271cbbb0584eb3f6 (209 chars)
-declare PaymentSystem.proof.688.214: accepted; type 93f005f1fc8ec8fa (80 chars); value 271cbbb0584eb3f6 (209 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.process-restarts: accepted; type 7a833224a226780f (107 chars); value 271cbbb0584eb3f6 (209 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.31 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.write-fails-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof 8a17d0d2c0367f12 (353 chars)
-declare PaymentSystem.proof.688.215: accepted; type f2a323cd086f4617 (80 chars); value 8a17d0d2c0367f12 (353 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.write-fails-desk.step-p: accepted; type 996f82374c85afd3 (114 chars); value 8a17d0d2c0367f12 (353 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.32 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.write-fails-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof fb77e91f8e5833ba (340 chars)
-declare PaymentSystem.proof.688.216: accepted; type 51016661f1edf6d4 (80 chars); value fb77e91f8e5833ba (340 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.write-fails-desk.sends-p: accepted; type 0345719c6119728e (115 chars); value fb77e91f8e5833ba (340 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.33 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.tears-desk.step-p,-desk-step-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 6ff709521b173a5e (389 chars)
-declare PaymentSystem.proof.688.217: accepted; type 5ff19013f0c570d1 (80 chars); value 6ff709521b173a5e (389 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.tears-desk.step-p,-desk-step-torn: accepted; type 6812d2f0f103bb70 (124 chars); value 6ff709521b173a5e (389 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.34 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.tears-desk.sends-p,-desk-sends-torn PaymentSystem.Settings.mk)
   proved: 7 goals, 0 costly; proof 06feede92da7dc7f (362 chars)
-declare PaymentSystem.proof.688.218: accepted; type b939e8105a8ce576 (80 chars); value 06feede92da7dc7f (362 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.tears-desk.sends-p,-desk-sends-torn: accepted; type 4103d080e0560528 (126 chars); value 06feede92da7dc7f (362 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.35 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.disk-loses-desk.step-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof cc74e65a44c48097 (347 chars)
-declare PaymentSystem.proof.688.219: accepted; type 2a0a547239f676c3 (80 chars); value cc74e65a44c48097 (347 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.disk-loses-desk.step-p: accepted; type e59bca755574b8ec (113 chars); value cc74e65a44c48097 (347 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.36 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.desk-scratch.disk-loses-desk.sends-p PaymentSystem.Settings.mk)
   proved: 6 goals, 0 costly; proof a38ef3c4538f29ad (311 chars)
-declare PaymentSystem.proof.688.220: accepted; type 2f79ecd747a61840 (80 chars); value a38ef3c4538f29ad (311 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.desk-scratch.disk-loses-desk.sends-p: accepted; type 41c9bd21156c47e7 (114 chars); value a38ef3c4538f29ad (311 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.37 PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.ledger.process-restarts PaymentSystem.Settings.mk)
   proved: 4 goals, 0 costly; proof 4f2e9d14bfd40b59 (203 chars)
-declare PaymentSystem.proof.688.221: accepted; type 73c3e3afc09ee90d (80 chars); value 4f2e9d14bfd40b59 (203 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.ledger.process-restarts: accepted; type 41fa96432003b768 (101 chars); value 4f2e9d14bfd40b59 (203 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1753,10 +1753,10 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `Bool`
-declare PaymentSystem.proof.688.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value be165f8302adce62 (462223 chars)
-declare PaymentSystem.proof.688.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value 8448fea0f54d10ee (3246 chars)
-declare PaymentSystem.debited-at-most-once-within-window.verdict.688.by.debits-follow-the-window: accepted; type 37d79cbb23bd3c98 (134 chars); value e57fbb528e52d64c (192 chars)
-declare PaymentSystem.debits-follow-the-window.verdict.688: accepted; type 30103b53afe4e496 (124 chars); value a1a54eddd2536ce8 (1111 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value be165f8302adce62 (462223 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value 136a156933d91514 (7618 chars)
+declare PaymentSystem.debited-at-most-once-within-window.verdict.0.by.debits-follow-the-window: accepted; type 37d79cbb23bd3c98 (134 chars); value fbb83a7d7755442e (190 chars)
+declare PaymentSystem.debits-follow-the-window.verdict.0: accepted; type 30103b53afe4e496 (124 chars); value 68320449c49a91e8 (3298 chars)
 run the elaborator's search alone []
   verdict answered-or-given-up (): open; rests on []
     `answered-or-given-up` holds initially: search
@@ -1912,7 +1912,7 @@ run the elaborator's search alone []
     environment step `desk-scratch.disk-loses-desk.step(p)` preserves `same-key-same-answer`: search
     environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `same-key-same-answer`: search
     environment step `ledger.process-restarts` preserves `same-key-same-answer`: search
-  verdict debited-at-most-once-within-window (): PaymentSystem.debited-at-most-once-within-window.verdict.688.by.debits-follow-the-window; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
+  verdict debited-at-most-once-within-window (): PaymentSystem.debited-at-most-once-within-window.verdict.0.by.debits-follow-the-window; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
     `debits-follow-the-window` holds initially: search
     action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: search
     action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
@@ -2028,7 +2028,7 @@ run the elaborator's search alone []
     environment step `desk-scratch.disk-loses-desk.step(p)` preserves `recorded-means-debited-once`: search
     environment step `desk-scratch.disk-loses-desk.sends(p)` preserves `recorded-means-debited-once`: search
     environment step `ledger.process-restarts` preserves `recorded-means-debited-once`: search
-  verdict debits-follow-the-window (): PaymentSystem.debits-follow-the-window.verdict.688; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
+  verdict debits-follow-the-window (): PaymentSystem.debits-follow-the-window.verdict.0; rests on [Account, Account.decide, Currency, IdempotencyKey, IdempotencyKey.decide, Payment, Payment.decide, Reply.decide, Request.decide, Step.decide, amount, ccy, from, key, key.identity, opening-balance]
     `debits-follow-the-window` holds initially: search
     action `desk.send / requests takes it(p)` preserves `debits-follow-the-window`: search
     action `desk.send / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search

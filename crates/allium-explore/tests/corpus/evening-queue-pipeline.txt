@@ -2,43 +2,43 @@ specimen evening-queue-pipeline
 
 == design q.capacity = 1
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.1 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.initially Pipeline.Settings.mk)
   proved: 2 goals, 0 costly; proof 7387130546dabf9e (37 chars)
-declare Pipeline.proof.281.0: accepted; type 29254a1271d941b9 (62 chars); value 7387130546dabf9e (37 chars)
+declare Pipeline.proof.0.each-at-most-once.initially: accepted; type 4a466f0149a8563d (70 chars); value 7387130546dabf9e (37 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.2 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.producer.send-/-q-takes-it-o Pipeline.Settings.mk)
   proved: 7 goals, 0 costly; proof a9b0218380732d8e (275 chars)
-declare Pipeline.proof.281.1: accepted; type 7779dbb4cd8a95c8 (62 chars); value a9b0218380732d8e (275 chars)
+declare Pipeline.proof.0.each-at-most-once.producer.send-/-q-takes-it-o: accepted; type 6d45cb0d9a7f535b (89 chars); value a9b0218380732d8e (275 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.3 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.producer.send-/-q-takes-it,-with-no-room-held-o Pipeline.Settings.mk)
   proved: 7 goals, 0 costly; proof e3e6095cdf93dd10 (275 chars)
-declare Pipeline.proof.281.2: accepted; type a7b912764ae28423 (62 chars); value e3e6095cdf93dd10 (275 chars)
+declare Pipeline.proof.0.each-at-most-once.producer.send-/-q-takes-it,-with-no-room-held-o: accepted; type cac9536418aec9d8 (108 chars); value e3e6095cdf93dd10 (275 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.4 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.q.deliver-/-consumer-m' Pipeline.Settings.mk)
   open: 11 goals, 6 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.5 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.q.room-/-producer Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof 683502d6c9d3ef76 (215 chars)
-declare Pipeline.proof.281.4: accepted; type 6c9f16511ceaa5fd (62 chars); value 683502d6c9d3ef76 (215 chars)
+declare Pipeline.proof.0.each-at-most-once.q.room-/-producer: accepted; type c0ad2189627e1df3 (78 chars); value 683502d6c9d3ef76 (215 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.1 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.initially Pipeline.Settings.mk)
   proved: 5 goals, 0 costly; proof 3357c8b47398acc9 (207 chars)
-declare Pipeline.proof.281.5: accepted; type 644d0b1827bedf4a (67 chars); value 3357c8b47398acc9 (207 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.initially: accepted; type e566ec935192ed3e (75 chars); value 3357c8b47398acc9 (207 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.2 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.producer.send-/-q-takes-it-o Pipeline.Settings.mk)
   proved: 7 goals, 0 costly; proof 4429e1db38b25a05 (290 chars)
-declare Pipeline.proof.281.6: accepted; type 6bda3395bee5cdc7 (67 chars); value 4429e1db38b25a05 (290 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.producer.send-/-q-takes-it-o: accepted; type f0c356d19dc37582 (94 chars); value 4429e1db38b25a05 (290 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.3 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.producer.send-/-q-takes-it,-with-no-room-held-o Pipeline.Settings.mk)
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.4 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.q.deliver-/-consumer-m' Pipeline.Settings.mk)
   proved: 7 goals, 0 costly; proof 4f5fdf69e94c3f40 (333 chars)
-declare Pipeline.proof.281.8: accepted; type cbd90d2ce5be6d99 (67 chars); value 4f5fdf69e94c3f40 (333 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.q.deliver-/-consumer-m': accepted; type 4204928bb7f1016f (89 chars); value 4f5fdf69e94c3f40 (333 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.5 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.q.room-/-producer Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof 642857e4d9bf621d (230 chars)
-declare Pipeline.proof.281.9: accepted; type 8a9cf625995bc406 (67 chars); value 642857e4d9bf621d (230 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.q.room-/-producer: accepted; type a7d8b4f47a91f8cc (83 chars); value 642857e4d9bf621d (230 chars)
 run the elaborator's search alone []
   verdict each-at-most-once (): open; rests on []
     `each-at-most-once` holds initially: search
@@ -55,34 +55,34 @@ run the elaborator's search alone []
 
 == design q.capacity = 0
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.1 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.initially Pipeline.Settings.mk)
   proved: 2 goals, 0 costly; proof 7387130546dabf9e (37 chars)
-declare Pipeline.proof.275.0: accepted; type 29254a1271d941b9 (62 chars); value 7387130546dabf9e (37 chars)
+declare Pipeline.proof.0.each-at-most-once.initially: accepted; type 4a466f0149a8563d (70 chars); value 7387130546dabf9e (37 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.2 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.producer.send-/-q-hands-it-over-/-consumer-[order-o-]-o Pipeline.Settings.mk)
   open: 31 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.3 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.producer.send-/-q-hands-it-over,-with-no-room-held-/-consumer-[order-o-]-o Pipeline.Settings.mk)
   open: 31 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.each-at-most-once.4 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.each-at-most-once.q.room-/-producer Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof 5b5ba3ad1db895cb (158 chars)
-declare Pipeline.proof.275.3: accepted; type 59eff28ad07386ea (62 chars); value 5b5ba3ad1db895cb (158 chars)
+declare Pipeline.proof.0.each-at-most-once.q.room-/-producer: accepted; type c0ad2189627e1df3 (78 chars); value 5b5ba3ad1db895cb (158 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.1 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.initially Pipeline.Settings.mk)
   proved: 5 goals, 0 costly; proof 3357c8b47398acc9 (207 chars)
-declare Pipeline.proof.275.4: accepted; type 644d0b1827bedf4a (67 chars); value 3357c8b47398acc9 (207 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.initially: accepted; type e566ec935192ed3e (75 chars); value 3357c8b47398acc9 (207 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.2 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.producer.send-/-q-hands-it-over-/-consumer-[order-o-]-o Pipeline.Settings.mk)
   proved: 7 goals, 0 costly; proof 4429e1db38b25a05 (290 chars)
-declare Pipeline.proof.275.5: accepted; type 6bda3395bee5cdc7 (67 chars); value 4429e1db38b25a05 (290 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.producer.send-/-q-hands-it-over-/-consumer-[order-o-]-o: accepted; type 2f7e7bf360ddb62a (121 chars); value 4429e1db38b25a05 (290 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.3 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.producer.send-/-q-hands-it-over,-with-no-room-held-/-consumer-[order-o-]-o Pipeline.Settings.mk)
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (Pipeline.obligation.q.sends-only-with-room.4 Pipeline.Settings.mk)
+  goal (Pipeline.obligation.q.sends-only-with-room.q.room-/-producer Pipeline.Settings.mk)
   proved: 4 goals, 0 costly; proof a960aaed200b0832 (173 chars)
-declare Pipeline.proof.275.7: accepted; type cbd90d2ce5be6d99 (67 chars); value a960aaed200b0832 (173 chars)
+declare Pipeline.proof.0.q.sends-only-with-room.q.room-/-producer: accepted; type a7d8b4f47a91f8cc (83 chars); value a960aaed200b0832 (173 chars)
 run the elaborator's search alone []
   verdict each-at-most-once (): open; rests on []
     `each-at-most-once` holds initially: search
