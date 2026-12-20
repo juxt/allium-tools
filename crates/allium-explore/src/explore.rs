@@ -96,6 +96,9 @@ pub struct ClaimOutcome {
     pub not_claimed: u64,
     pub violation: Option<Trace>,
     pub exercised: Option<Trace>,
+    /// How far a bounded response's count got in the deepest run explored: the most frame
+    /// advances an obligation used, and its bound (Q8).
+    pub reach: Option<(u64, u64)>,
     pub errors: BTreeSet<String>,
     /// A violation found by a random run (never a bounded verdict; see [`random_runs`]).
     pub random: Option<Trace>,
@@ -449,6 +452,108 @@ fn exercised(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<bool> {
                     let p = mach.eval_in(code, frame);
                     mach.decide(&p)
                 }
+            }
+        }
+    }
+}
+
+/// How far a bounded response's count got in this state (decided 2026-12-19, Q8): the most
+/// frame advances any obligation has used, read as the kernel's `Response.step` reads them (an
+/// obligation waiting with `k` advances left has used `n - k`; one whose bound passed has used
+/// `n`), with its bound `n`. The greatest over every value of a binder and every response in the
+/// claim; none where the claim has no response or no obligation was ever started.
+fn reach(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<Option<(u64, u64)>> {
+    fn more(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        match (a, b) {
+            (Some(x), Some(y)) => Some(if y.0 > x.0 { y } else { x }),
+            (x, None) => x,
+            (None, y) => y,
+        }
+    }
+    match &**code {
+        Code::Pi(d, b) => {
+            let dv = mach.eval_in(d, frame);
+            if mach.is_prop(&dv)? {
+                if !mach.decide(&dv)? {
+                    return Ok(None);
+                }
+                reach(mach, &b.body, &b.frame(vec![V::Proof], frame))
+            } else {
+                let mut best = None;
+                for x in mach.values_of(&dv, Purpose::Quantifier)? {
+                    best = more(best, reach(mach, &b.body, &b.frame(vec![x], frame))?);
+                }
+                Ok(best)
+            }
+        }
+        _ => {
+            let (name, args): (&str, &[Rc<Code>]) = match &**code {
+                Code::App(f, args) => match &**f {
+                    Code::Const(k) => (mach.prog.name(*k), args),
+                    _ => ("", args),
+                },
+                Code::Native { def, args, .. } => (mach.prog.name(*def), args),
+                _ => ("", &[]),
+            };
+            match (name, args.len()) {
+                ("List.responds", 6) => {
+                    let t = mach.eval_in(&args[1], frame);
+                    let o = mach.eval_in(&args[2], frame);
+                    let f = mach.eval_in(&args[3], frame);
+                    let V::Nat(n) = mach.eval_in(&args[4], frame) else { return Ok(None) };
+                    let n = n as u64;
+                    let l = mach.eval_in(&args[5], frame);
+                    // `None`: no obligation waiting; `Some(k)`: the oldest has `k` advances left.
+                    let mut waiting: Option<u64> = None;
+                    let mut best: Option<u64> = None;
+                    for x in list_elements(mach, &l)? {
+                        let starts = |mach: &mut Machine| -> R<bool> { let b = mach.apply(t.clone(), x.clone()); is_true(mach, &b) };
+                        waiting = match waiting {
+                            None => {
+                                if starts(mach)? { Some(n) } else { None }
+                            }
+                            Some(k) => {
+                                let ob = mach.apply(o.clone(), x.clone());
+                                if is_true(mach, &ob)? {
+                                    if starts(mach)? { Some(n) } else { None }
+                                } else {
+                                    let fb = mach.apply(f.clone(), x.clone());
+                                    if is_true(mach, &fb)? {
+                                        if k <= 1 {
+                                            best = Some(n);
+                                            break;
+                                        }
+                                        Some(k - 1)
+                                    } else {
+                                        Some(k)
+                                    }
+                                }
+                            }
+                        };
+                        if let Some(k) = waiting {
+                            best = Some(best.unwrap_or(0).max(n - k));
+                        }
+                    }
+                    Ok(best.map(|b| (b, n)))
+                }
+                ("And", 2) | ("Or", 2) => {
+                    let a = reach(mach, &args[0], frame)?;
+                    Ok(more(a, reach(mach, &args[1], frame)?))
+                }
+                ("List.all", 3) => {
+                    let l = mach.eval_in(&args[2], frame);
+                    let xs = list_elements(mach, &l)?;
+                    let mut best = None;
+                    if let Code::Lam(f) = &*args[1] {
+                        if f.arity == 1 {
+                            for x in xs {
+                                best = more(best, reach(mach, &f.body, &f.frame(vec![x], frame))?);
+                            }
+                        }
+                    }
+                    Ok(best)
+                }
+                _ => Ok(None),
             }
         }
     }
@@ -1280,6 +1385,10 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
         c.errors.extend(n.errors);
         keep_better(&mut c.violation, n.violation);
         keep_better(&mut c.exercised, n.exercised);
+        c.reach = match (c.reach, n.reach) {
+            (Some(a), Some(b)) => Some(if b.0 > a.0 { b } else { a }),
+            (a, b) => a.or(b),
+        };
         keep_better(&mut c.random, n.random);
         keep_better(&mut c.beyond, n.beyond);
     }
@@ -1617,6 +1726,7 @@ fn bfs(
     frontier.push(0, 0);
     let mut found = vec![false; m.claims.len()];
     let mut exer = vec![false; m.claims.len()];
+    let responds: Vec<bool> = m.claims.iter().map(|c| c.text.contains("responds(") && c.text.contains("within(")).collect();
     // Done with a claim: violated and exercised, or proved and exercised.
     let done = |i: usize, found: &[bool], exer: &[bool]| exer[i] && (found[i] || pass.proved[i]);
     let mut hazard_seen = vec![(false, false, false); m.steps.len()];
@@ -1652,6 +1762,16 @@ fn bfs(
         let run = nodes[id as usize].run;
         // The guarantees, in this state.
         for (i, c) in m.claims.iter().enumerate() {
+            // How far each bounded response's count got (Q8), in every state, whatever else is
+            // known of the claim: the greatest over the search is the deepest run's.
+            if claimed[i] && c.after.is_none() && responds[i] && cell.claims[i].reach.is_none_or(|(k, n)| k < n) {
+                let sv = dec.get(codec, &row).0.clone();
+                if let Ok(Some(r)) = reach(mach, &c.body, &[cfg.clone(), sv]) {
+                    if cell.claims[i].reach.is_none_or(|(k, _)| r.0 > k) {
+                        cell.claims[i].reach = Some(r);
+                    }
+                }
+            }
             if !claimed[i] || done(i, &found, &exer) || c.after.is_some() {
                 continue;
             }

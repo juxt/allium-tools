@@ -120,6 +120,26 @@ fn a_count_is_inclusive() {
     assert_eq!(v.word, Word::Fails, "{}", third.human());
 }
 
+/// Q8: a report states how far each count got in the deepest run explored, so an unreached
+/// deadline reads as unreached, not met. One event between the ask and the answer uses one of a
+/// bound's advances; a failing claim needs no count, as its run shows it.
+#[test]
+fn a_report_states_how_far_each_count_got() {
+    let roomy = desk(&["ask(t)", "other(t)", "answer(t)", "other(t)"]).replace("within(_, 2)", "within(_, 5)");
+    let l = run(&roomy).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = &l.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
+    assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
+    assert_eq!(v.reach, Some((1, 5)), "{}", l.human());
+    let h = l.human();
+    assert!(h.contains("no violation within, count reached 1 of 5"), "{h}");
+    assert!(h.contains("its count (`within(_, 5)`) reached at most 1 of 5 in any run explored"), "{h}");
+    let at_once = desk(&["ask(t)", "answer(t)", "other(t)", "other(t)"]).replace("within(_, 2)", "within(_, 5)");
+    let l = run(&at_once).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(l.human().contains("count reached 0 of 5"), "{}", l.human());
+    let third = run(&desk(&["ask(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(!third.human().contains("count reached"), "{}", third.human());
+}
+
 /// Q5: a bound counting another order's history is an error: there is no global time.
 #[test]
 fn a_bound_over_another_order_is_an_error() {

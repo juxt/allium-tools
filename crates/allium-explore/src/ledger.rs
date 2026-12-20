@@ -409,6 +409,9 @@ pub struct CellVerdict {
     pub search: String,
     pub trace: Option<Trace>,
     pub exercised: Option<Trace>,
+    /// How far a bounded response's count got in the deepest run explored, and its bound
+    /// (decided 2026-12-19, Q8).
+    pub reach: Option<(u64, u64)>,
     pub warnings: Vec<String>,
     /// For a cell with neither a proof nor a counterexample: what would raise confidence.
     pub to_raise: Option<ToRaise>,
@@ -1899,10 +1902,36 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
         }
         (opts, "wider")
     };
+    if let Some((k, n)) = o.reach.filter(|(k, n)| k < n) {
+        known.push(format!(
+            "its count{} reached at most {k} of {n} in any run explored: no obligation came near its deadline, so the search says nothing about the deadline being met (decided 2026-12-19, Q8); it needs a scope in which the count reaches {n}",
+            within_of(&cm.text).map(|w| format!(" (`{w}`)")).unwrap_or_default()
+        ));
+    }
     if o.exercised.is_none() {
         known.push("never exercised within the scope here (no run where it holds other than through an empty premise), so its search says little; it needs a scope in which it is exercised".to_string());
     }
     ToRaise { proof, search, search_kind, known }
+}
+
+/// The `within(...)` a bounded response's text counts, where it has exactly one.
+fn within_of(text: &str) -> Option<String> {
+    let starts: Vec<usize> = text.match_indices("within(").map(|(i, _)| i).collect();
+    let [i] = starts[..] else { return None };
+    let mut depth = 0;
+    for (j, ch) in text[i..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[i..i + j + 1].split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The environment's steps a run takes, in words: what it fails under.
@@ -2383,6 +2412,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 search: search_text,
                 trace,
                 exercised: o.exercised.clone(),
+                reach: o.reach,
                 warnings,
                 to_raise: raise,
                 random: o.random.clone(),
@@ -2502,6 +2532,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 search,
                 trace,
                 exercised: None,
+                reach: None,
                 warnings,
                 to_raise: None,
                 random: None,
@@ -2658,6 +2689,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 search,
                 trace: None,
                 exercised: None,
+                reach: None,
                 warnings: Vec::new(),
                 to_raise: None,
                 random: None,
@@ -2707,6 +2739,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 search,
                 trace,
                 exercised: None,
+                reach: None,
                 warnings: Vec::new(),
                 to_raise: None,
                 random: None,
@@ -3856,6 +3889,12 @@ impl Ledger {
                 let word = if !matches!(v.word, Word::Holds | Word::HoldsAssuming | Word::ProvedComputed | Word::Fails | Word::FailsLoop | Word::Refuted) && v.breaking.iter().any(|b| b.run.is_some()) { format!("{}, assuming", v.word.text()) } else { v.word.text().to_string() };
                 // A claim held only because nothing it speaks of happened says so here too.
                 let word = if matches!(v.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::UnknownWithin) && self.vacuity(e, v) == Vacuity::Vacuous { format!("{word}, vacuous: never triggered") } else { word };
+                // How far its count got, where a search verdict rests on a count it never
+                // finished (decided 2026-12-19, Q8): an unreached deadline reads as unreached.
+                let word = match v.reach {
+                    Some((k, n)) if k < n && matches!(v.word, Word::NoViolationWithin | Word::UnknownWithin) => format!("{word}, count reached {k} of {n}"),
+                    _ => word,
+                };
                 rows.push([name, word, steps]);
             }
         }
@@ -4206,6 +4245,7 @@ impl Ledger {
                                         ("warnings", J::strs(v.warnings.iter().cloned())),
                                         ("counterexample", J::opt(v.trace.as_ref(), trace)),
                                         ("exercised", J::opt(v.exercised.as_ref(), trace)),
+                                        ("count_reached", J::opt(v.reach, |(k, n)| J::obj(vec![("reached", J::Num(k)), ("of", J::Num(n))]))),
                                         ("found_by_random_run", J::opt(v.random.as_ref(), trace)),
                                         ("found_beyond_the_bound", J::opt(v.beyond.as_ref(), trace)),
                                         ("to_raise_confidence", J::opt(v.to_raise.as_ref(), to_raise_json)),
