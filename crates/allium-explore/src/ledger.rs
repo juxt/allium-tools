@@ -3294,7 +3294,7 @@ fn rests_on(d: &Design, claim: &str, word: Word, trace: Option<&Trace>, fired: &
         if !not_run && !computed && (!failing || insts.contains(&p.binding)) {
             push(&mut out, format!("model: {} as `{}`", p.describe(), p.binding));
             // What is declared gentler than the real thing about it (METHOD-6).
-            for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten().filter(|_| failing || p.role.contains("store") || reaches(&p.binding)) {
+            for x in c.basis.provider_asserts.get(&p.binding).into_iter().flatten().filter(|_| failing || p.holds_state || reaches(&p.binding)) {
                 push(&mut out, format!("declared simplification: {x}"));
             }
             // A written `asserts` that narrows the model (decided 2026-12-13).

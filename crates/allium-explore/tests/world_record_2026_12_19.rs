@@ -229,7 +229,9 @@ fn a_library_pattern_binds_its_own_names_whatever_the_spec_declares() {
 /// dial, power cuts) are left as they are, and listed as open in the world record's note.
 #[test]
 fn renaming_the_worlds_types_changes_no_verdict() {
-    let renames = [("Machine", "Node"), ("Link", "Wire"), ("Host", "Place"), ("Site", "Spot"), ("Rack", "Shelf")];
+    // `recovers` and `recover` too (layering audit B6): the finding that a crashed member has no
+    // restart path names the machine's starting event read from the library's placements.
+    let renames = [("Machine", "Node"), ("Link", "Wire"), ("Host", "Place"), ("Site", "Spot"), ("Rack", "Shelf"), ("recovers", "comes-back"), ("recover", "resume")];
     let edit = |t: &str| renames.iter().fold(t.to_string(), |acc, (a, b)| acc.replace(a, b));
     let renamed_libs = {
         let mut l = loaded();
@@ -251,5 +253,9 @@ fn renaming_the_worlds_types_changes_no_verdict() {
             assert_eq!(verdict(&before, c), verdict(&after, c), "{file} {c}\n{after}");
         }
         assert!(after.contains("Node"), "{after}");
+        if file == "world-small.allium" {
+            assert!(before.contains("even after `receiver-machine.recovers`, which brings the machine back"), "{before}");
+            assert!(after.contains("even after `receiver-machine.comes-back`, which brings the machine back"), "{after}");
+        }
     }
 }

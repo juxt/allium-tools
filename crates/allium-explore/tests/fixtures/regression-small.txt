@@ -190,7 +190,7 @@ conserved [DurableStore, on-take]: fails 5 steps | a violation in 5 steps
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-      db.write-lands(balance(a1)) the write lands: it now survives a restart
+      db.write-lands(balance(a1)) no state shown here changes
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→1, seen(k1) unset
       note: fails for c = cu1
     exercised (0 steps) source.acks = all-in-sync, ack-point = on-take | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1
@@ -199,7 +199,7 @@ conserved [DurableStore, on-applied]: fails 5 steps | a violation in 5 steps
       source.append(r1)    source.appended(r1) set, source.replicated(r1) 0→1
       take(t1)             source.position(co1, p1) 0→1, source.handed(co1, r1) 0→1, waiting(t1) set
       apply(t1)            balance(a1) 1→0, balance(a2) 1→2, seen(k1) set, waiting(t1) unset, applied(t1) 0→1
-      db.write-lands(balance(a1)) the write lands: it now survives a restart
+      db.write-lands(balance(a1)) no state shown here changes
       intake.restarts      source.position(co1, p1) 1→0, balance(a2) 2→1, seen(k1) unset
       note: fails for c = cu1
     exercised (0 steps) source.acks = all-in-sync, ack-point = on-applied | r1 (source.partition-of p1, source.offset 1); source.Partition p1; source.Consumer co1; Currency cu1; a1 (ccy cu1, balance at start 1), a2 (ccy cu1, balance at start 1); t1 (carried-by r1, key k1, from a1, to a2, amount 1); IdempotencyKey k1; me = co1

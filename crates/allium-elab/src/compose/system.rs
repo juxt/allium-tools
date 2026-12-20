@@ -1031,6 +1031,7 @@ impl<'a> Design<'a> {
                     Kind::NotRun => format!("`{}`, not run (nothing takes part in its steps)", i.name),
                     _ => format!("`{}`", i.name),
                 },
+                holds_state: i.kind == Kind::Store,
             })
             .collect();
         let mut items = vec![Item::Component(Component {
@@ -7532,6 +7533,36 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// The events of a host that start a member again: for each placement definition
+    /// (`recovers-with(host, member) = RecoversWith(...)`), the host events its component handles
+    /// by giving the member an input the member's contract says starts it (`on recover starts`).
+    fn host_start_events(&self) -> BTreeSet<String> {
+        let starts: BTreeSet<String> = self
+            .lib
+            .contracts
+            .values()
+            .flat_map(|(k, _)| k.members.iter())
+            .filter_map(|m| match m {
+                Member::Action(a) if matches!(a.readiness, Some(Readiness::Starts { .. })) => Some(a.name.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut out = BTreeSet::new();
+        for d in self.lib.defs.values() {
+            let Some(c) = head_name(&d.body).and_then(|h| self.component(h)).map(|(c, _)| c) else { continue };
+            for m in &c.members {
+                let Member::Action(a) = m else { continue };
+                let Some((_, ev, _)) = a.on.as_ref().and_then(split_call) else { continue };
+                let mut outs = Vec::new();
+                outputs_in(a.effect_list(), &mut outs);
+                if outs.iter().any(|(_, y)| starts.contains(y)) {
+                    out.insert(ev);
+                }
+            }
+        }
+        out
+    }
+
     /// A component that can crash with nothing to start it again stays down for the rest of the
     /// run (decided 2026-12-18, Build B's questions): the tool says so, as something noticed, not
     /// only inside its failure domain's line. Specimen 04's desk is the example.
@@ -7544,8 +7575,11 @@ impl<'a> Design<'a> {
             let Some(stop) = self.wirings.iter().find(|w| w.member == m && matches!(w.readiness, Some(Readiness::Stops))).cloned() else { continue };
             // Where the machine itself comes back, say that it does and the member does not (the
             // cold review of 14: "recovers" occurred thousands of times beside this line).
+            // The host's starting event, read from the library's placements (layering audit B6):
+            // an event of the host that a placement turns into a member's input that starts it.
+            let starting = self.host_start_events();
             let recovers = self.instances.get(&stop.host).and_then(|h| h.comp.members.iter().find_map(|x| match x {
-                Member::Action(a) if a.on.is_none() && a.name.text.starts_with("recover") => Some(a.name.text.clone()),
+                Member::Action(a) if a.on.is_none() && starting.contains(&a.name.text) => Some(a.name.text.clone()),
                 _ => None,
             }));
             let machine = match &recovers {

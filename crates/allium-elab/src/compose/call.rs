@@ -990,6 +990,7 @@ impl<'a> Design<'a> {
             library: self.lib.version_of(&provider),
             contract: pc.satisfies.first().map(|s| s.name.text.clone()),
             role: format!("store `{inst}`"),
+            holds_state: true,
         });
         self.stores.push(Store { instance: inst.to_string(), provider, kind, own, restart: restart.name.text.clone(), placed: Vec::new(), placeholders });
     }
@@ -1475,6 +1476,7 @@ impl<'a> Design<'a> {
                 library: self.lib.version_of(&log.provider),
                 contract: Some("AppendLog".into()),
                 role: format!("log `{name}`"),
+                holds_state: false,
             });
             self.note(NoteKind::Assumed, span, format!(
                 "`{name}` ({}) is read as a log that takes appends: its contents are its history of appends, in order; its record-level behaviour (replication, acknowledgement, a broker failing) is not explored for it, as `kept` with the deployment's settings says an appended record is never lost",
@@ -1646,6 +1648,7 @@ impl<'a> Design<'a> {
             library: self.lib.version_of(&ob.provider),
             contract: Some("AppendLog".into()),
             role: format!("outbox `{o}`, keeping its messages in `{}` and relaying them to `{}`", ob.store, ob.log),
+            holds_state: false,
         });
         self.note(NoteKind::Assumed, span, format!(
             "`{o}` ({}): its sealed model's bodies are placeholders (a sequence held in a store has no surface yet); read as stated there: an append adds the message at the end of `{waiting}`, kept in `{}` with the same action's other writes to it; `{o}.relay` appends the first waiting message to `{}` and remembers it (`{relayed}`), and `{o}.mark-relayed` then stops it waiting where it is still first; a restart in between relays it again",
@@ -2435,7 +2438,7 @@ fn bench(c: &Component, lib: &Lib) -> Result<Bench, Errs> {
         claims,
         pinned: Vec::new(),
         notes,
-        providers: vec![ProviderUse { local: false, binding: c.name.text.clone(), provider: p.text.clone(), library: version.clone(), contract: contract.map(|k| k.name.text.clone()), role: format!("extended by `{}`", c.name.text) }],
+        providers: vec![ProviderUse { local: false, binding: c.name.text.clone(), provider: p.text.clone(), library: version.clone(), contract: contract.map(|k| k.name.text.clone()), role: format!("extended by `{}`", c.name.text), holds_state: false }],
         labels: HashMap::new(),
         strict_types: true,
         logs: Vec::new(),

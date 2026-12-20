@@ -179,6 +179,9 @@ pub struct ProviderUse {
     pub role: String,
     /// Written in the spec itself, not taken from a library.
     pub local: bool,
+    /// It holds state a component placed in it (a store, process memory): passed as a kind so the
+    /// explorer never reads it from the role's words (layering audit B17).
+    pub holds_state: bool,
 }
 
 impl ProviderUse {
@@ -1111,6 +1114,7 @@ impl<'a> Flattener<'a> {
             library: self.lib.version_of(&pname),
             contract: contract.map(|c| c.name.text.clone()),
             role: format!("required as `{binding} : {}`", required.name.text),
+            holds_state: false,
         });
         if self.lib.version_of(&pname).is_none() {
             self.note(NoteKind::Finding, alt.span, format!("`{pname}` comes from a library file with no `library NAME version N` line: what the design rests on cannot record its version"));
@@ -1723,6 +1727,7 @@ impl<'a> Flattener<'a> {
                 library: self.lib.version_of(&s.provider),
                 contract: self.lib.providers.get(&s.provider).and_then(|(c, _)| c.satisfies.first().map(|n| n.name.text.clone())),
                 role: if s.binding == "memory" { "process memory".into() } else { format!("store `{}`", s.binding) },
+                holds_state: true,
             });
         }
         // Unplaced state.

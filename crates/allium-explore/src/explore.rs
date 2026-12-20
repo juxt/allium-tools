@@ -720,8 +720,9 @@ fn trace_to(
         let ch = if !changes.is_empty() {
             changes.join(", ")
         } else if s.label.is_some() {
-            // A store landing a write: what it changes is what survives a restart.
-            "the write lands: it now survives a restart".to_string()
+            // A generated step that reads as another (a store landing one write): its own label
+            // names it; no meaning is read into it here (layering audit B17).
+            "no state shown here changes".to_string()
         } else {
             "nothing changes".to_string()
         };
