@@ -50,21 +50,21 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   proved: 12 goals, 0 costly; proof 361add3fe1d9aa1b (762 chars)
 declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m': accepted; type fc3b29c460e38530 (150 chars); value 361add3fe1d9aa1b (762 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof a97e5c3555926a01 (979 chars)
-declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type b1e4c5bd321ff161 (142 chars); value a97e5c3555926a01 (979 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type 4f5bf7376ea401f0 (169 chars); value a97e5c3555926a01 (979 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof df8010bbe4f83592 (979 chars)
-declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type 7ae93bbcb6d80efa (153 chars); value df8010bbe4f83592 (979 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type 1f189700d726eff9 (180 chars); value df8010bbe4f83592 (979 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 0614d69faa1839d7 (985 chars)
-declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type 460c69263bfc3a8a (143 chars); value 0614d69faa1839d7 (985 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type 123437b84d498594 (173 chars); value 0614d69faa1839d7 (985 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 12 goals, 0 costly; proof 63a2203f660cb950 (985 chars)
-declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 53064efaf37eae63 (154 chars); value 63a2203f660cb950 (985 chars)
+declare PaymentSystem.proof.0.answered-or-given-up.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type 0b2e48c05f10f6b5 (184 chars); value 63a2203f660cb950 (985 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (PaymentSystem.obligation.answered-or-given-up.requests.lose-m PaymentSystem.Settings.mk)
   proved: 5 goals, 0 costly; proof dcbc8894364ed022 (290 chars)
@@ -86,13 +86,13 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   proved: 6 goals, 0 costly; proof 615021725d840cbe (267 chars)
 declare PaymentSystem.proof.0.answered-or-given-up.timer.escapes-cancel-k: accepted; type 8459c5838fe3bdfc (96 chars); value 615021725d840cbe (267 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   open: 19 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   open: 19 goals, 9 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p PaymentSystem.Settings.mk)
   open: 25 goals, 24 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (PaymentSystem.obligation.answered-or-given-up.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
@@ -229,14 +229,14 @@ declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-ser
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 18 goals, 22 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 88 goals, 161 costly; proof 97d6380916bb8d50 (480336 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -267,18 +267,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type b51d8cd677c3d767 (149 chars); value 97d6380916bb8d50 (480336 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type 7f0c0605222c5aea (176 chars); value 97d6380916bb8d50 (480336 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 18 goals, 22 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 88 goals, 161 costly; proof a07bb00639a98a5d (480336 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -309,18 +309,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type 409409e795e95af8 (160 chars); value a07bb00639a98a5d (480336 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type f6254ef26c742443 (187 chars); value a07bb00639a98a5d (480336 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 26 goals, 47 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   proved: 47 goals, 50 costly; proof 82e6fb748f08f3f8 (230573 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -340,18 +340,18 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type f61219719d8ecf40 (150 chars); value 82e6fb748f08f3f8 (230573 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type d806e14dcc3ae51e (180 chars); value 82e6fb748f08f3f8 (230573 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 26 goals, 47 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   proved: 47 goals, 50 costly; proof a1864c08267a20c3 (230573 chars)
   used an every-value fact at the values in scope
   used cases on whether two `IdempotencyKey` are equal
@@ -371,7 +371,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Answer`
   used cases on a `(Maybe Answer)`
   used cases on a `(Maybe Answer)`
-declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 32d4482670f14929 (161 chars); value a1864c08267a20c3 (230573 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type d9cf6a4fba23a50f (191 chars); value a1864c08267a20c3 (230573 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -405,21 +405,21 @@ declare PaymentSystem.proof.0.recorded-means-debited-once.timer.escapes-cancel-k
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 0ff5645def68634f (802 chars)
-declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type e681568036cadf22 (137 chars); value 0ff5645def68634f (802 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p: accepted; type ffe3942d1ae53d78 (163 chars); value 0ff5645def68634f (802 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 265f1a93edcb9410 (802 chars)
-declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type d54b4c921f120a0d (148 chars); value 265f1a93edcb9410 (802 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p: accepted; type 5e25d0ad508cd41b (174 chars); value 265f1a93edcb9410 (802 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.recorded-means-debited-once.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof 01c4ec5b7f30053a (721 chars)
-declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-false]-p: accepted; type f71e0e6f97389c0d (118 chars); value 01c4ec5b7f30053a (721 chars)
+declare PaymentSystem.proof.0.recorded-means-debited-once.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p: accepted; type ef922c572e949276 (147 chars); value 01c4ec5b7f30053a (721 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -559,16 +559,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-some-a-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 19 goals, 7 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 22 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 22 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (PaymentSystem.obligation.same-key-same-answer.requests.lose-m PaymentSystem.Settings.mk)
@@ -591,17 +591,17 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   proved: 6 goals, 0 costly; proof 41d12af15f3d7269 (267 chars)
 declare PaymentSystem.proof.0.same-key-same-answer.timer.escapes-cancel-k: accepted; type f2e6e35cdd1ad691 (96 chars); value 41d12af15f3d7269 (267 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof eb73a767e9d48978 (781 chars)
-declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type 8a1d93566b57450d (130 chars); value eb73a767e9d48978 (781 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p: accepted; type ab001e3a1388fdcb (156 chars); value eb73a767e9d48978 (781 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof f49e53bc57f9965d (781 chars)
-declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type dbb6b71c5c9dc984 (141 chars); value f49e53bc57f9965d (781 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p: accepted; type 9a8771612002ecb2 (167 chars); value f49e53bc57f9965d (781 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
-  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof 9093e2d93cc8d797 (700 chars)
-declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-false]-p: accepted; type ad220c546b64e720 (111 chars); value 9093e2d93cc8d797 (700 chars)
+declare PaymentSystem.proof.0.same-key-same-answer.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p: accepted; type 0a2d9e0d5f1d9dd1 (140 chars); value 9093e2d93cc8d797 (700 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (PaymentSystem.obligation.same-key-same-answer.timer.fires-/-desk-ignores-it-[_]-p PaymentSystem.Settings.mk)
   proved: 8 goals, 0 costly; proof a57e260a6db2fec8 (461 chars)
@@ -918,15 +918,15 @@ declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
-  proved: 698 goals, 1283 costly; proof 9e8dcf1d0235978c (18569331 chars)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  proved: 698 goals, 1283 costly; proof 375cc12389765b56 (18569795 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1102,19 +1102,19 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-takes-it-m': accepted; type 63654f8f6716d022 (146 chars); value 9e8dcf1d0235978c (18569331 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type e6499a4f26a30271 (173 chars); value 375cc12389765b56 (18569795 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 15 goals, 7 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
-  proved: 698 goals, 1283 costly; proof b1f281b9e1a2ba83 (18569523 chars)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  proved: 698 goals, 1283 costly; proof cc749367c75e0a95 (18569987 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1290,19 +1290,19 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-true]-/-replies-is-full-it-drops-it-m': accepted; type b5d87a7c9cd285fb (157 chars); value b1f281b9e1a2ba83 (18569523 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type 1b5b43dd2ff3216a (184 chars); value cc749367c75e0a95 (18569987 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
   open: 16 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
-  proved: 568 goals, 964 costly; proof a7a37a2c3fcd55e4 (15680190 chars)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m' PaymentSystem.Settings.mk)
+  proved: 568 goals, 964 costly; proof bc7a6a4ada4a850a (15680734 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1453,19 +1453,19 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-takes-it-m': accepted; type 927b5f493705f1ef (147 chars); value a7a37a2c3fcd55e4 (15680190 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-takes-it-m': accepted; type 443d927f5d5675a9 (177 chars); value bc7a6a4ada4a850a (15680734 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
   open: 16 goals, 14 costly; no rule applied
 search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal], extended
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
   given (pi ((a Nat) (b Nat)) (-> (Eq Bool (Nat.ble a b) Bool.true) (Nat.le (Nat.succ b) a) False))
   given (pi ((A (Type 0)) (p (-> A Bool)) (l (List A))) (-> (Eq Bool (List.all-b A p l) Bool.true) (Eq (List A) (List.take-while A p l) l)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
-  proved: 568 goals, 964 costly; proof 3b9c1d6cfd3ee775 (15680382 chars)
+  goal (PaymentSystem.obligation.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m' PaymentSystem.Settings.mk)
+  proved: 568 goals, 964 costly; proof 0aab625bfe29f7bb (15680926 chars)
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
   used an every-value fact at the values in scope
@@ -1616,7 +1616,7 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `Bool`
   used cases on a `Bool`
   used cases on a `Bool`
-declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-false]-/-replies-is-full-it-drops-it-m': accepted; type 23fd767f8674da40 (158 chars); value 3b9c1d6cfd3ee775 (15680382 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.requests.deliver-/-server-[pay-p-,-none,-not-balance-from-p'4->=-amount-p'4-]-/-replies-is-full-it-drops-it-m': accepted; type 7745d632d1e70342 (188 chars); value 0aab625bfe29f7bb (15680926 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1650,21 +1650,21 @@ declare PaymentSystem.proof.0.debits-follow-the-window.timer.escapes-cancel-k: a
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 4eedb9840da2e28e (793 chars)
-declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-takes-it-p: accepted; type be5266dce2509043 (134 chars); value 4eedb9840da2e28e (793 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-takes-it-p: accepted; type 66d84076c18618a5 (160 chars); value 4eedb9840da2e28e (793 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p PaymentSystem.Settings.mk)
   proved: 11 goals, 0 costly; proof 829fdc6d838a263b (793 chars)
-declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-true]-/-requests-is-full-it-drops-it-p: accepted; type 0f051e0fd88d2dea (145 chars); value 829fdc6d838a263b (793 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-sends-p-<-sends-allowed-retry-]-/-requests-is-full-it-drops-it-p: accepted; type 558cdab3e8beeefc (171 chars); value 829fdc6d838a263b (793 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
-  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-false]-p PaymentSystem.Settings.mk)
+  goal (PaymentSystem.obligation.debits-follow-the-window.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p PaymentSystem.Settings.mk)
   proved: 10 goals, 0 costly; proof e9e9467e83b09da1 (712 chars)
-declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-false]-p: accepted; type bce48674b91f5fde (115 chars); value e9e9467e83b09da1 (712 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window.timer.fires-/-desk-[waiting,-not-sends-p-<-sends-allowed-retry-]-p: accepted; type 367b1d2f6ea39aab (144 chars); value e9e9467e83b09da1 (712 chars)
 search: depth 12, 5000 goals, 10000 costly, moves proof [List.all-filter-none, List.any-concat-left, List.any-weaken-concat, List.agree-all-equal]
   given (pi ((p PaymentSystem.Payment)) (Nat.lt (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.Money.of (PaymentSystem.ccy (PaymentSystem.from p)) 0)) (PaymentSystem.Money.value (PaymentSystem.ccy (PaymentSystem.from p)) (PaymentSystem.amount p))))
   given (pi (($t PaymentSystem.Payment) ($u PaymentSystem.Payment)) (-> (Eq PaymentSystem.IdempotencyKey (PaymentSystem.key $u) (PaymentSystem.key $t)) (Eq PaymentSystem.Payment $u $t)))
@@ -1754,9 +1754,9 @@ search: depth 24, 5000 goals, 10000 costly, moves proof [List.all-filter-none, L
   used cases on a `(Maybe Answer)`
   used cases on a `Bool`
 declare PaymentSystem.proof.0.debits-follow-the-window.complete: accepted; type 1cf44b4df0370252 (236 chars); value be165f8302adce62 (462223 chars)
-declare PaymentSystem.proof.0.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value 136a156933d91514 (7618 chars)
+declare PaymentSystem.proof.0.debits-follow-the-window: accepted; type e8b1abbcdf31aac1 (137 chars); value aca0ce2b529be610 (8008 chars)
 declare PaymentSystem.debited-at-most-once-within-window.verdict.0.by.debits-follow-the-window: accepted; type 37d79cbb23bd3c98 (134 chars); value fbb83a7d7755442e (190 chars)
-declare PaymentSystem.debits-follow-the-window.verdict.0: accepted; type 30103b53afe4e496 (124 chars); value 68320449c49a91e8 (3298 chars)
+declare PaymentSystem.debits-follow-the-window.verdict.0: accepted; type 30103b53afe4e496 (124 chars); value df3d52e06bcf526d (3493 chars)
 run the elaborator's search alone []
   verdict answered-or-given-up (): open; rests on []
     `answered-or-given-up` holds initially: search
@@ -1772,18 +1772,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `answered-or-given-up`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `answered-or-given-up`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `answered-or-given-up`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `answered-or-given-up`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `answered-or-given-up`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `answered-or-given-up`: search
     environment step `requests.lose(m)` preserves `answered-or-given-up`: search
     environment step `requests.redelivers(m)` preserves `answered-or-given-up`: search
     environment step `server-machine.crashes` preserves `answered-or-given-up`: search
     environment step `server-machine.recovers` preserves `answered-or-given-up`: search
     environment step `timer.escapes-cancel(k)` preserves `answered-or-given-up`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, true] / requests takes it`, for `answered-or-given-up`: `false`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `(match s.desk.sends(p) ...)`, `length(s.requests.held) < 8`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)` and 1 more)
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, true] / requests is full: it drops it`, for `answered-or-given-up`: `false`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `(match s.desk.sends(p) ...)`, `8 <= length(s.requests.held)`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)` and 1 more)
-    environment step `timer.fires / desk [waiting, false](p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, false]`, for `answered-or-given-up`: `(match s.desk.sends(p) ...)`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `not (match s.desk.sends(p) ...)`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)`, `s.timer.armed(p)`)
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it`, for `answered-or-given-up`: `false`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `(match s.desk.sends(p) ...)`, `length(s.requests.held) < 8`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)` and 1 more)
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it`, for `answered-or-given-up`: `false`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `(match s.desk.sends(p) ...)`, `8 <= length(s.requests.held)`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)` and 1 more)
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `answered-or-given-up`: open (no proof given, and the search found none: no rule applied; left to prove after the step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))]`, for `answered-or-given-up`: `(match s.desk.sends(p) ...)`, given `s.desk.$ready`, `s.desk-scratch.$ready`, `s.timer.$ready`, `s.timer.armed(p) or s.timer.escaped(p)`, `s.desk.step(p) = waiting`, `not (match s.desk.sends(p) ...)`, `every p : Payment. responds((m -> (match m ...)), (m -> (match m ...)), (m -> (match m ...)), 2, s.desk.$merged-1)`, `s.timer.armed(p)`)
     environment step `timer.fires / desk ignores it [_](p)` preserves `answered-or-given-up`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `answered-or-given-up`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `answered-or-given-up`: search
@@ -1810,18 +1810,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
     environment step `requests.lose(m)` preserves `recorded-means-debited-once`: search
     environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: search
     environment step `server-machine.crashes` preserves `recorded-means-debited-once`: search
     environment step `server-machine.recovers` preserves `recorded-means-debited-once`: search
     environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `recorded-means-debited-once`: search
     environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `recorded-means-debited-once`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: search
@@ -1848,18 +1848,18 @@ run the elaborator's search alone []
     proof environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
-    proof environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
-    proof environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
-    proof environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x6); cases on whether two `Payment` are equal (x9); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
+    proof environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: an every-value fact at the values in scope (x2); cases on a `(Maybe Answer)` (x3); cases on a `Answer` (x5); cases on whether two `IdempotencyKey` are equal (x4); equal alternatives have equal fields (x4)
     proof environment step `requests.lose(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `server-machine.crashes` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `server-machine.recovers` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.fires / desk is down: misses it(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: the search's bookkeeping alone (no fact, no case split)
@@ -1888,18 +1888,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `same-key-same-answer`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), some(a)] / replies takes it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = some(a'5)`, `length(s.replies.held) < 8`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = some(a'5)`, `8 <= length(s.replies.held)`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, true] / replies takes it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `(match amount(p).n ...)`, `length(s.replies.held) < 8`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `(match amount(p).n ...)`, `8 <= length(s.replies.held)`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, false] / replies takes it`, for `same-key-same-answer`: `(match amount(p).n ...)`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `not (match amount(p).n ...)`, `length(s.replies.held) < 8`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it`, for `same-key-same-answer`: `(match amount(p).n ...)`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `not (match amount(p).n ...)`, `8 <= length(s.replies.held)`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `(match amount(p).n ...)`, `length(s.replies.held) < 8`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it`, for `same-key-same-answer`: `(a fold over (a fold over (a fold over s.replies.contents)))`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `(match amount(p).n ...)`, `8 <= length(s.replies.held)`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it`, for `same-key-same-answer`: `(match amount(p).n ...)`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `not (match amount(p).n ...)`, `length(s.replies.held) < 8`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `same-key-same-answer`: open (no proof given, and the search found none: no rule applied; left to prove after the step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it`, for `same-key-same-answer`: `(match amount(p).n ...)`, given `s.ledger.$ready`, `s.server.$ready`, `(a fold over s.requests.held) = some(pay(p))`, `s.server.answer(key(p)) = none`, `not (match amount(p).n ...)`, `8 <= length(s.replies.held)`, `every p : Payment. all-equal(filter-map((m -> (match m ...)), filter((m -> (match m ...)), s.replies.contents)))`)
     environment step `requests.lose(m)` preserves `same-key-same-answer`: search
     environment step `requests.redelivers(m)` preserves `same-key-same-answer`: search
     environment step `server-machine.crashes` preserves `same-key-same-answer`: search
     environment step `server-machine.recovers` preserves `same-key-same-answer`: search
     environment step `timer.escapes-cancel(k)` preserves `same-key-same-answer`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `same-key-same-answer`: search
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `same-key-same-answer`: search
-    environment step `timer.fires / desk [waiting, false](p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `same-key-same-answer`: search
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `same-key-same-answer`: search
     environment step `timer.fires / desk ignores it [_](p)` preserves `same-key-same-answer`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `same-key-same-answer`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `same-key-same-answer`: search
@@ -1926,18 +1926,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
     environment step `requests.lose(m)` preserves `debits-follow-the-window`: search
     environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: search
     environment step `server-machine.crashes` preserves `debits-follow-the-window`: search
     environment step `server-machine.recovers` preserves `debits-follow-the-window`: search
     environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `debits-follow-the-window`: search
     environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `debits-follow-the-window`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: search
@@ -1964,18 +1964,18 @@ run the elaborator's search alone []
     proof environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)`; cases on a `Answer` (x10); cases on a `Bool` (x28); cases on whether two `Payment` are equal (x4); fact `Nat.le-step` (x4)
     proof environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)`; cases on a `Answer` (x10); cases on a `Bool` (x28); cases on whether two `Payment` are equal (x4); fact `Nat.le-step` (x4)
-    proof environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
-    proof environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
-    proof environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
-    proof environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x70); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
+    proof environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: an every-value fact at the values in scope (x14); cases on a `(Maybe Answer)` (x13); cases on a `Answer` (x13); cases on a `Bool` (x28); cases on whether two `IdempotencyKey` are equal (x18); cases on whether two `Payment` are equal (x45); equal alternatives have equal fields (x11); fact `Nat.le-step` (x8)
     proof environment step `requests.lose(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `server-machine.crashes` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `server-machine.recovers` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
-    proof environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
+    proof environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `timer.fires / desk is down: misses it(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
     proof environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: the search's bookkeeping alone (no fact, no case split)
@@ -2004,18 +2004,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `recorded-means-debited-once`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `recorded-means-debited-once`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `recorded-means-debited-once`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `recorded-means-debited-once`: search
     environment step `requests.lose(m)` preserves `recorded-means-debited-once`: search
     environment step `requests.redelivers(m)` preserves `recorded-means-debited-once`: search
     environment step `server-machine.crashes` preserves `recorded-means-debited-once`: search
     environment step `server-machine.recovers` preserves `recorded-means-debited-once`: search
     environment step `timer.escapes-cancel(k)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
-    environment step `timer.fires / desk [waiting, false](p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `recorded-means-debited-once`: search
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `recorded-means-debited-once`: search
     environment step `timer.fires / desk ignores it [_](p)` preserves `recorded-means-debited-once`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `recorded-means-debited-once`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `recorded-means-debited-once`: search
@@ -2042,18 +2042,18 @@ run the elaborator's search alone []
     environment step `replies.redelivers(m)` preserves `debits-follow-the-window`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies takes it(m')` preserves `debits-follow-the-window`: search
     environment step `requests.deliver / server [pay(p), some(a)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies takes it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, true] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies takes it(m')` preserves `debits-follow-the-window`: search
-    environment step `requests.deliver / server [pay(p), none, false] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, balance(from(p'4)) >= amount(p'4)] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies takes it(m')` preserves `debits-follow-the-window`: search
+    environment step `requests.deliver / server [pay(p), none, not (balance(from(p'4)) >= amount(p'4))] / replies is full: it drops it(m')` preserves `debits-follow-the-window`: search
     environment step `requests.lose(m)` preserves `debits-follow-the-window`: search
     environment step `requests.redelivers(m)` preserves `debits-follow-the-window`: search
     environment step `server-machine.crashes` preserves `debits-follow-the-window`: search
     environment step `server-machine.recovers` preserves `debits-follow-the-window`: search
     environment step `timer.escapes-cancel(k)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, true] / requests takes it(p)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, true] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
-    environment step `timer.fires / desk [waiting, false](p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests is full: it drops it(p)` preserves `debits-follow-the-window`: search
+    environment step `timer.fires / desk [waiting, not (sends(p) < sends-allowed(retry))](p)` preserves `debits-follow-the-window`: search
     environment step `timer.fires / desk ignores it [_](p)` preserves `debits-follow-the-window`: search
     environment step `timer.fires / desk is down: misses it(p)` preserves `debits-follow-the-window`: search
     environment step `desk-scratch.write-lands-desk.step(p)` preserves `debits-follow-the-window`: search
