@@ -1,0 +1,244 @@
+-- Achronic's idempotent intake across a crash (night plan V2, 2026-12-21), read from ~/code/achronic at 7f011d3 and
+-- written to check two suspected bugs found by reading on 2026-12-18 (FRICTION.md, "Achronic in the new surface", A5
+-- and A6). One instance, one Kafka partition, one shard, one maintenance thread. Every step cites the code it stands
+-- for. The JVM's threads share memory, so the instance is one component; each step a thread takes under its own lock
+-- is one action, and the threads interleave between actions, as they do in the code.
+--
+-- Left out, each as the code allows: federation and BFT copies (one instance), fast-forward, version switches,
+-- compaction, the Arbiter's parallel causal groups (events are evaluated in offset order), the Warden's TTL eviction
+-- (an entry no step resolves stays pending until eviction; the run shows the wait, not its end), and output payloads
+-- (an answer says only which key and whether it is the first answer or a duplicate's).
+import network refer [Site, Rack, Machine, Link, PowerCuts, Crashable, Recoverable, at-most, whole-run, unknown, no-cuts,
+                      fails-with, recovers-with]
+
+@[check fast := 1]
+type Key
+
+-- A Warden entry (core/warden/Warden.kt:11-20): absent, pending for the offset that created it, or resolved.
+type Entry = absent | pending(o : Natural) | resolved(o : Natural)
+
+-- What the instance tells a client (UsherCallbacks.deliverFirstResponse and deliverDuplicateResponse,
+-- core/usher/Usher.kt:36-39).
+type Answer = first(k : Key) | duplicate(k : Key)
+
+-- The maintenance thread's place in its cycle (core/AchronicInstance.kt:409-433): Warden deltas flushed, checkpoint
+-- not yet saved.
+type Phase = idle | flushed
+
+def smaller(a : Natural, b : Natural) : Natural =
+  match a <= b
+    true  -> a
+    false -> b
+  end
+
+-- A client that sends a request and may send it again with the same key (a retry).
+component Client(requests : Outgoing(Key), answers : Incoming(Answer))
+  state sent(k : Key) : Natural := 0
+
+  action sends
+    k -> when sent(k) < 2
+         then requests.send(k)
+              sent(k) := sent(k) + 1
+         end
+  end
+
+  on answers.receive
+    _ -> ()
+  end
+end
+
+component Instance(requests : Incoming(Key), answers : Outgoing(Answer)) satisfies Recoverable
+  -- Kafka's input partition: durable, outside the JVM; the instance reads it from a position of its own
+  -- (api/KafkaInputConsumer.kt).
+  state log(o : Natural) : Key? := none
+  state log-end : Natural := 0
+
+  -- Memory: lost when the JVM dies.
+  state pos : Natural := 0                       -- the Usher's last offset taken (core/usher/Usher.kt:60)
+  state warden(k : Key) : Entry := absent        -- the Warden's map (core/warden/Warden.kt:49-53)
+  state to-arbiter(o : Natural) : Boolean := false
+  state awaiting(o : Natural) : Boolean := false -- a Clerk state awaiting its Kafka ack
+  state watermark : Natural := 0                 -- the Clerk's low watermark (core/clerk/Clerk.kt, buffer.lowWatermark)
+  state dirty : Boolean := false                 -- core/clerk/Clerk.kt checkpointDirty
+  state applied(k : Key) : Natural? := none      -- the entity state the Arbiter holds: which offset applied k
+  state phase : Phase := idle
+
+  -- Durable: the shard (its watermark and the entity versions it saved), the checkpoint database (the Clerk
+  -- checkpoint and the Warden entries flushed to it).
+  state shard : Natural := 0
+  state shard-applied(k : Key) : Natural? := none
+  state checkpoint : Natural := 0
+  state disk-warden(k : Key) : Entry := absent
+
+  -- An effect on the world: an event for a key applied a second time, at another offset (a double payment).
+  state twice(k : Key) : Boolean := false
+  -- What the client sees: a retry attached to a pending entry that no step will resolve (the Clerk is past it).
+  state stuck(k : Key) : Boolean := false
+
+  -- Every pending Warden entry is for an event the Clerk will still answer: a retry that attaches to it is answered
+  -- (core/usher/Usher.kt:108-117 attaches; core/AchronicInstance.kt:104-110 answers on eventOutputsConfirmed).
+  guarantee pending-is-answerable :
+    Key |> all(k -> match warden(k)
+                      pending(o)  -> o > watermark
+                      resolved(_) -> true
+                      absent      -> true
+                    end)
+
+  -- A retry is never left waiting on an entry nothing will resolve (the client's claim; eviction ends the wait after
+  -- the Warden's TTL, without an answer).
+  guarantee no-retry-left-waiting :
+    Key |> all(k -> not stuck(k))
+
+  -- No request is applied twice: the Warden filters a retry of a key it has seen (the bank's claim).
+  guarantee once-per-key :
+    Key |> all(k -> not twice(k))
+
+  -- Kafka appends the client's record to the partition.
+  on requests.receive
+    k -> log(log-end + 1) := some(k)
+         log-end := log-end + 1
+  end
+
+  -- The Usher takes the next record and asks the Warden (core/usher/Usher.kt:101-121, core/warden/Warden.kt:65-84):
+  -- new, it goes to the Arbiter; a duplicate of a resolved entry is answered at once; of a pending one, attached.
+  action takes
+    k -> when pos < log-end and log(pos + 1) == some(k)
+         then pos := pos + 1
+              match warden(k)
+                absent      -> warden(k) := pending(pos)
+                               to-arbiter(pos) := true
+                resolved(_) -> answers.send(duplicate(k))
+                pending(p)  -> match p <= watermark
+                                 true  -> stuck(k) := true
+                                 false -> ()
+                               end
+              end
+         end
+  end
+
+  -- The Arbiter applies the event; the Clerk drops it if it is at or below its watermark, without a response
+  -- (core/clerk/Clerk.kt:151), and otherwise keeps a state awaiting Kafka's ack.
+  action evaluates
+    (o, k) -> when to-arbiter(o) and log(o) == some(k)
+              then to-arbiter(o) := false
+                   match applied(k) != none and applied(k) != some(o)
+                     true  -> twice(k) := true
+                     false -> ()
+                   end
+                   applied(k) := some(o)
+                   match o <= watermark
+                     true  -> ()
+                     false -> awaiting(o) := true
+                   end
+              end
+  end
+
+  -- Kafka acks the outputs; the watermark passes the event, and eventOutputsConfirmed resolves the Warden entry and
+  -- answers the client (core/AchronicInstance.kt:104-110, core/warden/Warden.kt:91-100).
+  action acks
+    (o, k) -> when awaiting(o) and o == watermark + 1 and log(o) == some(k)
+              then awaiting(o) := false
+                   watermark := o
+                   dirty := true
+                   match warden(k) == pending(o)
+                     true  -> warden(k) := resolved(o)
+                              answers.send(first(k))
+                     false -> ()
+                   end
+              end
+  end
+
+  -- The shard saves the entity versions of the next event (core/ledger: the persistence watermark).
+  action persists
+    (o, k) -> when o == shard + 1 and applied(k) == some(o)
+              then shard := o
+                   shard-applied(k) := some(o)
+              end
+  end
+
+  -- Maintenance, first half: flush the Warden's deltas to the checkpoint database (core/AchronicInstance.kt:424,
+  -- flushWardenDeltas, 224-229).
+  action flushes
+    () -> when phase == idle
+          then Key |> iter(k -> disk-warden(k) := warden(k))
+               phase := flushed
+          end
+  end
+
+  -- Maintenance, second half: read the watermark and save the checkpoint if it moved (core/AchronicInstance.kt:431,
+  -- core/clerk/Clerk.kt:679-690). Other threads run between the two halves.
+  action checkpoints
+    () -> when phase == flushed
+          then match dirty
+                 true  -> checkpoint := watermark
+                          dirty := false
+                 false -> ()
+               end
+               phase := idle
+          end
+  end
+
+  -- The JVM dies: memory is gone; the partition, the shard and the checkpoint database stay.
+  on crash
+    _ -> pos := 0
+         watermark := 0
+         dirty := false
+         phase := idle
+         Key |> iter(k -> warden(k) := absent)
+         Key |> iter(k -> applied(k) := none)
+         Natural |> iter(o -> to-arbiter(o) := false)
+         Natural |> iter(o -> awaiting(o) := false)
+  end
+
+  -- Recovery (core/recovery/RecoveryManager.kt:41-98, core/AchronicInstance.kt:484-500): replay from
+  -- min(shard watermark, Clerk checkpoint); entity versions and Warden entries above it are truncated; the Warden is
+  -- restored from disk, the Clerk watermark from the checkpoint, the Usher's position to the replay offset.
+  on recover
+    () -> Key |> iter(k -> match shard-applied(k)
+                             some(o) -> match o > smaller(shard, checkpoint)
+                                          true  -> shard-applied(k) := none
+                                          false -> ()
+                                        end
+                             none    -> ()
+                           end)
+          Key |> iter(k -> match disk-warden(k)
+                             pending(o)  -> match o > smaller(shard, checkpoint)
+                                              true  -> disk-warden(k) := absent
+                                              false -> ()
+                                            end
+                             resolved(o) -> match o > smaller(shard, checkpoint)
+                                              true  -> disk-warden(k) := absent
+                                              false -> ()
+                                            end
+                             absent      -> ()
+                           end)
+          Key |> iter(k -> warden(k) := disk-warden(k))
+          Key |> iter(k -> applied(k) := shard-applied(k))
+          watermark := checkpoint
+          pos := smaller(shard, checkpoint)
+          shard := smaller(shard, checkpoint)
+  end
+end
+
+type World = world(instance-machine : Machine, power : PowerCuts)
+
+component System(world : World)
+  requests = queue(Key, capacity := bounded(2))
+  answers  = queue(Answer, capacity := bounded(2))
+
+  client   = Client(requests := requests, answers := answers)
+  instance = Instance(requests := requests, answers := answers)
+               |> fails-with(world.instance-machine) |> recovers-with(world.instance-machine)
+end
+
+given site : Site
+given rack : Rack
+
+def one-crash = world(
+  instance-machine := Machine(site, rack := rack, crashes := at-most(1, whole-run), restart := unknown),
+  power            := no-cuts)
+
+@[check fast := 12]
+def production = System(world := one-crash)
+
+-- (surface: 2026-12-19)
