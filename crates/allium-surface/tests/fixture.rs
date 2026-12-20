@@ -256,7 +256,8 @@ fn printer_canonical_form() {
     let printed = print(&parse_ok(FIXTURE));
     let printed = format!("{printed}{}{}", print(&parse_ok(LOG)), print(&parse_ok(STORE)));
     for expected in [
-        "  action apply\n    t -> when waiting(t),\n              not seen(key(t)),\n              balance(from(t)) >= amount(t)\n         then balance(from(t)) becomes balance(from(t)) - amount(t),",
+        // Today's forms (2026-12-19): conditions joined by `and`, effects one per line.
+        "  action apply\n    t -> when waiting(t) and not seen(key(t)) and balance(from(t)) >= amount(t)\n         then balance(from(t)) becomes balance(from(t)) - amount(t)\n",
         "  action take\n    t -> with source.hand(me, carried-by(t))\n         then waiting(t)\n",
         "  action commit\n    p -> with source.commit(me, p)\n         end\n  end\n",
         "  ghost state applied(t : Transfer) : Count\n",
@@ -270,7 +271,7 @@ fn printer_canonical_form() {
         "component Kafka-3-7-1 satisfies DurableLog\n",
         "  guarantees kept : Record |> all(r -> acknowledged(r) implies appended(r))\n",
         "  guarantee in-order\n",
-        "  action process-restarts\n    () -> then Key |> all(k -> not held(k))\n",
+        "  action process-restarts\n    () -> then Key |> iter(k -> not held(k))\n",
         "  action process-restarts\n    () -> then nothing changes\n",
     ] {
         assert!(printed.contains(expected), "missing:\n{expected}\n--- printed ---\n{printed}");

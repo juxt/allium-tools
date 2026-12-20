@@ -1040,3 +1040,93 @@ fn replace_text(text: &str, x: &str, by: &str) -> String {
 fn line_of(src: &str, at: usize) -> usize {
     src[..at].matches('\n').count()
 }
+
+// ---- The forms withdrawn on 2026-12-17 and 2026-12-18 (night plan item 29) ----------------------
+
+/// Rewrite the forms withdrawn on 2026-12-17 and 2026-12-18 into today's: a comma between effects
+/// becomes a line break where the next effect is on its own line, or `;` where it is on the same
+/// line; a comma between guard conditions becomes `and`; `asserts` becomes `assume`. Textual, so
+/// comments and layout stay as written. Checked: the old text read in the surface of 2026-12-18
+/// and the new text read in today's give the same tree, or the file is left alone and the
+/// reason is the error. A guard whose conditions include an `or` or an `implies` is left to rewrite
+/// by hand, as `and` binds tighter than they do. Running it again changes nothing.
+pub fn withdrawn_forms(src: &str) -> Result<Migration, String> {
+    let old = parser::reading_surface_of(parser::COMMA_SURFACE, || parser::parse_with_recovery(src));
+    if !old.errors.is_empty() {
+        return Err(format!("the file does not read in the surface of 2026-12-18: {}", old.errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")));
+    }
+    let strict = |text: &str| parser::reading_surface_of(parser::CURRENT_SURFACE, || parser::parse_with_recovery(text));
+    let withdrawn = |m: &str| m.starts_with("a comma between effects is withdrawn") || m.starts_with("a guard says \"and\" one way") || m.starts_with("`asserts` is withdrawn");
+    let mut text = src.to_string();
+    let mut notes = Vec::new();
+    // A file dated 2026-12-18 is read in that surface whatever is asked; its date moves on with
+    // the forms. A file dated earlier holds other old forms: the migration of its own day first.
+    if src.contains("(surface: 2026-12-18)") {
+        text = text.replace("(surface: 2026-12-18)", "(surface: 2026-12-19)");
+        notes.push("line 0: the file's surface date becomes 2026-12-19".to_string());
+    }
+    let mut rounds = 0;
+    loop {
+        let found: Vec<crate::ParseError> = strict(&text).errors.into_iter().filter(|e| withdrawn(&e.message)).collect();
+        if found.is_empty() {
+            break;
+        }
+        rounds += 1;
+        if rounds > 10_000 {
+            return Err("the rewrite did not settle".into());
+        }
+        // From the end, so earlier positions stay where they were.
+        let mut at: Vec<(usize, usize, String)> = found.iter().map(|e| (e.line as usize, e.column as usize, e.message.clone())).collect();
+        at.sort();
+        at.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+        let mut touched: Vec<usize> = Vec::new();
+        for (line, col, message) in at.into_iter().rev() {
+            let Some(l) = lines.get_mut(line - 1) else { continue };
+            touched.push(line - 1);
+            let i = l.char_indices().nth(col - 1).map(|(i, _)| i).unwrap_or(l.len());
+            let rest = &l[i..];
+            if message.starts_with("`asserts` is withdrawn") {
+                if rest.starts_with("asserts") {
+                    l.replace_range(i..i + "asserts".len(), "assume");
+                    notes.push(format!("line {line}: `asserts` becomes `assume`"));
+                }
+            } else if rest.starts_with(',') || rest.starts_with(';') {
+                let after = rest[1..].trim_start();
+                let ends_line = after.is_empty() || after.starts_with("--");
+                if message.starts_with("a comma between effects") {
+                    if ends_line {
+                        l.replace_range(i..i + 1, "");
+                        notes.push(format!("line {line}: the comma between effects becomes a line break"));
+                    } else {
+                        l.replace_range(i..i + 1, ";");
+                        notes.push(format!("line {line}: the comma between effects becomes `;`"));
+                    }
+                } else {
+                    l.replace_range(i..i + 1, " and");
+                    notes.push(format!("line {line}: the comma between guard conditions becomes `and`"));
+                }
+            } else {
+                return Err(format!("line {line}, column {col}: {message} (no comma or `asserts` there to rewrite)"));
+            }
+        }
+        // Trailing white space left where a comma ended a line, on the lines changed only.
+        for i in touched {
+            let t = lines[i].trim_end().to_string();
+            lines[i] = t;
+        }
+        text = lines.join("\n");
+    }
+    if notes.is_empty() || (rounds == 0 && text == src) {
+        return Ok(Migration { text: src.to_string(), old_surface: false, notes: Vec::new() });
+    }
+    let new = strict(&text);
+    if !new.errors.is_empty() {
+        return Err(format!("the rewritten file does not read: {}", new.errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")));
+    }
+    if new.spec != old.spec {
+        return Err("the rewritten file reads differently (a guard condition with `or` or `implies` joined by `and`?): rewrite it by hand".into());
+    }
+    notes.sort_by_key(|n| n.split(':').next().and_then(|x| x.trim_start_matches("line ").parse::<usize>().ok()).unwrap_or(0));
+    Ok(Migration { text, old_surface: true, notes })
+}

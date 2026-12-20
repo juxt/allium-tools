@@ -340,8 +340,10 @@ fn action(a: &Action, col: usize) -> String {
     };
     let arm_col = col + 2;
     let clause = arm_col + pattern.len() + 4;
-    let list = |keyword: &str, items: Vec<String>| -> String {
-        let sep = format!(",\n{}", " ".repeat(clause + keyword.len() + 1));
+    // Effects one per line at the column of the first, conditions joined by `and` (decided
+    // 2026-12-17 and 2026-12-18; the withdrawn commas are never printed).
+    let list = |keyword: &str, items: Vec<String>, sep: &str| -> String {
+        let sep = if sep == "and" { " and ".to_string() } else { format!("\n{}", " ".repeat(clause + keyword.len() + 1)) };
         format!("{keyword} {}", items.join(&sep))
     };
     s.push_str(&format!("\n{}{pattern} -> ", " ".repeat(arm_col)));
@@ -357,14 +359,14 @@ fn action(a: &Action, col: usize) -> String {
         next(&mut s, format!("with {}", expr(w)));
     }
     if !a.guard.is_empty() {
-        next(&mut s, list("when", guard_items(&a.guard)));
+        next(&mut s, list("when", guard_items(&a.guard), "and"));
     }
     match &a.effects {
         None => {}
         Some(es) if es.is_empty() => next(&mut s, "then nothing changes".to_string()),
         Some(es) => {
             let at = clause + "then ".len();
-            next(&mut s, list("then", es.iter().map(|e| effect_at(e, at)).collect()))
+            next(&mut s, list("then", es.iter().map(|e| effect_at(e, at)).collect(), "line"))
         }
     }
     s.push_str(&format!("\n{}end\n{}end", " ".repeat(clause), " ".repeat(col)));
@@ -388,7 +390,8 @@ fn guard_items(guard: &[Expr]) -> Vec<String> {
                 }
             }
         }
-        out.push(expr(g));
+        // Joined by `and`: a condition that is an `or` or an `implies` keeps its parentheses.
+        out.push(expr_at(g, BinaryOp::And.level() + 1, false));
     }
     out
 }
@@ -423,7 +426,7 @@ fn handler(a: &Action, on: &Expr, col: usize) -> String {
     let arm_col = col + 2;
     let body_col = arm_col + 2;
     let arm = |pattern: String, effects: &[Effect]| -> String {
-        let sep = format!(",\n{}", " ".repeat(body_col));
+        let sep = format!("\n{}", " ".repeat(body_col));
         let es: Vec<String> = effects.iter().map(|e| effect_at(e, body_col)).collect();
         format!("\n{}{pattern} ->\n{}{}", " ".repeat(arm_col), " ".repeat(body_col), es.join(&sep))
     };
@@ -479,7 +482,7 @@ fn effect_at(e: &Effect, col: usize) -> String {
             let head: String = binders
                 .iter()
                 .map(|b| match &b.ty {
-                    Some(t) => format!("{} |> all({} -> ", type_expr(t), b.name.text),
+                    Some(t) => format!("{} |> iter({} -> ", type_expr(t), b.name.text),
                     None => format!("all({} -> ", b.name.text),
                 })
                 .collect();
@@ -491,7 +494,7 @@ fn effect_at(e: &Effect, col: usize) -> String {
             let body_col = arm_col + 2;
             let mut s = format!("match {}", expr(&m.scrutinee));
             for arm in &m.arms {
-                let sep = format!(",\n{}", " ".repeat(body_col));
+                let sep = format!("\n{}", " ".repeat(body_col));
                 let effects: Vec<String> = arm.effects.iter().map(|e| effect_at(e, body_col)).collect();
                 s.push_str(&format!("\n{}{} ->\n{}{}", " ".repeat(arm_col), expr(&arm.pattern), " ".repeat(body_col), effects.join(&sep)));
             }
@@ -503,8 +506,8 @@ fn effect_at(e: &Effect, col: usize) -> String {
 
 fn claim(c: &Claim) -> String {
     let mut s = match &c.body {
-        Some(b) => format!("{} {} : {}", c.kind.keyword(), c.name.text, expr(b)),
-        None => format!("{} {}", c.kind.keyword(), c.name.text),
+        Some(b) => format!("{} {} : {}", claim_keyword(c.kind), c.name.text, expr(b)),
+        None => format!("{} {}", claim_keyword(c.kind), c.name.text),
     };
     let names = |ns: &[Name]| ns.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join(", ");
     if !c.by.is_empty() {
@@ -724,5 +727,14 @@ fn expr_at(e: &Expr, min: u8, tail: bool) -> String {
         format!("({s})")
     } else {
         s
+    }
+}
+
+/// A claim's keyword as written today: `assume` for what `asserts` was (decided 2026-12-18, cold
+/// review Q10).
+fn claim_keyword(k: ClaimKind) -> &'static str {
+    match k {
+        ClaimKind::Asserts => "assume",
+        k => k.keyword(),
     }
 }

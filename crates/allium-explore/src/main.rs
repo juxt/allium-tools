@@ -180,8 +180,9 @@ fn usage() -> ExitCode {
 }
 
 /// `allium-explore --migrate [--libraries DIR] FILE...`: rewrite each file from the core forms
-/// withdrawn on 2026-12-16 into the decided ones, in place (a tool, not language), printing every
-/// change. `--libraries DIR` (a directory of libraries, each in its own directory with its
+/// withdrawn on 2026-12-16, then those withdrawn on 2026-12-17 and 2026-12-18 (commas between
+/// effects and guard conditions, `asserts`), into today's, in place (a tool, not language),
+/// printing every change. `--libraries DIR` (a directory of libraries, each in its own directory with its
 /// `allium.library`) is what the files import, read to infer the type of each quantified name the
 /// rewrite must show. A file that does not read back the same, or that holds a form the aid cannot
 /// rewrite with certainty, is left as it was, and the run fails, listing what to do by hand.
@@ -242,10 +243,9 @@ fn migrate(args: &[String]) -> ExitCode {
                 continue;
             }
         };
-        let in_surface = |f: &mut dyn FnMut()| match surface {
-            Some(d) => allium_surface::parser::reading_surface_of(d, f),
-            None => f(),
-        };
+        // Read in the surface asked for, or that of 2026-12-18 (the last that reads every form this
+        // aid rewrites; the commas and `asserts` are rewritten after).
+        let in_surface = |f: &mut dyn FnMut()| allium_surface::parser::reading_surface_of(surface.unwrap_or(allium_surface::parser::COMMA_SURFACE), f);
         let mut inferred = Vec::new();
         in_surface(&mut || inferred = allium_explore::ledger::inferred_binder_types(&src, &opts));
         let types = |name: &str, line: u32, column: u32| {
@@ -285,6 +285,21 @@ fn migrate(args: &[String]) -> ExitCode {
                         eprintln!("{f}: partial arms in `filter` not rewritten: {e}");
                         ok = false;
                         m.text
+                    }
+                };
+                // Then the forms withdrawn on 2026-12-17 and 2026-12-18 (night plan item 29): commas
+                // between effects and guard conditions, `asserts`.
+                let text = match allium_surface::migrate::withdrawn_forms(&text) {
+                    Ok(w) => {
+                        for n in &w.notes {
+                            println!("{f}: {n}");
+                        }
+                        w.text
+                    }
+                    Err(e) => {
+                        eprintln!("{f}: commas and `asserts` not rewritten: {e}");
+                        ok = false;
+                        text
                     }
                 };
                 out.push((f.clone(), src, text));

@@ -73,12 +73,13 @@ const DEPLOY_SURFACE: u32 = 20261213;
 /// The last surface that read commas between effects, commas between guard conditions and
 /// `asserts` (withdrawn 2026-12-17 evening and 2026-12-18; night plan item 6).
 pub const COMMA_SURFACE: u32 = 20261218;
+/// The surface of today's forms, after the withdrawals of 2026-12-17 and 2026-12-18.
+pub const CURRENT_SURFACE: u32 = 20261219;
 
-/// Is the withdrawal of these forms the default, for a file that declares no surface? Not yet
-/// (2026-12-19): every fixture and test spec written before is to be dated or migrated first
-/// (night plan item 7 migrates the race gallery). Until then a file opts in by declaring the
-/// current surface, `(surface: 2026-12-19)`.
-const COMMAS_WITHDRAWN_BY_DEFAULT: bool = false;
+/// Is the withdrawal of these forms the default, for a file that declares no surface? Yes, since
+/// 2026-12-19 (night plan item 39, the authority's yes): a file written before declares its
+/// surface, `(surface: 2026-12-18)`, or is migrated (`allium-explore --migrate`).
+const COMMAS_WITHDRAWN_BY_DEFAULT: bool = true;
 
 /// Whether a file that declares no surface is read without the withdrawn forms (see above).
 pub fn commas_withdrawn_by_default() -> bool {
