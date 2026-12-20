@@ -39,12 +39,12 @@ fn the_flat_component_reads_as_a_spec() {
     let durable = allium_surface::print(&design(TARGET, "DurableStore").flat);
     for expected in [
         // `take` together with `hand`: both guards, both effects.
-        "  action take\n    t -> when source.appended(carried-by(t)),\n              source.offset(carried-by(t)) == source.position(me, source.partition-of(carried-by(t)))\n         then waiting(t),",
+        "  action take\n    t -> when source.appended(carried-by(t)) and source.offset(carried-by(t)) == source.position(me, source.partition-of(carried-by(t)))\n         then waiting(t)\n",
         // `hand` alone only where the intake takes no part in it.
         "not (any(t -> c == me and r == carried-by(t)))\n",
         "  action source.consumer-restarts\n    (c, p) -> when not c == me\n",
         // The process restarts everything in it, in one step.
-        "  action intake.restarts\n    () -> then all(p -> source.position(me, p) becomes source.committed(me, p)),\n               all(t -> not waiting(t)),\n               all(a -> balance(a) becomes db.landed-balance(a)),\n               all(k -> seen(k) becomes db.landed-seen(k))\n",
+        "  action intake.restarts\n    () -> then all(p -> source.position(me, p) becomes source.committed(me, p))\n               all(t -> not waiting(t))\n               all(a -> balance(a) becomes db.landed-balance(a))\n               all(k -> seen(k) becomes db.landed-seen(k))\n",
         "  action db.write-lands-seen\n    k -> when seen(k) != db.landed-seen(k)\n         then db.landed-seen(k) becomes seen(k)\n",
         // The frame of the bound, per partition: the record's own.
         "before source.committed(me, source.partition-of(carried-by(t))) passes source.offset(carried-by(t))",
@@ -57,7 +57,7 @@ fn the_flat_component_reads_as_a_spec() {
         }
     }
     let volatile = allium_surface::print(&design(TARGET, "VolatileStore").flat);
-    assert!(volatile.contains("               all(a -> balance(a) becomes 0),\n               all(k -> not seen(k))\n"), "{volatile}");
+    assert!(volatile.contains("               all(a -> balance(a) becomes 0)\n               all(k -> not seen(k))\n"), "{volatile}");
     assert!(volatile.contains("  guarantee crash-preserves-lockstep : (Transfer |> all(t -> seen(key(t)) == (applied(t) >= 1))) @ after intake.restarts\n"));
 }
 

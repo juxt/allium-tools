@@ -128,5 +128,5 @@ fn a_hook_s_quantifier_named_like_the_event_s_parameter_does_not_capture_it() {
     let flat = allium_surface::printer::print(&designs(&src, &PIPELINE_LIBRARIES)[0].flat);
     let step: Vec<&str> = flat.lines().filter(|l| l.contains("watcher.last(") && !l.contains("state ")).collect();
     assert!(!step.is_empty(), "{flat}");
-    assert!(step.iter().all(|l| l.contains("Msg |> all(m' ->") && l.contains("m' == m")), "{flat}");
+    assert!(step.iter().all(|l| l.contains("Msg |> iter(m' ->") && l.contains("m' == m")), "{flat}");
 }
