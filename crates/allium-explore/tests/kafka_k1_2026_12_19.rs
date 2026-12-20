@@ -15,7 +15,8 @@ const SPEC: &str = include_str!("fixtures/2026-12-19/kafka-world-check.allium");
 
 fn loaded() -> Loaded {
     let mut libraries = Vec::new();
-    for entry in std::fs::read_dir(LIBRARIES).unwrap() {
+    let dir = std::env::var("K1_LIBS").unwrap_or_else(|_| LIBRARIES.to_string());
+    for entry in std::fs::read_dir(&dir).unwrap() {
         let d = entry.unwrap().path();
         let name = d.file_name().unwrap().to_string_lossy().to_string();
         let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
@@ -48,7 +49,8 @@ fn word_and_steps(l: &Ledger, claim: &str) -> (Word, Option<usize>) {
 #[test]
 fn print() {
     let Ok(world) = std::env::var("K1_WORLD") else { return };
-    let src = SPEC.replace("world    := steady", &format!("world    := {world}"));
+    let spec = std::env::var("K1_SPEC").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_else(|_| SPEC.to_string());
+    let src = spec.replace("world    := steady", &format!("world    := {world}"));
     let steps = std::env::var("K1_STEPS").ok().and_then(|s| s.parse().ok());
     let t = std::time::Instant::now();
     match ledger(&src, steps) {

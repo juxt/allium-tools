@@ -2962,7 +2962,16 @@ impl<'a> Design<'a> {
         let mut b = bound.to_vec();
         let e = if self.is_library_instance(inst) { hygienic_expr(e, &self.spec_names()) } else { e.clone() };
         let e = self.inline_local_defs(inst, &e);
-        self.subst_expr(&e, &mut b, &f)
+        let all = |items: &[String]| self.covers_every_identity(items);
+        known_membership(&self.subst_expr(&e, &mut b, &f), &all)
+    }
+
+    /// Do `items` name every value of their identity type (every machine of that kind held as an
+    /// identity)? Then membership among them always holds.
+    fn covers_every_identity(&self, items: &[String]) -> bool {
+        let Some(comp) = items.first().and_then(|i| self.instances.get(i)).map(|i| i.comp.name.text.clone()) else { return false };
+        let of_kind: BTreeSet<&String> = self.identities.iter().filter(|m| self.instances.get(*m).is_some_and(|i| i.comp.name.text == comp)).collect();
+        !of_kind.is_empty() && of_kind.iter().all(|m| items.contains(m)) && items.iter().all(|i| self.identities.contains(i))
     }
 
     /// The definitions a component writes for itself (`due-by(k : Key) : Boolean = ...` in
@@ -8315,4 +8324,46 @@ fn hygienic_effect(e: &Effect, spec: &HashSet<String>) -> Effect {
         }),
         Effect::Nothing(s) => Effect::Nothing(*s),
     }
+}
+
+/// `[b1, b2, b3] |> contains(x -> x == b)`, the list known when composing (a set of machines
+/// given as `brokers := [world.b1, ...]`), written as `b == b1 or b == b2 or b == b3`: the same
+/// test, without a function applied over the list at every step (the K1 slowdown, 2026-12-20).
+fn known_membership(e: &Expr, all: &dyn Fn(&[String]) -> bool) -> Expr {
+    let e = e.map_children(&mut |c| known_membership(c, all));
+    // `xs |> contains(f)`, or `contains(f, xs)` once piped.
+    let (test, list): (&Expr, &Expr) = match &e.kind {
+        ExprKind::Binary { op: BinaryOp::Pipe, left, right } => match &right.kind {
+            ExprKind::Apply { function, args } if head_name(function) == Some("contains") && args.len() == 1 => (&args[0].value, &**left),
+            _ => return e,
+        },
+        ExprKind::Apply { function, args } if head_name(function) == Some("contains") && args.len() == 2 => (&args[0].value, &args[1].value),
+        _ => return e,
+    };
+    let ExprKind::ArmFn { pattern, body } = &test.kind else { return e };
+    let ExprKind::Name(x) = &pattern.kind else { return e };
+    let ExprKind::Binary { op: BinaryOp::Eq, left, right } = &body.kind else { return e };
+    let other = match (&left.kind, &right.kind) {
+        (ExprKind::Name(l), _) if l == x => right,
+        (_, ExprKind::Name(r)) if r == x => left,
+        _ => return e,
+    };
+    if names_in(other).contains(x) {
+        return e;
+    }
+    let ExprKind::Apply { function: lf, args: items } = &list.kind else { return e };
+    if head_name(lf) != Some("$list") || !items.iter().all(|i| matches!(i.value.kind, ExprKind::Name(_))) {
+        return e;
+    }
+    let span = e.span;
+    // Every value of the type: always a member.
+    let names: Vec<String> = items.iter().filter_map(|i| match &i.value.kind { ExprKind::Name(n) => Some(n.clone()), _ => None }).collect();
+    if all(&names) {
+        return name_e("true", span);
+    }
+    items
+        .iter()
+        .map(|i| bin(BinaryOp::Eq, (**other).clone(), i.value.clone()))
+        .reduce(|a, b| bin(BinaryOp::Or, a, b))
+        .unwrap_or_else(|| name_e("false", span))
 }
