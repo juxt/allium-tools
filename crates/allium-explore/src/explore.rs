@@ -210,8 +210,8 @@ pub struct ProbCell {
 pub struct SizeFigures {
     pub min: crate::prob::Exact,
     pub max: crate::prob::Exact,
-    pub uniform_min: crate::prob::Exact,
-    pub uniform_max: crate::prob::Exact,
+    pub uniform_min: crate::prob::Uniform,
+    pub uniform_max: crate::prob::Uniform,
     pub instances: u64,
 }
 

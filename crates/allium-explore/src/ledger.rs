@@ -2630,7 +2630,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                             } else {
                                 format!("{} to {} over schedulers", f.min, f.max)
                             };
-                            let uniform = if f.uniform_min == f.uniform_max { format!("{}", f.uniform_max) } else { format!("{} to {} over the {} instances of this size", f.uniform_min, f.uniform_max, f.instances) };
+                            let uniform = if f.uniform_min.same(&f.uniform_max) { format!("{}", f.uniform_max) } else { format!("{} to {} over the {} instances of this size", f.uniform_min, f.uniform_max, f.instances) };
                             format!("{size}: {over}; {uniform} under a uniformly random scheduler (an assumption: every action enabled in a state equally likely)")
                         })
                         .collect();

@@ -184,7 +184,95 @@ impl std::fmt::Display for Exact {
 pub struct Range {
     pub min: Exact,
     pub max: Exact,
-    pub uniform: Exact,
+    pub uniform: Uniform,
+}
+
+/// The figure under a uniformly random scheduler: exact where u128 fractions hold it, otherwise
+/// in floating point with a bound on its error. It is a typical figure, labelled an assumption,
+/// and never decides a verdict, so it need not cost what the exact worst and best cost (decided
+/// 2026-12-19 with the team lead: the exact big-number pass made large odds five times slower).
+#[derive(Clone, Debug)]
+pub enum Uniform {
+    Exact(Exact),
+    Float { value: f64, error: f64 },
+}
+
+impl Uniform {
+    fn as_f64(&self) -> f64 {
+        match self {
+            Uniform::Exact(e) => {
+                use num_traits::ToPrimitive;
+                e_big(e).to_f64().unwrap_or(f64::NAN)
+            }
+            Uniform::Float { value, .. } => *value,
+        }
+    }
+
+    fn compare(&self, o: &Uniform) -> std::cmp::Ordering {
+        match (self, o) {
+            (Uniform::Exact(a), Uniform::Exact(b)) => a.compare(b),
+            _ => self.as_f64().partial_cmp(&o.as_f64()).unwrap_or(std::cmp::Ordering::Equal),
+        }
+    }
+
+    pub fn min(self, o: Uniform) -> Uniform {
+        if o.compare(&self).is_lt() { o } else { self }
+    }
+
+    pub fn max(self, o: Uniform) -> Uniform {
+        if o.compare(&self).is_gt() { o } else { self }
+    }
+
+    pub fn same(&self, o: &Uniform) -> bool {
+        self.compare(o).is_eq()
+    }
+}
+
+fn e_big(e: &Exact) -> BigRational {
+    match e {
+        Exact::Small(q) => BigRational::new(BigInt::from(q.n), BigInt::from(q.d)),
+        Exact::Big(b) => b.clone(),
+    }
+}
+
+impl std::fmt::Display for Uniform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Uniform::Exact(e) => write!(f, "{e}"),
+            Uniform::Float { value, error } => write!(f, "about {value:.6e} (in floating point, error under {error:.0e})"),
+        }
+    }
+}
+
+/// The uniform scheduler's figure in floating point, where u128 fractions overflow, with a bound
+/// on its error: every value lies in [0, 1], and each state's sum over its `t` successors adds at
+/// most `t + 2` roundings of relative size 2^-52 to the error it inherits, so after `steps` steps
+/// the error is at most `steps * (T + 2) * 2^-52`, `T` the most successors any state has.
+fn induce_float(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> Uniform {
+    let n = at.len();
+    let mut un: Vec<f64> = at.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
+    let mut most = 0usize;
+    for k in 1..=steps {
+        let mut un2 = un.clone();
+        for s in 0..n {
+            if at[s] || depth[s] + k > steps || actions[s].is_empty() {
+                continue;
+            }
+            let share = 1.0 / actions[s].len() as f64;
+            let mut u = 0.0;
+            let mut terms = 0;
+            for a in &actions[s] {
+                for (to, w) in a {
+                    u += share * (w.n as f64 / w.d as f64) * un[*to as usize];
+                    terms += 1;
+                }
+            }
+            most = most.max(terms);
+            un2[s] = u;
+        }
+        un = un2;
+    }
+    Uniform::Float { value: un[0], error: (steps as f64) * (most as f64 + 2.0) * f64::EPSILON }
 }
 
 /// A number the backward induction runs on: u128 fractions (an error on overflow) or big ones.
@@ -542,9 +630,9 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
             Err(e) if e == TOO_BIG => induce_scaled(&at, &depth, &actions, steps, false),
             r => r?,
         };
-        let (_, _, uniform) = match induce::<Q>(&at, &depth, &actions, steps, true) {
-            Err(e) if e == TOO_BIG => induce_scaled(&at, &depth, &actions, steps, true),
-            r => r?,
+        let uniform = match induce::<Q>(&at, &depth, &actions, steps, true) {
+            Err(e) if e == TOO_BIG => induce_float(&at, &depth, &actions, steps),
+            r => Uniform::Exact(r?.2),
         };
         out.push(Range { min, max, uniform });
     }
