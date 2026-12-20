@@ -1,0 +1,8 @@
+-- the manifest of library `network` (provisional format, 2026-12-12)
+-- version 6 (2026-12-18): downtime: `on crash stops`, `on recover starts`; crash kinds.
+-- version 7 (2026-12-19, the world record, group A): `Machine(site, rack, crashes, restart)` with a whole-run crash dial
+-- and `restart := unknown`; `Link(from, to, loss)` with a whole-run loss dial shared by every queue it carries;
+-- `Crash = stopped | lost-power` (restarting is separate). The partition links of version 6 are left out until links
+-- have a partition dial.
+library network
+version 7

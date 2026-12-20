@@ -1,0 +1,124 @@
+-- The library author's check of Kafka-3-7-1 version 7 (night item 7b): the author's model `Kafka-3-7-1-replicas`
+-- against the contract's guarantees, with one producer, one reader and three brokers that may crash and recover.
+import kafka-3-7-1 refer [Kafka-3-7-1-replicas, Settings, Acks, IsrChange, Answer, Refusal]
+import network refer [Site, Host, CrashingHost]
+
+@[check fast := 2, thorough := 2]
+entity Entry(n : Natural)
+
+component Producer(writes : Outgoing(Entry), answers : Incoming(Answer(Entry)))
+  state sent(e : Entry) : Boolean := false
+
+  action writes-once
+    e -> when not sent(e)
+         then writes.send(e)
+              sent(e) := true
+         end
+  end
+
+  on answers.receive
+    acknowledged(_) -> ()
+    refused(_, _)   -> ()
+    timed-out(_)    -> ()
+  end
+end
+
+component Reader(reads : Incoming(Entry))
+  on reads.receive
+    _ -> ()
+  end
+end
+
+component Watcher(isr : Incoming(IsrChange))
+  on isr.receive
+    _ -> ()
+  end
+end
+
+-- Not promised (decided 2026-12-17, question 8): concrete counter-claims, each expected to fail, so the runs that break
+-- them show the description reaches the failures the documentation describes.
+contract NotPromised(
+  answers : Sequence(Event(Answer(Entry))),
+  handed  : Sequence(Event(Entry)))
+
+  guarantee never-refused :
+    answers |> all(a -> match a
+                          refused(_, _) -> false
+                          _             -> true
+                        end)
+
+  guarantee never-times-out :
+    answers |> all(a -> match a
+                          timed-out(_) -> false
+                          _            -> true
+                        end)
+
+  guarantee refused-never-read :
+    answers |> all(a -> match a
+                          refused(e, _) -> not (handed |> contains(r -> r == e))
+                          _             -> true
+                        end)
+
+  guarantee acknowledged-never-skipped :
+    answers |> all(later -> match later
+      acknowledged(y) -> not (handed |> contains(r -> r == y))
+                           or (answers |> take-before(later) |> all(earlier -> match earlier
+                                 acknowledged(x) -> handed |> contains(r -> r == x)
+                                 _               -> true
+                               end))
+      _               -> true
+    end)
+end
+
+component Cluster(settings : Settings, first-host : Host, second-host : Host, third-host : Host)
+  satisfies NotPromised(
+    answers := answers.sent,
+    handed  := reads.sent)
+
+  writes  = queue(Entry, capacity := bounded(2))
+  answers = queue(Answer(Entry), capacity := bounded(2))
+  reads   = queue(Entry, capacity := bounded(2))
+  isr     = queue(IsrChange, capacity := bounded(3))
+
+  producer = Producer(writes := writes, answers := answers)
+  kafka    = Kafka-3-7-1-replicas(Entry := Entry, first-broker := first-host, second-broker := second-host,
+                         third-broker := third-host, settings := settings, writes := writes,
+                         answers := answers, reads := reads, isr := isr)
+  reader   = Reader(reads := reads)
+  watcher  = Watcher(isr := isr)
+end
+
+given site : Site
+
+def b1 = CrashingHost(site)
+def b2 = CrashingHost(site)
+def b3 = CrashingHost(site)
+
+@[check fast := 10, thorough := 16]
+def clean = Cluster(
+  settings := settings(acks := all-in-sync, min-in-sync-replicas := 2,
+                       unclean-leader-election-enabled := false, idempotent := true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- Unclean election on: the documented trade of consistency for availability.
+@[check fast := 10, thorough := 16]
+def unclean = Cluster(
+  settings := settings(acks := all-in-sync, min-in-sync-replicas := 2,
+                       unclean-leader-election-enabled := true, idempotent := true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- acks=1: the leader alone answers.
+@[check fast := 10, thorough := 16]
+def leader-only-acks = Cluster(
+  settings := settings(acks := leader-only, min-in-sync-replicas := 1,
+                       unclean-leader-election-enabled := false, idempotent := true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- Unclean election on, with one replica enough to commit: the shortest route to the documented loss.
+@[check fast := 12, thorough := 16]
+def unclean-one-in-sync = Cluster(
+  settings := settings(acks := all-in-sync, min-in-sync-replicas := 1,
+                       unclean-leader-election-enabled := true, idempotent := true),
+  first-host := b1, second-host := b2, third-host := b3)
+
+-- (surface: 2026-12-19)
