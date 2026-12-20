@@ -78,6 +78,8 @@ What a contract promises (a query, not a check):
 
 Migration (a tool, not language):
   --migrate [--libraries DIR] [--surface DATE] [--types FILE] FILE...
+  --recheck-in-lean [--libraries DIR] [--claim NAME] FILE
+                     print each kernel-checked verdict's statement and check it again in Lean
                      rewrite each file from the core forms withdrawn on 2026-12-16 into the decided
                      ones, in place, printing every change: `==` and `!=`, `label := value`, a state's
                      start `:=`, `end` closing every match, `T |> all(x -> ...)` for `every x.`
@@ -382,10 +384,102 @@ fn loaded_from(dir: &std::path::Path) -> Result<allium_pkg::Loaded, String> {
     Ok(allium_pkg::Loaded { project: dir.to_path_buf(), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries })
 }
 
+/// `allium-explore --recheck-in-lean [--libraries DIR] [--claim NAME] FILE`: a second re-check path
+/// (night plan item 25). Every verdict the kernel checked (or the one asked for) is printed as the
+/// statement the kernel proved, for a person to compare with the intended claim, then exported
+/// with everything it rests on as a Lean 4 file and checked again by Lean, where `lean` is
+/// installed. The files are kept beside the spec, `FILE.lean/<design> <claim>.lean`.
+fn recheck_in_lean(args: &[String]) -> ExitCode {
+    let mut opts = Options::default();
+    let mut claim: Option<String> = None;
+    let mut file: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--libraries" => {
+                let Some(dir) = args.get(i + 1) else { return usage() };
+                match loaded_from(std::path::Path::new(dir)) {
+                    Ok(l) => opts.imports = Some(l),
+                    Err(e) => {
+                        eprintln!("{dir}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
+            "--claim" => {
+                claim = args.get(i + 1).cloned();
+                i += 2;
+            }
+            f => {
+                file = Some(f.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(file) = file else { return usage() };
+    let Ok(src) = std::fs::read_to_string(&file) else {
+        eprintln!("{file}: cannot read it");
+        return ExitCode::FAILURE;
+    };
+    let designs = match allium_explore::ledger::prove_only(&src, &opts, &Request::default(), &Default::default()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}", e.join("\n"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let out_dir = std::path::PathBuf::from(format!("{file}.lean"));
+    let _ = std::fs::create_dir_all(&out_dir);
+    let mut ok = true;
+    let mut any = false;
+    for d in &designs {
+        for r in &d.runs {
+            for v in &r.verdicts {
+                let (Some(decl), true) = (&v.checked, claim.as_ref().is_none_or(|c| c == &v.guarantee)) else { continue };
+                any = true;
+                let name = allium_kernel::Name::new(decl);
+                let Some(info) = d.e.core.env.get(&name) else { continue };
+                println!("{} ({}): the kernel checked `{decl}`, a proof of:", v.guarantee, d.tag);
+                println!("  {}", allium_kernel::lean::lean_term(&info.ty, 0).unwrap_or_else(|e| format!("(cannot print: {e})")));
+                let text = match allium_kernel::lean::export(&d.e.core.env, &[name.clone()]) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        println!("  not exported: {e}");
+                        ok = false;
+                        continue;
+                    }
+                };
+                let path = out_dir.join(format!("{} {}.lean", d.tag, v.guarantee));
+                if let Err(e) = std::fs::write(&path, &text) {
+                    println!("  not written: {e}");
+                    ok = false;
+                    continue;
+                }
+                match std::process::Command::new("lean").arg(&path).output() {
+                    Err(_) => println!("  exported to {}; lean is not installed, so it was not checked again", path.display()),
+                    Ok(o) if o.status.success() => println!("  checked again by Lean: accepted ({})", path.display()),
+                    Ok(o) => {
+                        ok = false;
+                        println!("  Lean REFUSED it ({}):\n{}{}", path.display(), String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                    }
+                }
+            }
+        }
+    }
+    if !any {
+        println!("no verdict the kernel checked{}", claim.map(|c| format!(" for `{c}`")).unwrap_or_default());
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--migrate") {
         return migrate(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("--recheck-in-lean") {
+        return recheck_in_lean(&args[1..]);
     }
     // What a contract promises (decided 2026-12-17: `satisfies` means only what is published must
     // match; the tool shows the public surface on request).
