@@ -92,7 +92,7 @@ fn on_current_libraries_the_desk_breaks_its_bound_through_its_scratch_store() {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }
     let h = l.human();
-    assert!(h.contains("in short: desk.send / requests takes it(p1 (key k1)), timer.fires / desk [waiting, true] / requests takes it(p1 (key k1)), desk-scratch.process-restarts, desk.send"), "{h}");
+    assert!(h.contains("in short: desk.send / requests takes it(p1 (key k1)), timer.fires / desk [waiting, sends(p) < sends-allowed(retry)] / requests takes it(p1 (key k1)), desk-scratch.process-restarts, desk.send"), "{h}");
     // Every library reached, with what a manifest asks for (cold review of 14, round 2).
     assert!(h.contains("library versions run: log 4, network 6, store 5, time 10 (store 5's manifest asks for network 4 or later"), "{h}");
 }

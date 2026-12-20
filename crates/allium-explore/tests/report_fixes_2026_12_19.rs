@@ -71,7 +71,10 @@ fn section<'a>(h: &'a str, head: &str) -> &'a str {
 fn monitoring_lists_assumptions_for_the_claims_that_rest_on_them() {
     let h = report_14();
     let watch = &h[h.find("worth monitoring in production").expect("no list")..h.find("== full detail ==").unwrap()];
-    assert!(!watch.contains("enough-brokers`"), "{watch}");
+    // Not listed as resting on anything: a footprint list given as "every claim but ..." names it
+    // only as left out (second cold reading, 2026-12-20).
+    let listed: String = watch.lines().map(|l| l.split("every claim but").next().unwrap()).collect::<Vec<_>>().join("\n");
+    assert!(!listed.contains("enough-brokers`"), "{watch}");
     let queue = watch.lines().find(|l| l.contains("`custody-answers` is a perfect queue")).unwrap_or_else(|| panic!("{watch}"));
     // Since the second cold reading (2026-12-20), a long footprint list is shown as the claims it
     // leaves out: `stored-in-india-before-sent` is in it either way.
