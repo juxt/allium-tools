@@ -778,6 +778,9 @@ struct Design<'a> {
     identities: BTreeSet<String>,
     /// Instances that stand for fields of a world record (`world.desk-machine`), by name.
     world_insts: BTreeSet<String>,
+    /// Constructors of a library's types that the spec also declares: renamed apart in the
+    /// library's text (`stopped` becomes `stopped'lib`), so each keeps its own meaning.
+    lib_ctor_clash: Vec<String>,
     /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
     /// of `Crashable`): taken only where something wires them, never on their own.
     own_inputs: Vec<(String, String, Action)>,
@@ -961,6 +964,7 @@ impl<'a> Design<'a> {
             top: None,
             identities: BTreeSet::new(),
             world_insts: BTreeSet::new(),
+            lib_ctor_clash: Vec::new(),
             own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
             merges: Vec::new(),
@@ -2960,7 +2964,7 @@ impl<'a> Design<'a> {
     fn rename(&self, inst: &str, e: &Expr, bound: &[String]) -> Expr {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        let e = if self.is_library_instance(inst) { hygienic_expr(e, &self.spec_names()) } else { e.clone() };
+        let e = if self.is_library_instance(inst) { rename_name(&hygienic_expr(e, &self.spec_names()), &self.lib_ctor_clash) } else { e.clone() };
         let e = self.inline_local_defs(inst, &e);
         let all = |items: &[String]| self.covers_every_identity(items);
         known_membership(&self.subst_expr(&e, &mut b, &f), &all)
@@ -3184,13 +3188,47 @@ impl<'a> Design<'a> {
     fn rename_effect(&self, inst: &str, e: &Effect, bound: &[String]) -> Effect {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        let e = if self.is_library_instance(inst) { hygienic_effect(e, &self.spec_names()) } else { e.clone() };
+        let e = if self.is_library_instance(inst) { rename_name_effect(&hygienic_effect(e, &self.spec_names()), &self.lib_ctor_clash) } else { e.clone() };
         self.subst_effect(&e, &mut b, &f)
     }
 
     /// Is `inst` a library's component (its text the library's, read in the library's scope)?
     fn is_library_instance(&self, inst: &str) -> bool {
         self.instances.get(inst).is_some_and(|i| !i.local)
+    }
+
+    /// The names the spec takes from libraries by `refer`.
+    fn spec_referred(&self) -> HashSet<String> {
+        self.spec.items.iter().filter_map(|i| match i {
+            Item::Import(im) => Some(im.names.iter().map(|r| r.name.text.clone()).collect::<Vec<_>>()),
+            _ => None,
+        }).flatten().collect()
+    }
+
+    /// Each name the spec declares at the top, with what it is: its types' constructors, givens,
+    /// entities and definitions.
+    fn spec_declared(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for i in &self.spec.items {
+            let Item::Member(m) = i else { continue };
+            match m {
+                Member::Type(t) => {
+                    if let Some(TypeDef::Sum(alts)) = &t.definition {
+                        for a in alts {
+                            out.insert(a.name.text.clone(), format!("a constructor of its `{}`", t.name.text));
+                        }
+                    }
+                }
+                Member::Given(g) => {
+                    out.insert(g.name.text.clone(), "a given".to_string());
+                }
+                Member::Definition(d) => {
+                    out.insert(d.name.text.clone(), "a definition".to_string());
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// The names the spec itself declares at the top (givens, entities and their identity
@@ -3243,6 +3281,27 @@ impl<'a> Design<'a> {
     /// one declaration however many instances run (a type is a set of values, shared), and a name
     /// the spec declares itself is the spec's.
     fn provider_worlds(&mut self) {
+        // Constructors of library types (not taken into the spec by `refer`) that the spec also
+        // declares: renamed apart in every library text read below.
+        let declared = self.spec_declared();
+        let referred = self.spec_referred();
+        for spec in self.lib.specs.clone() {
+            for item in &spec.items {
+                let Item::Member(Member::Type(t)) = item else { continue };
+                // A type the spec takes by `refer` is read in the spec's own scope: its
+                // constructors are the spec's to use, clash or not (reported below).
+                if self.world_names.contains(&t.name.text) || referred.contains(&t.name.text) {
+                    continue;
+                }
+                if let Some(TypeDef::Sum(alts)) = &t.definition {
+                    for a in alts {
+                        if declared.contains_key(&a.name.text) && !self.lib_ctor_clash.contains(&a.name.text) {
+                            self.lib_ctor_clash.push(a.name.text.clone());
+                        }
+                    }
+                }
+            }
+        }
         // A library process held as a component (`Kafka-3-7-1(..., writes := writes)`) brings its library's
         // types as a provider does.
         let models: Vec<String> = self.instances.values().filter(|i| matches!(i.kind, Kind::Model | Kind::User) && !i.local).map(|i| i.name.clone()).collect();
@@ -3302,7 +3361,21 @@ impl<'a> Design<'a> {
                 self.world_names.insert(name.clone());
                 if let Member::Type(t) = m {
                     if let Some(TypeDef::Sum(alts)) = &t.definition {
+                        // A constructor of the library's type that the spec also declares (as a
+                        // constructor of its own, a given or a definition): one name, two meanings.
+                        // Reported, never resolved silently (library scope, 2026-12-20).
+                        let spec_declared = self.spec_declared();
                         for a in alts {
+                            if let Some(what) = spec_declared.get(&a.name.text) {
+                                let span = self.comp.span;
+                                self.note(NoteKind::Finding, span, format!(
+                                    "`{}` is a constructor of the library's `{}` ({}) and also {what} in the spec: one name with two meanings, told apart only by type where both can be read. Renaming the spec's would make each use plain",
+                                    a.name.text, t.name.text, inst.describe()
+                                ));
+                            }
+                        }
+                        let alts: Vec<Alternative> = alts.iter().map(|a| if self.lib_ctor_clash.contains(&a.name.text) { Alternative { name: nm(&format!("{}'lib", a.name.text), a.name.span), ..a.clone() } } else { a.clone() }).collect();
+                        for a in &alts {
                             self.ctor_sum.insert(a.name.text.clone(), t.name.text.clone());
                             self.world_names.insert(a.name.text.clone());
                         }
@@ -3313,7 +3386,14 @@ impl<'a> Design<'a> {
                 // Read in the library's scope: a name the library binds in a pattern is its own,
                 // whatever the spec declares.
                 let m = match m {
-                    Member::Definition(d) => Member::Definition(Definition { body: hygienic_expr(&d.body, &self.spec_names()), ..d.clone() }),
+                    Member::Definition(d) => Member::Definition(Definition { body: rename_name(&hygienic_expr(&d.body, &self.spec_names()), &self.lib_ctor_clash), ..d.clone() }),
+                    Member::Type(t) => match &t.definition {
+                        Some(TypeDef::Sum(alts)) if alts.iter().any(|a| self.lib_ctor_clash.contains(&a.name.text)) => Member::Type(TypeDecl {
+                            definition: Some(TypeDef::Sum(alts.iter().map(|a| if self.lib_ctor_clash.contains(&a.name.text) { Alternative { name: nm(&format!("{}'lib", a.name.text), a.name.span), ..a.clone() } } else { a.clone() }).collect())),
+                            ..t.clone()
+                        }),
+                        _ => m.clone(),
+                    },
                     other => other.clone(),
                 };
                 self.members.push(m);
@@ -5070,7 +5150,8 @@ impl<'a> Design<'a> {
                 let several = combos.len() > 1;
                 for mut p in combos {
                     // Every machine on the rack crashes `lost-power`.
-                    p.guards.push(bin(BinaryOp::Eq, name_e("how", span), name_e("lost-power", span)));
+                    let lost = if self.lib_ctor_clash.iter().any(|c| c == "lost-power") { "lost-power'lib" } else { "lost-power" };
+                    p.guards.push(bin(BinaryOp::Eq, name_e("how", span), name_e(lost, span)));
                     p.params = vec![Param { name: nm("how", span), ty: None }];
                     p.parts.insert(field.clone());
                     let name = step_name(&format!("{field}.cuts-{rack}"), &p, several);

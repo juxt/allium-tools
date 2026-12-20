@@ -259,3 +259,17 @@ fn renaming_the_worlds_types_changes_no_verdict() {
         }
     }
 }
+
+/// A library constructor whose name the spec also declares is a clash, reported among what was
+/// noticed (library scope, 2026-12-20): network 7's `Crash` has `stopped`, and a spec with its own
+/// `type Mood = stopped | calm` is told so. Not an error: constructors of different types may
+/// share a name and be told apart by type (structural matching, C9); the report says where.
+#[test]
+fn a_library_constructor_the_spec_also_declares_is_reported() {
+    let src = fixture("world-small.allium").replace("given here  : Site", "type Mood = stopped | calm\n\ngiven here  : Site");
+    let l = ledger(&src, 4);
+    assert!(l.contains("`stopped` is a constructor of the library's `Crash` (Machine (library network, version 7)) and also a constructor of its `Mood` in the spec: one name with two meanings"), "{l}");
+    // Specimen 14 has one: its `Outcome` has `refused`, as Kafka's `Answer` does.
+    let l = ledger_scope(&fixture("data-sovereignty-world.allium"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
+    assert!(l.contains("`refused` is a constructor of the library's `Answer`"), "{l}");
+}
