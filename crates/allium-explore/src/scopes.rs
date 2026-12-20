@@ -151,6 +151,12 @@ pub fn attribute_budget(spec: &Spec, name: &str) -> Result<crate::budget::Asked,
         _ => None,
     }) {
         let target = &a.target.text;
+        // Withdrawn with the world record (decided 2026-12-19, A6): faults are dialled in the world
+        // (`crashes := at-most(1, whole-run)` on a machine, `loss := ...` on a link); a file of an
+        // earlier surface still reads it.
+        if spec.surface == 0 || spec.surface > 20261219 {
+            return Err(format!("`@[budget ...]` on `{target}` is withdrawn (decided 2026-12-19): faults are dialled in the world, on each machine (`crashes := at-most(1, whole-run)`) and link (`loss := at-most(2, whole-run)`); how far to search is the check's depth"));
+        }
         if !defs(spec).iter().any(|d| &d.name.text == target) {
             return Err(format!("`@[budget ...]` on `{target}`: a budget is written on the deployment (a `def`), beside its `@[check ...]`"));
         }

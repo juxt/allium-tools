@@ -2173,6 +2173,28 @@ impl Parser {
             };
             (head, head_expr)
         };
+        // `on each(brokers, b -> b.crashes)`: one handler over each machine of a set, the element
+        // bound by its arms (decided 2026-12-18, evening tail, candidate B; provisional).
+        let head_expr = if head.text == "each" && self.at_sym("(") {
+            self.advance();
+            let set = self.expr("the set after `on each(`, as `on each(brokers, b -> b.crashes)`")?;
+            if !self.eat_sym(",") {
+                return Err(self.expected("`,` and the event of each element, as `on each(brokers, b -> b.crashes)`"));
+            }
+            let mut event = self.expr("the event of each element, as `b -> b.crashes`")?;
+            if self.eat_sym("->") {
+                let body = self.expr("the event of each element after `->`, as `b -> b.crashes`")?;
+                let span = Span { end: self.prev_end(), ..event.span };
+                event = Expr { kind: ExprKind::ArmFn { pattern: Box::new(event), body: Box::new(body) }, span };
+            }
+            if !self.eat_sym(")") {
+                return Err(self.expected("`)` to close `on each(...)`"));
+            }
+            let f = Expr { kind: ExprKind::Name("each".into()), span: head.span };
+            Expr { kind: ExprKind::Apply { function: Box::new(f), args: vec![Arg { label: None, value: set }, Arg { label: None, value: event }] }, span: self.span_from(head.span) }
+        } else {
+            head_expr
+        };
         self.decl = Some(format!("input `on {}`", head.text));
         let d = self.decl_name();
         // `on e(m) then ...`: the withdrawn form; `(` starts an arm (`() ->`, `(s, v) ->`) when
@@ -2895,7 +2917,7 @@ impl Parser {
 
     fn can_start_expr(&self) -> bool {
         match self.tok() {
-            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match" | "do") || self.end_is_name(),
+            Tok::Ident(s) => !is_keyword(s) || matches!(s.as_str(), "not" | "every" | "some" | "no" | "match" | "do") || self.end_is_name() || (s == "with" && matches!(self.tok_at(1), Tok::Sym("("))),
             Tok::Number(_) | Tok::Placeholder(_) => true,
             Tok::Sym(s) => *s == "(" || *s == "{" || *s == "[",
             Tok::Eof => false,
@@ -3213,7 +3235,10 @@ impl Parser {
             Tok::Ident(s) if s == "emitted" && matches!(self.tok_at(1), Tok::Sym("(")) && !reading_withdrawn_deploy_now() => {
                 Err(self.fail(format!("{EMITTED_WITHDRAWN}{}", self.in_decl())))
             }
-            Tok::Ident(s) if !is_keyword(&s) || self.end_is_name() => {
+            // `w |> with(loss := ...)`: record copy with fields changed (decided 2026-12-18 and
+            // 2026-12-19, A3: `with` changes settings, never identity). The word stays reserved
+            // elsewhere.
+            Tok::Ident(s) if !is_keyword(&s) || self.end_is_name() || (s == "with" && matches!(self.tok_at(1), Tok::Sym("("))) => {
                 self.advance();
                 Ok(Expr { kind: ExprKind::Name(s), span: start })
             }

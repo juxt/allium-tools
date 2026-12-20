@@ -183,8 +183,29 @@ fn deployment(out: &mut Read, providers: &HashSet<String>) {
             _ => None,
         })
         .collect();
-    // Definitions with no parameters whose body calls a component.
-    let calls = |d: &Definition| d.params.is_empty() && head_name(&d.body).is_some_and(|h| components.contains(h));
+    // The definitions that belong to the deployment: those whose body calls a component, copies
+    // a record with `with`, or names another such definition (a world record and the scenarios
+    // over it, decided 2026-12-18 and 2026-12-19, group A).
+    let all_defs: Vec<&Definition> = out.spec.items.iter().filter_map(|i| match i { Item::Member(Member::Definition(d)) => Some(d), _ => None }).collect();
+    let mut deployed: HashSet<String> = HashSet::new();
+    loop {
+        let before = deployed.len();
+        for d in &all_defs {
+            if deployed.contains(&d.name.text) {
+                continue;
+            }
+            let mut names = HashSet::new();
+            names_in(&d.body, &mut names);
+            if names.iter().any(|n| components.contains(n) || n == "with" || deployed.contains(n)) {
+                deployed.insert(d.name.text.clone());
+            }
+        }
+        if deployed.len() == before {
+            break;
+        }
+    }
+    // Definitions with no parameters whose body calls a component, or is a world.
+    let calls = |d: &Definition| d.params.is_empty() && (head_name(&d.body).is_some_and(|h| components.contains(h)) || deployed.contains(&d.name.text));
     let defs: Vec<Definition> = out
         .spec
         .items
@@ -221,13 +242,20 @@ fn deployment(out: &mut Read, providers: &HashSet<String>) {
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Member(Member::Definition(d)) if !d.params.is_empty() && head_name(&d.body).is_some_and(|h| components.contains(h)) => Some((d.name.text.clone(), d.clone())),
+            Item::Member(Member::Definition(d)) if !d.params.is_empty() && (head_name(&d.body).is_some_and(|h| components.contains(h)) || deployed.contains(&d.name.text)) => Some((d.name.text.clone(), d.clone())),
             _ => None,
         })
         .collect();
     let mut names: HashSet<String> = defs.iter().map(|d| d.name.text.clone()).collect();
     names.extend(recipes.keys().cloned());
     out.spec.items.retain(|i| !matches!(i, Item::Member(Member::Definition(d)) if names.contains(&d.name.text)));
+    // A world record's type (`type World = world(desk-machine : Machine, ...)`, 2026-12-19) holds
+    // components: it belongs to the deployment, read by the composition, not elaborated as data.
+    let holds_components = |t: &TypeDecl| match &t.definition {
+        Some(TypeDef::Sum(alts)) => alts.iter().any(|a| a.payload.iter().any(|p| p.ty.as_ref().is_some_and(|ty| components.contains(&ty.name.text)))),
+        _ => false,
+    };
+    out.spec.items.retain(|i| !matches!(i, Item::Member(Member::Type(t)) if holds_components(t)));
     let fresh = |e: &Expr| in_place(e, &recipes, 0);
     let mut members: Vec<DeployMember> = defs
         .iter()
@@ -271,7 +299,35 @@ fn in_place(e: &Expr, recipes: &HashMap<String, Definition>, depth: usize) -> Ex
             }
         }
     }
+    // `ideal |> lossy`, `ideal |> scaled(2)`: the recipe called with the piped value last, as a
+    // placement reads (2026-12-16).
+    if depth < 16 {
+        if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
+            let (f, args): (Option<&str>, Vec<Arg>) = match &right.kind {
+                ExprKind::Name(f) => (Some(f.as_str()), Vec::new()),
+                ExprKind::Apply { function, args } => (head_name(function), args.clone()),
+                _ => (None, Vec::new()),
+            };
+            if let Some(d) = f.and_then(|f| recipes.get(f)).filter(|d| d.params.len() == args.len() + 1 && args.iter().all(|a| a.label.is_none())) {
+                let mut all = args;
+                all.push(Arg { label: None, value: (**left).clone() });
+                let call = Expr { kind: ExprKind::Apply { function: Box::new(ex(ExprKind::Name(d.name.text.clone()), right.span)), args: all }, span: e.span };
+                return in_place(&call, recipes, depth + 1);
+            }
+        }
+    }
     e.map_children(&mut |c| in_place(c, recipes, depth))
+}
+
+/// Every name an expression mentions.
+fn names_in(e: &Expr, out: &mut HashSet<String>) {
+    if let ExprKind::Name(n) = &e.kind {
+        out.insert(n.clone());
+    }
+    let _ = e.map_children(&mut |c| {
+        names_in(c, out);
+        c.clone()
+    });
 }
 
 fn substitute(e: &Expr, given: &HashMap<String, Expr>) -> Expr {

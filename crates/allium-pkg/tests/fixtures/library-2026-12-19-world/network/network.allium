@@ -1,0 +1,109 @@
+-- LIBRARY network: sites, hosts that crash, what fails and recovers with them, and links that a partition can cut in either direction.
+
+library network
+
+type Site
+type Direction = forwards | backwards
+
+-- How a component went down (decided 2026-12-18 and 2026-12-19, A8): a clean stop, or a loss of power (unflushed writes
+-- lost). Restarting is separate: not every crashed component restarts. A crashed component's `on crash` receives it and
+-- may match on it.
+type Crash = stopped | lost-power
+
+-- The world (decided 2026-12-18, candidate C; group A, 2026-12-19). A machine is an identity in the world: where it is
+-- (`site`, `rack`), how often it may crash, and how it restarts. Its crash dial counts over the whole run; windows
+-- (`in-any`) wait for the time sketch. `restart := unknown` is the only restart dial for now: after a crash the machine
+-- may run again at any later step, or never. A machine promises no progress (A5).
+type Rack
+type Window = whole-run
+type Dial = at-most(n : Natural, w : Window)
+type Restart = unknown
+
+def most(d : Dial) : Natural =
+  match d
+    at-most(n, _) -> n
+  end
+
+-- A machine of the world, placed at a site on a rack, that crashes at most as its dial allows and may run again.
+component Machine(site : Site, rack : Rack, crashes : Dial, restart : Restart) satisfies Host(site)
+  state up : Boolean := true
+  state crashed : Natural := 0
+
+  -- By itself a machine only stops; a power cut on its rack takes it down with `lost-power`, outside its dial.
+  action crashes
+    how -> when up and how == stopped and crashed < most(crashes)
+           then up := false
+                crashed := crashed + 1
+           end
+  end
+
+  action recovers
+    () -> when not up
+          then up := true
+          end
+  end
+end
+
+-- Power cuts in the world: none, or cuts of the racks listed, at most as the dial allows. A cut takes down every
+-- machine on the rack in one step, each crashing with `lost-power`.
+type PowerCuts = no-cuts | cuts(racks : List(Rack), dial : Dial)
+
+-- A link of the world, from one site to another, losing at most as its dial allows: every queue it carries draws on one
+-- budget (A1: loss belongs to the path), kept by the tool. `queue(...) |> carried-by(link)` places a queue on it.
+component Link(from : Site, to : Site, loss : Dial)
+end
+
+-- Placement on a link: `queue(Request, capacity := bounded(8)) |> carried-by(world.desk-to-server)`. Read by the tool:
+-- the queue may lose any item it holds while the link's loss budget lasts.
+def carried-by(link : Link, member : Link) = member
+
+
+-- A site whose processes stop together. Its crash says how it went down (A8): `stopped` when it crashes by itself,
+-- `lost-power` when its rack loses power.
+contract Host(site : Site)
+  action crashes : Crash
+  action recovers
+
+  guarantee alternates :
+    <placeholder: crashes and recovers alternate, starting with crashes>
+end
+
+-- A component that can crash. Taking it on obliges a component to say what a crash does to it (every input is
+-- handled): a durable store loses nothing landed, a memory loses everything. The default failure (decided 2026-12-17,
+-- question 2): a component fails alone and stops cleanly (fail-stop); what fails together is said at the deployment.
+-- Every claim checked under the default rests on that simplification: no gray failure, no fail-slow, no pauses.
+-- A crash stops it (decided 2026-12-18, R2: a crash is not an instant restart): from then on it is on but not ready,
+-- takes no steps, and its inputs wait, until something starts it (`Recoverable`); without that, never.
+contract Crashable
+  on crash stops
+end
+
+-- A component that can come back after a crash (decided 2026-12-17, question 2: recovery is a library contract, not a
+-- magic `on recover`). It says what it holds when it comes back. It restarts by itself, once the machine it is placed
+-- to recover with runs again: eventually while that machine runs (decided 2026-12-19: no wall-clock promise; how soon
+-- is a service level for monitoring). The machine interferes from outside, delaying or preventing the restart.
+contract Recoverable
+  extends Crashable as c
+  on recover starts
+end
+
+-- A member placed on a host: it takes `crash` in the step its host crashes.
+component FailsWith(member : Crashable, host : Host)
+  on host.crashes
+    how -> member.crash(how)
+  end
+end
+
+-- A member that recovers with its host: once its host recovers, it may restart by itself (taking `recover`).
+component RecoversWith(member : Recoverable, host : Host)
+  on host.recovers
+    () -> member.recover
+  end
+end
+
+-- Placement at the deployment (decided 2026-12-16; spelling provisional): `DurableStore |> fails-with(desk-machine)`
+-- is the store, placed on `desk-machine`, so it crashes when the host does.
+def fails-with(host : Host, member : Crashable) = FailsWith(member := member, host := host)
+
+-- `DurableStore |> fails-with(desk-machine) |> recovers-with(desk-machine)`: the store also recovers with the host.
+def recovers-with(host : Host, member : Recoverable) = RecoversWith(member := member, host := host)

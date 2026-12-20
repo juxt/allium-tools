@@ -1,0 +1,61 @@
+-- The world record, smallest case (night item 32, 2026-12-19): two machines and a link, as one argument of the system.
+import network refer [Site, Rack, Machine, Link, Crashable, at-most, whole-run, unknown, fails-with]
+
+type World = world(sender-machine : Machine, receiver-machine : Machine, out-link : Link)
+
+contract Delivery(sent : Sequence(Event(Natural)), got : Sequence(Event(Natural)))
+  -- The second message arrives only after the first: no gap.
+  guarantee no-gap :
+    (got |> filter(1) |> count) <= (got |> filter(0) |> count)
+end
+
+component Sender(out : Outgoing(Natural)) satisfies Crashable
+  state n : Natural := 0
+
+  on crash
+    _ -> ()
+  end
+
+  action sends
+    () -> when n < 2
+          then out.send(n)
+               n := n + 1
+          end
+  end
+end
+
+component Receiver(inp : Incoming(Natural)) satisfies Crashable
+  on inp.receive
+    _ -> ()
+  end
+
+  on crash
+    _ -> ()
+  end
+end
+
+component System(world : World)
+  satisfies Delivery(sent := q.sent, got := q.received)
+
+  q = queue(Natural, capacity := bounded(2)) |> carried-by(world.out-link)
+  s = Sender(out := q) |> fails-with(world.sender-machine)
+  r = Receiver(inp := q) |> fails-with(world.receiver-machine)
+end
+
+given here  : Site
+given there : Site
+given rack-a : Rack
+given rack-b : Rack
+
+def ideal = world(
+  sender-machine   := Machine(here, rack := rack-a, crashes := at-most(0, whole-run), restart := unknown),
+  receiver-machine := Machine(there, rack := rack-b, crashes := at-most(1, whole-run), restart := unknown),
+  out-link         := Link(here, there, loss := at-most(0, whole-run)))
+
+def lossy(w : World) : World =
+  w |> with(out-link := w.out-link |> with(loss := at-most(1, whole-run)))
+
+@[check fast := 6]
+def production = System(world := ideal)
+
+-- (surface: 2026-12-19)

@@ -1,0 +1,47 @@
+-- One handler over a set of machines (night item 32, 2026-12-19): `on each(servers, s -> s.crashes)`, machines held as
+-- identities (A7), and a power cut that takes every machine on a rack down in one step with `lost-power`.
+import network refer [Site, Rack, Machine, Link, PowerCuts, Crash, at-most, whole-run, unknown, no-cuts, cuts]
+
+type World = world(a : Machine, b : Machine, c : Machine, power : PowerCuts)
+
+component Watcher(servers : Set(Machine))
+  state down(s : Machine) : Boolean := false
+  state powerless : Natural := 0
+
+  on each(servers, s -> s.crashes)
+    (s, how) -> down(s) := true
+                match how
+                  stopped    -> ()
+                  lost-power -> powerless := powerless + 1
+                end
+  end
+
+  on each(servers, s -> s.recovers)
+    s -> down(s) := false
+  end
+
+  -- At most one machine loses power at a time.
+  guarantee one-power-loss : powerless <= 1
+end
+
+component System(world : World)
+  watcher = Watcher(servers := [world.a, world.b, world.c])
+end
+
+given here   : Site
+given rack-a : Rack
+given rack-b : Rack
+
+def ideal = world(
+  a     := Machine(here, rack := rack-a, crashes := at-most(1, whole-run), restart := unknown),
+  b     := Machine(here, rack := rack-a, crashes := at-most(0, whole-run), restart := unknown),
+  c     := Machine(here, rack := rack-b, crashes := at-most(0, whole-run), restart := unknown),
+  power := no-cuts)
+
+def rack-a-loses-power(w : World) : World =
+  w |> with(power := cuts([rack-a], at-most(1, whole-run)))
+
+@[check fast := 4]
+def production = System(world := ideal)
+
+-- (surface: 2026-12-19)

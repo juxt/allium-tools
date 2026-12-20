@@ -1,0 +1,43 @@
+library kafka-3-7-1  version 7
+  made by     allium-tools branch kafka-v7, the explorer, 2026-12-19
+  written     by hand from the tool's ledgers (the tool writes no evidence record yet, and reads none)
+  check       replicas-check.allium (the model) and the tool fixture kafka-contract-check.allium (the description),
+              each with one producer writing each record once, one reader, three brokers that may crash and recover
+
+contract Kafka-3-7-1
+  assume enough-brokers             1 <= min-in-sync-replicas <= 3; proved by computation for each setting checked
+
+  (a) guarantees, on the contract's description          scope: 2 records, numbers up to 1, depth 10
+    nothing-invented                no violation within   acks=all, min 2, unclean off; also acks=1; also unclean on
+    answers-only-writes             no violation within   the same three settings
+    once-per-write                  no violation within   the same three settings
+    acknowledged-kept               no violation within   acks=all, min 2, unclean off (584,172 states, 2.5 s);
+                                                          unclean on, depth 14 (8,964,076 states, 25.8 s)
+                                    condition unmet, so nothing promised: acks=1 (proved by computation)
+
+  (b) Kafka-3-7-1-replicas against Kafka-3-7-1
+    every guarantee above           no violation within   the same settings and scope (410,261 states, 2.7 s);
+                                                          unclean on, depth 14 (6,248,945 states, 22.4 s)
+    the model refines the contract  NOT CHECKED: the tool has no trace inclusion yet; what is checked is that the
+                                    model keeps the contract's guarantees, not that every run of the model is a run of
+                                    the description
+
+  (c) documented failures reached (not promised; each a counter-claim that fails)
+                                                   description   model
+    refused (too few in sync)                      4 steps       4 steps
+    timed out                                      3 steps       3 steps
+    refused after append, then read                8 steps       9 steps
+    acks=1: acknowledged record lost on a new leader
+                                                   7 steps       9 steps
+    unclean election loses a committed record      12 steps      12 steps   (min-in-sync-replicas 1)
+    last in-sync broker loses power (KIP-966)      not reachable: no `lost-power` in the world yet
+
+  (d) what this evidence rests on
+    simplification   one partition
+    simplification   brokers equal replicas: three, named by the library (`first`, `second`, `third`)
+    simplification   the controller quorum stays up
+    simplification   a crash keeps what a broker wrote (fail-stop); no power loss
+    simplification   a follower that may diverge truncates to the high watermark (KIP-101 without leader epochs)
+    library          network 6: Host, CrashingHost    its record: none shipped
+    not checked (N8) the model matches Kafka 3.7.1 itself; sources: the 3.7 design and configuration pages,
+                     KIP-966, KIP-106

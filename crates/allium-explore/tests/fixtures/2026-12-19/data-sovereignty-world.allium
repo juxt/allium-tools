@@ -1,0 +1,470 @@
+-- Race-gallery specimen 14 (data sovereignty) with its world (night item 33, 2026-12-19): network 7's world record and
+-- Kafka-3-7-1 version 8, after `frontier/increments/kafka-v7-world/data-sovereignty-world.allium` with today's answers
+-- (`restart := unknown`, no `progress`, whole-run dials). Otherwise as the Kafka 7 copy (night item 7c):
+-- The custody trail and the escalation log are Kafka contracts on three brokers in Mumbai; the foreign custody trail on
+-- three brokers abroad. The hours logs are gone (D4): each processor hears its clock's hours on a queue, and the
+-- 24-hour claims count what it heard. India waits for Kafka's answer before it treats a part as stored. An auditor
+-- reads the Indian trail.
+import kafka-3-7-1 refer [Kafka-3-7-1, Settings, Acks, IsrChange, Answer, Refusal]
+import network refer [Site, Rack, Machine, Link, PowerCuts, Host, Crashable, at-most, whole-run, unknown, no-cuts, cuts,
+                      fails-with, carried-by]
+import store refer [RecordStore, DurableStore, TransactionalStore]
+import time refer [Clock, ReferenceClock, AgreeingClock]
+
+type Territory = india | abroad
+given territory(s : Site) : Territory
+
+type PaymentRef
+
+@[check fast := 1, thorough := 3]
+entity Payment(ref : PaymentRef)
+
+type Route = domestic | cross-border
+given route(p : Payment) : Route
+
+type Part = domestic-part | foreign-part
+-- The territory index (`Record(t : Territory)`) is left out: the tool does not read a type indexed by a value, and as a
+-- label it enforced nothing (F-1). Where a record may live is to come from its store (`RecordStore(india)`), open.
+type Record = record(p : Payment, part : Part)
+
+type Outcome     = settled | refused
+type Instruction = pay(p : Payment)
+type ToAbroad    = process(r : Record)
+type FromAbroad  = processed(p : Payment, o : Outcome) | deleted(p : Payment)
+type Custody     = holds(p : Payment, part : Part, t : Territory) | deletes(p : Payment, part : Part, t : Territory)
+type Escalation  = overdue(p : Payment)
+type Hour        = tick
+
+def parts-of(p : Payment) : Sequence(Part) =
+  match route(p)
+    domestic     -> [domestic-part]
+    cross-border -> [domestic-part, foreign-part]
+  end
+
+def payments-routed(h : Sequence(Event(Instruction)), r : Route) : Sequence(Payment) =
+  h |> map(pay(p) -> p)
+    |> filter(p -> route(p) == r)
+
+def foreign-view(h : Sequence(Event(ToAbroad))) : Sequence(Record) =
+  h |> map(process(r) -> r)
+
+contract IndianOperator(
+  arrived     : Sequence(Event(Instruction)),
+  sent-abroad : Sequence(Event(ToAbroad)),
+  heard       : Sequence(Event(FromAbroad)),
+  custody     : Sequence(Event(Custody)),
+  kept        : Sequence(Event(Answer(Custody))),
+  escalations : Sequence(Event(Escalation)),
+  hours       : Sequence(Event(Hour)))
+
+  -- On what India sends to its trail: bound to what Kafka acknowledged, it would be a response claim needing a bound.
+  guarantee entire-data-in-india :
+    arrived |> all(a -> match a
+      pay(p) -> custody |> contains(c -> match c
+                                           holds(x, y, t)   -> x == p and y == domestic-part and t == india
+                                           deletes(_, _, _) -> false
+                                         end)
+                and (route(p) == domestic
+                       or custody |> contains(c -> match c
+                                                     holds(x, y, t)   -> x == p and y == foreign-part and t == india
+                                                     deletes(_, _, _) -> false
+                                                   end))
+    end)
+
+  -- On what Kafka acknowledged: every part India sends abroad, its trail acknowledged it holds. Read at the end of the
+  -- run, not "before": the tool reads no merge nested inside a claim over the same merge (F-9).
+  guarantee stored-in-india-before-sent :
+    sent-abroad |> all(e -> match e
+      process(r) -> kept |> contains(k -> match k
+                      acknowledged(holds(x, y, t)) -> x == r.p and y == r.part and t == india
+                      _                            -> false
+                    end)
+    end)
+
+  guarantee brought-back-or-escalated :
+    Payment |> all(p -> merge([sent-abroad, heard, escalations, hours])
+      |> responds(
+           e -> match e
+                  process(r) -> r.p == p
+                  _          -> false
+                end,
+           e -> match e
+                  processed(x, _) -> x == p
+                  overdue(x)      -> x == p
+                  _               -> false
+                end,
+           within(hours, 24)))
+
+  guarantee deletion-confirmed-or-escalated :
+    Payment |> all(p -> route(p) == cross-border or merge([sent-abroad, heard, escalations, hours])
+      |> responds(
+           e -> match e
+                  process(r) -> r.p == p
+                  _          -> false
+                end,
+           e -> match e
+                  deleted(x) -> x == p
+                  overdue(x) -> x == p
+                  _          -> false
+                end,
+           within(hours, 24)))
+end
+
+contract ForeignSite(
+  received : Sequence(Event(ToAbroad)),
+  custody  : Sequence(Event(Custody)),
+  hours    : Sequence(Event(Hour)))
+
+  guarantee domestic-copies-deleted-within-24-hours :
+    Payment |> all(p -> route(p) == cross-border or merge([custody, hours])
+      |> responds(
+           e -> match e
+                  holds(x, _, t) -> x == p and t == abroad
+                  _              -> false
+                end,
+           e -> match e
+                  deletes(x, _, t) -> x == p and t == abroad
+                  _                -> false
+                end,
+           within(hours, 24)))
+end
+
+-- The trail has no holes: every acknowledged custody record before one the auditor was handed was handed too. Both
+-- histories are the Indian trail's own, so they share its order.
+contract AuditableTrail(answers : Sequence(Event(Answer(Custody))), handed : Sequence(Event(Custody)))
+  guarantee trail-complete :
+    answers |> all(later -> match later
+      acknowledged(y) -> not (handed |> contains(h -> h == y))
+                           or (answers |> take-before(later) |> all(earlier -> match earlier
+                                 acknowledged(x) -> handed |> contains(h -> h == x)
+                                 _               -> true
+                               end))
+      _               -> true
+    end)
+end
+
+contract DomesticStaysHome(
+  instructed  : Sequence(Event(Instruction)),
+  seen-abroad : Sequence(Event(ToAbroad)))
+
+  -- For any two runs, a third with the first's cross-border instructions, the second's domestic ones and the first's
+  -- foreign view (a claim over three runs, which the tool does not read yet).
+  guarantee foreign-view-independent-of-domestic :
+    <placeholder: Run(Self) |> all(r1 -> Run(Self) |> all(r2 -> Run(Self) |> any(r3 ->
+      payments-routed(r3.instructed, cross-border) == payments-routed(r1.instructed, cross-border)
+        and payments-routed(r3.instructed, domestic) == payments-routed(r2.instructed, domestic)
+        and foreign-view(r3.seen-abroad) == foreign-view(r1.seen-abroad))))>
+end
+
+type Routing = cross-border-only | everything
+
+def goes-abroad(r : Routing, p : Payment) : Boolean =
+  match r
+    cross-border-only -> route(p) == cross-border
+    everything        -> true
+  end
+
+component Customers(instructions : Outgoing(Instruction))
+  action instruct
+    p -> then instructions.send(pay(p))
+         end
+  end
+end
+
+-- A clock's hours, heard on a queue: the frame the 24-hour claims count.
+component Hours(clock : Clock, hours : Outgoing(Hour))
+  on clock.ticks
+    () -> hours.send(tick)
+  end
+
+  on clock.reads
+    _ -> ()
+  end
+end
+
+component Auditor(trail : Incoming(Custody))
+  on trail.receive
+    _ -> ()
+  end
+end
+
+-- The in-sync changes of a Kafka cluster, read by nobody in this design.
+component Unwatched(isr : Incoming(IsrChange))
+  on isr.receive
+    _ -> ()
+  end
+end
+
+component IndianProcessor(
+  instructions       : Incoming(Instruction),
+  to-abroad          : Outgoing(ToAbroad),
+  from-abroad        : Incoming(FromAbroad),
+  hours              : Incoming(Hour),
+  vault              : RecordStore,
+  routing            : Routing,
+  custody            : Outgoing(Custody),
+  custody-answers    : Incoming(Answer(Custody)),
+  escalations        : Outgoing(Escalation),
+  escalation-answers : Incoming(Answer(Escalation)))
+  satisfies IndianOperator(
+    arrived     := instructions.received,
+    sent-abroad := to-abroad.sent,
+    heard       := from-abroad.received,
+    custody     := custody.sent,
+    kept        := custody-answers.received,
+    escalations := escalations.sent,
+    hours       := hours.received),
+    Crashable
+
+  state vault.kept(p : Payment, part : Part) : Record? := none
+  state vault.stored(p : Payment, part : Part) : Boolean := false
+  state vault.abroad-since(p : Payment) : Natural? := none
+  state vault.back(p : Payment) : Outcome? := none
+  state vault.confirmed-deleted(p : Payment) : Boolean := false
+  state vault.hour : Natural := 0
+
+  resolved(p : Payment) : Boolean =
+    back(p) != none and (route(p) == cross-border or confirmed-deleted(p))
+
+  on instructions.receive
+    pay(p) ->
+      kept(p, domestic-part) := some(record(p, domestic-part))
+      custody.send(holds(p, domestic-part, india))
+      match route(p)
+        cross-border -> kept(p, foreign-part) := some(record(p, foreign-part))
+                        custody.send(holds(p, foreign-part, india))
+        domestic     -> ()
+      end
+  end
+
+  -- A part counts as stored once the trail acknowledges it; then the payment goes abroad. A refusal or a time-out is
+  -- sent again, at once (no back-off).
+  on custody-answers.receive
+    acknowledged(holds(p, part, _)) ->
+      stored(p, part) := true
+      match goes-abroad(routing, p) and stored(p, domestic-part) and (route(p) == domestic or stored(p, foreign-part))
+        true  -> to-abroad.send(process(record(p, domestic-part)))
+                 abroad-since(p) := some(hour)
+        false -> ()
+      end
+    acknowledged(deletes(_, _, _)) -> ()
+    refused(c, _) -> custody.send(c)
+    timed-out(c)  -> custody.send(c)
+  end
+
+  on from-abroad.receive
+    processed(p, o) ->
+      back(p) := some(o)
+      match resolved(p)
+        true  -> abroad-since(p) := none
+        false -> ()
+      end
+    deleted(p) ->
+      confirmed-deleted(p) := true
+      match resolved(p)
+        true  -> abroad-since(p) := none
+        false -> ()
+      end
+  end
+
+  on hours.receive
+    tick -> hour := hour + 1
+  end
+
+  -- Escalation is a step of its own, per payment, once 24 hours have passed (the tool reads no send under `iter`).
+  action escalates
+    p -> when abroad-since(p) |> any(t -> hour >= t + 24) and not resolved(p)
+         then escalations.send(overdue(p))
+              abroad-since(p) := none
+         end
+  end
+
+  on escalation-answers.receive
+    acknowledged(_) -> ()
+    refused(e, _)   -> escalations.send(e)
+    timed-out(e)    -> escalations.send(e)
+  end
+
+  -- A crash loses nothing here: the processor's state is placed in `vault`, which says what a crash does to it.
+  on crash
+    () -> ()
+  end
+end
+
+component ForeignProcessor(
+  to-abroad       : Incoming(ToAbroad),
+  from-abroad     : Outgoing(FromAbroad),
+  hours           : Incoming(Hour),
+  cache           : RecordStore,
+  custody         : Outgoing(Custody),
+  custody-answers : Incoming(Answer(Custody)))
+  satisfies ForeignSite(
+    received := to-abroad.received,
+    custody  := custody.sent,
+    hours    := hours.received),
+    Crashable
+
+  state cache.copy(p : Payment) : Record? := none
+  state cache.done-at(p : Payment) : Natural? := none
+  state cache.hour : Natural := 0
+
+  on to-abroad.receive
+    process(r) ->
+      copy(r.p) := some(r)
+      custody.send(holds(r.p, r.part, abroad))
+      from-abroad.send(processed(r.p, settled))
+      match route(r.p)
+        domestic     -> done-at(r.p) := some(hour)
+        cross-border -> ()
+      end
+  end
+
+  on hours.receive
+    tick -> hour := hour + 1
+  end
+
+  -- Deletion is a step of its own, per payment, once 23 hours have passed (the tool reads no send under `iter`).
+  action deletes-copy
+    p -> when done-at(p) |> any(t -> hour >= t + 23)
+         then copy(p) := none
+              done-at(p) := none
+              custody.send(deletes(p, domestic-part, abroad))
+              from-abroad.send(deleted(p))
+         end
+  end
+
+  on custody-answers.receive
+    acknowledged(_) -> ()
+    refused(c, _)   -> custody.send(c)
+    timed-out(c)    -> custody.send(c)
+  end
+
+  -- A crash loses nothing here: the processor's state is placed in `cache`, which says what a crash does to it.
+  on crash
+    () -> ()
+  end
+end
+
+type World = world(
+  india-machine   : Machine,
+  foreign-machine : Machine,
+  mumbai-b1       : Machine,
+  mumbai-b2       : Machine,
+  mumbai-b3       : Machine,
+  abroad-b1       : Machine,
+  abroad-b2       : Machine,
+  abroad-b3       : Machine,
+  to-abroad       : Link,
+  from-abroad     : Link,
+  power           : PowerCuts)
+
+component PaymentNetwork(
+  world           : World,
+  india-clock     : Clock,
+  foreign-clock   : Clock,
+  routing         : Routing,
+  kafka           : Settings)
+  satisfies DomesticStaysHome(
+    instructed  := instructions.sent,
+    seen-abroad := to-abroad.received),
+    AuditableTrail(
+      answers      := custody-answers.sent,
+      handed       := trail.sent)
+
+  instructions       = queue(Instruction, capacity := bounded(2))
+  to-abroad          = queue(ToAbroad, capacity := bounded(2)) |> carried-by(world.to-abroad)
+  from-abroad        = queue(FromAbroad, capacity := bounded(2)) |> carried-by(world.from-abroad)
+  vault              = TransactionalStore |> fails-with(world.india-machine)
+  cache              = TransactionalStore |> fails-with(world.foreign-machine)
+  india-hours        = queue(Hour, capacity := bounded(1))
+  foreign-hours      = queue(Hour, capacity := bounded(1))
+  custody            = queue(Custody, capacity := bounded(2))
+  custody-answers    = queue(Answer(Custody), capacity := bounded(2))
+  trail              = queue(Custody, capacity := bounded(2))
+  india-isr          = queue(IsrChange, capacity := bounded(3))
+  escalations        = queue(Escalation, capacity := bounded(2))
+  escalation-answers = queue(Answer(Escalation), capacity := bounded(2))
+  escalation-reads   = queue(Escalation, capacity := bounded(2))
+  escalation-isr     = queue(IsrChange, capacity := bounded(3))
+  abroad-custody     = queue(Custody, capacity := bounded(2))
+  abroad-answers     = queue(Answer(Custody), capacity := bounded(2))
+  abroad-reads       = queue(Custody, capacity := bounded(2))
+  abroad-isr         = queue(IsrChange, capacity := bounded(3))
+
+  india-trail    = Kafka-3-7-1(Entry := Custody, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
+                               third-broker := world.mumbai-b3, settings := kafka, writes := custody,
+                               answers := custody-answers, reads := trail, isr := india-isr)
+  escalation-log = Kafka-3-7-1(Entry := Escalation, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
+                               third-broker := world.mumbai-b3, settings := kafka, writes := escalations,
+                               answers := escalation-answers, reads := escalation-reads, isr := escalation-isr)
+  abroad-trail   = Kafka-3-7-1(Entry := Custody, first-broker := world.abroad-b1, second-broker := world.abroad-b2,
+                               third-broker := world.abroad-b3, settings := kafka, writes := abroad-custody,
+                               answers := abroad-answers, reads := abroad-reads, isr := abroad-isr)
+
+  customers      = Customers(instructions := instructions)
+  india-ticks    = Hours(clock := india-clock, hours := india-hours)
+  foreign-ticks  = Hours(clock := foreign-clock, hours := foreign-hours)
+  auditor        = Auditor(trail := trail)
+  escalation-reader = Auditor(trail := escalation-reads)
+  abroad-reader  = Auditor(trail := abroad-reads)
+  india-isr-log  = Unwatched(isr := india-isr)
+  escalation-isr-log = Unwatched(isr := escalation-isr)
+  abroad-isr-log = Unwatched(isr := abroad-isr)
+  india          = IndianProcessor(instructions := instructions, to-abroad := to-abroad, from-abroad := from-abroad,
+                                   hours := india-hours, vault := vault, routing := routing, custody := custody,
+                                   custody-answers := custody-answers, escalations := escalations,
+                                   escalation-answers := escalation-answers) |> fails-with(world.india-machine)
+  foreign        = ForeignProcessor(to-abroad := to-abroad, from-abroad := from-abroad, hours := foreign-hours,
+                                    cache := cache, custody := abroad-custody,
+                                    custody-answers := abroad-answers) |> fails-with(world.foreign-machine)
+end
+
+given mumbai   : Site
+given overseas : Site
+
+assume mumbai-is-in-india : territory(mumbai) == india
+assume overseas-is-abroad : territory(overseas) == abroad
+
+given rack-a : Rack
+given rack-b : Rack
+given rack-c : Rack
+given rack-x : Rack
+given rack-y : Rack
+given rack-z : Rack
+
+def ist = ReferenceClock
+
+def mumbai-kafka = settings(acks := all-in-sync, min-in-sync-replicas := 2, unclean-leader-election-enabled := false,
+                            idempotent := true)
+
+-- A recipe: each call is a fresh machine (decided 2026-12-18).
+def steady(s : Site, r : Rack) : Machine =
+  Machine(s, rack := r, crashes := at-most(0, whole-run), restart := unknown)
+
+def ideal = world(
+  india-machine   := steady(mumbai, rack-a) |> with(crashes := at-most(1, whole-run)),
+  foreign-machine := steady(overseas, rack-x) |> with(crashes := at-most(1, whole-run)),
+  mumbai-b1       := steady(mumbai, rack-a),
+  mumbai-b2       := steady(mumbai, rack-b),
+  mumbai-b3       := steady(mumbai, rack-c),
+  abroad-b1       := steady(overseas, rack-x),
+  abroad-b2       := steady(overseas, rack-y),
+  abroad-b3       := steady(overseas, rack-z),
+  to-abroad       := Link(mumbai, overseas, loss := at-most(0, whole-run)),
+  from-abroad     := Link(overseas, mumbai, loss := at-most(0, whole-run)),
+  power           := no-cuts)
+
+-- India's rack loses power once: `india-machine` and `mumbai-b1` go down together, with `lost-power` (run K1).
+def rack-a-loses-power(w : World) : World =
+  w |> with(power := cuts([rack-a], at-most(1, whole-run)))
+
+-- The quick scope (`fast`): one payment, five steps, as the Kafka 7 copy.
+@[check fast := 5, thorough := 40]
+def production = PaymentNetwork(
+  world         := ideal,
+  india-clock   := ist,
+  foreign-clock := AgreeingClock(reference := ist),
+  routing       := everything,
+  kafka         := mumbai-kafka)
+
+-- (surface: 2026-12-19)

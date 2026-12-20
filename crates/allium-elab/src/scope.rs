@@ -127,7 +127,7 @@ pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
     // A library function whose body applies a component (`def fails-with(host, member) =
     // FailsWith(...)`) places its last argument, the value piped in (2026-12-17): its value is
     // that argument, placed.
-    let placers: HashSet<String> = libs
+    let mut placers: HashSet<String> = libs
         .iter()
         .flat_map(|l| l.spec.items.iter())
         .filter_map(|i| match i {
@@ -135,6 +135,9 @@ pub fn instances_by_type(spec: &mut Spec, libs: &[LibraryFile]) {
             _ => None,
         })
         .collect();
+    // `queue(...) |> carried-by(world.link)` (network 7, 2026-12-19): the queue, carried by a link;
+    // read by the composition, not through a component the library applies.
+    placers.insert("carried-by".to_string());
     fn component_valued(e: &Expr, components: &HashSet<String>, top: &HashMap<String, Expr>, local: &HashSet<String>, placers: &HashSet<String>, depth: usize) -> bool {
         if depth > 16 {
             return false;
@@ -587,6 +590,13 @@ impl Checker<'_> {
         let frame = self.frames.last_mut().expect("a scope");
         if let Some(prev) = frame.iter().find(|b| b.name == n.text) {
             let (pl, pc, pw) = (prev.span.line, prev.span.column, prev.what.clone());
+            // Provisional (world record, 2026-12-19; open question for the authority): a machine's
+            // dial and its event share a name in the written forms, `Machine(..., crashes :=
+            // at-most(1, whole-run))` beside `machine.crashes`. A parameter and an action may share
+            // a name: bare, it is the parameter; the action is reached as `x.crashes` from outside.
+            if pw.starts_with("a parameter of") && what.starts_with("action") {
+                return;
+            }
             self.error(n.span, format!("`{}` is declared twice in one scope: as {pw} at {pl}:{pc}, and as {what} here; a name means one thing in a scope", n.text));
             return;
         }

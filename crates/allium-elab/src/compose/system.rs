@@ -768,6 +768,14 @@ struct Design<'a> {
     lost_with: Vec<(String, String)>,
     /// Opt-in restart bounds (2026-12-18).
     restart_bounds: Vec<RestartBound>,
+    /// Queues placed on a link of the world (`queue(...) |> carried-by(world.out-link)`, decided
+    /// 2026-12-19, A1): queue, link.
+    carried: Vec<(String, String)>,
+    /// The deployment's call of the composition, where the world's power cuts are read.
+    top: Option<&'a Expr>,
+    /// Machines held as identities (`brokers := [world.mumbai-b1, ...]`, A7, 2026-12-19): each is a
+    /// value of the type `Machine` in the flat spec.
+    identities: BTreeSet<String>,
     /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
     /// of `Crashable`): taken only where something wires them, never on their own.
     own_inputs: Vec<(String, String, Action)>,
@@ -947,6 +955,9 @@ impl<'a> Design<'a> {
             stoppable: BTreeSet::new(),
             lost_with: Vec::new(),
             restart_bounds: Vec::new(),
+            carried: Vec::new(),
+            top: None,
+            identities: BTreeSet::new(),
             own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
             merges: Vec::new(),
@@ -1057,6 +1068,7 @@ impl<'a> Design<'a> {
     }
 
     fn run(&mut self, call: &'a Expr) {
+        self.top = Some(call);
         self.instantiate(call);
         if !self.errors.is_empty() {
             return;
@@ -1095,6 +1107,8 @@ impl<'a> Design<'a> {
             return;
         }
         self.events();
+        self.power_cuts();
+        self.identity_type();
         self.store_steps();
         self.failure_domains();
         self.kept_logs();
@@ -1357,7 +1371,8 @@ impl<'a> Design<'a> {
         let decl = format!("component `{}`", comp.name.text);
         self.contracts.extend(comp.satisfies.iter().map(|s| s.name.text.clone()));
         // Inside a composite, the names of its parameters are what they are bound to.
-        self.env.push(if depth == 0 { BTreeMap::new() } else { args.clone() });
+        // At the top, only its value parameters (a world record, 2026-12-19): `world.desk-machine`.
+        self.env.push(if depth == 0 { args.iter().filter(|(_, b)| matches!(b, Bound::Value(_))).map(|(k, b)| (k.clone(), b.clone())).collect() } else { args.clone() });
         // The providers it binds itself (`requests = Queue(Debit, capacity: 8, full: block)`, or a
         // component of this spec with no header, `detector-a = AnyTimeSuspicion`), instantiated as a
         // deployment's are, so the components it holds can be given them by name.
@@ -1366,7 +1381,9 @@ impl<'a> Design<'a> {
         for m in &comp.members {
             let Member::Instance(i) = m else { continue };
             let (chain, member) = self.placements(&i.call);
-            let Some(head) = head_name(member) else { continue };
+            // `queue(...) |> carried-by(world.link)`: the queue, carried (2026-12-19).
+            let carried_of = carried_parts(member).map(|(q, _)| q);
+            let Some(head) = head_name(carried_of.unwrap_or(member)) else { continue };
             let provider = match self.local.get(head) {
                 Some(c) => c.params.is_none() && !Self::is_composite(c),
                 // A library component held by the composition the deployment calls is a provider,
@@ -1421,6 +1438,9 @@ impl<'a> Design<'a> {
                     // `PaymentDesk(...) |> fails-with(desk-host) |> recovers-with(desk-host)`: the
                     // component, placed (each placement in turn).
                     let (placed, call) = self.placements(&i.call);
+                    if siblings.contains_key(&i.name.text) {
+                        continue;
+                    }
                     let Some(head) = head_name(call) else {
                         self.error(i.span, &decl, format!("`{} = ...`: expected a component called with its parameters", i.name.text));
                         continue;
@@ -1463,6 +1483,20 @@ impl<'a> Design<'a> {
                         let b = match &a.value.kind {
                             ExprKind::Name(n) if args.contains_key(n) => args[n].clone(),
                             ExprKind::Name(n) if siblings.contains_key(n) => siblings[n].clone(),
+                            // `first-broker := world.mumbai-b1`: a machine or link of the world record.
+                            ExprKind::Field { target, field } if self.world_field(target, field).is_some() => {
+                                match self.resolve(&a.value, &format!("{name}.{}", p.name.text), &format!("{name}.{}", p.name.text), &decl) {
+                                    Some(b) => b,
+                                    None => continue,
+                                }
+                            }
+                            // `servers := [world.a, world.b]`: machines of the world, as identities (A7).
+                            ExprKind::Apply { function, args: xs } if head_name(function) == Some("$list") && !xs.is_empty() && xs.iter().all(|x| self.names_machine(&x.value)) => {
+                                match self.resolve(&a.value, &format!("{name}.{}", p.name.text), &format!("{name}.{}", p.name.text), &decl) {
+                                    Some(b) => b,
+                                    None => continue,
+                                }
+                            }
                             ExprKind::Placeholder(t) => Bound::Placeholder(t.clone()),
                             ExprKind::Name(n) if p.ty.as_ref().is_some_and(|t| t.name.text == "Type") => Bound::Type(n.clone()),
                             ExprKind::Apply { .. } if p.ty.as_ref().is_some_and(|t| t.name.text == "Type") => Bound::Type(self.applied_type_in(&a.value, args)),
@@ -1623,6 +1657,70 @@ impl<'a> Design<'a> {
                 }
                 Some(b)
             }
+            // `queue(...) |> carried-by(world.out-link)`: the queue, carried by a link of the world,
+            // which may lose items within the link's one loss budget (A1: loss belongs to the path).
+            _ if carried_parts(e).is_some() => {
+                let (left, link) = carried_parts(e).unwrap();
+                let q = self.resolve(left, path, inst_name, decl)?;
+                let Bound::Inst(qn) = &q else {
+                    self.error(left.span, decl, format!("`{}`: only a queue is carried by a link", printer::expr(left)));
+                    return None;
+                };
+                if !self.is_core_queue(qn) {
+                    self.error(left.span, decl, format!("`{}`: only a queue (`queue(T, capacity := ...)`) is carried by a link", printer::expr(left)));
+                    return None;
+                }
+                let l = self.resolve(link, &format!("{path}.carrier"), &format!("{inst_name}.carrier"), decl)?;
+                match &l {
+                    Bound::Inst(ln) if self.instances[ln].comp.name.text == "Link" => {
+                        if let Some((_, other)) = self.carried.iter().find(|(x, _)| x == qn) {
+                            if other != ln {
+                                self.error(e.span, decl, format!("`{qn}` is carried by `{other}` and by `{ln}`; a queue is carried by one link"));
+                                return None;
+                            }
+                        } else {
+                            self.carried.push((qn.clone(), ln.clone()));
+                        }
+                    }
+                    _ => {
+                        self.error(link.span, decl, format!("`{}`: a queue is carried by a link of the world (`Link(from, to, loss := ...)`)", printer::expr(link)));
+                        return None;
+                    }
+                }
+                Some(q)
+            }
+            // A field of a world record (decided 2026-12-18, candidate C; group A, 2026-12-19):
+            // `world.desk-machine`. The instance is named by its field, so every mention of it
+            // is the same machine; a field that names a definition is that definition's instance.
+            ExprKind::Field { target, field } if self.world_field(target, field).is_some() => {
+                let v: &'a Expr = Box::leak(Box::new(self.world_field(target, field).unwrap()));
+                let inst = if matches!(v.kind, ExprKind::Name(_)) { inst_name.to_string() } else { self.world_inst_name(target, field) };
+                self.resolve(v, &format!("{path}.{field}"), &inst, decl)
+            }
+            // `w.server-machine |> with(restart := unknown)`: the same thing with another setting
+            // (A3: `with` changes settings, never identity).
+            _ if with_parts(e).is_some() => {
+                let v: &'a Expr = Box::leak(Box::new(self.world_value(e, 0)));
+                if with_parts(v).is_some() {
+                    self.error(e.span, decl, format!("`{}`: `with` copies a record or a component's settings, and `{}` is neither", printer::expr(e), printer::expr(v)));
+                    return None;
+                }
+                self.resolve(v, path, inst_name, decl)
+            }
+            // `[world.mumbai-b1, world.mumbai-b2, world.mumbai-b3]`: a set of machines of the world,
+            // held as identities (A7, 2026-12-19; `Set(Machine)`).
+            ExprKind::Apply { function, args } if head_name(function) == Some("$list") && !args.is_empty() && args.iter().all(|a| self.names_machine(&a.value)) => {
+                let mut names = Vec::new();
+                for (k, a) in args.iter().enumerate() {
+                    match self.resolve(&a.value, &format!("{path}.{k}"), &format!("{inst_name}.{k}"), decl)? {
+                        Bound::Inst(n) => names.push(n),
+                        _ => return Some(Bound::Value(e.clone())),
+                    }
+                }
+                self.identities.extend(names.iter().cloned());
+                let list = Expr { kind: ExprKind::Apply { function: function.clone(), args: names.iter().map(|n| Arg { label: None, value: name_e(n, e.span) }).collect() }, span: e.span };
+                Some(Bound::Value(list))
+            }
             // Inside a composite, one of its parameters: what it is bound to.
             ExprKind::Name(n) if self.env.last().is_some_and(|env| env.contains_key(n)) => self.env.last().unwrap().get(n).cloned(),
             ExprKind::Name(n) if self.binds.iter().any(|(b, _, _)| &b.text == n) => {
@@ -1748,6 +1846,82 @@ impl<'a> Design<'a> {
 
     /// Every placement of a chain (`X |> fails-with(h) |> recovers-with(h)`), outermost first, and
     /// the value placed.
+    /// A world value written out: a definition's body for its name, a record field for a field,
+    /// and `with` applied. Anything else as it is.
+    fn world_value(&self, e: &Expr, depth: usize) -> Expr {
+        if depth > 32 {
+            return e.clone();
+        }
+        match &e.kind {
+            ExprKind::Name(n) => {
+                if let Some(Bound::Value(v)) = self.env.last().and_then(|env| env.get(n)) {
+                    return self.world_value(&v.clone(), depth + 1);
+                }
+                match self.binds.iter().find(|(b, alts, _)| &b.text == n && alts.len() == 1) {
+                    Some((_, alts, _)) => self.world_value(&alts[0], depth + 1),
+                    None => e.clone(),
+                }
+            }
+            ExprKind::Field { target, field } => match self.world_field(target, field) {
+                Some(v) => self.world_value(&v, depth + 1),
+                None => e.clone(),
+            },
+            _ if with_parts(e).is_some() => {
+                let (left, changes) = with_parts(e).unwrap();
+                let base = self.world_value(left, depth + 1);
+                match &base.kind {
+                    ExprKind::Apply { function, args } => {
+                        let mut args = args.clone();
+                        for c in changes {
+                            let Some(l) = &c.label else { return e.clone() };
+                            match args.iter_mut().find(|a| a.label.as_ref() == Some(l)) {
+                                Some(a) => a.value = c.value.clone(),
+                                None => args.push((*c).clone()),
+                            }
+                        }
+                        Expr { kind: ExprKind::Apply { function: function.clone(), args }, span: base.span }
+                    }
+                    _ => e.clone(),
+                }
+            }
+            _ => e.clone(),
+        }
+    }
+
+    /// The name of the instance a world field stands for: the field's own name, unless the
+    /// composition already uses it for something else (`to-abroad` the queue and `world.to-abroad`
+    /// the link), then the field under the record's name (`world/to-abroad`).
+    fn world_inst_name(&self, target: &Expr, field: &str) -> String {
+        let clash = self.comp.members.iter().any(|m| matches!(m, Member::Instance(i) if i.name.text == field))
+            || self.comp.header().iter().any(|p| p.name.text == field)
+            || self.binds.iter().any(|(b, _, _)| b.text == field);
+        if !clash {
+            return field.to_string();
+        }
+        match &target.kind {
+            ExprKind::Name(n) => format!("{n}/{field}"),
+            _ => format!("world/{field}"),
+        }
+    }
+
+    /// Does `e` name a machine of the world (`world.mumbai-b1`)?
+    fn names_machine(&self, e: &Expr) -> bool {
+        let v = self.world_value(e, 0);
+        matches!(e.kind, ExprKind::Field { .. }) && head_name(&v) == Some("Machine")
+    }
+
+    /// The expression a world record gives field `field`, when `target` is a record written with
+    /// its fields named.
+    fn world_field(&self, target: &Expr, field: &str) -> Option<Expr> {
+        let v = self.world_value(target, 0);
+        let ExprKind::Apply { function, args } = &v.kind else { return None };
+        let ctor = head_name(function)?;
+        if self.component(ctor).is_some() {
+            return None;
+        }
+        args.iter().find(|a| a.label.as_deref() == Some(field)).map(|a| a.value.clone())
+    }
+
     fn placements(&self, e: &'a Expr) -> (Vec<Placed<'a>>, &'a Expr) {
         let mut out = Vec::new();
         let mut cur = e;
@@ -1772,12 +1946,16 @@ impl<'a> Design<'a> {
                     },
                     _ => return None,
                 };
+                // `carried-by` places a queue on a link, read in `resolve`.
+                if f == "carried-by" {
+                    return None;
+                }
                 let def = lib.defs.get(f).copied()?;
                 Some(Placed { member: left, def, args })
             }
             ExprKind::Apply { function, args } => {
                 let ExprKind::Name(f) = &function.kind else { return None };
-                if self.component(f).is_some() {
+                if self.component(f).is_some() || f == "carried-by" {
                     return None;
                 }
                 let def = lib.defs.get(f).copied()?;
@@ -1884,6 +2062,25 @@ impl<'a> Design<'a> {
                 HostCtx::Deployment { path } => self.resolve(host_e, &format!("{path}.{f}"), &printer::expr(host_e), decl),
                 HostCtx::Composition { args, siblings } => match &host_e.kind {
                     ExprKind::Name(n) => args.get(n).or(siblings.get(n)).cloned(),
+                    // `fails-with(world.desk-machine)`: a machine of the world record the
+                    // composition is given (2026-12-19), named by its field.
+                    ExprKind::Field { target, field } => match &target.kind {
+                        ExprKind::Name(n) => match args.get(n) {
+                            Some(Bound::Value(v)) => {
+                                let v = v.clone();
+                                match self.world_field(&v, field) {
+                                    Some(fe) => {
+                                        let fe: &'a Expr = Box::leak(Box::new(fe));
+                                        let inst = if let ExprKind::Name(m) = &fe.kind { m.clone() } else { self.world_inst_name(target, field) };
+                                        self.resolve(fe, &format!("{n}.{field}"), &inst, decl)
+                                    }
+                                    None => None,
+                                }
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    },
                     _ => None,
                 },
             };
@@ -2076,6 +2273,46 @@ impl<'a> Design<'a> {
                         self.basis.design_placeholders.push(why);
                         continue;
                     }
+                }
+                // `on each(brokers, b -> b.crashes)`: one handler per machine of the set, the
+                // element bound by the arms' first part (decided 2026-12-18, candidate B;
+                // provisional), joined with that machine's event as `FailsWith` joins one host's.
+                if let Some((set_x, binder, y, rest)) = each_form(on) {
+                    let elems: Vec<String> = match inst.args.get(&set_x) {
+                        Some(Bound::Value(list)) => match &list.kind {
+                            ExprKind::Apply { function, args } if head_name(function) == Some("$list") => args.iter().filter_map(|a| match &a.value.kind {
+                                ExprKind::Name(n) if self.identities.contains(n) => Some(n.clone()),
+                                _ => None,
+                            }).collect(),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    if elems.is_empty() {
+                        self.error(a.span, &decl, format!("`on each({set_x}, ...)`: `{set_x}` is not a set of machines of the world `{cname}` is given (`{set_x} := [world.m1, world.m2]`)"));
+                        continue;
+                    }
+                    for m in elems {
+                        let px = format!("{set_x}#{m}");
+                        if let Some(i) = self.instances.get_mut(&u) {
+                            i.args.insert(px.clone(), Bound::Inst(m.clone()));
+                        }
+                        let id = name_e(&m, on.span);
+                        let sub = |n: &str| (binder.as_deref() == Some(n)).then(|| id.clone());
+                        let effects = a.effects.as_ref().map(|es| es.iter().map(|e| self.subst_effect(e, &mut Vec::new(), &sub)).collect());
+                        let mut params: Vec<Param> = a.params.iter().filter(|p| Some(p.name.text.as_str()) != binder.as_deref() && !self.is_constructor(&p.name.text)).cloned().collect();
+                        let pats: Vec<Expr> = rest.iter().map(|p| self.name_wildcards(p, &mut params, &mut fresh)).collect();
+                        let call = Expr {
+                            kind: ExprKind::Apply {
+                                function: Box::new(ex(ExprKind::Field { target: Box::new(name_e(&px, on.span)), field: y.clone() }, on.span)),
+                                args: pats.into_iter().map(|v| Arg { label: None, value: v }).collect(),
+                            },
+                            span: on.span,
+                        };
+                        let action = Action { name: nm(&format!("{px}.{y}"), a.name.span), params, on: Some(call), effects, ..a.clone() };
+                        mine.push(Handler { comp: u.clone(), via: px, inst: m, event: y.clone(), action });
+                    }
+                    continue;
                 }
                 let (x, y, pats) = match split_call(on) {
                     Some(t) => t,
@@ -4402,6 +4639,141 @@ impl<'a> Design<'a> {
 
     /// Every step of the system: each component's own actions with what their outputs cause;
     /// each provider's actions nobody outputs into, with the components that take part.
+    /// Power cuts (decided 2026-12-19, A; network 7): a world field `power := cuts([rack-a], at-most(n,
+    /// whole-run))` gives a step per rack listed, at most n in a run, in which every machine on that
+    /// rack that is up crashes with `lost-power`, with everything placed on it, in one step.
+    fn power_cuts(&mut self) {
+        let Some(call) = self.top else { return };
+        let mut found: Vec<(String, Expr)> = Vec::new();
+        for a in call_args(call) {
+            let w = self.world_value(&a.value, 0);
+            let ExprKind::Apply { function, args } = &w.kind else { continue };
+            if head_name(function).is_some_and(|c| self.component(c).is_some()) {
+                continue;
+            }
+            for f in args {
+                let v = self.world_value(&f.value, 0);
+                if head_name(&v) == Some("cuts") {
+                    found.push((f.label.clone().unwrap_or_else(|| "power".into()), v));
+                }
+            }
+        }
+        let span = self.comp.span;
+        for (field, v) in found {
+            let args = call_args(&v);
+            let (Some(racks), Some(dial)) = (args.first().map(|a| a.value.clone()), args.get(1).map(|a| self.world_value(&a.value, 0))) else {
+                self.error(v.span, "the world", format!("`{}`: power cuts are `cuts([rack, ...], at-most(n, whole-run))`", printer::expr(&v)));
+                continue;
+            };
+            let most = match &dial.kind {
+                ExprKind::Apply { function, args } if head_name(function) == Some("at-most") => match args.first().map(|a| &a.value.kind) {
+                    Some(ExprKind::Number(n)) => n.parse::<u64>().ok(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(most) = most else {
+                self.error(v.span, "the world", format!("`{}`: a power cut's dial is `at-most(n, whole-run)`, with n a number", printer::expr(&dial)));
+                continue;
+            };
+            if most == 0 {
+                continue;
+            }
+            let racks: Vec<String> = match &self.world_value(&racks, 0).kind {
+                ExprKind::Apply { function, args } if head_name(function) == Some("$list") => args.iter().map(|a| printer::expr(&self.world_value(&a.value, 0))).collect(),
+                _ => {
+                    self.error(racks.span, "the world", format!("`{}`: the racks a power cut may take are a list, `[rack-a, ...]`", printer::expr(&racks)));
+                    continue;
+                }
+            };
+            let counter = format!("{field}.cut");
+            self.states.insert(counter.clone(), StateRole { owner: Some(field.clone()), ..Default::default() });
+            self.members.push(Member::State(State { ghost: false, store: None, name: nm(&counter, span), params: None, result: Some(TypeExpr::named(nm("Natural", span))), start: Some(ex(ExprKind::Number("0".into()), span)), span }));
+            let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
+            let mut machines: Vec<(String, String)> = self
+                .instances
+                .values()
+                .filter(|i| i.comp.name.text == "Machine" && i.library.as_ref().is_some_and(|(l, _)| l == "network"))
+                .filter_map(|i| match i.args.get("rack") {
+                    Some(Bound::Value(r)) => Some((i.name.clone(), printer::expr(&self.world_value(r, 0)))),
+                    _ => None,
+                })
+                .collect();
+            machines.sort();
+            for rack in racks {
+                let on: Vec<String> = machines.iter().filter(|(_, r)| r == &rack).map(|(m, _)| m.clone()).collect();
+                if on.is_empty() {
+                    self.notes.push((NoteKind::Assumed, v.span, format!("a power cut on `{rack}` takes no machine: no machine of the world is on it")));
+                    continue;
+                }
+                let spent = name_e(&counter, span);
+                let mut lists = vec![vec![Piece {
+                    guards: vec![bin(BinaryOp::Lt, spent.clone(), num(most))],
+                    effects: vec![assign(spent.clone(), bin(BinaryOp::Add, spent, num(1)))],
+                    labels: vec![format!("{PART}{rack} loses power")],
+                    reads: [counter.clone()].into_iter().collect(),
+                    writes: [counter.clone()].into_iter().collect(),
+                    ..Default::default()
+                }]];
+                for m in &on {
+                    // Up: the machine crashes with `lost-power`, and everything placed on it with it.
+                    let up = name_e(&format!("{m}.up"), span);
+                    let crash = Action {
+                        readiness: None,
+                        name: nm("crashes", span),
+                        params: vec![Param { name: nm("how", span), ty: None }],
+                        on: None,
+                        with: None,
+                        guard: vec![name_e("up", span)],
+                        effects: Some(vec![assign(name_e("up", span), name_e("false", span))]),
+                        span,
+                    };
+                    let handlers: Vec<Handler> = self.handlers.iter().filter(|h| &h.inst == m && h.event == "crashes").cloned().collect();
+                    let comps: Vec<String> = handlers.iter().map(|h| h.comp.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+                    let Some(mut down) = self.shared_pieces(m, &crash, &handlers, &comps, &format!("a power cut of `{rack}`")) else { return };
+                    for p in down.iter_mut() {
+                        p.parts.insert(m.clone());
+                    }
+                    // Already down: nothing more happens to it.
+                    down.push(Piece {
+                        guards: vec![bin(BinaryOp::Eq, up, name_e("false", span))],
+                        labels: vec![format!("{PART}{m} is already down")],
+                        reads: [format!("{m}.up")].into_iter().collect(),
+                        ..Default::default()
+                    });
+                    lists.push(down);
+                }
+                let combos = match product(lists, "a power cut", span) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.errors.push(e);
+                        return;
+                    }
+                };
+                let role = StepRole::Provider(ProviderAction { binding: field.clone(), provider: "PowerCuts".into(), action: "cuts".into() });
+                let several = combos.len() > 1;
+                for mut p in combos {
+                    // Every machine on the rack crashes `lost-power`.
+                    p.guards.push(bin(BinaryOp::Eq, name_e("how", span), name_e("lost-power", span)));
+                    p.params = vec![Param { name: nm("how", span), ty: None }];
+                    p.parts.insert(field.clone());
+                    let name = step_name(&format!("{field}.cuts-{rack}"), &p, several);
+                    self.add_step(name, p, role.clone(), span);
+                }
+            }
+        }
+    }
+
+    /// The machines held as identities (A7), as the values of the type `Machine`.
+    fn identity_type(&mut self) {
+        if self.identities.is_empty() {
+            return;
+        }
+        let span = self.comp.span;
+        let alternatives = self.identities.iter().map(|m| Alternative { name: nm(m, span), payload: Vec::new() }).collect();
+        self.members.push(Member::Type(TypeDecl { name: nm("Machine", span), params: Vec::new(), definition: Some(TypeDef::Sum(alternatives)), span }));
+    }
+
     fn events(&mut self) {
         // Which provider actions are inputs (some component outputs into them).
         let mut inputs: HashSet<(String, String)> = HashSet::new();
@@ -4486,7 +4858,7 @@ impl<'a> Design<'a> {
         // The handlers: inputs `on x.y(...)` of components, x bound to `j`, y this action.
         let handlers: Vec<Handler> = self.handlers.iter().filter(|h| h.inst == j && h.event == a.name.text).cloned().collect();
         let comps: Vec<String> = handlers.iter().map(|h| h.comp.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-        if self.is_core_queue(j) {
+        if self.is_core_queue(j) && a.name.text != "lose" {
             // A core queue's receive needs a reader; its readers compete, one receiving each item
             // (2026-12-17), each receive recording which in the step.
             for c in &comps {
@@ -4634,12 +5006,26 @@ impl<'a> Design<'a> {
     /// are matched against the event's parameters (a name stands for the parameter; anything
     /// else is a condition that binds the names in it), with its names renamed apart.
     fn shared_event(&mut self, j: &str, a: &Action, handlers: &[Handler], comps: &[String], role: &StepRole, decl: &str) {
+        let Some(combos) = self.shared_pieces(j, a, handlers, comps, decl) else { return };
+        let shown = format!("{j}.{}", a.name.text);
+        let several = combos.len() > 1;
+        for mut p in combos {
+            p.params = a.params.iter().map(|x| Param { name: x.name.clone(), ty: None }).collect();
+            p.parts.insert(j.to_string());
+            let name = step_name(&shown, &p, several);
+            self.add_step(name, p, role.clone(), a.span);
+        }
+    }
+
+    /// The pieces of provider `j`'s event `a` with every component that handles it, one per way
+    /// it can go. `None` after an error.
+    fn shared_pieces(&mut self, j: &str, a: &Action, handlers: &[Handler], comps: &[String], decl: &str) -> Option<Vec<Piece>> {
         let params: Vec<String> = a.params.iter().map(|p| p.name.text.clone()).collect();
         let owner = match self.provider_body(j, a, &HashMap::new(), &params, decl) {
             Ok(p) => p,
             Err(e) => {
                 self.errors.push(e);
-                return;
+                return None;
             }
         };
         let mut lists = vec![owner];
@@ -4654,7 +5040,7 @@ impl<'a> Design<'a> {
                 let pats: Vec<Expr> = b.on.as_ref().map(|e| call_args(e).iter().map(|x| x.value.clone()).collect()).unwrap_or_default();
                 if pats.len() != a.params.len() {
                     self.error(b.span, &bdecl, format!("`{shown}` takes {} argument(s), found {}", a.params.len(), pats.len()));
-                    return;
+                    return None;
                 }
                 self.renamed_arms += 1;
                 let k = self.renamed_arms;
@@ -4689,7 +5075,7 @@ impl<'a> Design<'a> {
                     Ok(p) => p,
                     Err(e) => {
                         self.errors.push(e);
-                        return;
+                        return None;
                     }
                 };
                 let mut reads = BTreeSet::new();
@@ -4718,19 +5104,12 @@ impl<'a> Design<'a> {
             }
             lists.push(takes_of_c);
         }
-        let combos = match product(lists, decl, a.span) {
-            Ok(c) => c,
+        match product(lists, decl, a.span) {
+            Ok(c) => Some(c),
             Err(e) => {
                 self.errors.push(e);
-                return;
+                None
             }
-        };
-        let several = combos.len() > 1;
-        for mut p in combos {
-            p.params = a.params.iter().map(|x| Param { name: x.name.clone(), ty: None }).collect();
-            p.parts.insert(j.to_string());
-            let name = step_name(&shown, &p, several);
-            self.add_step(name, p, role.clone(), a.span);
         }
     }
 
@@ -5360,7 +5739,9 @@ impl<'a> Design<'a> {
                         }
                     }
                     if let Some(h) = writes.iter().next() {
-                        if !self.states.contains_key(h) || !h.starts_with(&format!("{inst}.")) {
+                        // A loss draws on the budget of the link carrying the queue (A1).
+                        let link_budget = self.carried.iter().any(|(x, l)| x == inst && h == &format!("{l}.lost"));
+                        if !link_budget && (!self.states.contains_key(h) || !h.starts_with(&format!("{inst}."))) {
                             return Err(err(Span::default(), decl, format!("`{}` changes `{h}`, which is not state of `{inst}`: a component changes only its own state; another's changes through its own actions", printer::effect(other))));
                         }
                     }
@@ -5938,6 +6319,15 @@ impl<'a> Design<'a> {
             this.states.insert(flat.clone(), StateRole { owner: Some(q.to_string()), ghost, ..Default::default() });
             this.members.push(Member::State(State { ghost, store: None, name: nm(&flat, span), params: None, result: Some(ty), start: Some(start), span }));
         };
+        // Carried by a link that may lose: the link's one loss budget, shared by every queue it
+        // carries (A1, 2026-12-19).
+        if let Some((link, _)) = self.carried_loss(q) {
+            let spent = format!("{link}.lost");
+            if !self.states.contains_key(&spent) {
+                self.states.insert(spent.clone(), StateRole { owner: Some(link.clone()), ..Default::default() });
+                self.members.push(Member::State(State { ghost: false, store: None, name: nm(&spent, span), params: None, result: Some(TypeExpr::named(nm("Natural", span))), start: Some(ex(ExprKind::Number("0".into()), span)), span }));
+            }
+        }
         // What it holds is kept by `queues` (`held`), as for every queue.
         // The law (2026-12-17): the items received are a prefix of the items sent, with the same
         // content. Checked, never assumed: the queue keeps, apart from what it holds, what was sent
@@ -5981,11 +6371,37 @@ impl<'a> Design<'a> {
                 self.lost_with.push((q.to_string(), h.clone()));
             }
         }
+        let carrier = self.carried.iter().find(|(x, _)| x == q).map(|(_, l)| l.clone());
         if domains.len() > 1 {
             let shown: Vec<String> = ends.iter().map(|(u, h)| match h {
                 Some(h) => format!("`{u}` (on `{h}`)"),
                 None => format!("`{u}` (on no host)"),
             }).collect();
+            // With a world (decided 2026-12-18, rule 5's queue half; check-rules Q4, built with the
+            // world record 2026-12-19): a queue between two machines of the world crosses a link,
+            // and says which.
+            let world_machine = |h: &Option<String>| h.as_ref().is_some_and(|h| self.instances.get(h).is_some_and(|i| i.comp.name.text == "Machine" && i.library.as_ref().is_some_and(|(l, _)| l == "network")));
+            if let Some(link) = &carrier {
+                let loss = match self.carried_loss(q) {
+                    Some((_, n)) => format!("may lose any item it holds, at most {n} over the whole run, shared by every queue `{link}` carries"),
+                    None => "loses nothing (its loss dial is 0)".to_string(),
+                };
+                self.basis.provider_asserts.entry(q.to_string()).or_default().push(format!(
+                    "`{q}` runs between {}, carried by `{link}`: it {loss}; otherwise it never duplicates, reorders or corrupts what crosses (A1, 2026-12-19)",
+                    crate::system::and_list(&shown)
+                ));
+                return;
+            }
+            // Only where every end is on a machine of the world: an end placed nowhere (a library
+            // contract wired in, such as a Kafka cluster over its brokers) keeps the stated
+            // simplification (open, check-rules Q4).
+            if ends.iter().all(|(_, h)| world_machine(h)) {
+                self.error(span, &format!("queue `{q}`"), format!(
+                    "`{q}` runs between {}, on different machines of the world: a queue between machines crosses a link, written `queue(...) |> carried-by(world.<link>)` (decided 2026-12-18, rule 5; 2026-12-19)",
+                    crate::system::and_list(&shown)
+                ));
+                return;
+            }
             self.basis.provider_asserts.entry(q.to_string()).or_default().push(format!(
                 "`{q}` is a perfect queue between {}, in different failure domains: it never loses, duplicates, reorders or corrupts what crosses between them (a stated simplification, 2026-12-17; a rough connection is a library process between queues)",
                 crate::system::and_list(&shown)
@@ -6271,6 +6687,21 @@ impl<'a> Design<'a> {
 
     /// A queue's own events: delivering its first message, granting room (block), rejecting
     /// (reject). Written in flat terms.
+    /// The link carrying queue `q` and its loss budget over the whole run, when it may lose
+    /// anything (`loss := at-most(n, whole-run)`, n > 0).
+    fn carried_loss(&self, q: &str) -> Option<(String, u64)> {
+        let (_, link) = self.carried.iter().find(|(x, _)| x == q)?;
+        let Some(Bound::Value(v)) = self.instances.get(link)?.args.get("loss") else { return None };
+        let v = self.world_value(v, 0);
+        let ExprKind::Apply { function, args } = &v.kind else { return None };
+        if head_name(function) != Some("at-most") {
+            return None;
+        }
+        let ExprKind::Number(n) = &args.first()?.value.kind else { return None };
+        let n: u64 = n.parse().ok()?;
+        (n > 0).then(|| (link.clone(), n))
+    }
+
     fn queue_events(&self, q: &str) -> Vec<Action> {
         let Ok(shape) = self.queue_shape(q) else { return Vec::new() };
         let span = self.comp.span;
@@ -6291,6 +6722,18 @@ impl<'a> Design<'a> {
                     effects.push(assign(un.clone(), apply_e("$tail", vec![un], span)));
                 }
                 out.push(mk("receive", param(), guard, effects));
+                // Carried by a link whose loss budget is not spent: any item held may be lost,
+                // drawing on the one budget every queue on that link shares (A1; whole-run only).
+                if let Some((link, most)) = self.carried_loss(q) {
+                    let spent = name_e(&format!("{link}.lost"), span);
+                    let guard = vec![apply_e("$has", vec![held.clone(), m()], span), bin(BinaryOp::Lt, spent.clone(), num(most))];
+                    let mut effects = vec![assign(held.clone(), apply_e("$remove-first", vec![held.clone(), m()], span)), assign(spent.clone(), bin(BinaryOp::Add, spent, num(1)))];
+                    if self.laws.contains(q) {
+                        let un = name_e(&format!("{q}.unreceived"), span);
+                        effects.push(assign(un.clone(), apply_e("$remove-first", vec![un, m()], span)));
+                    }
+                    out.push(mk("lose", param(), guard, effects));
+                }
             }
             return out;
         }
@@ -6666,6 +7109,8 @@ impl<'a> Design<'a> {
             .values()
             .filter(|i| !self.composites.contains(&i.name) && !self.is_core_queue(&i.name) && !hosts.contains(&i.name) && !self.wirings.iter().any(|w| w.member == i.name))
             .filter(|i| i.kind != Kind::User || !hosts.is_empty())
+            // The world's machines and links are the world, not components placed in it.
+            .filter(|i| !(matches!(i.comp.name.text.as_str(), "Machine" | "Link") && i.library.as_ref().is_some_and(|(l, _)| l == "network")))
             .map(|i| format!("`{}`", i.name))
             .collect();
         if !hosts.is_empty() && !alone.is_empty() {
@@ -7326,4 +7771,64 @@ fn component_looks_at(c: &Component, slot: &str) -> bool {
         })
     }
     c.members.iter().any(|m| matches!(m, Member::Action(a) if in_effects(a.effect_list(), slot)))
+}
+
+/// `with(...)`, the record copy (A3).
+fn is_with(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Name(f) if f == "with"))
+}
+
+/// `on each(set, b -> b.event)` with its patterns: the set's parameter, the name the first pattern
+/// binds the element to (none for `_`), the event, and the remaining patterns.
+fn each_form(on: &Expr) -> Option<(String, Option<String>, String, Vec<Expr>)> {
+    let ExprKind::Apply { function, args: pats } = &on.kind else { return None };
+    let ExprKind::Apply { function: f, args } = &function.kind else { return None };
+    if head_name(f) != Some("each") {
+        return None;
+    }
+    let [set, lam] = args.as_slice() else { return None };
+    let ExprKind::Name(set_x) = &set.value.kind else { return None };
+    let ExprKind::ArmFn { pattern, body } = &lam.value.kind else { return None };
+    let ExprKind::Name(b) = &pattern.kind else { return None };
+    let ExprKind::Field { target, field } = &body.kind else { return None };
+    if !matches!(&target.kind, ExprKind::Name(t) if t == b) {
+        return None;
+    }
+    let (first, rest) = pats.split_first()?;
+    let binder = match &first.value.kind {
+        ExprKind::Name(n) if n == "_" => None,
+        ExprKind::Name(n) => Some(n.clone()),
+        _ => return None,
+    };
+    Some((set_x.clone(), binder, field.clone(), rest.iter().map(|a| a.value.clone()).collect()))
+}
+
+/// `q |> carried-by(link)`, read as `carried-by(link, q)` once piped: the queue and the link.
+fn carried_parts(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match &e.kind {
+        ExprKind::Binary { op: BinaryOp::Pipe, left, right } if head_name(right) == Some("carried-by") => match &right.kind {
+            ExprKind::Apply { args, .. } if args.len() == 1 => Some((&**left, &args[0].value)),
+            _ => None,
+        },
+        ExprKind::Apply { function, args } if head_name(function) == Some("carried-by") && args.len() == 2 => Some((&args[1].value, &args[0].value)),
+        _ => None,
+    }
+}
+
+/// `x |> with(f := v, ...)`, read as `with(f := v, ..., x)` once piped: the base and the changes.
+fn with_parts(e: &Expr) -> Option<(&Expr, Vec<&Arg>)> {
+    match &e.kind {
+        ExprKind::Binary { op: BinaryOp::Pipe, left, right } if is_with(right) => match &right.kind {
+            ExprKind::Apply { args, .. } => Some((&**left, args.iter().collect())),
+            _ => None,
+        },
+        ExprKind::Apply { function, args } if matches!(&function.kind, ExprKind::Name(f) if f == "with") => {
+            let (last, rest) = args.split_last()?;
+            if last.label.is_some() || rest.iter().any(|a| a.label.is_none()) {
+                return None;
+            }
+            Some((&last.value, rest.iter().collect()))
+        }
+        _ => None,
+    }
 }
