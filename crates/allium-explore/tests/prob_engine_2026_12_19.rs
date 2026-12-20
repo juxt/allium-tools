@@ -250,9 +250,13 @@ fn gate_2_independent_payments() {
     // Payments do not interact under a patient timer, so any of n harmed is 1 - (1 - q)^n with
     // q = 29601/10^8, whatever the interleaving.
     let l = ledger(&fixture(2, 1, Timer::Patient, Loss::Independent(1, 100), 16));
-    // The scope holds the instances with one and with two payments; the ledger prints the range
-    // across both (its lower end is the one-payment figure), not a range over schedulers.
-    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "29601/100000000 to 5919323780799/10000000000000000", "{}", l.human());
+    // The scope holds the instances with one and with two payments: the verdict's figure is the
+    // worst (at most odds, decided 2026-12-19, B3), and each size has its own line, exact for
+    // both, the same under every scheduler, so the uniform scheduler's figure is the same too.
+    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "at worst 5919323780799/10000000000000000", "{}", l.human());
+    let v = verdict(&l, "rarely-debited-then-given-up");
+    assert!(v.search.contains("1 Payment: 29601/100000000; 29601/100000000 under a uniformly random scheduler"), "{}", v.search);
+    assert!(v.search.contains("2 Payment: 5919323780799/10000000000000000; 5919323780799/10000000000000000 under a uniformly random scheduler"), "{}", v.search);
 }
 
 
@@ -266,13 +270,13 @@ fn overflowing_independent_rows_match_the_oracle() {
     let l = ledger(&fixture(2, 3, Timer::Patient, Loss::Independent(1, 1000), 32));
     assert_eq!(
         figure(&l, "rarely-debited-then-given-up"),
-        "14968023992001/1000000000000000000000000 to 29936047983777958257774882447888015999/1000000000000000000000000000000000000000000000000",
+        "at worst 29936047983777958257774882447888015999/1000000000000000000000000000000000000000000000000",
         "{}",
         l.human()
     );
     assert_eq!(
         figure(&l, "rarely-given-up"),
-        "15968023992001/1000000000000000000000000 to 31936047983747022209790880447888015999/1000000000000000000000000000000000000000000000000",
+        "at worst 31936047983747022209790880447888015999/1000000000000000000000000000000000000000000000000",
         "{}",
         l.human()
     );
@@ -286,13 +290,13 @@ fn overflowing_bursty_rows_match_the_oracle() {
     let l = ledger(&fixture(2, 2, Timer::Patient, ge, 24));
     assert_eq!(
         figure(&l, "rarely-debited-then-given-up"),
-        "456549013334149193399/100000000000000000000000000 to 107206664963728726522600845754165983273152047414827999/100000000000000000000000000000000000000000000000000000000",
+        "at worst 107206664963728726522600845754165983273152047414827999/100000000000000000000000000000000000000000000000000000000",
         "{}",
         l.human()
     );
     assert_eq!(
         figure(&l, "rarely-given-up"),
-        "682192023334149193399/100000000000000000000000000 to 209080334247002699143431849045231830671152047414827999/100000000000000000000000000000000000000000000000000000000",
+        "at worst 209080334247002699143431849045231830671152047414827999/100000000000000000000000000000000000000000000000000000000",
         "{}",
         l.human()
     );
