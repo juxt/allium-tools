@@ -273,7 +273,9 @@ impl Book {
                     }
                 }
                 "unfolded" => {
-                    let Some((d, h)) = rest.split_once(' ') else {
+                    // A definition's name may hold spaces (`receive [none].after`); the
+                    // fingerprint is the last word.
+                    let Some((d, h)) = rest.rsplit_once(' ') else {
                         return Err(format!("line {n}: expected `unfolded NAME FINGERPRINT`"));
                     };
                     match out.last_mut() {
