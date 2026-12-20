@@ -45,7 +45,11 @@ fn lean_refuses_a_wrong_proof_written_into_the_export() {
     let mut env = Environment::new();
     env.add_source(STD).unwrap();
     let text = export(&env, &[Name::new("two_plus_two")]).unwrap();
-    let wrong = text.replace("noncomputable def two_plus_two : (((@Eq @Nat) ((@Nat.add @two) @two)) @four) :=\n  ((@Eq.refl @Nat) @four)", "noncomputable def two_plus_two : (((@Eq @Nat) ((@Nat.add @two) @two)) @three) :=\n  ((@Eq.refl @Nat) @four)");
+    let wrong: String = text
+        .lines()
+        .map(|l| if l.starts_with("noncomputable def two_plus_two") { l.replace("@four) :=", "@three) :=") } else { l.to_string() })
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_ne!(wrong, text, "{text}");
     if let Some(r) = lean_check(&wrong, "wrong") {
         assert!(r.is_err(), "Lean accepted a wrong proof:\n{wrong}");

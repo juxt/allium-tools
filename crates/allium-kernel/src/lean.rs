@@ -71,7 +71,25 @@ pub fn lean_term(t: &Term, depth: u32) -> Result<String, String> {
                 format!("@{}.{{{}}}", lean_name(n), ls.iter().map(level).collect::<Result<Vec<_>, _>>()?.join(", "))
             }
         }
-        TermKind::App(f, a) => format!("({} {})", lean_term(f, depth)?, lean_term(a, depth)?),
+        // One application with every argument: `(@f a b c)`. Lean's `@` makes every argument
+        // explicit only within one application, so `((@f a) b)` would read `b` as an implicit's.
+        TermKind::App(..) => {
+            let mut args = Vec::new();
+            let mut head = t.clone();
+            while let TermKind::App(f, a) = head.kind() {
+                args.push(a.clone());
+                let f = f.clone();
+                head = f;
+            }
+            args.reverse();
+            let mut s = format!("({}", lean_term(&head, depth)?);
+            for a in &args {
+                s.push(' ');
+                s.push_str(&lean_term(a, depth)?);
+            }
+            s.push(')');
+            s
+        }
         TermKind::Lam(_, ty, body) => format!("(fun (x{depth} : {}) => {})", lean_term(ty, depth)?, lean_term(body, depth + 1)?),
         TermKind::Pi(_, ty, body) => format!("((x{depth} : {}) → {})", lean_term(ty, depth)?, lean_term(body, depth + 1)?),
         TermKind::Let(_, ty, v, body) => format!("(let x{depth} : {} := {}; {})", lean_term(ty, depth)?, lean_term(v, depth)?, lean_term(body, depth + 1)?),
@@ -124,7 +142,9 @@ pub fn export(env: &Environment, names: &[Name]) -> Result<String, String> {
         }
         stack.extend(mentioned);
     }
-    let mut out = String::from("prelude\n-- Exported from Allium's kernel (night plan item 25): checked again by Lean, with nothing inferred.\n\n");
+    // `genCtorIdx`: Lean's constructor index needs `casesOn` and `Nat` from its own library, which a
+    // `prelude` file does not have; it is not part of what is checked.
+    let mut out = String::from("prelude\n-- Exported from Allium's kernel (night plan item 25): checked again by Lean, with nothing inferred.\nset_option genCtorIdx false\n\n");
     for n in env.names() {
         if !need.contains(n) {
             continue;
