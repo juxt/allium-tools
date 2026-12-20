@@ -225,6 +225,10 @@ impl Program {
                     code: OnceCell::new(),
                 },
                 ConstantKind::Axiom => Entry::Axiom { ty: info.ty.clone() },
+                // The kernel quotient (K2, 2026-12-20): no model uses it yet, so the explorer does
+                // not run it; a step that reaches one stops as at an axiom, and says so. Running
+                // `Quot.lift` on `Quot.mk` comes with `Set` (item 49).
+                ConstantKind::Quot(_) => Entry::Axiom { ty: info.ty.clone() },
             };
             entries.push(e);
         }
