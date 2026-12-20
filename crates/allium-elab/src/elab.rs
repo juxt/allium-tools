@@ -876,6 +876,9 @@ impl<'s> Elab<'s> {
                             for p in &a.payload {
                                 if let Some(ty) = &p.ty {
                                     type_mentions(ty, &mut deps);
+                                    // The type a field names waits too, when it is a sum
+                                    // declared here (`m : Answer(Custody)` waits for `Answer`).
+                                    deps.insert(ty.name.text.clone());
                                 }
                             }
                         }

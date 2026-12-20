@@ -165,3 +165,29 @@ fn specimen_14_under_the_model_of_time_keeps_its_verdicts() {
     let h = l.human();
     assert!(!h.contains("AgreeingClock") && !h.contains("Hours"), "{h}");
 }
+
+/// A merge over a history of a library's sum over types (`Answer(Custody)`): its merged type
+/// waits for `Answer` to be declared. It was refused as "unknown type `Answer`" (found rewriting
+/// 14's `stored-in-india-before-sent` in order, B1). The claim is still refused, for the reason
+/// recorded as F-9: a `take-before` of a merge inside a claim over the same merge.
+#[test]
+fn a_merge_over_a_library_sum_over_types_knows_its_type() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
+    let start = src.find("  guarantee stored-in-india-before-sent :").unwrap();
+    let end = src.find("  guarantee brought-back-or-escalated").unwrap();
+    let in_order = "  guarantee stored-in-india-before-sent :
+    merge([sent-abroad, kept]) |> all(e -> match e
+      process(r) -> merge([sent-abroad, kept]) |> take-before(e) |> contains(k -> match k
+                      acknowledged(holds(x, y, t)) -> x == r.p and y == r.part and t == india
+                      _                            -> false
+                    end)
+      _          -> true
+    end)
+
+";
+    let src = format!("{}{in_order}{}", &src[..start], &src[end..]);
+    let options = Options { imports: Some(loaded()), ..Options::default() };
+    let e = run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).map(|_| ()).unwrap_err().join("\n");
+    assert!(!e.contains("unknown type `Answer`"), "{e}");
+    assert!(e.contains("`take-before(e)` of `merge(["), "{e}");
+}
