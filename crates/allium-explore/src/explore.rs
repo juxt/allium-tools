@@ -196,9 +196,23 @@ pub struct PairStats {
 pub struct ProbCell {
     pub min: Option<crate::prob::Exact>,
     pub max: Option<crate::prob::Exact>,
+    /// By instance size (`1 Payment, 2 Account`): the least and greatest over schedulers, and the
+    /// least and greatest of the figure under a uniformly random scheduler over the instances of
+    /// that size (decided 2026-12-19, B3 and T7: one line per instance size).
+    pub by_size: std::collections::BTreeMap<String, SizeFigures>,
     pub explorations: u64,
     pub states: u64,
     pub errors: BTreeSet<String>,
+}
+
+/// The figures for one instance size ([`ProbCell::by_size`]).
+#[derive(Clone, Debug)]
+pub struct SizeFigures {
+    pub min: crate::prob::Exact,
+    pub max: crate::prob::Exact,
+    pub uniform_min: crate::prob::Exact,
+    pub uniform_max: crate::prob::Exact,
+    pub instances: u64,
 }
 
 /// What the search for a run ending in a loop found for one liveness promise in one cell.
@@ -741,6 +755,8 @@ struct CfgResult {
     live: Option<R<crate::liveness::Outcome>>,
     pairs: Option<R<crate::pairs::PairOutcome>>,
     prob: Option<R<(Vec<crate::prob::Range>, usize)>>,
+    /// The instance's size, in words (`1 Payment, 2 Account`), for the probability lines.
+    size: String,
     memo: crate::memo::MemoStats,
     elapsed: Duration,
 }
@@ -1186,7 +1202,8 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
                 found.errors.insert(e);
             }
         }
-        per_cfg.push(CfgResult { found, symmetry, live, pairs, prob, memo, elapsed: t0.elapsed() });
+        let size = m.carriers.iter().zip(&inst.sizes).map(|(c, n)| format!("{n} {}", c.name)).collect::<Vec<_>>().join(", ");
+        per_cfg.push(CfgResult { found, symmetry, live, pairs, prob, size, memo, elapsed: t0.elapsed() });
     }
     Some(InstanceResult { per_cfg })
 }
@@ -1366,6 +1383,7 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
         }
     }
     // Exact probabilities over schedulers.
+    let r_size = r.size.clone();
     match r.prob {
         None => {}
         Some(Err(e)) => {
@@ -1385,6 +1403,19 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
                     None => r.max.clone(),
                     Some(x) => x.max(r.max.clone()),
                 });
+                let size = if r_size.is_empty() { "no open types".to_string() } else { r_size.clone() };
+                match pc.by_size.get_mut(&size) {
+                    None => {
+                        pc.by_size.insert(size, SizeFigures { min: r.min.clone(), max: r.max.clone(), uniform_min: r.uniform.clone(), uniform_max: r.uniform.clone(), instances: 1 });
+                    }
+                    Some(f) => {
+                        f.min = f.min.clone().min(r.min.clone());
+                        f.max = f.max.clone().max(r.max.clone());
+                        f.uniform_min = f.uniform_min.clone().min(r.uniform.clone());
+                        f.uniform_max = f.uniform_max.clone().max(r.uniform.clone());
+                        f.instances += 1;
+                    }
+                }
             }
         }
     }

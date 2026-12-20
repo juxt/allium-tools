@@ -2604,10 +2604,37 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                     } else {
                         String::new()
                     };
-                    let (w, b) = if lo == hi { (Word::ProbabilityExactly, format!("{lo} ({claimed}: {judged}{factor})")) } else { (Word::ProbabilityBetween, format!("{lo} to {hi} ({claimed}: {judged}{factor})")) };
+                    // "At most" odds: only the worst case is printed (decided 2026-12-19, B3).
+                    let at_most = matches!(p.op.as_str(), "<=" | "<");
+                    let (w, b) = if lo == hi {
+                        (Word::ProbabilityExactly, format!("{lo} ({claimed}: {judged}{factor})"))
+                    } else if at_most {
+                        (Word::ProbabilityBetween, format!("at worst {hi} ({claimed}: {judged}{factor})"))
+                    } else {
+                        (Word::ProbabilityBetween, format!("{lo} to {hi} ({claimed}: {judged}{factor})"))
+                    };
+                    // One line per instance size, with the figure under a uniformly random
+                    // scheduler, labelled as the assumption it is (decided 2026-12-19, B3 and T7).
+                    let sizes: Vec<String> = pc
+                        .by_size
+                        .iter()
+                        .map(|(size, f)| {
+                            let over = if f.min == f.max {
+                                format!("{}", f.max)
+                            } else if at_most {
+                                format!("at worst {}", f.max)
+                            } else {
+                                format!("{} to {} over schedulers", f.min, f.max)
+                            };
+                            let uniform = if f.uniform_min == f.uniform_max { format!("{}", f.uniform_max) } else { format!("{} to {} over the {} instances of this size", f.uniform_min, f.uniform_max, f.instances) };
+                            format!("{size}: {over}; {uniform} under a uniformly random scheduler (an assumption: every action enabled in a state equally likely)")
+                        })
+                        .collect();
                     (w, b, format!(
-                        "computed exactly (no rounding, no sampling) over every state reachable within {scope_text}: {} states in {} explorations. Every choice the design leaves open (which step next, its arguments, the providers' faults) is a scheduler's; every drawn value follows its weights; a run ends where nothing can happen or at the bound",
-                        pc.states, pc.explorations
+                        "computed exactly (no rounding, no sampling) over every state reachable within {scope_text}: {} states in {} explorations. Every choice the design leaves open (which step next, its arguments, the providers' faults) is a scheduler's; every drawn value follows its weights; a run ends where nothing can happen or at the bound. By instance size: {}",
+                        pc.states,
+                        pc.explorations,
+                        sizes.join("; ")
                     ))
                 }
                 _ => (Word::UnknownWithin, scope_text.clone(), format!("not computed: {}", pc.errors.iter().cloned().collect::<Vec<_>>().join("; "))),

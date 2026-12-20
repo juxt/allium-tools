@@ -177,11 +177,14 @@ impl std::fmt::Display for Exact {
     }
 }
 
-/// The least and greatest probability over schedulers, in one exploration.
+/// The least and greatest probability over schedulers, in one exploration, and the probability
+/// under a uniformly random scheduler (each action enabled in a state equally likely: an
+/// assumption, stated wherever the figure is shown; decided 2026-12-19, T7).
 #[derive(Clone, Debug)]
 pub struct Range {
     pub min: Exact,
     pub max: Exact,
+    pub uniform: Exact,
 }
 
 /// A number the backward induction runs on: u128 fractions (an error on overflow) or big ones.
@@ -254,7 +257,7 @@ impl Num for BigRational {
 /// with no greatest common divisor computed until the end. Exact, and much cheaper than
 /// arbitrary-precision fractions, which reduce at every addition (2026-12-19: 55 s against the
 /// whole numbers' few seconds on 42 258 states at odds of 1/1000).
-fn induce_scaled(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> (Exact, Exact) {
+fn induce_scaled(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> (Exact, Exact, Exact) {
     let mut d = BigInt::from(1);
     for acts in actions {
         for a in acts {
@@ -274,11 +277,25 @@ fn induce_scaled(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32
     let zero = BigInt::from(0);
     let mut lo: Vec<BigInt> = at.iter().map(|&b| if b { one.clone() } else { zero.clone() }).collect();
     let mut hi = lo.clone();
-    // The denominator of the values so far: D^k.
+    let mut un = lo.clone();
+    // The uniform scheduler weighs each of a state's `m` actions `1/m`: over `L`, the least common
+    // multiple of every state's count, that is the whole number `L/m`.
+    let mut l = BigInt::from(1);
+    for acts in actions {
+        if !acts.is_empty() {
+            let m = BigInt::from(acts.len());
+            let g = num_integer::Integer::gcd(&l, &m);
+            l = &l / &g * m;
+        }
+    }
+    let dl = &d * &l;
+    // The denominators of the values so far: D^k, and (D L)^k for the uniform figure.
     let mut den = one.clone();
+    let mut den_u = one.clone();
     for k in 1..=steps {
         let mut lo2: Vec<BigInt> = lo.iter().map(|x| x * &d).collect();
         let mut hi2: Vec<BigInt> = hi.iter().map(|x| x * &d).collect();
+        let mut un2: Vec<BigInt> = un.iter().map(|x| x * &dl).collect();
         for s in 0..n {
             if at[s] || depth[s] + k > steps {
                 continue;
@@ -288,39 +305,47 @@ fn induce_scaled(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32
                 continue;
             }
             let mut best: Option<(BigInt, BigInt)> = None;
+            let share = &l / BigInt::from(acts.len());
+            let mut u = zero.clone();
             for a in acts {
-                let (mut l, mut h) = (zero.clone(), zero.clone());
+                let (mut lw, mut h) = (zero.clone(), zero.clone());
                 for (to, w) in a {
-                    l += w * &lo[*to as usize];
+                    lw += w * &lo[*to as usize];
                     h += w * &hi[*to as usize];
+                    u += &share * w * &un[*to as usize];
                 }
                 best = Some(match best {
-                    None => (l, h),
-                    Some((bl, bh)) => (if l < bl { l } else { bl }, if bh < h { h } else { bh }),
+                    None => (lw, h),
+                    Some((bl, bh)) => (if lw < bl { lw } else { bl }, if bh < h { h } else { bh }),
                 });
             }
-            let (l, h) = best.unwrap();
-            lo2[s] = l;
+            let (lw, h) = best.unwrap();
+            lo2[s] = lw;
             hi2[s] = h;
+            un2[s] = u;
         }
         lo = lo2;
         hi = hi2;
+        un = un2;
         den *= &d;
+        den_u *= &dl;
     }
-    let exact = |x: &BigInt| Num::exact(BigRational::new(x.clone(), den.clone()));
-    (exact(&lo[0]), exact(&hi[0]))
+    let exact = |x: &BigInt, den: &BigInt| Num::exact(BigRational::new(x.clone(), den.clone()));
+    (exact(&lo[0], &den), exact(&hi[0], &den), exact(&un[0], &den_u))
 }
 
 /// Backward induction over `steps` steps from the states where the event holds: the least and
 /// greatest probability, over schedulers, of reaching one from the start.
-fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> R<(Exact, Exact)> {
+fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u32) -> R<(Exact, Exact, Exact)> {
     let n = at.len();
     let w: Vec<Vec<Vec<(u32, N)>>> = actions.iter().map(|acts| acts.iter().map(|a| a.iter().map(|(t, q)| (*t, N::of(*q))).collect()).collect()).collect();
     let mut lo: Vec<N> = at.iter().map(|&b| if b { N::one() } else { N::zero() }).collect();
     let mut hi = lo.clone();
+    let mut un = lo.clone();
     for k in 1..=steps {
         let mut lo2 = lo.clone();
         let mut hi2 = hi.clone();
+        let mut un2 = un.clone();
         for s in 0..n {
             if at[s] || depth[s] + k > steps {
                 continue;
@@ -330,11 +355,14 @@ fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u3
                 continue;
             }
             let mut best: Option<(N, N)> = None;
+            let share = N::of(Q::new(1, acts.len() as u128)?);
+            let mut u = N::zero();
             for a in acts {
                 let (mut l, mut h) = (N::zero(), N::zero());
                 for (to, wt) in a {
                     l = l.add(&wt.mul(&lo[*to as usize])?)?;
                     h = h.add(&wt.mul(&hi[*to as usize])?)?;
+                    u = u.add(&share.mul(&wt.mul(&un[*to as usize])?)?)?;
                 }
                 best = Some(match best {
                     None => (l, h),
@@ -344,11 +372,13 @@ fn induce<N: Num>(at: &[bool], depth: &[u32], actions: &[Vec<Action>], steps: u3
             let (l, h) = best.unwrap();
             lo2[s] = l;
             hi2[s] = h;
+            un2[s] = u;
         }
         lo = lo2;
         hi = hi2;
+        un = un2;
     }
-    Ok((lo[0].clone().exact(), hi[0].clone().exact()))
+    Ok((lo[0].clone().exact(), hi[0].clone().exact(), un[0].clone().exact()))
 }
 
 /// One action in a state: the successors and their weights.
@@ -483,11 +513,11 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
         }
         // Backward induction: the value with k steps left, from k = 0 up; in u128 fractions,
         // again in big ones where a value outgrows them (never rounded).
-        let (min, max) = match induce::<Q>(&at, &depth, &actions, steps) {
+        let (min, max, uniform) = match induce::<Q>(&at, &depth, &actions, steps) {
             Err(e) if e == TOO_BIG => induce_scaled(&at, &depth, &actions, steps),
             r => r?,
         };
-        out.push(Range { min, max });
+        out.push(Range { min, max, uniform });
     }
     Ok((out, n))
 }

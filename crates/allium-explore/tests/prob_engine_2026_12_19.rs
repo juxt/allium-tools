@@ -214,19 +214,21 @@ fn gate_1_depth_table() {
     }
 }
 
+// "At most" odds: only the worst case is printed (decided 2026-12-19, B3); the best case is still
+// computed, and shown per instance size where the figures differ.
 #[test]
 fn gate_1_at_most_chance() {
     let l = ledger(&fixture(1, 1, Timer::Patient, Loss::AtMost(1, 100), 8));
-    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "0 to 29701/100000000", "{}", l.human());
+    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "at worst 29701/100000000", "{}", l.human());
 }
 
 #[test]
 fn gate_1_any_time_timer() {
     let l = ledger(&fixture(1, 1, Timer::AnyTime, Loss::Independent(1, 100), 8));
-    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "29601/100000000 to 9999/10000", "{}", l.human());
-    assert_eq!(figure(&l, "rarely-given-up"), "39601/100000000 to 1", "{}", l.human());
+    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "at worst 9999/10000", "{}", l.human());
+    assert_eq!(figure(&l, "rarely-given-up"), "at worst 1", "{}", l.human());
     let l = ledger(&fixture(1, 1, Timer::AnyTime, Loss::AtMost(1, 100), 8));
-    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "0 to 1", "{}", l.human());
+    assert_eq!(figure(&l, "rarely-debited-then-given-up"), "at worst 1", "{}", l.human());
 }
 
 #[test]
