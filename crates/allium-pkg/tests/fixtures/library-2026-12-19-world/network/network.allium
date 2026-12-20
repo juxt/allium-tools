@@ -19,9 +19,11 @@ type Window = whole-run
 type Dial = at-most(n : Natural, w : Window)
 type Restart = unknown
 
+-- The binder is not `n`: a library definition is read beside the user's names, and a pattern name already in scope
+-- is a constant (found 2026-12-20, open).
 def most(d : Dial) : Natural =
   match d
-    at-most(n, _) -> n
+    at-most(limit, _) -> limit
   end
 
 -- A machine of the world, placed at a site on a rack, that crashes at most as its dial allows and may run again.
