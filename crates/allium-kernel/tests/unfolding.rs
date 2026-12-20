@@ -48,3 +48,22 @@ fn an_opaque_definition_unfolds_only_where_asked() {
     assert!(env.mark_opaque(&Name::new("True")).is_err());
     let _ = parse_term("True").unwrap();
 }
+
+/// Must not prove (night plan item 26, for item 23): opacity, and leave to unfold, never make a
+/// false statement provable. `f` is `False` behind an opaque definition: a proof of `True -> f`
+/// is refused without leave (no conversion), with leave for the wrong definition, and with leave
+/// for `f` itself (then `True` is not `False`).
+#[test]
+fn opacity_never_proves_what_is_false() {
+    let mut env = env();
+    env.add_source("(kernel-format 1)\n(def f Prop False)").unwrap();
+    env.mark_opaque(&Name::new("f")).unwrap();
+    let cheat = "(def x (-> True f) (fun ((h True)) h))";
+    assert!(env.add(decl(cheat)).is_err());
+    assert!(env.add_unfolding(decl(cheat), &[Name::new("same")]).is_err());
+    assert!(env.add_unfolding(decl(cheat), &[Name::new("f")]).is_err());
+    assert!(env.get(&Name::new("x")).is_none());
+    // The honest statement, `f -> f`, needs no unfolding at all.
+    env.add(decl("(def y (-> f f) (fun ((h f)) h))")).unwrap();
+    assert!(env.unfolded_by(&Name::new("y")).unwrap().is_empty());
+}
