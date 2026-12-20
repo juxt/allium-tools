@@ -172,6 +172,6 @@ fn specimen_14_in_its_world_keeps_its_verdicts() {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }
     let h = l.human();
-    assert!(h.contains("kafka-3-7-1 8") && h.contains("network 7"), "{h}");
+    assert!(h.contains("kafka-3-7-1, version 8") && h.contains("network 7"), "{h}");
     assert!(h.contains("carried by `world/to-abroad`"), "{h}");
 }
