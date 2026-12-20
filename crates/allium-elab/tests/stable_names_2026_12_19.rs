@@ -1,6 +1,8 @@
 //! Stable obligation names (night plan item 24): an obligation is named after its claim and the
-//! step that raises it, never its position, so a recorded proof, whose kernel term names the
-//! obligation it proves, replays from its term after an unrelated edit adds a step.
+//! step that raises it, never its position, and a proof after its obligation and its run's count,
+//! never the size of the kernel's environment. A recorded proof replays from its term after an
+//! unrelated edit adds a step; that held before too (the record is keyed by headline, and the
+//! kernel checks a term against its statement, not its name), and is kept as a guard.
 
 use allium_elab::compose::{compose, LibraryFile};
 use allium_elab::proofs::{read_proof_file, Verdict};
