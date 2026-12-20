@@ -38,6 +38,9 @@ pub struct Scope {
     pub state_cap: usize,
     /// Wall-clock limit for the whole search.
     pub time_cap: Duration,
+    /// The time the re-checks without each assumption may take together (R1); `None` gives them
+    /// what the search itself took, at least 2 s (`--recheck-time SECS`).
+    pub recheck_time: Option<Duration>,
     /// How often each provider's own actions may happen in one run ([`crate::budget`]); none by
     /// default (unbounded). Part of what the search covers.
     pub budget: crate::budget::Asked,
@@ -91,6 +94,7 @@ impl Default for Scope {
             steps: 6,
             state_cap: 20_000,
             time_cap: Duration::from_secs(300),
+            recheck_time: None,
             budget: crate::budget::Asked::default(),
             symmetry: true,
             state_symmetry: true,

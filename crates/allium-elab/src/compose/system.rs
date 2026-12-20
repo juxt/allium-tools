@@ -470,6 +470,13 @@ impl Piece {
         Ok(effect_after(e, &changes, &clash))
     }
 
+    /// A `()` arm was taken and the piece does nothing else: no change, no send, no append. A step
+    /// that takes a `()` arm in one nested match and acts in another is not "ignored" (cold review
+    /// of 14, round 2: "india ignores it" on a step where India stored and sent).
+    fn changes_nothing(&self) -> bool {
+        self.nothing && self.effects.is_empty() && self.appended.is_empty() && self.writes.is_empty()
+    }
+
     /// This piece followed by `next`, a later part of the same action that does not read what
     /// this piece writes (see [`Piece::then`]).
     fn join(&self, next: &Piece) -> Piece {
@@ -2235,6 +2242,25 @@ impl<'a> Design<'a> {
                 continue;
             }
             let ignored: Vec<String> = ignored_only.iter().filter(|e| e.starts_with(&format!("{n}."))).map(|e| format!("`{e}`")).collect();
+            // A link of the world takes no steps of its own, but it is not left out: its loss is
+            // read on the queues it carries (cold review of 14, round 2: "not run" beside "its loss
+            // dial is 0" read as a contradiction).
+            let carries: Vec<String> = self.carried.iter().filter(|(_, l)| l == &n).map(|(q, _)| q.clone()).collect();
+            if !carries.is_empty() {
+                let loss = match carries.iter().find_map(|q| self.carried_loss(q)) {
+                    Some((_, k)) => format!("may lose at most {k} of them over the whole run, shared"),
+                    None => "its loss dial is 0 here, so it loses none of them".to_string(),
+                };
+                let why = format!(
+                    "`{n}` ({}) takes no steps of its own: what it does is read on the queues it carries, {} ({loss}), and nothing else of it is run",
+                    i.describe(),
+                    crate::system::and_list(&carries.iter().map(|q| format!("`{q}`")).collect::<Vec<_>>())
+                );
+                self.basis.not_run.push(why.clone());
+                self.note(NoteKind::Assumed, i.comp.span, why);
+                self.instances.get_mut(&n).unwrap().kind = Kind::NotRun;
+                continue;
+            }
             let why = format!(
                 "`{n}` ({}) is not run: no component takes part in any of its actions{}, none of its guarantees can be checked, and it cannot refuse an input (PRIN-10), so its own steps (faults included) change nothing a claim or a component reads. What is appended to it is kept",
                 i.describe(),
@@ -4372,8 +4398,12 @@ impl<'a> Design<'a> {
             ExprKind::Quantified { quantifier: Quantifier::Every, binders, body } => (binders.clone(), &**body),
             _ => (Vec::new(), flat),
         };
+        // `P implies R`, and `Q or R`, which is `not Q implies R`: the same claim, so the same
+        // reading and the same assumptions, whichever is written (cold review of 14, round 2).
+        let is_response = |e: &Expr| names_in(e).contains("responds");
         let (premise, goal) = match &inner.kind {
             ExprKind::Binary { op: BinaryOp::Implies, left, right } => (Some((**left).clone()), &**right),
+            ExprKind::Binary { op: BinaryOp::Or, left, right } if is_response(right) && !is_response(left) => (Some(ex(ExprKind::Not(left.clone()), left.span)), &**right),
             _ => (None, inner),
         };
         let call = match &goal.kind {
@@ -5419,7 +5449,7 @@ impl<'a> Design<'a> {
         let shown = format!("{j}.{}", a.name.text);
         let shape = if many { Some(pats.iter().map(printer::expr).collect::<Vec<_>>().join(", ")) } else { None };
         for t in takes.iter_mut() {
-            if t.nothing {
+            if t.changes_nothing() {
                 // Ignored where a `()` arm is taken (decided 2026-12-12): the arms say which.
                 t.labels.insert(0, format!("{PART}{u} ignores it"));
                 t.ignored.push(format!("`{u}` ignores `{shown}` where its handler takes a `()` arm"));
@@ -5536,7 +5566,7 @@ impl<'a> Design<'a> {
                 }
                 let head = Piece { guards: guards.clone(), reads, ..Default::default() };
                 for t in takes.iter_mut() {
-                    if t.nothing {
+                    if t.changes_nothing() {
                         t.labels.insert(0, format!("{PART}{c} ignores it"));
                         t.ignored.push(format!("`{c}` ignores `{shown}` where its handler takes a `()` arm"));
                     } else {
@@ -6092,7 +6122,15 @@ impl<'a> Design<'a> {
                         earlier.push(pattern.clone());
                         let mut reads = BTreeSet::new();
                         self.state_names(&cond, &mut reads);
-                        let head = Piece { guards: vec![cond], labels: vec![printer::expr(&arm.pattern)], reads, ..Default::default() };
+                        // An arm of a `match` on a condition reads as the condition, so a trace says
+                        // which way it went without the source (cold review of 14, round 2:
+                        // `[false, false, true]` needed the library open to decode).
+                        let label = match &arm.pattern.kind {
+                            ExprKind::Name(b) if b == "true" => printer::expr(&m.scrutinee),
+                            ExprKind::Name(b) if b == "false" => format!("not ({})", printer::expr(&m.scrutinee)),
+                            _ => printer::expr(&arm.pattern),
+                        };
+                        let head = Piece { guards: vec![cond], labels: vec![label], reads, ..Default::default() };
                         let mut bound = params.to_vec();
                         bound.extend(pattern_names(&pattern));
                         for inner in self.expand(inst, &arm_effects, &bound, decl)? {
@@ -7114,7 +7152,7 @@ impl<'a> Design<'a> {
             let mut takes = self.body(&h.comp, &a, &[], &bdecl)?;
             for t in takes.iter_mut() {
                 t.parts.insert(h.comp.clone());
-                if t.nothing {
+                if t.changes_nothing() {
                     t.labels.insert(0, format!("{PART}{} ignores it", h.comp));
                     t.ignored.push(format!("`{}` ignores `{q}.{event}` where its handler takes a `()` arm", h.comp));
                 } else {

@@ -248,7 +248,8 @@ fn assumptions_are_listed_as_worth_monitoring() {
     let l = ledger(PARTNERS, 3);
     let summary = l.split("== full detail ==").next().unwrap();
     let watch = summary.split("worth monitoring in production").nth(1).unwrap_or_else(|| panic!("{l}"));
-    assert!(watch.contains("- the assumption `partners-are-mutual` (asserted, not proved) (for `pairs.mutual`, by its proof, which uses it)"), "{l}");
+    // Worded as what a breach voids since the second cold reading of 14 (2026-12-20).
+    assert!(watch.contains("- the assumption `partners-are-mutual` (asserted, not proved) (a breach voids the proof of `pairs.mutual`, which uses it)"), "{l}");
 }
 
 // ---- Rule 6: `assume` talks only about the spec's arguments ------------------------------------

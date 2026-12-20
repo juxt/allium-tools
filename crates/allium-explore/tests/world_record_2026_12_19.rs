@@ -158,7 +158,7 @@ fn specimen_04_in_its_world_keeps_its_verdicts_under_loss_and_a_power_cut() {
         if let Some(step) = step {
             assert!(h.contains(&format!("  {step}")), "{world}: no `{step}`\n{h}");
         }
-        assert!(h.contains("library versions run: network 7, store 5, time 10"), "{h}");
+        assert!(h.contains("library versions run: log 4, network 7, store 5, time 10 (store 5's manifest asks for network 4 or later"), "{h}");
     }
 }
 

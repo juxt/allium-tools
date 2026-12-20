@@ -73,7 +73,11 @@ fn monitoring_lists_assumptions_for_the_claims_that_rest_on_them() {
     let watch = &h[h.find("worth monitoring in production").expect("no list")..h.find("== full detail ==").unwrap()];
     assert!(!watch.contains("enough-brokers`"), "{watch}");
     let queue = watch.lines().find(|l| l.contains("`custody-answers` is a perfect queue")).unwrap_or_else(|| panic!("{watch}"));
-    assert!(queue.contains("`stored-in-india-before-sent`") && queue.contains("by footprint"), "{queue}");
+    // Since the second cold reading (2026-12-20), a long footprint list is shown as the claims it
+    // leaves out: `stored-in-india-before-sent` is in it either way.
+    let named = queue.contains("`stored-in-india-before-sent`");
+    let all_but = queue.contains("every claim but") && !queue.split("every claim but").nth(1).unwrap().contains("`stored-in-india-before-sent`");
+    assert!((named || all_but) && queue.contains("by footprint only"), "{queue}");
     assert!(row(h, "abroad-trail.enough-brokers").contains("proved by computation"), "{h}");
 }
 

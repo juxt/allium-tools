@@ -283,7 +283,8 @@ def production = System(host := machine, clock := ReferenceClock)
     let v = verdict(&l, "counter.no-tick-while-down");
     assert!(v.starts_with("counter.no-tick-while-down fails 2"), "{l}");
     let run = l.split("shortest counterexample:").nth(1).unwrap().split("in short:").nth(1).unwrap().lines().next().unwrap().to_string();
-    assert!(run.contains("machine.crashes / counter, clock.ticks / counter [true] / worker is down: misses it"), "{run}");
+    // The arm of a `match` on a condition reads as the condition (cold review of 14, round 2).
+    assert!(run.contains("machine.crashes / counter, clock.ticks / counter [down] / worker is down: misses it"), "{run}");
 }
 
 /// The restart bound (time 9's `RestartsWithin`, decided 2026-12-18) is withdrawn on 2026-12-19:

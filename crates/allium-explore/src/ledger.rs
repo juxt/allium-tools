@@ -1108,7 +1108,13 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     let extensions = if allium_elab::compose::call::is_call_form(&spec) { check_extensions(&spec, &libs, &opts, &choice, &mut tool) } else { Vec::new() };
     let timing = vec![("composing and elaborating", elaborating), ("proving (the proof search, and the kernel checking every proof)", proving), ("searching", searching)];
     let filtered = filtered_types(&designs);
-    let (run_rests_on, pairs, not_promised, pair_search) = run_lines(&designs);
+    let (mut run_rests_on, pairs, not_promised, pair_search) = run_lines(&designs);
+    // Every library the spec reaches through its imports, with its version, and where a
+    // manifest asks for another version of a library than the one run (cold review of 14, round 2).
+    if let Some(line) = libraries_reached(&libs, opts.imports.as_ref()) {
+        run_rests_on.retain(|l| !l.starts_with("library versions run: "));
+        run_rests_on.insert(0, line);
+    }
     let mut budget_lines: Vec<String> = Vec::new();
     for d in &designs {
         if let Some(line) = opts.scope.budget.resolve(&d.model).map(|b| opts.scope.budget.rests_on(&b)) {
@@ -1397,7 +1403,7 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
     let mut lines: Vec<String> = Vec::new();
     // The cost stays practical (decided 2026-12-18): the re-checks together take about what the
     // search itself took (at least 2 s); a re-check beyond that is not made, and the report says so.
-    let budget = searching.max(Duration::from_secs(2));
+    let budget = opts.scope.recheck_time.unwrap_or_else(|| searching.max(Duration::from_secs(2)));
     let started = Instant::now();
     for (text, d) in droppable {
         let rests = ledger.entries.iter().flat_map(|e| &e.cells).any(|v| v.rests_on.contains(text));
@@ -1407,7 +1413,10 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
         let words = dropped_words(d);
         let spent = started.elapsed();
         if spent >= budget {
-            let why = format!("not made: too costly (the re-checks are limited to the time the search itself took, {:.1} s)", budget.as_secs_f64());
+            let why = match opts.scope.recheck_time {
+                Some(_) => format!("not made: too costly (the re-checks are limited to {:.1} s by `--recheck-time`)", budget.as_secs_f64()),
+                None => format!("not made: too costly (the re-checks are limited to the time the search itself took, {:.1} s; `--recheck-time SECS` gives them more)", budget.as_secs_f64()),
+            };
             for v in ledger.entries.iter_mut().flat_map(|e| e.cells.iter_mut()) {
                 if v.rests_on.contains(text) && !matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted) {
                     v.breaking.push(Breaking { assumption: words.clone(), run: None, without: why.clone() });
@@ -2933,6 +2942,48 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
 /// claim the line saying how its pairs were searched.
 type RunLines = (Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>);
 
+/// "library versions run: ...": every library reached through the spec's imports (directly or as
+/// one library uses another), with its version, and, where a library's manifest asks for a version
+/// of another library other than the one run, what it asks for. `None` where no import reached one.
+fn libraries_reached(libs: &[LibraryFile], loaded: Option<&allium_pkg::Loaded>) -> Option<String> {
+    let loaded = loaded?;
+    let reached: Vec<&allium_pkg::LoadedLibrary> = loaded
+        .libraries
+        .iter()
+        .filter(|l| libs.iter().any(|f| f.path == format!("{}.allium (library {}, version {})", l.name, l.name, l.version)))
+        .collect();
+    if reached.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = reached.iter().map(|l| format!("{} {}", l.name, l.version)).collect();
+    names.sort();
+    let mut asks = Vec::new();
+    for l in &reached {
+        let Ok(text) = std::fs::read_to_string(l.file.with_file_name("allium.library")) else { continue };
+        let Ok(m) = allium_pkg::formats::LibraryManifest::parse("allium.library", &text) else { continue };
+        for u in &m.uses {
+            if let Some(run) = reached.iter().find(|r| r.name == u.library).filter(|r| r.version != u.min) {
+                asks.push(format!(
+                    "{} {}'s manifest asks for {} {} or later, and this run composes it with {} {}{}",
+                    l.name,
+                    l.version,
+                    u.library,
+                    u.min,
+                    u.library,
+                    run.version,
+                    if run.version > u.min { format!(": the library's author stated it against {} {}, not {}", u.library, u.min, run.version) } else { String::new() }
+                ));
+            }
+        }
+    }
+    asks.sort();
+    let mut line = format!("library versions run: {}", names.join(", "));
+    if !asks.is_empty() {
+        line.push_str(&format!(" ({})", asks.join("; ")));
+    }
+    Some(line)
+}
+
 /// What each design adds to the ledger for the forms of 2026-12-14: the run's own "rests on"
 /// lines (libraries run, failure domains), the search of pairs of runs and what the conditions
 /// of two-run claims leave out. Read before the designs are assembled.
@@ -3838,7 +3889,7 @@ impl Ledger {
             let skipped = r.split("; without ").filter(|x| x.contains("not made: too costly")).count();
             let unsettled = r.split("; without ").filter(|x| x.contains("not settled")).count();
             if skipped > 0 {
-                add.push(format!("{skipped} assumption re-check(s) not made: too costly; the verdicts resting on those assumptions are shown with no breaking run"));
+                add.push(format!("{skipped} assumption re-check(s) not made: too costly; no run without those assumptions was searched for, so whether one breaks a verdict resting on them is unknown (`--recheck-time SECS` gives the re-checks more time)"));
             }
             if unsettled > 0 {
                 add.push(format!("{unsettled} assumption re-check(s) cut short, settling nothing"));
@@ -3892,7 +3943,9 @@ impl Ledger {
                 // How far its count got, where a search verdict rests on a count it never
                 // finished (decided 2026-12-19, Q8): an unreached deadline reads as unreached.
                 let word = match v.reach {
-                    Some((k, n)) if k < n && matches!(v.word, Word::NoViolationWithin | Word::UnknownWithin) => format!("{word}, count reached {k} of {n}"),
+                    // Triggered, so not vacuous; but no run reached the bound, so the deadline itself
+                    // was not checked (cold review of 14, round 2).
+                    Some((k, n)) if k < n && matches!(v.word, Word::NoViolationWithin | Word::UnknownWithin) => format!("{word}, triggered, but no run reached its bound of {n} (count reached {k})"),
                     _ => word,
                 };
                 rows.push([name, word, steps]);
@@ -3920,24 +3973,55 @@ impl Ledger {
         self.entered_lines(o);
         let watch = self.worth_monitoring();
         if !watch.is_empty() {
-            let _ = writeln!(o, "\nworth monitoring in production: each assumption a verdict rests on, listed only for the claims that rest on it, decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it) or by the claim's footprint (what the claim reads can be changed by what the assumption is about); monitoring itself is outside the tool:");
+            // Ranked (decided 2026-12-19, B2): first what a run without it shows breaking a claim,
+            // then what a proof uses, then what a verdict is stated under, then what only the
+            // footprint reaches; within each, by how many verdicts it carries. Each says what a
+            // breach voids.
+            let all: Vec<&String> = self.entries.iter().filter(|e| !e.cells.is_empty()).map(|e| &e.name).collect();
+            let names = |xs: &[&String]| allium_elab::system::and_list(&xs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>());
+            let many = |xs: &[&String]| -> String {
+                if xs.len() <= 8 {
+                    return names(xs);
+                }
+                let left: Vec<&String> = all.iter().filter(|c| !xs.contains(c)).copied().collect();
+                if left.is_empty() {
+                    format!("every claim ({})", xs.len())
+                } else if left.len() <= 8 {
+                    format!("{} claims: every claim but {}", xs.len(), names(&left))
+                } else {
+                    format!("{} claims", xs.len())
+                }
+            };
+            let mut rows: Vec<(usize, usize, String)> = Vec::new();
             for (a, cs) in &watch {
                 let broken = |c: &str| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.breaking.iter().any(|b| &b.assumption == a && b.run.is_some()));
-                let names = |xs: Vec<&String>| allium_elab::system::and_list(&xs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>());
-                let proved = |c: &str| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.assuming.iter().any(|x| x == a));
+                // "By its proof" only where a proof was found and uses it; a claim whose verdict is
+                // stated under the assumption with no proof says so (cold review of 14, round 2).
+                let assumes = |c: &str, proof: bool| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.assuming.iter().any(|x| x == a) && matches!(v.word, Word::Holds | Word::HoldsAssuming) == proof);
                 let (by_run, rest): (Vec<&String>, Vec<&String>) = cs.iter().partition(|c| broken(c));
-                let (by_proof, by_reach): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| proved(c));
+                let (by_proof, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| assumes(c, true));
+                let (by_statement, by_reach): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| assumes(c, false));
                 let mut parts = Vec::new();
                 if !by_run.is_empty() {
-                    parts.push(format!("for {}, by a re-check: a run without it breaks the claim", names(by_run)));
+                    parts.push(format!("a breach breaks {}: a run without it breaks each", names(&by_run)));
                 }
                 if !by_proof.is_empty() {
-                    parts.push(format!("for {}, by its proof, which uses it", names(by_proof)));
+                    parts.push(format!("a breach voids the proof of {}, which uses it", names(&by_proof)));
+                }
+                if !by_statement.is_empty() {
+                    parts.push(format!("a breach voids the verdict of {}, stated under it (no proof was found)", names(&by_statement)));
                 }
                 if !by_reach.is_empty() {
-                    parts.push(format!("for {}, by footprint", names(by_reach)));
+                    parts.push(format!("by footprint only, {} could be affected: an over-approximation (what each reads could be changed through it, following every step that writes what it reads and then what those steps read), with no run showing a breach changing a verdict", many(&by_reach)));
                 }
-                let _ = writeln!(o, "- {a} ({})", parts.join("; "));
+                let tier = if !by_run.is_empty() { 0 } else if !by_proof.is_empty() { 1 } else if !by_statement.is_empty() { 2 } else { 3 };
+                let strong = by_run.len() + by_proof.len() + by_statement.len();
+                rows.push((tier, usize::MAX - if tier < 3 { strong } else { by_reach.len() }, format!("- {a} ({})", parts.join("; "))));
+            }
+            rows.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+            let _ = writeln!(o, "\nworth monitoring in production, most telling first: each assumption a verdict rests on, with what a breach voids; decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it), by the verdict's statement, or by the claim's footprint alone (an over-approximation, last); monitoring itself is outside the tool:");
+            for (_, _, l) in rows {
+                let _ = writeln!(o, "{l}");
             }
         }
         if !self.not_promised.is_empty() {
