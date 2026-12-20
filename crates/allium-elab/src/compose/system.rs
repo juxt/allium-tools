@@ -3855,21 +3855,35 @@ impl<'a> Design<'a> {
 
     #[allow(clippy::type_complexity)]
     fn rewrite_merges(&mut self, e: &Expr, viewed: &HashMap<String, ViewOf>, owner: &str, decl: &str, failure: &mut Option<ElabError>, leaves: &dyn for<'e> Fn(&'e Expr, &mut Vec<&'e Expr>) -> bool) -> Expr {
-        // `merge(...) |> responds(t, o, within(f, n))` and `merge(...) |> filter(p)`.
-        if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
-            if head_name(left) == Some("merge") {
-                let Some(m) = self.merged(left, viewed, owner, decl, failure, leaves) else { return e.clone() };
+        // `merge(...) |> responds(t, o, within(f, n))`, `merge(...) |> filter(p) |> all(q)`: every
+        // stage of the pipeline reads the merged view, so each is wrapped; and a merge inside a
+        // stage (`merge(...) |> take-before(e)` in `q`) over the same views is the same view.
+        if let ExprKind::Binary { op: BinaryOp::Pipe, .. } = &e.kind {
+            let mut stages: Vec<&Expr> = Vec::new();
+            let mut base = e;
+            while let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &base.kind {
+                stages.push(right);
+                base = left;
+            }
+            stages.reverse();
+            if head_name(base) == Some("merge") {
+                let Some(m) = self.merged(base, viewed, owner, decl, failure, leaves) else { return e.clone() };
                 // A bound counts events of the view's own order (decided 2026-12-19, Q5): a frame
                 // that is another order's history counts events no observer of the view sees in
                 // order with it.
                 let timed = self.instances.get(owner).is_none_or(|i| self.time_rules_apply(i.comp));
-                if let Some(bad) = self.frame_of_another_order(right, &m, viewed).filter(|_| timed) {
-                    failure.get_or_insert(err(right.span, decl, bad));
-                    return e.clone();
+                let view = name_e(&m.state, base.span);
+                let mut acc = view.clone();
+                for st in stages {
+                    if let Some(bad) = self.frame_of_another_order(st, &m, viewed).filter(|_| timed) {
+                        failure.get_or_insert(err(st.span, decl, bad));
+                        return e.clone();
+                    }
+                    let w = self.wrap_along(st, &m, viewed, &view);
+                    let w = self.rewrite_merges(&w, viewed, owner, decl, failure, leaves);
+                    acc = ex(ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(acc), right: Box::new(w) }, e.span);
                 }
-                let view = name_e(&m.state, left.span);
-                let right = self.wrap_along(right, &m, viewed, &view);
-                return ex(ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(view), right: Box::new(right) }, e.span);
+                return acc;
             }
         }
         if head_name(e) == Some("merge") {

@@ -80,14 +80,15 @@ contract IndianOperator(
                                                    end))
     end)
 
-  -- On what Kafka acknowledged: every part India sends abroad, its trail acknowledged it holds. Read at the end of the
-  -- run, not "before": the tool reads no merge nested inside a claim over the same merge (F-9).
+  -- On what Kafka acknowledged, in India's own order (B1): every part India sends abroad, its trail had acknowledged
+  -- holding in India before India sent it. Both histories are India's own events, so they share its order.
   guarantee stored-in-india-before-sent :
-    sent-abroad |> all(e -> match e
-      process(r) -> kept |> contains(k -> match k
+    merge([sent-abroad, kept]) |> all(e -> match e
+      process(r) -> merge([sent-abroad, kept]) |> take-before(e) |> contains(k -> match k
                       acknowledged(holds(x, y, t)) -> x == r.p and y == r.part and t == india
                       _                            -> false
                     end)
+      _          -> true
     end)
 
   guarantee brought-back-or-escalated :
