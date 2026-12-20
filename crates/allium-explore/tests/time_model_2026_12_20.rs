@@ -48,6 +48,14 @@ fn hearing_a_clock_tick_in_the_clock_s_own_step_is_an_error() {
     run(&format!("{CLOCKED}-- (surface: 2026-12-19)\n")).unwrap_or_else(|e| panic!("{}", e.join("\n")));
 }
 
+/// T1, the other side: a component given a clock has no input from it to handle.
+#[test]
+fn a_component_given_a_clock_need_not_handle_its_ticks() {
+    let quiet = CLOCKED.replace("  on clock.ticks\n    () -> seen := seen + 1\n  end\n", "");
+    assert_ne!(quiet, CLOCKED);
+    run(&quiet).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+}
+
 const RESPONSE: &str = "entity Ticket\n\ntype Note = ask(n : Ticket) | answer(n : Ticket) | other(n : Ticket)
 
 contract Answers(out : Sequence(Event(Note)), heard : Sequence(Event(Note)), echoed : Sequence(Event(Note)))

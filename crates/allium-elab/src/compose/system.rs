@@ -2426,6 +2426,12 @@ impl<'a> Design<'a> {
                     if hs.is_empty() && k == super::RECEIVING_END && y == "receive" && component_looks_at(inst.comp, x) {
                         continue;
                     }
+                    // A clock's events are not inputs of the components given it (decided
+                    // 2026-12-19, T1): they hear it only by message, so there is nothing to handle.
+                    let from_clock = matches!(inst.args.get(x), Some(Bound::Inst(j)) if self.is_clock(j));
+                    if hs.is_empty() && from_clock && self.time_rules_apply(inst.comp) {
+                        continue;
+                    }
                     if hs.is_empty() {
                         let arm = match tys.len() {
                             0 => "()".to_string(),

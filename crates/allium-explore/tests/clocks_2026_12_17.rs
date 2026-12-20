@@ -71,7 +71,9 @@ fn ledger(clock: &str) -> String {
 }
 
 fn ledger_capped(clock: &str, state_cap: usize) -> String {
-    let src = SPEC.replace("CLOCK", clock);
+    // Written before the model of time (2026-12-19, T1): its watcher hears the clocks in their own
+    // steps, which a file of today's surface may not; read as written then.
+    let src = format!("{}\n-- (surface: 2026-12-19)\n", SPEC.replace("CLOCK", clock));
     let options = Options { scope: Scope { state_cap, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(4), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 4".into(), "--numbers 4".into()], ..Request::default() };
     match run_with(&src, &options, &req) {
