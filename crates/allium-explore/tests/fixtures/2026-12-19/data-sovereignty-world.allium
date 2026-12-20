@@ -391,14 +391,14 @@ component PaymentNetwork(
   abroad-reads       = queue(Custody, capacity := bounded(2))
   abroad-isr         = queue(IsrChange, capacity := bounded(3))
 
-  india-trail    = Kafka-3-7-1(Entry := Custody, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
-                               third-broker := world.mumbai-b3, settings := kafka, writes := custody,
+  india-trail    = Kafka-3-7-1(Entry := Custody, brokers := [world.mumbai-b1, world.mumbai-b2, world.mumbai-b3],
+                               settings := kafka, writes := custody,
                                answers := custody-answers, reads := trail, isr := india-isr)
-  escalation-log = Kafka-3-7-1(Entry := Escalation, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
-                               third-broker := world.mumbai-b3, settings := kafka, writes := escalations,
+  escalation-log = Kafka-3-7-1(Entry := Escalation, brokers := [world.mumbai-b1, world.mumbai-b2, world.mumbai-b3],
+                               settings := kafka, writes := escalations,
                                answers := escalation-answers, reads := escalation-reads, isr := escalation-isr)
-  abroad-trail   = Kafka-3-7-1(Entry := Custody, first-broker := world.abroad-b1, second-broker := world.abroad-b2,
-                               third-broker := world.abroad-b3, settings := kafka, writes := abroad-custody,
+  abroad-trail   = Kafka-3-7-1(Entry := Custody, brokers := [world.abroad-b1, world.abroad-b2, world.abroad-b3],
+                               settings := kafka, writes := abroad-custody,
                                answers := abroad-answers, reads := abroad-reads, isr := abroad-isr)
 
   customers      = Customers(instructions := instructions)

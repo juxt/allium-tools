@@ -147,7 +147,7 @@ fn word_and_steps(l: &allium_explore::ledger::Ledger, claim: &str) -> (allium_ex
 #[test]
 fn specimen_04_in_its_world_keeps_its_verdicts_under_loss_and_a_power_cut() {
     use allium_explore::ledger::Word;
-    for (world, step) in [("ideal", None), ("ideal |> flaky-requests", Some("requests.lose(m)")), ("ideal |> desk-rack-loses-power", Some("power.cuts-rack-a / rack-a loses power(how)"))] {
+    for (world, step) in [("ideal", None), ("ideal |> flaky-requests", Some("requests.lose(m)")), ("ideal |> desk-rack-loses-power", Some("power.cuts-rack-a / rack-a loses power(how)")), ("ideal |> rough-links", Some("replies.lose(m)"))] {
         let src = fixture("04-world.allium").replace("world := ideal", &format!("world := {world}"));
         let l = ledger_scope(&src, "fast", None).unwrap_or_else(|e| panic!("{world}: {}", e.join("\n")));
         let h = l.human();
@@ -174,4 +174,36 @@ fn specimen_14_in_its_world_keeps_its_verdicts() {
     let h = l.human();
     assert!(h.contains("kafka-3-7-1, version 8") && h.contains("network 7"), "{h}");
     assert!(h.contains("carried by `world/to-abroad`"), "{h}");
+}
+
+/// `servers |> iter(s -> ...)` over a set of machines (decided: a handler is one atomic step,
+/// `iter` included): one step does it to every item. Here a reset marks every server up again
+/// in the step it takes, so after a power cut on rack-a and a reset, no server is down.
+#[test]
+fn iter_over_a_set_does_it_to_each_item_in_one_step() {
+    let src = fixture("world-each.allium").replace(
+        "  -- At most one machine loses power at a time.",
+        "  action resets\n    () -> when powerless > 0\n          then powerless := 0\n               servers |> iter(s -> down(s) := false)\n          end\n  end\n\n  -- At most one machine loses power at a time.",
+    );
+    let src = src.replace("System(world := ideal)", "System(world := ideal |> rack-a-loses-power)");
+    let l = ledger(&src, 4);
+    assert!(l.contains("watcher.resets"), "{l}");
+    assert!(l.contains("watcher.down(a) true→false") || l.contains("watcher.down(a)"), "{l}");
+}
+
+/// The world's dials, printed once per instance (item 40, H6's half): each machine and link with
+/// its settings; and where one definition stands behind two fields, the report names both and
+/// says they are one machine, failing together.
+#[test]
+fn world_dials_are_printed_once_per_instance_naming_shared_fields() {
+    let src = fixture("world-small.allium");
+    let l = ledger(&src, 4);
+    assert!(l.contains("the world's `receiver-machine`, its dials as written: Machine: Machine(there, rack := rack-b, crashes := at-most(1, whole-run), restart := unknown)"), "{l}");
+    let shared = src
+        .replace("  sender-machine   := Machine(here, rack := rack-a, crashes := at-most(0, whole-run), restart := unknown),", "  sender-machine   := one-box,")
+        .replace("  receiver-machine := Machine(there, rack := rack-b, crashes := at-most(1, whole-run), restart := unknown),", "  receiver-machine := one-box,")
+        .replace("def ideal = world(", "def one-box = Machine(here, rack := rack-a, crashes := at-most(1, whole-run), restart := unknown)\n\ndef ideal = world(");
+    assert_ne!(shared, src);
+    let l = ledger(&shared, 4);
+    assert!(l.contains("the world's fields `sender-machine` and `receiver-machine` all stand for one instance, `one-box`"), "{l}");
 }

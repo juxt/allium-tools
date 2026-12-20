@@ -246,6 +246,11 @@ def ideal = world(
 def flaky-requests(w : World) : World =
   w |> with(desk-to-server := w.desk-to-server |> with(loss := at-most(2, whole-run)))
 
+-- Both links may lose a message (the rough design of the Kafka 7 night, which used `RoughQueue`).
+def rough-links(w : World) : World =
+  w |> with(desk-to-server := w.desk-to-server |> with(loss := at-most(1, whole-run)),
+            server-to-desk := w.server-to-desk |> with(loss := at-most(1, whole-run)))
+
 -- The desk's rack loses power once: unflushed writes are lost (`lost-power`).
 def desk-rack-loses-power(w : World) : World =
   w |> with(power := cuts([rack-a], at-most(1, whole-run)))

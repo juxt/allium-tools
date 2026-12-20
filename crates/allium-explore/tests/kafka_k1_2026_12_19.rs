@@ -1,5 +1,5 @@
-//! Run K1 (KIP-966; night item 33, 2026-12-19): Kafka-3-7-1 version 8 on three brokers of a world,
-//! one per rack. With unclean election off, the last broker in sync loses power, comes back
+//! Run K1 (KIP-966; night item 33, 2026-12-19): Kafka-3-7-1 version 8 over a set of three
+//! machines of a world (`brokers := [world.b1, world.b2, world.b3]`), one per rack. With unclean election off, the last broker in sync loses power, comes back
 //! without its unflushed records and leads: an acknowledged record is gone. `acknowledged-kept`
 //! does not promise otherwise (its condition asks that no broker in sync loses power); the
 //! counter-claim without the condition fails. Fixture `2026-12-19/kafka-world-check.allium`.
@@ -71,5 +71,7 @@ fn a_power_cut_on_the_last_broker_in_sync_loses_an_acknowledged_record() {
     let h = cut.human();
     assert_eq!(word_and_steps(&cut, "acknowledged-never-skipped"), (Word::Fails, Some(13)), "{h}");
     assert_eq!(word_and_steps(&cut, "acknowledged-kept").0, Word::NoViolationWithin, "{h}");
-    assert!(h.contains("power.cuts-rack-a / rack-a loses power / kafka [true] / isr takes it [true](lost-power), b1.recovers / kafka, kafka.catches-up / isr takes it(first)"), "{h}");
+    let run = h.split("in short:").filter_map(|r| r.lines().next()).find(|r| r.contains("power.cuts-rack-a") && r.contains("kafka.hands")).unwrap_or_else(|| panic!("{h}"));
+    let at = |s: &str| run.find(s).unwrap_or_else(|| panic!("no `{s}` in {run}"));
+    assert!(at("kafka.commits") < at("power.cuts-rack-a / rack-a loses power") && at("power.cuts-rack-a") < at("b1.recovers") && at("b1.recovers") < at("kafka.catches-up") && at("kafka.catches-up") < at("kafka.hands"), "{run}");
 }

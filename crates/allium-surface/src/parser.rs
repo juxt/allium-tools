@@ -2609,6 +2609,9 @@ impl Parser {
             });
             return Ok(Effect::Every { binders, effect: Box::new(effect) });
         }
+        if let Some(e) = self.iter_effect(what)? {
+            return Ok(e);
+        }
         let target = self.expr(what)?;
         if self.eat_kw("becomes") {
             let value = self.expr(&format!("an expression after `becomes` in {}", self.decl_name()))?;
@@ -2653,6 +2656,48 @@ impl Parser {
         self.expect_sym(")", &format!("`)` closing `{} |> {word}(`{}", crate::printer::type_expr(&ty), self.in_decl()))?;
         let binders = names.into_iter().map(|(name, _)| Param { name, ty: Some(ty.clone()) }).collect();
         Ok(Some(Effect::Every { binders, effect: Box::new(effect) }))
+    }
+
+    /// `xs |> iter(x -> effect)` at the cursor, over a collection (decided 2026-12-18, cold review
+    /// Q9; a handler is one atomic step, `iter` included): the effect for each item, in one step.
+    /// Read as `every x.` with `match $in(xs, x)` (`true ->` the effect, `false -> ()`); a
+    /// composition writes it out item by item where `xs` is a list it knows. None (and the cursor
+    /// where it was) when the effect does not start so.
+    fn iter_effect(&mut self, what: &str) -> PResult<Option<Effect>> {
+        if !matches!(self.tok(), Tok::Ident(s) if !is_keyword(s) && !s.starts_with(|c: char| c.is_ascii_uppercase())) {
+            return Ok(None);
+        }
+        let (at, errs) = (self.pos, self.errors.len());
+        let xs = self.expr_level(BinaryOp::Pipe.level() + 1);
+        let ahead = matches!(self.tok(), Tok::Sym("|>")) && matches!(self.tok_at(1), Tok::Ident(s) if s == "iter") && matches!(self.tok_at(2), Tok::Sym("("));
+        let Ok(xs) = xs.ok().filter(|_| ahead).ok_or(()) else {
+            self.pos = at;
+            self.errors.truncate(errs);
+            return Ok(None);
+        };
+        let start = xs.span;
+        self.advance();
+        self.advance();
+        self.advance(); // `|>`, `iter`, `(`
+        let params = self.expr_level(BinaryOp::Pipe.level() + 1)?;
+        let Some(names) = function_params(&params) else {
+            return Err(self.expected(&format!("the name `{} |> iter(` binds, then `->`{}", crate::printer::expr(&xs), self.in_decl())));
+        };
+        let [(name, _)] = names.as_slice() else {
+            return Err(self.fail(format!("`{} |> iter(...)` binds one name, each item in turn{}", crate::printer::expr(&xs), self.in_decl())));
+        };
+        let name = name.clone();
+        self.expect_sym("->", &format!("`->` after the name bound by `iter`{}", self.in_decl()))?;
+        let effect = self.effect(what)?;
+        self.expect_sym(")", &format!("`)` closing `{} |> iter(`{}", crate::printer::expr(&xs), self.in_decl()))?;
+        let span = self.span_from(start);
+        let n = |t: &str| Expr { kind: ExprKind::Name(t.into()), span };
+        let scrutinee = Expr {
+            kind: ExprKind::Apply { function: Box::new(n("$in")), args: vec![Arg { label: None, value: xs }, Arg { label: None, value: n(&name.text) }] },
+            span,
+        };
+        let arms = vec![Arm { pattern: n("true"), effects: vec![effect] }, Arm { pattern: n("false"), effects: vec![Effect::Nothing(span)] }];
+        Ok(Some(Effect::Every { binders: vec![Param { name, ty: None }], effect: Box::new(Effect::Match(Match { scrutinee, arms, span })) }))
     }
 
     /// `name <- step` at the cursor?

@@ -1109,6 +1109,7 @@ impl<'a> Design<'a> {
         self.events();
         self.power_cuts();
         self.identity_type();
+        self.world_dials();
         self.store_steps();
         self.failure_domains();
         self.kept_logs();
@@ -2582,7 +2583,9 @@ impl<'a> Design<'a> {
     fn contract_inputs(&self, ty: &TypeExpr) -> HashSet<String> {
         let Some((k, _)) = self.lib.contracts.get(&ty.name.text).copied() else { return HashSet::new() };
         let mut out: HashSet<String> = k.members.iter().filter_map(|m| match m {
-            Member::Action(a) if a.is_input() => Some(a.name.text.clone()),
+            // `on each(brokers, b -> b.crashes)` handles the events of the machines it is given,
+            // not an input of its own.
+            Member::Action(a) if a.is_input() && !a.on.as_ref().is_some_and(|on| each_form(on).is_some()) => Some(a.name.text.clone()),
             _ => None,
         }).collect();
         for x in &k.extends {
@@ -2879,6 +2882,52 @@ impl<'a> Design<'a> {
                 None => None,
             }
         }
+    }
+
+    /// `xs |> iter(x -> effect)` (read as `every x.` over `match $in(xs, x)`): written out item by
+    /// item where `xs` is a list the composition knows (`brokers := [world.b1, ...]`), in order,
+    /// in one step; otherwise `$in` becomes `xs |> contains(...)` and stays under `every`.
+    fn iter_items(&mut self, inst: &str, effects: &[Effect], params: &[String]) -> Vec<Effect> {
+        let mut out = Vec::new();
+        for e in effects {
+            let Effect::Every { binders, effect } = e else {
+                out.push(e.clone());
+                continue;
+            };
+            let (Effect::Match(m), [b]) = (&**effect, binders.as_slice()) else {
+                out.push(e.clone());
+                continue;
+            };
+            let in_args = call_args(&m.scrutinee);
+            let (Some("$in"), [xs, _]) = (head_name(&m.scrutinee), in_args.as_slice()) else {
+                out.push(e.clone());
+                continue;
+            };
+            let then: Vec<Effect> = m.arms.iter().find(|a| matches!(&a.pattern.kind, ExprKind::Name(t) if t == "true")).map(|a| a.effects.clone()).unwrap_or_default();
+            let list = self.rename(inst, &xs.value, params);
+            match &list.kind {
+                ExprKind::Apply { function, args } if head_name(function) == Some("$list") => {
+                    for item in args {
+                        let x = b.name.text.clone();
+                        let v = item.value.clone();
+                        let sub = |n: &str| (n == x).then(|| v.clone());
+                        let each: Vec<Effect> = then.iter().map(|t| self.subst_effect(t, &mut Vec::new(), &sub)).collect();
+                        out.extend(self.iter_items(inst, &each, params));
+                    }
+                }
+                _ => {
+                    self.renamed_arms += 1;
+                    let y = format!("{}'{}", b.name.text, self.renamed_arms);
+                    let span = m.scrutinee.span;
+                    let test = ex(ExprKind::ArmFn { pattern: Box::new(name_e(&y, span)), body: Box::new(bin(BinaryOp::Eq, name_e(&y, span), name_e(&b.name.text, span))) }, span);
+                    let contains = apply_e("contains", vec![test, xs.value.clone()], span);
+                    let mut m2 = m.clone();
+                    m2.scrutinee = contains;
+                    out.push(Effect::Every { binders: binders.clone(), effect: Box::new(Effect::Match(m2)) });
+                }
+            }
+        }
+        out
     }
 
     fn rename(&self, inst: &str, e: &Expr, bound: &[String]) -> Expr {
@@ -4957,6 +5006,51 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// The world's dials, once per machine and link (item 40, H6's half): each instance with its
+    /// settings, naming every field of the world record that stands for it. Several fields
+    /// behind one instance are one machine (or link), and the report says so.
+    fn world_dials(&mut self) {
+        let Some(call) = self.top else { return };
+        let span = self.comp.span;
+        for a in call_args(call) {
+            let w = self.world_value(&a.value, 0);
+            let ExprKind::Apply { function, args } = &w.kind else { continue };
+            if head_name(function).is_some_and(|c| self.component(c).is_some()) {
+                continue;
+            }
+            // Instance (by its name in the run) -> the fields standing for it, and its settings.
+            let mut by: Vec<(String, Vec<String>, String)> = Vec::new();
+            for f in args {
+                let Some(field) = &f.label else { continue };
+                let v = self.world_value(&f.value, 0);
+                let comp = head_name(&v).filter(|h| matches!(*h, "Machine" | "Link"));
+                let Some(comp) = comp else { continue };
+                let key = match &f.value.kind {
+                    ExprKind::Name(n) if self.binds.iter().any(|(b, _, _)| &b.text == n) => n.clone(),
+                    _ => self.world_inst_name(&name_e("world", span), field),
+                };
+                let shown = printer::expr(&v);
+                match by.iter_mut().find(|(k, _, _)| k == &key) {
+                    Some((_, fs, _)) => fs.push(field.clone()),
+                    None => by.push((key, vec![field.clone()], format!("{comp}: {shown}"))),
+                }
+            }
+            for (key, fields, shown) in by {
+                if fields.len() > 1 {
+                    let fs: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                    self.note(NoteKind::Finding, span, format!(
+                        "the world's fields {} all stand for one instance, `{key}`: one machine or link, so they fail, restart and lose power together (H6), not independently; its dials: {shown}",
+                        crate::system::and_list(&fs)
+                    ));
+                } else {
+                    let field = &fields[0];
+                    let named = if field == &key { format!("`{key}`") } else { format!("`{key}` (field `{field}`)") };
+                    self.note(NoteKind::Assumed, span, format!("the world's {named}, its dials as written: {shown}"));
+                }
+            }
+        }
+    }
+
     /// The machines held as identities (A7), as the values of the type `Machine`.
     fn identity_type(&mut self) {
         if self.identities.is_empty() {
@@ -5686,6 +5780,7 @@ impl<'a> Design<'a> {
     /// Every path through an action's effects: matches on a setting are decided here; others
     /// become one piece per arm, its pattern a condition.
     fn expand(&mut self, inst: &str, effects: &[Effect], params: &[String], decl: &str) -> Result<Vec<Piece>, ElabError> {
+        let effects = &self.iter_items(inst, effects, params);
         let mut paths = vec![Piece::default()];
         for e in effects {
             match e {

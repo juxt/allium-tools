@@ -1,0 +1,115 @@
+-- FIXTURE (allium-tools), 2026-12-19: the fan-out in a world (night item 37). Ordinary queues, each carried by its own
+-- link of the world; roughness is the links' loss dial in a scenario, not a lossy queue type (decided 2026-12-19,
+-- group D). Written as design (a): one handler sends to every subscriber in one atomic step; the tests derive design
+-- (b), one send per step. The publisher can crash (it is placed on a machine) and has no restart.
+import network refer [Site, Rack, Machine, Link, PowerCuts, Crashable, at-most, whole-run, unknown, no-cuts, fails-with,
+                      carried-by]
+
+entity Msg
+
+type ForA = for-a(m : Msg)
+type ForB = for-b(m : Msg)
+type ForC = for-c(m : Msg)
+
+contract FanOut(
+  a-sent : Sequence(Event(ForA)),
+  b-sent : Sequence(Event(ForB)),
+  c-sent : Sequence(Event(ForC)),
+  a-got  : Sequence(Event(ForA)))
+
+  -- Once the publisher sends a message to the first subscriber, it sends it to the last within three of its sends.
+  guarantee reaches-every-link :
+    Msg |> all(m -> merge([a-sent, b-sent, c-sent])
+      |> responds(for-a(x) -> x == m, for-c(x) -> x == m, within(_, 3)))
+
+  -- What the first subscriber hears has been sent to the other two.
+  guarantee heard-by-one-sent-to-all :
+    a-got |> all(e -> (b-sent |> filter(x -> x.m == e.m) |> count) >= 1 and (c-sent |> filter(x -> x.m == e.m) |> count) >= 1)
+end
+
+component Publisher(
+  to-a : Outgoing(ForA),
+  to-b : Outgoing(ForB),
+  to-c : Outgoing(ForC))
+  satisfies Crashable
+
+  state stage(m : Msg) : Natural := 0
+
+  action publish
+    m -> when stage(m) == 0
+         then to-a.send(for-a(m))
+              to-b.send(for-b(m))
+              to-c.send(for-c(m))
+              stage(m) := 3
+         end
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component SubscriberA(inbox : Incoming(ForA))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+component SubscriberB(inbox : Incoming(ForB))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+component SubscriberC(inbox : Incoming(ForC))
+  state heard : Natural := 0
+
+  on inbox.receive
+    _ -> heard := heard + 1
+  end
+end
+
+type World = world(machine : Machine, link-a : Link, link-b : Link, link-c : Link, power : PowerCuts)
+
+component System(world : World)
+  satisfies FanOut(
+    a-sent := to-a.sent,
+    b-sent := to-b.sent,
+    c-sent := to-c.sent,
+    a-got  := to-a.received)
+
+  to-a = queue(ForA, capacity := bounded(2)) |> carried-by(world.link-a)
+  to-b = queue(ForB, capacity := bounded(2)) |> carried-by(world.link-b)
+  to-c = queue(ForC, capacity := bounded(2)) |> carried-by(world.link-c)
+
+  publisher = Publisher(to-a := to-a, to-b := to-b, to-c := to-c) |> fails-with(world.machine)
+  a = SubscriberA(inbox := to-a)
+  b = SubscriberB(inbox := to-b)
+  c = SubscriberC(inbox := to-c)
+end
+
+given site  : Site
+given rack  : Rack
+given there : Site
+
+def ideal = world(
+  machine := Machine(site, rack := rack, crashes := at-most(1, whole-run), restart := unknown),
+  link-a  := Link(site, there, loss := at-most(0, whole-run)),
+  link-b  := Link(site, there, loss := at-most(0, whole-run)),
+  link-c  := Link(site, there, loss := at-most(0, whole-run)),
+  power   := no-cuts)
+
+-- Each link may lose one message (the rough design of the Kafka 7 night, now a scenario of the world).
+def rough-links(w : World) : World =
+  w |> with(link-a := w.link-a |> with(loss := at-most(1, whole-run)),
+            link-b := w.link-b |> with(loss := at-most(1, whole-run)),
+            link-c := w.link-c |> with(loss := at-most(1, whole-run)))
+
+@[check small := 8]
+def production = System(world := ideal)
+
+-- (surface: 2026-12-19)

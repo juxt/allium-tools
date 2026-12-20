@@ -9,7 +9,7 @@
 //! * `libraries`: the same spec on `library-2026-12-19` (downtime);
 //! * `placed`: the fixture as written (the ledger placed with the server), on `library-2026-12-19`.
 //!
-//! `LEDGER_0419=fast|thorough LEDGER_0419_DESIGN=before|libraries|placed|rough cargo test -p
+//! `LEDGER_0419=fast|thorough LEDGER_0419_DESIGN=before|libraries|placed cargo test -p
 //! allium-explore --test timeout_late_reply_2026_12_19 print -- --nocapture` prints a ledger.
 
 use allium_explore::instance::Scope;
@@ -38,22 +38,14 @@ fn loaded(dir: &str) -> Loaded {
     Loaded { project: PathBuf::from(dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
 }
 
-/// The rough deployment: requests and replies through the library's rough connection.
-fn rough(spec: &str) -> String {
-    let s = spec
-        .replace("import time refer [Timeout, AnyTimeTimeout]", "import connection refer [RoughQueue]\nimport time refer [Timeout, AnyTimeTimeout]")
-        .replace("requests :=     queue(Request, capacity := bounded(8))", "requests :=     RoughQueue(Request, capacity := 8)")
-        .replace("replies :=      queue(Reply, capacity := bounded(8))", "replies :=      RoughQueue(Reply, capacity := 8)");
-    assert_ne!(s, spec);
-    s
-}
+// The rough deployment (requests and replies through `RoughQueue`) moved to the world record
+// (night item 37): `04-world.allium`'s `rough-links` scenario, `world_record_2026_12_19.rs`.
 
 fn variant(name: &str) -> (String, &'static str) {
     match name {
         "before" => (BEFORE.to_string(), LIBRARIES_BEFORE),
         "libraries" => (BEFORE.to_string(), LIBRARIES),
         "placed" => (SPEC.to_string(), LIBRARIES),
-        "rough" => (rough(SPEC), LIBRARIES),
         other => panic!("no variant {other}"),
     }
 }

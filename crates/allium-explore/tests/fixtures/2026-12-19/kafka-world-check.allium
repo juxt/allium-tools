@@ -1,4 +1,4 @@
--- Kafka-3-7-1 version 8 in a world (night item 33, 2026-12-19): the contract's description with three brokers on three
+-- Kafka-3-7-1 version 8, over a set of the world's machines, in a world (night item 33, 2026-12-19): the contract's description with three brokers on three
 -- racks, and run K1 (KIP-966): the last broker in sync loses power and comes back without its unflushed records.
 import kafka-3-7-1 refer [Kafka-3-7-1, Settings, Acks, IsrChange, Answer, Refusal]
 import network refer [Site, Rack, Machine, PowerCuts, at-most, whole-run, unknown, no-cuts, cuts]
@@ -83,8 +83,8 @@ component Cluster(settings : Settings, world : World)
   isr     = queue(IsrChange, capacity := bounded(3))
 
   producer = Producer(writes := writes, answers := answers)
-  kafka    = Kafka-3-7-1(Entry := Entry, first-broker := world.b1, second-broker := world.b2,
-                         third-broker := world.b3, settings := settings, writes := writes,
+  kafka    = Kafka-3-7-1(Entry := Entry, brokers := [world.b1, world.b2, world.b3],
+                         settings := settings, writes := writes,
                          answers := answers, reads := reads, isr := isr)
   reader   = Reader(reads := reads)
   watcher  = Watcher(isr := isr)

@@ -1,6 +1,0 @@
--- the manifest of library `connection` (provisional format, 2026-12-12)
--- version 1 (2026-12-18, allium-tools fixture, not published by allium-rnd): rough connections as library processes
--- between core queues (queues as core, 2026-12-17). `RoughQueue` (name provisional) stands for the rough library
--- `Queue` of queue 3: a buffer that drops the newest when full, may lose what it holds and may deliver again.
-library connection
-version 1
