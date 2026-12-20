@@ -27,7 +27,7 @@ inductive NList : Type where
 inductive Law : NList → NList → Prop where
   | swap : (x y : Nat) → (l : NList) → Law (NList.cons x (NList.cons y l)) (NList.cons y (NList.cons x l))
   | dup : (x : Nat) → (l : NList) → Law (NList.cons x (NList.cons x l)) (NList.cons x l)
-def head : NList → Nat := fun l => @NList.rec (fun _ => Nat) Nat.zero (fun x _ _ => x) l
+noncomputable def head : NList → Nat := fun l => @NList.rec (fun _ => Nat) Nat.zero (fun x _ _ => x) l
 ";
 
 fn env() -> Environment {
@@ -39,7 +39,13 @@ fn env() -> Environment {
 }
 
 fn allium_accepts(env: &mut Environment, decl: &str) -> bool {
-    env.add_source(&format!("(kernel-format 1)\n{decl}")).is_ok()
+    match env.add_source(&format!("(kernel-format 1)\n{decl}")) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("Allium's kernel refused it: {e}");
+            false
+        }
+    }
 }
 
 /// Lean's verdict on `text` after the setup: `None` where Lean is not installed.
@@ -74,13 +80,14 @@ fn a_lift_of_a_class_computes_to_the_function_of_its_member() {
 }
 
 /// Must not prove: the rule applies only to `Quot.mk`; on a class given as a variable the lift is
-/// stuck, and no equation follows by computation.
+/// stuck, so even a constant function's lift is not its constant by computation (the respect
+/// proof is right; only the computation is missing).
 #[test]
 fn a_lift_of_a_variable_does_not_compute() {
     case(
         "lift-stuck",
-        "(def c (pi ((q (Quot Nat R))) (Eq Nat (Quot.lift Nat R Nat (fun ((x Nat)) x) (fun ((a Nat) (b Nat) (h (R a b))) (Eq.refl Nat a)) q) Nat.zero)) (fun ((q (Quot Nat R))) (Eq.refl Nat Nat.zero)))",
-        "theorem c : ∀ q : Quot R, @Quot.lift.{1,1} Nat R Nat (fun x => x) (fun a _ _ => rfl) q = Nat.zero := fun q => rfl",
+        "(def c (pi ((q (Quot Nat R))) (Eq Nat (Quot.lift Nat R Nat (fun ((x Nat)) Nat.zero) (fun ((a Nat) (b Nat) (h (R a b))) (Eq.refl Nat Nat.zero)) q) Nat.zero)) (fun ((q (Quot Nat R))) (Eq.refl Nat Nat.zero)))",
+        "theorem c : ∀ q : Quot R, @Quot.lift.{1,1} Nat R Nat (fun _ => Nat.zero) (fun _ _ _ => rfl) q = Nat.zero := fun q => rfl",
         false,
     );
 }

@@ -200,9 +200,11 @@ fn whnf_iota(genv: &Environment, v: &Value) -> Option<Value> {
         let cur = out.as_ref().unwrap_or(v);
         let Value::Neutral(n) = cur else { break };
         let Head::Const(name, _) = &n.head else { break };
+        // ι, and the quotient's rule (a lift or induction step on `Quot.mk`), which is never a choice
+        // either.
         if !matches!(
             genv.get(name).map(|c| &c.kind),
-            Some(ConstantKind::Recursor(_))
+            Some(ConstantKind::Recursor(_)) | Some(ConstantKind::Quot(QuotKind::Lift | QuotKind::Ind))
         ) {
             break;
         }
