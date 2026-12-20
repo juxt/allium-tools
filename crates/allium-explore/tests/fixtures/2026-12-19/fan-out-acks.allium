@@ -1,0 +1,158 @@
+-- FIXTURE (allium-tools), 2026-12-19: the fan-out with acknowledgements (DECISIONS 2026-12-19, B6). A publisher sends
+-- each message to two subscribers over their own links; each subscriber acknowledges what it hears over a link back;
+-- the publisher sends again while an acknowledgement is missing, at most twice, then records the message as missing
+-- for that subscriber. So "every subscriber hears it, or the publisher knows it did not" can be stated, in the
+-- publisher's own order. Written as one atomic send to both; the tests derive one send per step, and lossy links.
+import connection refer [RoughQueue]
+import network refer [Site, Host, CrashingHost, Crashable, fails-with]
+
+entity Msg
+
+type ForA    = for-a(m : Msg)
+type ForB    = for-b(m : Msg)
+type AckA    = got-a(m : Msg)
+type AckB    = got-b(m : Msg)
+type Missing = missing-a(m : Msg) | missing-b(m : Msg)
+
+contract Accountable(
+  a-sent  : Sequence(Event(ForA)),
+  a-acks  : Sequence(Event(AckA)),
+  b-sent  : Sequence(Event(ForB)),
+  b-acks  : Sequence(Event(AckB)),
+  missing : Sequence(Event(Missing)))
+
+  -- Once the publisher sends a message to `a`, within six of its own events about `a` it hears `a` acknowledge it, or
+  -- records it as missing at `a`.
+  guarantee a-heard-or-known :
+    Msg |> all(m -> merge([a-sent, a-acks, missing])
+      |> responds(for-a(x) -> x == m, e -> match e
+                                          got-a(x)     -> x == m
+                                          missing-a(x) -> x == m
+                                          _            -> false
+                                        end, within(_, 6)))
+
+  -- The same for `b`.
+  guarantee b-heard-or-known :
+    Msg |> all(m -> merge([b-sent, b-acks, missing])
+      |> responds(for-b(x) -> x == m, e -> match e
+                                          got-b(x)     -> x == m
+                                          missing-b(x) -> x == m
+                                          _            -> false
+                                        end, within(_, 6)))
+end
+
+component Publisher(
+  to-a   : Outgoing(ForA),
+  to-b   : Outgoing(ForB),
+  acks-a : Incoming(AckA),
+  acks-b : Incoming(AckB),
+  report : Outgoing(Missing))
+  satisfies Crashable
+
+  state stage(m : Msg) : Natural := 0
+  state tries-a(m : Msg) : Natural := 0
+  state tries-b(m : Msg) : Natural := 0
+  state done-a(m : Msg) : Boolean := false
+  state done-b(m : Msg) : Boolean := false
+
+  action publish
+    m -> when stage(m) == 0
+         then to-a.send(for-a(m))
+              to-b.send(for-b(m))
+              tries-a(m) := 1
+              tries-b(m) := 1
+              stage(m) := 2
+         end
+  end
+
+  action resend-a
+    m -> when stage(m) == 2 and done-a(m) == false and tries-a(m) == 1
+         then to-a.send(for-a(m))
+              tries-a(m) := 2
+         end
+  end
+
+  action resend-b
+    m -> when stage(m) == 2 and done-b(m) == false and tries-b(m) == 1
+         then to-b.send(for-b(m))
+              tries-b(m) := 2
+         end
+  end
+
+  action give-up-a
+    m -> when stage(m) == 2 and done-a(m) == false and tries-a(m) == 2
+         then report.send(missing-a(m))
+              done-a(m) := true
+         end
+  end
+
+  action give-up-b
+    m -> when stage(m) == 2 and done-b(m) == false and tries-b(m) == 2
+         then report.send(missing-b(m))
+              done-b(m) := true
+         end
+  end
+
+  on acks-a.receive
+    got-a(m) -> done-a(m) := true
+  end
+
+  on acks-b.receive
+    got-b(m) -> done-b(m) := true
+  end
+
+  on crash
+    () -> ()
+  end
+end
+
+component SubscriberA(inbox : Incoming(ForA), acks : Outgoing(AckA))
+  state heard : Natural := 0
+
+  on inbox.receive
+    for-a(m) -> heard := heard + 1
+                acks.send(got-a(m))
+  end
+end
+
+component SubscriberB(inbox : Incoming(ForB), acks : Outgoing(AckB))
+  state heard : Natural := 0
+
+  on inbox.receive
+    for-b(m) -> heard := heard + 1
+                acks.send(got-b(m))
+  end
+end
+
+component System(
+  link-a : Queue(ForA),
+  link-b : Queue(ForB),
+  back-a : Queue(AckA),
+  back-b : Queue(AckB),
+  report : Queue(Missing),
+  host   : Host)
+  satisfies Accountable(
+    a-sent  := link-a.sent,
+    a-acks  := back-a.received,
+    b-sent  := link-b.sent,
+    b-acks  := back-b.received,
+    missing := report.sent)
+
+  publisher = Publisher(to-a := link-a, to-b := link-b, acks-a := back-a, acks-b := back-b, report := report)
+                |> fails-with(host)
+  a = SubscriberA(inbox := link-a, acks := back-a)
+  b = SubscriberB(inbox := link-b, acks := back-b)
+end
+
+given site : Site
+
+def machine = CrashingHost(site)
+
+@[check small := 10]
+def production = System(
+  link-a := queue(ForA, capacity := bounded(2)),
+  link-b := queue(ForB, capacity := bounded(2)),
+  back-a := queue(AckA, capacity := bounded(2)),
+  back-b := queue(AckB, capacity := bounded(2)),
+  report := queue(Missing, capacity := unbounded),
+  host   := machine)

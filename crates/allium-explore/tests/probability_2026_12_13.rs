@@ -141,8 +141,10 @@ fn the_scheduler_s_choice_gives_a_range() {
     assert_eq!(v.word, Word::ProbabilityBetween, "{}", l.human());
     assert_eq!(v.bound, "at worst 1/2 (claimed <= 1/3: holds under some schedulers and fails under others, 3/2 times the bound)");
     // One line per instance size, with the figure under a uniformly random scheduler, an
-    // assumption (decided 2026-12-19, B3 and T7): each coin half the time, (1/3 + 1/2) / 2.
-    assert!(v.search.contains("By instance size: no open types: at worst 1/2; 5/12 under a uniformly random scheduler (an assumption: every action enabled in a state equally likely)"), "{}", v.search);
+    // assumption (decided 2026-12-19, B3 and T7): each coin half the time, (1/3 + 1/2) / 2 = 5/12,
+    // in floating point with its error stated.
+    assert!(v.search.contains("By instance size: no open types: at worst 1/2; about 0.416667 (in floating point, error under "), "{}", v.search);
+    assert!(v.search.contains(") under a uniformly random scheduler (an assumption: every action enabled in a state equally likely)"), "{}", v.search);
     // With one coin only, one number.
     let one = COIN.replace("  action flip-half\n    () -> when done == false\n          then do\n                 b <- bernoulli(1 / 2)\n                 match b\n                   true -> out.append(heads)\n                   false -> out.append(tails)\n                 end,\n                 done := true\n               end\n          end\n  end\n", "");
     assert_ne!(one, COIN);

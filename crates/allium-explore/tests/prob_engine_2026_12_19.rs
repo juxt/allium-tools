@@ -255,8 +255,8 @@ fn gate_2_independent_payments() {
     // both, the same under every scheduler, so the uniform scheduler's figure is the same too.
     assert_eq!(figure(&l, "rarely-debited-then-given-up"), "at worst 5919323780799/10000000000000000", "{}", l.human());
     let v = verdict(&l, "rarely-debited-then-given-up");
-    assert!(v.search.contains("1 Payment: 29601/100000000; 29601/100000000 under a uniformly random scheduler"), "{}", v.search);
-    assert!(v.search.contains("2 Payment: 5919323780799/10000000000000000; 5919323780799/10000000000000000 under a uniformly random scheduler"), "{}", v.search);
+    assert!(v.search.contains("1 Payment: 29601/100000000; about 2.96010e-4 (in floating point"), "{}", v.search);
+    assert!(v.search.contains("2 Payment: 5919323780799/10000000000000000; about 5.91932e-4 (in floating point"), "{}", v.search);
 }
 
 
@@ -268,6 +268,11 @@ fn gate_2_independent_payments() {
 #[test]
 fn overflowing_independent_rows_match_the_oracle() {
     let l = ledger(&fixture(2, 3, Timer::Patient, Loss::Independent(1, 1000), 32));
+    // Past u128 fractions the uniform scheduler's figure is in floating point, its error stated;
+    // the worst and best stay exact (decided 2026-12-19 with the team lead: it is a typical
+    // figure, labelled an assumption, and never decides the verdict).
+    let v = verdict(&l, "rarely-debited-then-given-up");
+    assert!(v.search.contains("(in floating point, error under "), "{}", v.search);
     assert_eq!(
         figure(&l, "rarely-debited-then-given-up"),
         "at worst 29936047983777958257774882447888015999/1000000000000000000000000000000000000000000000000",

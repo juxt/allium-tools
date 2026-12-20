@@ -239,7 +239,7 @@ impl std::fmt::Display for Uniform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Uniform::Exact(e) => write!(f, "{e}"),
-            Uniform::Float { value, error } => write!(f, "about {value:.6e} (in floating point, error under {error:.0e})"),
+            Uniform::Float { value, error } => write!(f, "about {} (in floating point, error under {error:.0e})", short_float(*value)),
         }
     }
 }
@@ -630,10 +630,10 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
             Err(e) if e == TOO_BIG => induce_scaled(&at, &depth, &actions, steps, false),
             r => r?,
         };
-        let uniform = match induce::<Q>(&at, &depth, &actions, steps, true) {
-            Err(e) if e == TOO_BIG => induce_float(&at, &depth, &actions, steps),
-            r => Uniform::Exact(r?.2),
-        };
+        // The uniform scheduler's figure in floating point, its error stated: a typical figure,
+        // never a verdict, so it need not cost what the exact pass does (an exact u128 pass first
+        // cost a third more on small odds; 2026-12-19).
+        let uniform = induce_float(&at, &depth, &actions, steps);
         out.push(Range { min, max, uniform });
     }
     Ok((out, n))
@@ -663,5 +663,16 @@ mod tests {
         assert_eq!(b.compare(a), std::cmp::Ordering::Less);
         assert_eq!(a.compare(a), std::cmp::Ordering::Equal);
         assert_eq!(wide(u128::MAX, u128::MAX), (u128::MAX - 1, 1));
+    }
+}
+
+/// A probability in floating point, as people read one: six significant digits, in plain form
+/// where that is short (`0.416667`), else in exponent form (`2.96012e-4`).
+fn short_float(v: f64) -> String {
+    if v == 0.0 || (1e-3..1e6).contains(&v.abs()) {
+        let s = format!("{v:.6}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        format!("{v:.5e}")
     }
 }
