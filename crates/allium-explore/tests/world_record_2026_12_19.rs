@@ -207,3 +207,17 @@ fn world_dials_are_printed_once_per_instance_naming_shared_fields() {
     let l = ledger(&shared, 4);
     assert!(l.contains("the world's fields `sender-machine` and `receiver-machine` all stand for one instance, `one-box`"), "{l}");
 }
+
+/// Scoping (found 2026-12-20; soundness record): a library's text is read in the library's scope.
+/// Network 7's `most` matches `at-most(n, _)`, binding `n`; a spec that declares its own constant
+/// `n` (and a given `e`, a name Kafka's handlers bind) keeps full coverage and the same verdicts.
+#[test]
+fn a_library_pattern_binds_its_own_names_whatever_the_spec_declares() {
+    let src = fixture("world-small.allium");
+    let plain = ledger(&src, 6);
+    let shadowed = ledger(&src.replace("given here  : Site", "given n : Natural\ngiven e : Natural\ngiven here  : Site"), 6);
+    for c in ["no-gap", "q.received-is-a-prefix-of-sent", "deadlock-free"] {
+        assert_eq!(verdict(&plain, c), verdict(&shadowed, c), "{shadowed}");
+    }
+    assert!(!shadowed.contains("does not cover"), "{shadowed}");
+}

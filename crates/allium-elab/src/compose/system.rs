@@ -2933,7 +2933,8 @@ impl<'a> Design<'a> {
     fn rename(&self, inst: &str, e: &Expr, bound: &[String]) -> Expr {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        let e = self.inline_local_defs(inst, e);
+        let e = if self.is_library_instance(inst) { hygienic_expr(e, &self.spec_names()) } else { e.clone() };
+        let e = self.inline_local_defs(inst, &e);
         self.subst_expr(&e, &mut b, &f)
     }
 
@@ -3147,7 +3148,38 @@ impl<'a> Design<'a> {
     fn rename_effect(&self, inst: &str, e: &Effect, bound: &[String]) -> Effect {
         let f = self.renamer(inst);
         let mut b = bound.to_vec();
-        self.subst_effect(e, &mut b, &f)
+        let e = if self.is_library_instance(inst) { hygienic_effect(e, &self.spec_names()) } else { e.clone() };
+        self.subst_effect(&e, &mut b, &f)
+    }
+
+    /// Is `inst` a library's component (its text the library's, read in the library's scope)?
+    fn is_library_instance(&self, inst: &str) -> bool {
+        self.instances.get(inst).is_some_and(|i| !i.local)
+    }
+
+    /// The names the spec itself declares at the top (givens, entities and their identity
+    /// fields, definitions): a library's text never sees them
+    /// (scoping, found 2026-12-20: a library's pattern `at-most(n, _)` read `n` as the spec's
+    /// constant `n` and stopped covering its case).
+    fn spec_names(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for i in &self.spec.items {
+            let Item::Member(m) = i else { continue };
+            match m {
+                Member::Given(g) => {
+                    out.insert(g.name.text.clone());
+                }
+                Member::Entity(e) => {
+                    out.insert(e.name.text.clone());
+                    out.extend(e.identity.iter().map(|p| p.name.text.clone()));
+                }
+                Member::Definition(d) => {
+                    out.insert(d.name.text.clone());
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     // ---- The world, state and claims ----------------------------------------------------------
@@ -3242,7 +3274,13 @@ impl<'a> Design<'a> {
                     }
                 }
                 added.push((name.clone(), inst.describe()));
-                self.members.push(m.clone());
+                // Read in the library's scope: a name the library binds in a pattern is its own,
+                // whatever the spec declares.
+                let m = match m {
+                    Member::Definition(d) => Member::Definition(Definition { body: hygienic_expr(&d.body, &self.spec_names()), ..d.clone() }),
+                    other => other.clone(),
+                };
+                self.members.push(m);
             }
         }
         if !added.is_empty() {
@@ -8118,5 +8156,93 @@ fn with_parts(e: &Expr) -> Option<(&Expr, Vec<&Arg>)> {
             Some((&last.value, rest.iter().collect()))
         }
         _ => None,
+    }
+}
+
+/// The names a pattern binds: plain names, and the names among a constructor's arguments.
+fn binders_of(p: &Expr, out: &mut Vec<String>) {
+    match &p.kind {
+        ExprKind::Name(n) if n != "_" => out.push(n.clone()),
+        ExprKind::Apply { args, .. } => args.iter().for_each(|a| binders_of(&a.value, out)),
+        ExprKind::Tuple(xs) => xs.iter().for_each(|x| binders_of(x, out)),
+        _ => {}
+    }
+}
+
+/// `n` written `n'lib` throughout `e`.
+fn rename_name(e: &Expr, from: &[String]) -> Expr {
+    match &e.kind {
+        ExprKind::Name(n) if from.contains(n) => Expr { kind: ExprKind::Name(format!("{n}'lib")), span: e.span },
+        _ => e.map_children(&mut |c| rename_name(c, from)),
+    }
+}
+
+fn rename_name_effect(e: &Effect, from: &[String]) -> Effect {
+    match e {
+        Effect::Assign { target, value } => Effect::Assign { target: rename_name(target, from), value: rename_name(value, from) },
+        Effect::Becomes { target, value } => Effect::Becomes { target: rename_name(target, from), value: rename_name(value, from) },
+        Effect::Bare(x) => Effect::Bare(rename_name(x, from)),
+        Effect::Every { binders, effect } => Effect::Every { binders: binders.clone(), effect: Box::new(rename_name_effect(effect, from)) },
+        Effect::Match(m) => Effect::Match(Match {
+            scrutinee: rename_name(&m.scrutinee, from),
+            arms: m.arms.iter().map(|a| Arm { pattern: rename_name(&a.pattern, from), effects: a.effects.iter().map(|x| rename_name_effect(x, from)).collect() }).collect(),
+            span: m.span,
+        }),
+        Effect::Nothing(s) => Effect::Nothing(*s),
+    }
+}
+
+/// A library's text read in the library's scope (hygiene): every name its patterns and functions
+/// bind that the spec also declares is renamed apart, so it binds rather than meaning the spec's.
+fn hygienic_expr(e: &Expr, spec: &HashSet<String>) -> Expr {
+    let clash = |p: &Expr| {
+        let mut bs = Vec::new();
+        binders_of(p, &mut bs);
+        bs.retain(|b| spec.contains(b));
+        bs
+    };
+    match &e.kind {
+        ExprKind::ArmFn { pattern, body } => {
+            let bs = clash(pattern);
+            let body = hygienic_expr(body, spec);
+            Expr { kind: ExprKind::ArmFn { pattern: Box::new(rename_name(pattern, &bs)), body: Box::new(rename_name(&body, &bs)) }, span: e.span }
+        }
+        ExprKind::Match { scrutinee, arms } => Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(hygienic_expr(scrutinee, spec)),
+                arms: arms.iter().map(|a| {
+                    let bs = clash(&a.pattern);
+                    let body = hygienic_expr(&a.body, spec);
+                    ExprArm { pattern: rename_name(&a.pattern, &bs), body: rename_name(&body, &bs) }
+                }).collect(),
+            },
+            span: e.span,
+        },
+        _ => e.map_children(&mut |c| hygienic_expr(c, spec)),
+    }
+}
+
+fn hygienic_effect(e: &Effect, spec: &HashSet<String>) -> Effect {
+    match e {
+        Effect::Assign { target, value } => Effect::Assign { target: hygienic_expr(target, spec), value: hygienic_expr(value, spec) },
+        Effect::Becomes { target, value } => Effect::Becomes { target: hygienic_expr(target, spec), value: hygienic_expr(value, spec) },
+        Effect::Bare(x) => Effect::Bare(hygienic_expr(x, spec)),
+        Effect::Every { binders, effect } => {
+            let bs: Vec<String> = binders.iter().map(|b| b.name.text.clone()).filter(|b| spec.contains(b)).collect();
+            let inner = rename_name_effect(&hygienic_effect(effect, spec), &bs);
+            let binders = binders.iter().map(|b| if bs.contains(&b.name.text) { Param { name: Name { text: format!("{}'lib", b.name.text), span: b.name.span }, ty: b.ty.clone() } } else { b.clone() }).collect();
+            Effect::Every { binders, effect: Box::new(inner) }
+        }
+        Effect::Match(m) => Effect::Match(Match {
+            scrutinee: hygienic_expr(&m.scrutinee, spec),
+            arms: m.arms.iter().map(|a| {
+                let mut bs = Vec::new();
+                binders_of(&a.pattern, &mut bs);
+                bs.retain(|b| spec.contains(b));
+                Arm { pattern: rename_name(&a.pattern, &bs), effects: a.effects.iter().map(|x| rename_name_effect(&hygienic_effect(x, spec), &bs)).collect() }
+            }).collect(),
+            span: m.span,
+        }),
+        Effect::Nothing(s) => Effect::Nothing(*s),
     }
 }
