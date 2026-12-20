@@ -12,8 +12,24 @@ const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/test
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-19");
 
 fn loaded() -> Loaded {
+    loaded_from(LIBRARIES)
+}
+
+/// Specimen 14 is one fixture since 2026-12-20: the model of time's copy, on Kafka 8 over
+/// `Set(Machine)`, with its library set (time 11).
+const FOURTEEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium");
+const FOURTEEN_LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-20");
+
+fn fourteen() -> Result<allium_explore::ledger::Ledger, Vec<String>> {
+    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    s.jobs = Some(4);
+    let options = Options { scope: s, imports: Some(loaded_from(FOURTEEN_LIBRARIES)), ..Options::default() };
+    run_with(&std::fs::read_to_string(FOURTEEN).unwrap(), &options, &Request { scope: Some("fast".into()), ..Request::default() })
+}
+
+fn loaded_from(dir: &str) -> Loaded {
     let mut libraries = Vec::new();
-    for entry in std::fs::read_dir(LIBRARIES).unwrap() {
+    for entry in std::fs::read_dir(dir).unwrap() {
         let d = entry.unwrap().path();
         let name = d.file_name().unwrap().to_string_lossy().to_string();
         let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
@@ -23,7 +39,7 @@ fn loaded() -> Loaded {
         libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
-    Loaded { project: PathBuf::from(LIBRARIES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+    Loaded { project: PathBuf::from(dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
 }
 
 fn run(src: &str, steps: u32) -> Result<String, String> {
@@ -164,10 +180,11 @@ fn specimen_04_in_its_world_keeps_its_verdicts_under_loss_and_a_power_cut() {
 
 /// Specimen 14 with its world and Kafka 8, at `fast` (one payment, five steps): the verdict words of
 /// the Kafka 7 copy (`kafka_v7_2026_12_19.rs`); the queues abroad are carried by the world's links.
+/// Read on the one 14 since 2026-12-20 (the world copy merged into the model of time's).
 #[test]
 fn specimen_14_in_its_world_keeps_its_verdicts() {
     use allium_explore::ledger::Word;
-    let l = ledger_scope(&fixture("data-sovereignty-world.allium"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let l = fourteen().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "abroad-trail.acknowledged-kept"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }
@@ -271,6 +288,6 @@ fn a_library_constructor_the_spec_also_declares_is_reported() {
     assert!(l.contains("`stopped` is a constructor of the library's `Crash` (Machine (library network, version 7)) and also a constructor of its `Mood` in the spec: one name with two meanings"), "{l}");
     // Specimen 14 had one (its `Outcome`'s `refused`, as Kafka's `Answer`'s); renamed `declined`
     // in the spec on 2026-12-20, so it reports none.
-    let l = ledger_scope(&fixture("data-sovereignty-world.allium"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
+    let l = fourteen().unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
     assert!(!l.contains("is a constructor of the library's"), "{l}");
 }

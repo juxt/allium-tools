@@ -1,3 +1,5 @@
+-- Specimen 14, the one current copy (merged 2026-12-20): the model of time's copy below, on Kafka 8 over
+-- `Set(Machine)` (`brokers := [...]`), from the world-record copy, which is retired. Libraries: library-2026-12-20.
 -- Race-gallery specimen 14 (data sovereignty) under the model of time (night plan item 44 and the day of 2026-12-20;
 -- decided 2026-12-19, T1 to T7, Q1 to Q8, B4): the world copy of 2026-12-19 (`2026-12-19/data-sovereignty-world.allium`),
 -- with its clocks read by message. IST and the foreign site's clock each send the count of every tick to their reader
@@ -28,6 +30,7 @@ type Part = domestic-part | foreign-part
 -- label it enforced nothing (F-1). Where a record may live is to come from its store (`RecordStore(india)`), open.
 type Record = record(p : Payment, part : Part)
 
+-- `declined`: the agent's provisional word (2026-12-20), so the spec's own outcome is not Kafka's `refused`.
 type Outcome     = settled | declined
 type Instruction = pay(p : Payment)
 type ToAbroad    = process(r : Record)
@@ -484,14 +487,14 @@ component PaymentNetwork(
   abroad-reads       = queue(Custody, capacity := bounded(2))
   abroad-isr         = queue(IsrChange, capacity := bounded(3))
 
-  india-trail    = Kafka-3-7-1(Entry := Custody, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
-                               third-broker := world.mumbai-b3, settings := kafka, writes := custody,
+  india-trail    = Kafka-3-7-1(Entry := Custody, brokers := [world.mumbai-b1, world.mumbai-b2, world.mumbai-b3],
+                               settings := kafka, writes := custody,
                                answers := custody-answers, reads := trail, isr := india-isr)
-  escalation-log = Kafka-3-7-1(Entry := Escalation, first-broker := world.mumbai-b1, second-broker := world.mumbai-b2,
-                               third-broker := world.mumbai-b3, settings := kafka, writes := escalations,
+  escalation-log = Kafka-3-7-1(Entry := Escalation, brokers := [world.mumbai-b1, world.mumbai-b2, world.mumbai-b3],
+                               settings := kafka, writes := escalations,
                                answers := escalation-answers, reads := escalation-reads, isr := escalation-isr)
-  abroad-trail   = Kafka-3-7-1(Entry := Custody, first-broker := world.abroad-b1, second-broker := world.abroad-b2,
-                               third-broker := world.abroad-b3, settings := kafka, writes := abroad-custody,
+  abroad-trail   = Kafka-3-7-1(Entry := Custody, brokers := [world.abroad-b1, world.abroad-b2, world.abroad-b3],
+                               settings := kafka, writes := abroad-custody,
                                answers := abroad-answers, reads := abroad-reads, isr := abroad-isr)
 
   customers      = Customers(instructions := instructions)
