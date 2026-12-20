@@ -3,9 +3,10 @@
 -- with its clocks read by message. IST and the foreign site's clock each send the count of every tick to their reader
 -- on a queue, so a processor hears a lower bound on its clock, never the clock's own step (T1); no clock agrees with
 -- another (T2: `AgreeingClock` is gone). India acts on its own readings of IST (T5): it escalates once its reading has
--- passed 24 IST hours since its reading before sending abroad, and it records each deletion confirmed with the two
--- IST readings that bracket it, so the regulator's 24 hours become a claim over values of one clock. The `Hours`
--- components and their queues are gone. Kafka, the world and the dials are as the world copy.
+-- passed 24 IST hours since its reading before sending abroad. It records each deletion confirmed with its reading
+-- before the send and IST's answer to a request India sends on hearing of the deletion (ist-bracket-adjudication,
+-- 2026-12-20), so the regulator's 24 hours become a claim over values of one clock. The `Hours` components and their
+-- queues are gone. Kafka, the world and the dials are as the world copy.
 import kafka-3-7-1 refer [Kafka-3-7-1, Settings, Acks, IsrChange, Answer, Refusal]
 import network refer [Site, Rack, Machine, Link, PowerCuts, Host, Crashable, at-most, whole-run, unknown, no-cuts, cuts,
                       fails-with, carried-by]
@@ -38,8 +39,14 @@ type Escalation  = overdue(p : Payment)
 type Overdue     = overdue-at(p : Payment, sent : Natural, heard : Natural)
 -- A count a clock sends its reader: a lower bound on the clock's count when the reader hears it.
 type Reading     = reading(at : Natural)
--- A deletion abroad confirmed to India, with India's IST reading before the payment went abroad and its first reading
--- heard after the confirmation: every IST tick between processing and deletion lies between them.
+-- India's request for IST's count, sent on hearing of a deletion, and IST's answer: the count IST had when it handled
+-- the request. Names provisional.
+type CountRequest = count-for(p : Payment)
+type CountReply   = count-was(p : Payment, at : Natural)
+-- A deletion abroad confirmed to India. `sent` is India's IST reading before the payment went abroad: tick `sent`
+-- happened before the send, so before processing. `heard` is IST's answer to a request India sent after hearing of the
+-- deletion: the deletion happened before tick `heard + 1`. Every IST tick that could lie between processing and
+-- deletion is in (`sent`, `heard`]. A pushed reading cannot serve as `heard`: it may be older than the deletion.
 type Confirmation = confirmed(p : Payment, sent : Natural, heard : Natural)
 
 def parts-of(p : Payment) : Sequence(Part) =
@@ -119,15 +126,21 @@ contract IndianOperator(
                 end,
            within(readings, 24)))
 
-  -- India escalates only on its own reading: never before its IST reading has passed 24 hours since its reading
-  -- before it sent the payment abroad (T5; never early, as a reading is a lower bound).
+  -- India escalates only on its own reading (T5): at or past 24 IST hours since its reading before it sent the payment
+  -- abroad. Not "never early": that reading may be stale, so fewer than 24 IST ticks may separate the send from the
+  -- escalation. An early escalation is a false alarm, the safe direction.
   guarantee escalated-only-when-overdue :
     late |> all(e -> match e
       overdue-at(_, s, h) -> h >= s + 24
     end)
 
-  -- The regulator's 24 hours, as values of one clock (IST): every deletion confirmed to India lies within 24 IST
-  -- hours of the payment's processing, bracketed by India's readings. Message delays count against the bank.
+  -- The regulator's 24 hours, as values of one clock (IST): `heard - sent` is at least the number of IST ticks that
+  -- could lie between the payment's processing and its deletion, so every message delay counts against the bank.
+  -- Residual, declared (ist-bracket-adjudication, 2026-12-20): nothing in this design can prove it. No clock agrees
+  -- with another (T2) and no speed is promised (T3), so IST may pass `sent + 24` while the deletion, its notice or
+  -- India's request is in flight; the foreign site's 23 hours are counted on its own clock and say nothing in IST. A
+  -- breach is reachable in any run that reaches 24 IST ticks. The claim is for monitoring, owned by India's
+  -- compliance; there is no form yet to declare it so (<placeholder: a claim declared as monitored, not proved>).
   guarantee deleted-within-24-ist-hours :
     confirmed |> all(c -> match c
       confirmed(_, s, h) -> h <= s + 24
@@ -208,6 +221,22 @@ component ReadClock(readings : Outgoing(Reading))
   end
 end
 
+-- IST as India uses it: it sends the count of each tick, as `ReadClock` does, and answers each request with its count
+-- when it handles it, so the answer bounds from above the IST count of anything that happened before the request.
+component AskedClock(readings : Outgoing(Reading), requests : Incoming(CountRequest), answers : Outgoing(CountReply))
+  state count-now : Natural := 0
+
+  action ticks
+    () -> then count-now := count-now + 1
+               readings.send(reading(count-now))
+          end
+  end
+
+  on requests.receive
+    count-for(p) -> answers.send(count-was(p, count-now))
+  end
+end
+
 component Auditor(trail : Incoming(Custody))
   on trail.receive
     _ -> ()
@@ -226,6 +255,8 @@ component IndianProcessor(
   to-abroad          : Outgoing(ToAbroad),
   from-abroad        : Incoming(FromAbroad),
   ist                : Incoming(Reading),
+  ist-requests       : Outgoing(CountRequest),
+  ist-answers        : Incoming(CountReply),
   confirmations      : Outgoing(Confirmation),
   vault              : RecordStore,
   routing            : Routing,
@@ -251,11 +282,10 @@ component IndianProcessor(
   state vault.abroad-since(p : Payment) : Natural? := none
   state vault.back(p : Payment) : Outcome? := none
   state vault.confirmed-deleted(p : Payment) : Boolean := false
-  -- India's latest IST reading, its reading before each payment went abroad, its reading when the deletion was
-  -- confirmed, and whether the confirmation has been recorded with its bracket.
+  -- India's latest IST reading, its reading before each payment went abroad, and whether a confirmed deletion has been
+  -- recorded with its bracket.
   state vault.now : Natural := 0
   state vault.sent-at(p : Payment) : Natural? := none
-  state vault.notice-at(p : Payment) : Natural? := none
   state vault.recorded(p : Payment) : Boolean := false
 
   resolved(p : Payment) : Boolean =
@@ -296,8 +326,11 @@ component IndianProcessor(
         false -> ()
       end
     deleted(p) ->
+      match confirmed-deleted(p)
+        false -> ist-requests.send(count-for(p))
+        true  -> ()
+      end
       confirmed-deleted(p) := true
-      notice-at(p) := some(now)
       match resolved(p)
         true  -> abroad-since(p) := none
         false -> ()
@@ -321,15 +354,17 @@ component IndianProcessor(
          end
   end
 
-  -- A deletion confirmed is recorded with its bracket once India hears an IST reading after the confirmation.
-  action records-deletion
-    p -> when notice-at(p) |> any(t -> now > t) and not recorded(p)
-         then match sent-at(p)
-                some(b) -> confirmations.send(confirmed(p, b, now))
-                none    -> ()
-              end
-              recorded(p) := true
-         end
+  -- A confirmed deletion is recorded with its bracket when IST answers the request India sent on hearing of it.
+  on ist-answers.receive
+    count-was(p, v) ->
+      match recorded(p)
+        false -> match sent-at(p)
+                   some(b) -> confirmations.send(confirmed(p, b, v))
+                   none    -> ()
+                 end
+                 recorded(p) := true
+        true  -> ()
+      end
   end
 
   on escalation-answers.receive
@@ -376,7 +411,9 @@ component ForeignProcessor(
     reading(v) -> now := v
   end
 
-  -- Deletion is a step of its own, per payment, once the site's own reading has passed 23 hours.
+  -- Deletion is a step of its own, per payment, once the site's own reading has passed 23 hours. The 23 is a margin on
+  -- the site's own clock, not evidence: it would protect IST's 24 only under an agreement with IST within some ε and
+  -- delays under 1 - ε hours, neither stated (see the residual on `deleted-within-24-ist-hours`).
   action deletes-copy
     p -> when done-at(p) |> any(t -> now >= t + 23)
          then copy(p) := none
@@ -429,6 +466,8 @@ component PaymentNetwork(
   cache              = TransactionalStore |> fails-with(world.foreign-machine)
   -- Readings never hold a clock back: a clock's queue to its reader has room for every tick.
   ist-readings       = queue(Reading, capacity := unbounded)
+  ist-requests       = queue(CountRequest, capacity := unbounded)
+  ist-answers        = queue(CountReply, capacity := unbounded)
   foreign-readings   = queue(Reading, capacity := unbounded)
   confirmations      = queue(Confirmation, capacity := unbounded)
   late-record        = queue(Overdue, capacity := unbounded)
@@ -456,7 +495,7 @@ component PaymentNetwork(
                                answers := abroad-answers, reads := abroad-reads, isr := abroad-isr)
 
   customers      = Customers(instructions := instructions)
-  ist            = ReadClock(readings := ist-readings)
+  ist            = AskedClock(readings := ist-readings, requests := ist-requests, answers := ist-answers)
   foreign-clock  = ReadClock(readings := foreign-readings)
   auditor        = Auditor(trail := trail)
   escalation-reader = Auditor(trail := escalation-reads)
@@ -465,7 +504,8 @@ component PaymentNetwork(
   escalation-isr-log = Unwatched(isr := escalation-isr)
   abroad-isr-log = Unwatched(isr := abroad-isr)
   india          = IndianProcessor(instructions := instructions, to-abroad := to-abroad, from-abroad := from-abroad,
-                                   ist := ist-readings, confirmations := confirmations, vault := vault,
+                                   ist := ist-readings, ist-requests := ist-requests,
+                                   ist-answers := ist-answers, confirmations := confirmations, vault := vault,
                                    routing := routing, custody := custody,
                                    custody-answers := custody-answers, escalations := escalations, late := late-record,
                                    escalation-answers := escalation-answers) |> fails-with(world.india-machine)
