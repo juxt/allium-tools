@@ -104,6 +104,8 @@ Inputs:
                      report any difference (provisional, 2026-12-16)
   --no-proof-record  keep no proof record
   --no-cache         read and write no stored proof-search failures (every search runs)
+  --nominal-data-types  treat a plain data type from two libraries as two types, as before
+                     2026-12-19 (structural matching off; each match it would rely on is listed)
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
                      nearest directory, from the spec's own upwards, holding allium.project)
   --cache DIR        the package cache (default: $ALLIUM_CACHE, or ~/.allium/cache)
@@ -433,6 +435,7 @@ fn main() -> ExitCode {
     let mut record_path: Option<String> = None;
     let mut keep_record = true;
     let mut no_cache = false;
+    let mut nominal = false;
     let mut accept = false;
     let mut recheck = false;
     let mut i = 0;
@@ -456,6 +459,7 @@ fn main() -> ExitCode {
             "--recheck-proofs" => recheck = true,
             "--no-proof-record" => keep_record = false,
             "--no-cache" => no_cache = true,
+            "--nominal-data-types" => nominal = true,
             "--scope" => {
                 let Some(n) = value() else { return usage() };
                 req.asked.push(format!("--scope {n}"));
@@ -665,7 +669,8 @@ fn main() -> ExitCode {
         },
         ..Default::default()
     };
-    match run_with_engine(&src, &opts, &req, &engine) {
+    let ran = if nominal { allium_explore::imports::with_nominal_data_types(|| run_with_engine(&src, &opts, &req, &engine)) } else { run_with_engine(&src, &opts, &req, &engine) };
+    match ran {
         Ok(ledger) => {
             print!("{}", if json { ledger.json() } else { ledger.human() });
             if let Some(text) = &ledger.record_text {

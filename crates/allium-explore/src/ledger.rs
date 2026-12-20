@@ -955,6 +955,8 @@ struct Front {
     spec: Spec,
     libs: Vec<LibraryFile>,
     tool: Vec<String>,
+    /// Structural matches of plain data types relied on (C9), for what was noticed.
+    structural: Vec<String>,
     elaborating: Duration,
     built: Vec<Built>,
 }
@@ -964,6 +966,7 @@ fn front(src: &str, opts: &Options, req: &Request) -> Result<Front, Vec<String>>
     let t0 = Instant::now();
     let mut spec = allium_surface::parse(src).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let imported = crate::imports::resolve(&mut spec, opts.imports.as_ref())?;
+    let structural = crate::imports::take_structural_matches();
     let (mut libs, unread) = parse_libraries(opts);
     let has_libraries = !libs.is_empty() || !imported.is_empty() || !opts.libraries.is_empty();
     libs.extend(imported);
@@ -994,7 +997,7 @@ fn front(src: &str, opts: &Options, req: &Request) -> Result<Front, Vec<String>>
         built.push((choice, e, model));
     }
     select_cell(&mut built, &req.cell)?;
-    Ok(Front { spec, libs, tool: unread, elaborating, built })
+    Ok(Front { spec, libs, tool: unread, structural, elaborating, built })
 }
 
 /// The model of the design `choice`, built again from the spec: for a thread of its own (a model
@@ -1012,7 +1015,7 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
 /// [`run_with`], with the proof engine run as `engine` says (tracing it, for developers).
 pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings) -> Result<Ledger, Vec<String>> {
     let given = opts;
-    let Front { spec, libs, mut tool, elaborating, built } = front(src, opts, req)?;
+    let Front { spec, libs, mut tool, structural, elaborating, built } = front(src, opts, req)?;
     let mut opts = opts.clone();
     let choice = choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
     opts.scope.budget.check(&built.iter().map(|(_, _, m)| m).collect::<Vec<_>>()).map_err(|e| vec![e])?;
@@ -1166,6 +1169,7 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
     }
     ledger.extensions = extensions;
     ledger.findings.extend(unused_givens(&spec));
+    ledger.findings.extend(structural);
     ledger.scope_lines = choice.lines;
     ledger.filtered = filtered;
     if !req.asked.is_empty() {

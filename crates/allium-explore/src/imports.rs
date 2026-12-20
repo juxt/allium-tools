@@ -12,6 +12,38 @@ use allium_pkg::{Loaded, LoadedLibrary};
 use allium_surface::ast::{DeployMember, ExprKind, Import, Item, Member, Span, Spec};
 use std::collections::{BTreeMap, HashMap};
 
+thread_local! {
+    /// Structural matching of plain data types is off (decided 2026-12-19, C9: provisional and
+    /// reversible; `--nominal-data-types` turns it off).
+    static NOMINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Every place a structural match was relied on, in this thread's last resolution.
+    static MATCHES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `f` with structural matching of plain data types off: every type is its library's own, as
+/// before 2026-12-19.
+pub fn with_nominal_data_types<R>(f: impl FnOnce() -> R) -> R {
+    let before = NOMINAL.with(|c| c.replace(true));
+    let out = f();
+    NOMINAL.with(|c| c.set(before));
+    out
+}
+
+/// The structural matches the last resolution in this thread relied on, each saying what would
+/// break with the switch off. Taking them empties the list.
+pub fn take_structural_matches() -> Vec<String> {
+    MATCHES.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+/// A type declared in `spec` as plain data (a sum of cases with fields, or a record), printed:
+/// two libraries' declarations match structurally when these texts are equal.
+fn plain_data(spec: &Spec, name: &str) -> Option<String> {
+    spec.items.iter().find_map(|i| match i {
+        Item::Member(m @ Member::Type(t)) if t.name.text == name && t.definition.is_some() => Some(allium_surface::printer::member(m)),
+        _ => None,
+    })
+}
+
 /// Resolve the spec's imports and return the library files they reach (transitively), each read
 /// and checked. Local names in `spec` are replaced by the libraries' own names.
 pub fn resolve(spec: &mut Spec, loaded: Option<&Loaded>) -> Result<Vec<LibraryFile>, Vec<String>> {
@@ -25,6 +57,7 @@ pub fn resolve(spec: &mut Spec, loaded: Option<&Loaded>) -> Result<Vec<LibraryFi
             first.library.text
         )]);
     };
+    MATCHES.with(|m| m.borrow_mut().clear());
     let mut r = Resolver { loaded, specs: BTreeMap::new(), errors: Vec::new() };
     r.unit(spec, Unit::Spec { direct: &loaded.direct });
     let mut done: Vec<String> = Vec::new();
@@ -166,6 +199,9 @@ impl Resolver<'_> {
         let mut bound: HashMap<String, (String, String, Span)> = HashMap::new();
         // Names of imports already reported as errors: not reported again where they are used.
         let mut reported: Vec<String> = Vec::new();
+        // A name a structural match makes the same as one already imported: (library, name), its
+        // second import dropped, so the file sees one name.
+        let mut merged: Vec<(String, String)> = Vec::new();
         for imp in imports_of(spec) {
             let from = imp.library.text.clone();
             let place = unit.place(imp.library.span);
@@ -212,7 +248,27 @@ impl Resolver<'_> {
                     ));
                     continue;
                 }
-                if let Some((other, _, span)) = bound.get(&local.text) {
+                if let Some((other, other_name, span)) = bound.get(&local.text) {
+                    // The same plain data type from two libraries (decided 2026-12-19, C9,
+                    // provisional and reversible): one type, when the cases and fields are the
+                    // same. Recorded, so turning the switch off lists exactly what would break.
+                    let same = !NOMINAL.with(|c| c.get())
+                        && other_name == name
+                        && local.text == *name
+                        && match (self.specs.get(other).cloned().flatten(), plain_data(&lspec, name)) {
+                            (Some(o), Some(mine)) => plain_data(&o, name).is_some_and(|theirs| theirs == mine),
+                            _ => false,
+                        };
+                    if same {
+                        MATCHES.with(|m| {
+                            m.borrow_mut().push(format!(
+                                "{}: `{name}` from `{other}` and from `{from}` read as one type: the same plain data, case for case and field for field (structural matching, decided 2026-12-19, C9, provisional; with `--nominal-data-types` this is the error \"`{name}` is imported twice\")",
+                                unit.place(local.span)
+                            ))
+                        });
+                        merged.push((from.clone(), name.clone()));
+                        continue;
+                    }
                     self.errors.push(format!(
                         "{}: `{}` is imported twice: from `{other}` at {} and from `{from}` here; give one a local name with `as`",
                         unit.place(local.span),
@@ -230,6 +286,14 @@ impl Resolver<'_> {
                     continue;
                 }
                 bound.insert(local.text.clone(), (from.clone(), name.clone(), local.span));
+            }
+        }
+        if !merged.is_empty() {
+            for item in spec.items.iter_mut() {
+                if let Item::Import(imp) = item {
+                    let lib = imp.library.text.clone();
+                    imp.names.retain(|r| !merged.contains(&(lib.clone(), r.name.text.clone())));
+                }
             }
         }
         // Every name a declaration or the deployment uses must be the file's own or imported, and
