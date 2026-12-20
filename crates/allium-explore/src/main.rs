@@ -774,7 +774,7 @@ fn main() -> ExitCode {
     let ran = if nominal { allium_explore::imports::with_nominal_data_types(|| run_with_engine(&src, &opts, &req, &engine)) } else { run_with_engine(&src, &opts, &req, &engine) };
     match ran {
         Ok(ledger) => {
-            print!("{}", if json { ledger.json() } else { ledger.human() });
+            print!("{}", if json { ledger.json() } else { ledger.printed() });
             if let Some(text) = &ledger.record_text {
                 if let Err(e) = std::fs::write(&record_path, text) {
                     eprintln!("cannot write the proof record {record_path}: {e}");

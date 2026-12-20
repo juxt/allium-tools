@@ -3634,6 +3634,22 @@ impl Ledger {
         }
     }
 
+    /// The report as printed: [`Ledger::human`] with every summary line after the table wrapped
+    /// at 120 columns, so the summary reads on its own in a terminal or a review (cold review of
+    /// 14, round 3). The text is the same word for word.
+    pub fn printed(&self) -> String {
+        let h = self.human();
+        let Some(table) = h.find("\n== summary ==\n") else { return h };
+        // The table ends at the first blank line after its header.
+        let body = table + "\n== summary ==\n\n".len();
+        let Some(end_of_table) = h[body..].find("\n\n").map(|i| body + i + 1) else { return h };
+        let Some(detail) = h.find("\n== full detail ==") else { return h };
+        if detail < end_of_table {
+            return h;
+        }
+        format!("{}{}{}", &h[..end_of_table], wrap_lines(&h[end_of_table..detail], 120), &h[detail..])
+    }
+
     pub fn human(&self) -> String {
         let mut o = String::new();
         let _ = writeln!(o, "{} · verdict ledger", self.component);
@@ -4073,7 +4089,6 @@ impl Ledger {
         for r in &rows {
             let _ = writeln!(o, "{:<a$}  {:<b$}  {}", r[0], r[1], r[2], a = w[0], b = w[1]);
         }
-        let after_table = o.len();
         let mut full_watch: Vec<String> = Vec::new();
         self.coverage(o);
         if !self.worlds.is_empty() {
@@ -4168,11 +4183,6 @@ impl Ledger {
                 let _ = writeln!(o, "{l}");
             }
         }
-        // Every line after the table is wrapped at 120 columns, so the summary reads on its own in
-        // a terminal or a review (cold review of 14, round 3).
-        let wrapped = wrap_lines(&o[after_table..], 120);
-        o.truncate(after_table);
-        o.push_str(&wrapped);
         let _ = writeln!(o, "\n== full detail ==\n");
         if !full_watch.is_empty() {
             let _ = writeln!(o, "worth monitoring, in full: each assumption with every claim it reaches");

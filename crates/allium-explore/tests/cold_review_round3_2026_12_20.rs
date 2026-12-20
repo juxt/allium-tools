@@ -44,6 +44,18 @@ fn summary() -> &'static str {
     &h[..h.find("== full detail ==").unwrap()]
 }
 
+/// 14's report as the command line prints it.
+fn printed() -> &'static str {
+    static P: OnceLock<String> = OnceLock::new();
+    P.get_or_init(|| {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
+        let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..allium_explore::instance::Scope::default() };
+        scope.jobs = Some(4);
+        let options = Options { scope, imports: Some(loaded()), ..Options::default() };
+        run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n"))).printed()
+    })
+}
+
 /// The summary with its wrapping undone (every run of white space one space).
 fn flat() -> String {
     summary().split_whitespace().collect::<Vec<_>>().join(" ")
@@ -104,7 +116,9 @@ fn clean_and_proved_say_what_they_do_not_mean() {
 
 #[test]
 fn the_summary_reads_on_its_own() {
-    let s = summary();
+    // As printed (`printed()`, what the command line writes): wrapped at 120 columns.
+    let p = printed();
+    let s = &p[..p.find("== full detail ==").unwrap()];
     let after = &s[s.find("what no run reached").unwrap()..];
     for l in after.lines() {
         assert!(l.chars().count() <= 120, "a line of {} characters: {l}", l.chars().count());

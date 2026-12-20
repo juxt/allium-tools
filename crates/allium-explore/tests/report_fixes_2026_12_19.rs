@@ -75,7 +75,10 @@ fn monitoring_lists_assumptions_for_the_claims_that_rest_on_them() {
     // only as left out (second cold reading, 2026-12-20).
     let listed: String = watch.lines().map(|l| l.split("every claim but").next().unwrap()).collect::<Vec<_>>().join("\n");
     assert!(!listed.contains("enough-brokers`"), "{watch}");
-    let queue = watch.lines().find(|l| l.contains("`custody-answers` is a perfect queue")).unwrap_or_else(|| panic!("{watch}"));
+    // Since the third cold reading (2026-12-20) the summary gives a long list as its count; every
+    // claim is named in the detail's "worth monitoring, in full".
+    let full = &h[h.find("worth monitoring, in full: each assumption").expect("no full list")..];
+    let queue = full.lines().find(|l| l.contains("`custody-answers` is a perfect queue")).unwrap_or_else(|| panic!("{full}"));
     // Since the second cold reading (2026-12-20), a long footprint list is shown as the claims it
     // leaves out: `stored-in-india-before-sent` is in it either way.
     let named = queue.contains("`stored-in-india-before-sent`");
