@@ -72,11 +72,46 @@ fn with_the_switch_off_the_match_is_the_error_it_replaced() {
 
 #[test]
 fn types_that_differ_are_never_matched() {
-    let more = B.replace("type Answer = paid(n : Natural) | refused(n : Natural)", "type Answer = paid(n : Natural) | refused(n : Natural) | timed-out(n : Natural)");
-    assert_ne!(more, B);
-    let e = run(&more).map(|_| ()).unwrap_err().join("\n");
-    assert!(e.contains("`Answer` is imported twice"), "{e}");
+    // A case with another field name (one more case alone fits inside, as below).
     let field = B.replace("refused(n : Natural)", "refused(m : Natural)");
     let e = run(&field).map(|_| ()).unwrap_err().join("\n");
     assert!(e.contains("`Answer` is imported twice"), "{e}");
+    // Neither inside the other: each has a case the other lacks.
+    let other = B.replace("refused(n : Natural)", "timed-out(n : Natural)");
+    let e = run(&other).map(|_| ()).unwrap_err().join("\n");
+    assert!(e.contains("`Answer` is imported twice"), "{e}");
+}
+
+/// C9's second half: a type with fewer cases fits inside one with more. The spec reads the type
+/// with more; a sender of fewer is fine, and the match is recorded.
+#[test]
+fn fewer_cases_fit_inside_more_when_the_receiver_handles_them_all() {
+    let more = B.replace("type Answer = paid(n : Natural) | refused(n : Natural)", "type Answer = paid(n : Natural) | refused(n : Natural) | timed-out(n : Natural)");
+    let l = run(&more).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(l.findings.iter().any(|f| f.contains("`Answer` from `a` fits inside `Answer` from `b`, which also has `timed-out(n : Natural)`")), "{:?}", l.findings);
+    let e = with_nominal_data_types(|| run(&more)).map(|_| ()).unwrap_err().join("\n");
+    assert!(e.contains("`Answer` is imported twice"), "{e}");
+}
+
+/// The other way: a receiver written for fewer cases than its sender sends must handle the rest.
+#[test]
+fn a_receiver_of_fewer_cases_than_are_sent_is_refused() {
+    let sender_more = A.replace("type Answer = paid(n : Natural) | refused(n : Natural)", "type Answer = paid(n : Natural) | refused(n : Natural) | timed-out(n : Natural)");
+    let receiver_matches = B.replace("    _ -> got := got + 1\n", "    paid(_)    -> got := got + 1\n    refused(_) -> ()\n");
+    assert_ne!(receiver_matches, B);
+    let lib = |name: &str, text: &str| LoadedLibrary { name: name.into(), version: 1, uses: Vec::new(), file: PathBuf::from(format!("{name}/{name}.allium")), text: text.into() };
+    let loaded = Loaded { project: PathBuf::from("."), direct: vec!["a".into(), "b".into()], libraries: vec![lib("a", &sender_more), lib("b", &receiver_matches)] };
+    let r = run_with(SPEC, &Options { imports: Some(loaded), ..Options::default() }, &Request::default());
+    let e = r.map(|l| l.human()).unwrap_err().join("\n");
+    assert!(e.contains("its arms do not cover `timed-out`"), "{e}");
+}
+
+/// C9's warning: a receiver's arm for a case its connected library never sends is never taken.
+#[test]
+fn an_arm_the_connected_library_never_sends_is_warned_of() {
+    let more = B.replace("type Answer = paid(n : Natural) | refused(n : Natural)", "type Answer = paid(n : Natural) | refused(n : Natural) | timed-out(n : Natural)")
+        .replace("    _ -> got := got + 1\n", "    paid(_)      -> got := got + 1\n    refused(_)   -> ()\n    timed-out(_) -> ()\n");
+    let l = run(&more).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    assert!(l.findings.iter().any(|f| f.contains("`Receiver`'s arm `timed-out` of `on inbox.receive` is never taken: only `s` (library `a`")), "{:?}", l.findings);
+    assert!(!l.findings.iter().any(|f| f.contains("arm `refused`")), "{:?}", l.findings);
 }

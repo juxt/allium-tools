@@ -1200,6 +1200,38 @@ impl<'a> Design<'a> {
     /// Do the rules of the model of time (decided 2026-12-19, T1 to T7, Q1 to Q8) apply to the file
     /// that declares `comp`? Not to a file dated before they were built (`(surface: 2026-12-19)` or
     /// earlier), which is read as written then.
+    /// The cases of the plain sum `ty` as declared in the library file that declares `comp`.
+    fn declared_cases(&self, comp: &Component, ty: &str) -> Option<Vec<String>> {
+        let k = self.lib.providers.get(&comp.name.text).filter(|(c, _)| std::ptr::eq(*c, comp)).map(|(_, k)| *k)?;
+        self.lib.specs.get(k)?.items.iter().find_map(|it| match it {
+            Item::Member(Member::Type(t)) if t.name.text == ty => match &t.definition {
+                Some(TypeDef::Sum(alts)) => Some(alts.iter().map(|a| a.name.text.clone()).collect::<Vec<_>>()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The cases of `ty` each library instance sending on queue `q` declares, where every
+    /// instance that sends on it (every one bound to it other than `receiver`) is a library's
+    /// and declares `ty` as a plain sum itself; otherwise nothing, as a sender of the spec's
+    /// own may send any case.
+    fn cases_sent(&self, q: &str, receiver: &str, ty: &str) -> Vec<(String, String, Vec<String>)> {
+        let mut out = Vec::new();
+        for i in self.instances.values() {
+            if i.name == receiver || i.name == q || !i.args.values().any(|b| matches!(b, Bound::Inst(n) if n == q)) {
+                continue;
+            }
+            let Some(k) = self.lib.providers.get(&i.comp.name.text).filter(|(c, _)| std::ptr::eq(*c, i.comp)).map(|(_, k)| *k) else { return Vec::new() };
+            let Some(Some((lib, _))) = self.lib.versions.get(k) else { return Vec::new() };
+            match self.declared_cases(i.comp, ty) {
+                Some(c) if !i.local => out.push((i.name.clone(), lib.clone(), c)),
+                _ => return Vec::new(),
+            }
+        }
+        out
+    }
+
     fn time_rules_apply(&self, comp: &Component) -> bool {
         let i = self.lib.providers.get(&comp.name.text).filter(|(c, _)| std::ptr::eq(*c, comp)).map(|(_, i)| *i).unwrap_or(0);
         let surface = self.lib.specs.get(i).map(|s| s.surface).unwrap_or(0);
@@ -2450,6 +2482,45 @@ impl<'a> Design<'a> {
                             w.join(", ")
                         ));
                     }
+                    // An arm for a case the connected library never sends (decided 2026-12-19,
+                    // C9): its type, as the sending library declares it, has no such case, so the
+                    // arm is never taken. Read from the declaration, not from a run.
+                    if let (Some(Bound::Inst(j)), Some(Some(t))) = (inst.args.get(x), tys.first()) {
+                        let sent = self.cases_sent(j, &inst.name, &t.name.text);
+                        // Each arm's constructor: the handler's own pattern, or the arms of a
+                        // `match` on the message it names.
+                        let mut arms: Vec<(String, Span)> = Vec::new();
+                        let known: Vec<String> = self.ctors_of(t).map(|cs| cs.into_iter().map(|(c, _)| c).collect()).or_else(|| self.declared_cases(inst.comp, &t.name.text)).unwrap_or_default();
+                        let case = |c: &str| known.iter().any(|k| k == c);
+                        for (h, r) in hs.iter().zip(&rows) {
+                            match r.first().map(|p| (p, head_name(p))) {
+                                Some((p, Some(c))) if case(c) => arms.push((c.to_string(), p.span)),
+                                Some((Expr { kind: ExprKind::Name(v), .. }, _)) => {
+                                    for e in h.action.effects.iter().flatten() {
+                                        if let Effect::Match(m) = e {
+                                            if matches!(&m.scrutinee.kind, ExprKind::Name(n) if n == v) {
+                                                arms.extend(m.arms.iter().filter_map(|a| head_name(&a.pattern).filter(|c| case(c)).map(|c| (c.to_string(), a.pattern.span))));
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        for (c, span) in arms {
+                            if sent.is_empty() || sent.iter().any(|(_, _, cases)| cases.contains(&c)) {
+                                continue;
+                            }
+                            let who = crate::system::and_list(&sent.iter().map(|(i, l, cases)| format!(
+                                "`{i}` (library `{l}`, whose `{}` has {})",
+                                t.name.text,
+                                crate::system::and_list(&cases.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>())
+                            )).collect::<Vec<_>>());
+                            self.note(NoteKind::Finding, span, format!(
+                                "warning: `{cname}`'s arm `{c}` of `on {x}.{y}` is never taken: only {who} sends on `{x}`, and none has a case `{c}` (decided 2026-12-19, C9)"
+                            ));
+                        }
+                    }
                     for (i, r) in rows.iter().enumerate() {
                         for q in rows.iter().skip(i + 1) {
                             if r.len() == q.len() && r.iter().zip(q).all(|(a, b)| self.overlap(a, b)) {
@@ -3096,6 +3167,16 @@ impl<'a> Design<'a> {
                         if let Some(TypeDef::Sum(alts)) = &t.definition {
                             for a in alts {
                                 self.ctor_sum.entry(a.name.text.clone()).or_insert_with(|| t.name.text.clone());
+                            }
+                            // A type with fewer cases fits inside one with more (decided
+                            // 2026-12-19, C9): the composition reads the one with more, so every
+                            // receiver's coverage is checked against every case that can be sent.
+                            if let Some(have) = self.sums.get(name) {
+                                let shown = |a: &Alternative| (a.name.text.clone(), a.payload.iter().map(printer::param).collect::<Vec<_>>());
+                                let wider: Vec<_> = alts.iter().map(shown).collect();
+                                if have.len() < alts.len() && have.iter().all(|h| wider.contains(&shown(h))) {
+                                    self.sums.insert(name.clone(), alts.clone());
+                                }
                             }
                         }
                     }

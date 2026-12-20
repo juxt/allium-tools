@@ -44,6 +44,29 @@ fn plain_data(spec: &Spec, name: &str) -> Option<String> {
     })
 }
 
+/// A plain sum type's cases, each printed with its fields (`refused(n : Natural)`), in order.
+fn cases(spec: &Spec, name: &str) -> Option<Vec<String>> {
+    spec.items.iter().find_map(|i| match i {
+        Item::Member(Member::Type(t)) if t.name.text == name && t.params.is_empty() => match &t.definition {
+            Some(allium_surface::ast::TypeDef::Sum(alts)) => Some(
+                alts.iter()
+                    .map(|a| {
+                        let one = Member::Type(allium_surface::ast::TypeDecl { definition: Some(allium_surface::ast::TypeDef::Sum(vec![a.clone()])), ..t.clone() });
+                        allium_surface::printer::member(&one)
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether every case of `fewer` is a case of `more`, field for field, and `more` has others.
+fn fits_inside(fewer: &[String], more: &[String]) -> bool {
+    fewer.len() < more.len() && fewer.iter().all(|c| more.contains(c))
+}
+
 /// Resolve the spec's imports and return the library files they reach (transitively), each read
 /// and checked. Local names in `spec` are replaced by the libraries' own names.
 pub fn resolve(spec: &mut Spec, loaded: Option<&Loaded>) -> Result<Vec<LibraryFile>, Vec<String>> {
@@ -259,6 +282,37 @@ impl Resolver<'_> {
                             (Some(o), Some(mine)) => plain_data(&o, name).is_some_and(|theirs| theirs == mine),
                             _ => false,
                         };
+                    // A type with fewer cases fits inside one with more (C9): the two are the
+                    // type with more, so a receiver written for fewer must handle the rest
+                    // (its coverage is checked against the larger type).
+                    let wider = (!same && !NOMINAL.with(|c| c.get()) && other_name == name && local.text == *name)
+                        .then(|| match (self.specs.get(other).cloned().flatten(), cases(&lspec, name)) {
+                            (Some(o), Some(mine)) => cases(&o, name).and_then(|theirs| {
+                                if fits_inside(&theirs, &mine) {
+                                    Some((from.clone(), other.clone(), mine.iter().filter(|c| !theirs.contains(c)).cloned().collect::<Vec<_>>()))
+                                } else if fits_inside(&mine, &theirs) {
+                                    Some((other.clone(), from.clone(), theirs.iter().filter(|c| !mine.contains(c)).cloned().collect::<Vec<_>>()))
+                                } else {
+                                    None
+                                }
+                            }),
+                            _ => None,
+                        })
+                        .flatten();
+                    if let Some((kept, dropped, extra)) = wider {
+                        let extra = extra.iter().map(|c| format!("`{}`", c.trim_start_matches(&format!("type {name} = ")))).collect::<Vec<_>>().join(", ");
+                        MATCHES.with(|m| {
+                            m.borrow_mut().push(format!(
+                                "{}: `{name}` from `{dropped}` fits inside `{name}` from `{kept}`, which also has {extra}: read as `{kept}`'s type (structural matching, decided 2026-12-19, C9, provisional; with `--nominal-data-types` this is the error \"`{name}` is imported twice\")",
+                                unit.place(local.span)
+                            ))
+                        });
+                        merged.push((dropped.clone(), name.clone()));
+                        if kept == from {
+                            bound.insert(local.text.clone(), (from.clone(), name.clone(), local.span));
+                        }
+                        continue;
+                    }
                     if same {
                         MATCHES.with(|m| {
                             m.borrow_mut().push(format!(
