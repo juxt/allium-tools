@@ -74,7 +74,10 @@ const DEPLOY_SURFACE: u32 = 20261213;
 /// `asserts` (withdrawn 2026-12-17 evening and 2026-12-18; night plan item 6).
 pub const COMMA_SURFACE: u32 = 20261218;
 /// The surface of today's forms, after the withdrawals of 2026-12-17 and 2026-12-18.
-pub const CURRENT_SURFACE: u32 = 20261219;
+pub const CURRENT_SURFACE: u32 = 20261220;
+/// The first surface read under the model of time (decided 2026-12-19, built 2026-12-20): a file
+/// dated earlier keeps its clocks' joint steps and timers' upper bounds as written then.
+pub const TIME_SURFACE: u32 = 20261220;
 
 /// Is the withdrawal of these forms the default, for a file that declares no surface? Yes, since
 /// 2026-12-19 (night plan item 39, the authority's yes): a file written before declares its

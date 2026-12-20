@@ -1167,6 +1167,45 @@ impl<'a> Design<'a> {
         }
     }
 
+    /// Does instance `j` take on `Clock`, through what it satisfies, what those contracts extend,
+    /// or what its component extends?
+    fn is_clock(&self, j: &str) -> bool {
+        let Some(inst) = self.instances.get(j) else { return false };
+        let mut todo: Vec<String> = inst.comp.satisfies.iter().map(|t| t.name.text.clone()).collect();
+        let mut comps: Vec<&Component> = vec![inst.comp];
+        comps.extend(inst.exts.iter().copied());
+        for c in &comps {
+            todo.extend(c.satisfies.iter().map(|t| t.name.text.clone()));
+            for e in &c.extends {
+                if let Some((pc, _)) = self.lib.providers.get(&e.text) {
+                    todo.extend(pc.satisfies.iter().map(|t| t.name.text.clone()));
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        while let Some(k) = todo.pop() {
+            if k == "Clock" {
+                return true;
+            }
+            if !seen.insert(k.clone()) {
+                continue;
+            }
+            if let Some((c, _)) = self.lib.contracts.get(&k) {
+                todo.extend(c.extends.iter().map(|x| x.text.clone()));
+            }
+        }
+        false
+    }
+
+    /// Do the rules of the model of time (decided 2026-12-19, T1 to T7, Q1 to Q8) apply to the file
+    /// that declares `comp`? Not to a file dated before they were built (`(surface: 2026-12-19)` or
+    /// earlier), which is read as written then.
+    fn time_rules_apply(&self, comp: &Component) -> bool {
+        let i = self.lib.providers.get(&comp.name.text).filter(|(c, _)| std::ptr::eq(*c, comp)).map(|(_, i)| *i).unwrap_or(0);
+        let surface = self.lib.specs.get(i).map(|s| s.surface).unwrap_or(0);
+        surface == 0 || surface >= allium_surface::parser::TIME_SURFACE
+    }
+
     /// A contract named for a behaviour states that behaviour as a guarantee; one with none is
     /// only a shape, named to promise nothing more (decided 2026-12-18, cold review Q5, after
     /// Lean: `satisfies` is an instance, a contract's guarantees its law fields). The tool cannot
@@ -2364,6 +2403,15 @@ impl<'a> Design<'a> {
                     },
                     span: on.span,
                 };
+                // A clock's ticks and readings reach another component only by message (decided
+                // 2026-12-19, T1): a handler of a clock's event joins the reader to the clock's own
+                // step, a shared sense of time with no message.
+                if self.is_clock(&j) && self.time_rules_apply(inst.comp) {
+                    self.error(a.span, &decl, format!(
+                        "`on {x}.{y}`: `{x}` is a clock, and a clock's ticks and readings reach another component only by message (decided 2026-12-19, T1: there is no shared sense of time, and a reading is a lower bound); give `{cname}` a queue on which it hears what the clock reads"
+                    ));
+                    continue;
+                }
                 let action = Action { name: nm(&format!("{x}.{y}"), a.name.span), params, on: Some(call), ..a.clone() };
                 mine.push(Handler { comp: u.clone(), via: x, inst: j, event: y, action });
             }
@@ -3724,6 +3772,14 @@ impl<'a> Design<'a> {
         if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
             if head_name(left) == Some("merge") {
                 let Some(m) = self.merged(left, viewed, owner, decl, failure, leaves) else { return e.clone() };
+                // A bound counts events of the view's own order (decided 2026-12-19, Q5): a frame
+                // that is another order's history counts events no observer of the view sees in
+                // order with it.
+                let timed = self.instances.get(owner).is_none_or(|i| self.time_rules_apply(i.comp));
+                if let Some(bad) = self.frame_of_another_order(right, &m, viewed).filter(|_| timed) {
+                    failure.get_or_insert(err(right.span, decl, bad));
+                    return e.clone();
+                }
                 let view = name_e(&m.state, left.span);
                 let right = self.wrap_along(right, &m, viewed, &view);
                 return ex(ExprKind::Binary { op: BinaryOp::Pipe, left: Box::new(view), right: Box::new(right) }, e.span);
@@ -3813,6 +3869,39 @@ impl<'a> Design<'a> {
             new_args.push(Arg { label: a.label.clone(), value: v });
         }
         ex(ExprKind::Apply { function: function.clone(), args: new_args }, right.span)
+    }
+
+    /// `responds(t, o, within(h, n))` after a merged view, `h` a history of another order than the
+    /// view's: the message saying so (decided 2026-12-19, Q5: there is no global time, so a count
+    /// across two orders has no meaning). Only where the file is read under the model of time.
+    fn frame_of_another_order(&self, right: &Expr, m: &Merged, viewed: &HashMap<String, ViewOf>) -> Option<String> {
+        if head_name(right) != Some("responds") {
+            return None;
+        }
+        let ExprKind::Apply { args, .. } = &right.kind else { return None };
+        let bound = &args.get(2)?.value;
+        let ExprKind::Apply { args: wargs, .. } = &bound.kind else { return None };
+        if head_name(bound) != Some("within") || wargs.len() != 2 {
+            return None;
+        }
+        let frame = &wargs[0].value;
+        let src = match &frame.kind {
+            ExprKind::Name(n) => n.clone(),
+            ExprKind::Binary { op: BinaryOp::Pipe, left, .. } => match &left.kind {
+                ExprKind::Name(n) => n.clone(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let v = viewed.get(&src)?;
+        if m.sources.iter().any(|(st, _, _)| st == &v.state) || (v.owners.len() == 1 && v.owners.contains(&m.order)) {
+            return None;
+        }
+        let whose = if v.owners.is_empty() { "the events of no component".to_string() } else { format!("the events of {}", crate::system::and_list(&v.owners.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>())) };
+        Some(format!(
+            "`within({src}, ...)` counts `{}`, {whose}, while the view is read in `{}`'s own order: a count across two orders has no meaning, as there is no global time (decided 2026-12-19, Q5). Count the view's own events (`within(_, n)`), or state the deadline as values read from one clock",
+            v.shown, m.order
+        ))
     }
 
     fn wrap_frame(&self, bound: &Expr, m: &Merged, viewed: &HashMap<String, ViewOf>, view: &Expr) -> Expr {
