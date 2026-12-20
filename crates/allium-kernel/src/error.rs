@@ -39,6 +39,8 @@ pub enum ErrorKind {
         depth: u32,
     },
     UnknownConstant(Name),
+    /// The quotient needs `Eq` declared first.
+    QuotientNeedsEq,
     /// Only a definition can be made opaque.
     NotOpaqueable(Name),
     DuplicateDeclaration(Name),
@@ -151,6 +153,7 @@ impl fmt::Display for ErrorKind {
                 "unbound variable #{index}: only {depth} binder(s) in scope"
             ),
             ErrorKind::UnknownConstant(n) => write!(f, "unknown constant `{n}`"),
+            ErrorKind::QuotientNeedsEq => write!(f, "the quotient needs `Eq` (two parameters, one index, one constructor) declared first"),
             ErrorKind::NotOpaqueable(n) => write!(f, "`{n}` is not a definition, so it cannot be made opaque"),
             ErrorKind::DuplicateDeclaration(n) => {
                 write!(f, "duplicate declaration: `{n}` is already declared")

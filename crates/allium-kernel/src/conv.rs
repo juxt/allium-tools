@@ -15,7 +15,7 @@
 //! η is not implemented (deferred by the design note): `fun x => f x` and `f` are not
 //! convertible when `f` is a neutral. Adding η later only makes more terms convertible.
 
-use crate::env::{ConstantKind, Environment};
+use crate::env::{ConstantKind, Environment, QuotKind};
 use crate::inductive::RecursorVal;
 use crate::level::Level;
 use crate::nat;
@@ -80,9 +80,31 @@ pub fn unfold(genv: &Environment, v: &Value) -> Option<Value> {
         }
         // ι: a recursor steps when its major premise is a constructor application.
         ConstantKind::Recursor(rec) => iota(genv, name, levels, rec, &n.spine),
+        // The quotient's computation rule: a lift or an induction step on `Quot.mk A r a`.
+        ConstantKind::Quot(k @ (QuotKind::Lift | QuotKind::Ind)) => quot_step(genv, *k, &n.spine),
+        ConstantKind::Quot(QuotKind::Type | QuotKind::Mk) => None,
         // Axioms, type formers and constructors never unfold.
         ConstantKind::Axiom | ConstantKind::Inductive(_) | ConstantKind::Constructor { .. } => None,
     }
+}
+
+/// `Quot.lift A r B f h (Quot.mk A r a) rest ⟶ f a rest` and `Quot.ind A r P h (Quot.mk A r a)
+/// rest ⟶ h a rest` (trusted, as Lean's). Only where the quotient argument's whnf is `Quot.mk`
+/// applied to its three arguments; otherwise the term is stuck.
+fn quot_step(genv: &Environment, k: QuotKind, spine: &[Value]) -> Option<Value> {
+    let (func, major) = match k {
+        QuotKind::Lift => (3, 5),
+        QuotKind::Ind => (3, 4),
+        _ => return None,
+    };
+    let q = whnf(genv, spine.get(major)?);
+    let Value::Neutral(m) = &q else { return None };
+    let Head::Const(mk, _) = &m.head else { return None };
+    if !matches!(genv.get(mk).map(|c| &c.kind), Some(ConstantKind::Quot(QuotKind::Mk))) || m.spine.len() != 3 {
+        return None;
+    }
+    let applied = apply(spine[func].clone(), m.spine[2].clone());
+    Some(spine[major + 1..].iter().cloned().fold(applied, apply))
 }
 
 /// ι-reduction (trusted).

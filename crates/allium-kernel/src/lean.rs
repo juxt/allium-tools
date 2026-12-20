@@ -172,7 +172,7 @@ pub fn export(env: &Environment, names: &[Name]) -> Result<String, String> {
             ConstantKind::Recursor(r) => {
                 mentioned.insert(r.inductive.clone());
             }
-            ConstantKind::Axiom => {}
+            ConstantKind::Axiom | ConstantKind::Quot(_) => {}
         }
         stack.extend(mentioned);
     }
@@ -224,6 +224,7 @@ pub fn export(env: &Environment, names: &[Name]) -> Result<String, String> {
                 out.push('\n');
             }
             ConstantKind::Constructor { .. } | ConstantKind::Recursor(_) => {}
+            ConstantKind::Quot(_) => return Err("the quotient is not exported to Lean yet".into()),
         }
     }
     Ok(out)
