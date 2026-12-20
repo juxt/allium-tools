@@ -68,7 +68,7 @@ fn run_of(l: &Ledger, claim: &str) -> String {
 
 /// Both suspected bugs, as runs the tool finds at 16 steps (one key, offsets up to 3, one crash).
 ///
-/// 1. A retry left waiting (Clerk.kt:151, Usher.kt:113-115, RecoveryManager.kt:44-49): the event is acknowledged
+/// 1. A retry left waiting (Clerk.kt:153, Usher.kt:113-115, RecoveryManager.kt:54-58): the event is acknowledged
 ///    and the checkpoint saved while the shard lags; after the crash replay starts below the event, the Warden takes
 ///    it again as pending, the Clerk is already past it, and a retry attaches to an entry nothing will resolve.
 /// 2. Flush, then checkpoint (AchronicInstance.kt:424 then 431, Clerk.kt:683): an event taken, acknowledged and

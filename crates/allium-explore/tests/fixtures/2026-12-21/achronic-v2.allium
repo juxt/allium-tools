@@ -117,7 +117,7 @@ component Instance(requests : Incoming(Key), answers : Outgoing(Answer)) satisfi
   end
 
   -- The Arbiter applies the event; the Clerk drops it if it is at or below its watermark, without a response
-  -- (core/clerk/Clerk.kt:151), and otherwise keeps a state awaiting Kafka's ack.
+  -- (core/clerk/Clerk.kt:153), and otherwise keeps a state awaiting Kafka's ack.
   action evaluates
     (o, k) -> when to-arbiter(o) and log(o) == some(k)
               then to-arbiter(o) := false
@@ -166,7 +166,7 @@ component Instance(requests : Incoming(Key), answers : Outgoing(Answer)) satisfi
   end
 
   -- Maintenance, second half: read the watermark and save the checkpoint if it moved (core/AchronicInstance.kt:431,
-  -- core/clerk/Clerk.kt:679-690). Other threads run between the two halves.
+  -- core/clerk/Clerk.kt:680-690). Other threads run between the two halves.
   action checkpoints
     () -> when phase == flushed
           then match dirty
