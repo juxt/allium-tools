@@ -1901,8 +1901,16 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
         for t in types {
             opts.push(format!("--size {t}={}", scope.size_of(t) + 1));
         }
+        // A count that no run brought near its bound (Q8) needs a run long enough to hold the
+        // trigger and then one step per advance: two more steps would not reach it (cold review of
+        // 14, round 3: the suggested scope could not settle the deadline).
+        let needed = o.reach.filter(|(k, n)| k < n).map(|(_, n)| o.exercised.as_ref().map(|t| t.len as u64).unwrap_or(0) + n);
         if co.bounded {
-            opts.push(format!("--steps {}", scope.steps + 2));
+            let steps = match needed {
+                Some(d) if d > scope.steps as u64 + 2 => d,
+                _ => scope.steps as u64 + 2,
+            };
+            opts.push(format!("--steps {steps}"));
         } else {
             known.push(format!(
                 "every reachable state was explored in fewer than {} steps, so longer runs find nothing new at these sizes; only larger instances can",
@@ -1911,6 +1919,15 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
         }
         (opts, "wider")
     };
+    if let (Some((_, n)), Some(d)) = (o.reach.filter(|(k, n)| k < n), o.reach.filter(|(k, n)| k < n).map(|(_, n)| o.exercised.as_ref().map(|t| t.len as u64).unwrap_or(0) + n)) {
+        if d > scope.steps as u64 {
+            known.push(format!(
+                "a count of {n} cannot be reached in runs of {} steps: the first trigger comes after {} step(s) and each advance of the count is a step of its own, so runs of at least {d} steps are needed (the scope's numbers do not limit it: a number in the state is kept as computed)",
+                scope.steps,
+                d - n
+            ));
+        }
+    }
     if let Some((k, n)) = o.reach.filter(|(k, n)| k < n) {
         known.push(format!(
             "its count{} reached at most {k} of {n} in any run explored: no obligation came near its deadline, so the search says nothing about the deadline being met (decided 2026-12-19, Q8); it needs a scope in which the count reaches {n}",
@@ -2942,6 +2959,43 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
 /// claim the line saying how its pairs were searched.
 type RunLines = (Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>);
 
+/// Each line of `text` longer than `width` characters, broken at spaces into lines of at most
+/// `width` (a word longer than that stays whole), continued with two spaces more than the line's
+/// own indent.
+fn wrap_lines(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if body.chars().count() <= width {
+            out.push_str(line);
+            continue;
+        }
+        let indent = body.len() - body.trim_start().len();
+        let lead = if body.trim_start().starts_with("- ") { indent + 2 } else { indent + 2 };
+        let pad = " ".repeat(lead);
+        let mut cur = String::from(&body[..indent]);
+        let mut first = true;
+        for word in body.trim_start().split(' ') {
+            let room = cur.chars().count() + 1 + word.chars().count();
+            if !first && room > width && cur.trim().len() > 0 {
+                out.push_str(cur.trim_end());
+                out.push('\n');
+                cur = pad.clone();
+            } else if !first {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+            first = false;
+        }
+        out.push_str(cur.trim_end());
+        out.push_str(nl);
+    }
+    out
+}
+
 /// "library versions run: ...": every library reached through the spec's imports (directly or as
 /// one library uses another), with its version, and, where a library's manifest asks for a version
 /// of another library other than the one run, what it asks for. `None` where no import reached one.
@@ -3847,20 +3901,84 @@ impl Ledger {
             let _ = writeln!(o, "\nhow the verdicts entered: no verdict was reached");
             return;
         }
+        // Which proofs say little (cold review of 14, round 3): one that reads no state, or one of a
+        // claim nothing in the scope triggered.
+        let (mut constant, mut vacuous) = (0usize, 0usize);
+        for e in &self.entries {
+            for v in e.cells.iter().filter(|v| v.entered.as_ref().is_some_and(|a| a.word() == "proved")) {
+                match self.vacuity(e, v) {
+                    Vacuity::Constant => constant += 1,
+                    Vacuity::Vacuous => vacuous += 1,
+                    _ => {}
+                }
+            }
+        }
+        let of_them = match (constant, vacuous) {
+            (0, 0) => String::new(),
+            (c, 0) => format!("; of them, {c} read no state (a fact about settings)"),
+            (0, v) => format!("; of them, {v} of a claim nothing in the scope triggered"),
+            (c, v) => format!("; of them, {c} read no state (a fact about settings) and {v} of a claim nothing in the scope triggered"),
+        };
         let _ = writeln!(
             o,
-            "\nhow the verdicts entered: {} proved (checked by the proof kernel), {} explored (this run's own search, within its stated scope), {} trusted (taken from outside the run)",
+            "\nhow the verdicts entered: {} proved (checked by the proof kernel{of_them}), {} explored (this run's own search, within its stated scope), {} trusted (taken from outside the run)",
             n("proved"),
             n("explored"),
             n("trusted")
         );
         if self.clean() {
-            let _ = writeln!(o, "clean: nothing in this run was taken from outside it");
+            let _ = writeln!(o, "clean: nothing in this run was taken from outside it. This says how the verdicts were reached, not that the system is sound or healthy");
         } else {
             let _ = writeln!(o, "not clean: taken from outside the run:");
             for l in &self.trusted {
                 let _ = writeln!(o, "- {l}");
             }
+        }
+    }
+
+    /// What no run reached (cold review of 14, round 3): actions never taken, claims never
+    /// triggered, and counts no run of this length can bring to their bound. Read beside every
+    /// "no violation within": a search says nothing of what it never reached.
+    fn coverage(&self, o: &mut String) {
+        let mut actions: Vec<(String, u64, bool)> = Vec::new();
+        for st in &self.steps {
+            let head = st.step.split(" / ").next().unwrap_or(&st.step).split(" [").next().unwrap_or(&st.step).to_string();
+            let n: u64 = st.fired.iter().filter_map(|(_, n)| *n).sum();
+            let present = st.fired.iter().any(|(_, n)| n.is_some());
+            match actions.iter_mut().find(|(h, _, _)| h == &head) {
+                Some(a) => {
+                    a.1 += n;
+                    a.2 |= present;
+                }
+                None => actions.push((head, n, present)),
+            }
+        }
+        let never: Vec<String> = actions.iter().filter(|(_, n, present)| *present && *n == 0).map(|(h, _, _)| format!("`{h}`")).collect();
+        let taken = actions.iter().filter(|(_, n, _)| *n > 0).count();
+        let vacuous: Vec<&String> = self.entries.iter().filter(|e| e.cells.iter().any(|v| matches!(v.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::UnknownWithin) && self.vacuity(e, v) == Vacuity::Vacuous)).map(|e| &e.name).collect();
+        let short: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|e| {
+                e.cells.iter().find_map(|v| {
+                    let k = v.to_raise.as_ref()?.known.iter().find(|k| k.contains("cannot be reached in runs of"))?;
+                    let needed = k.split("runs of at least ").nth(1)?.split(' ').next()?;
+                    Some(format!("`{}` (needs runs of at least {needed} steps)", e.name))
+                })
+            })
+            .collect();
+        if never.is_empty() && vacuous.is_empty() && short.is_empty() {
+            return;
+        }
+        let _ = writeln!(o, "\nwhat no run reached, so no verdict above covers it:");
+        if !never.is_empty() {
+            let _ = writeln!(o, "- {} of {} actions never taken in any run: {}", never.len(), taken + never.len(), allium_elab::system::and_list(&never));
+        }
+        if !vacuous.is_empty() {
+            let _ = writeln!(o, "- {} claim(s) never triggered (marked vacuous above)", vacuous.len());
+        }
+        if !short.is_empty() {
+            let _ = writeln!(o, "- deadlines no run of this length can reach: {}", allium_elab::system::and_list(&short));
         }
     }
 
@@ -3955,6 +4073,9 @@ impl Ledger {
         for r in &rows {
             let _ = writeln!(o, "{:<a$}  {:<b$}  {}", r[0], r[1], r[2], a = w[0], b = w[1]);
         }
+        let after_table = o.len();
+        let mut full_watch: Vec<String> = Vec::new();
+        self.coverage(o);
         if !self.worlds.is_empty() {
             let _ = writeln!(o);
             for l in &self.worlds {
@@ -3992,7 +4113,7 @@ impl Ledger {
                     format!("{} claims", xs.len())
                 }
             };
-            let mut rows: Vec<(usize, usize, String)> = Vec::new();
+            let mut rows: Vec<(usize, usize, String, String)> = Vec::new();
             for (a, cs) in &watch {
                 let broken = |c: &str| self.entries.iter().filter(|e| e.name == c).flat_map(|e| &e.cells).any(|v| v.breaking.iter().any(|b| &b.assumption == a && b.run.is_some()));
                 // "By its proof" only where a proof was found and uses it; a claim whose verdict is
@@ -4001,6 +4122,22 @@ impl Ledger {
                 let (by_run, rest): (Vec<&String>, Vec<&String>) = cs.iter().partition(|c| broken(c));
                 let (by_proof, rest): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| assumes(c, true));
                 let (by_statement, by_reach): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|c| assumes(c, false));
+                // In the summary, a list of more than three claims is its count; the detail has
+                // every name (cold review of 14, round 3: a summary readable on its own).
+                let brief = |xs: &[&String]| if xs.len() <= 3 { names(xs) } else { format!("{} claims", xs.len()) };
+                let mut short = Vec::new();
+                if !by_run.is_empty() {
+                    short.push(format!("a breach breaks {}: a run without it breaks each", brief(&by_run)));
+                }
+                if !by_proof.is_empty() {
+                    short.push(format!("a breach voids the proof of {}, which uses it", brief(&by_proof)));
+                }
+                if !by_statement.is_empty() {
+                    short.push(format!("a breach voids the verdict of {}, stated under it (no proof was found)", brief(&by_statement)));
+                }
+                if !by_reach.is_empty() {
+                    short.push(format!("by footprint only, {} (an over-approximation)", if by_reach.len() <= 3 { names(&by_reach) } else { format!("{} claims", by_reach.len()) }));
+                }
                 let mut parts = Vec::new();
                 if !by_run.is_empty() {
                     parts.push(format!("a breach breaks {}: a run without it breaks each", names(&by_run)));
@@ -4016,13 +4153,14 @@ impl Ledger {
                 }
                 let tier = if !by_run.is_empty() { 0 } else if !by_proof.is_empty() { 1 } else if !by_statement.is_empty() { 2 } else { 3 };
                 let strong = by_run.len() + by_proof.len() + by_statement.len();
-                rows.push((tier, usize::MAX - if tier < 3 { strong } else { by_reach.len() }, format!("- {a} ({})", parts.join("; "))));
+                rows.push((tier, usize::MAX - if tier < 3 { strong } else { by_reach.len() }, format!("- {a} ({})", short.join("; ")), format!("- {a} ({})", parts.join("; "))));
             }
             rows.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
-            let _ = writeln!(o, "\nworth monitoring in production, most telling first: each assumption a verdict rests on, with what a breach voids; decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it), by the verdict's statement, or by the claim's footprint alone (an over-approximation, last); monitoring itself is outside the tool:");
-            for (_, _, l) in rows {
+            let _ = writeln!(o, "\nworth monitoring in production, most telling first: each assumption a verdict rests on, with what a breach voids; decided by a re-check (a run without it breaks the claim), by the claim's proof (which uses it), by the verdict's statement, or by the claim's footprint alone (an over-approximation, last); monitoring itself is outside the tool. Every claim each one reaches is listed under \"worth monitoring, in full\" in the detail:");
+            for (_, _, l, _) in &rows {
                 let _ = writeln!(o, "{l}");
             }
+            full_watch = rows.into_iter().map(|(_, _, _, l)| l).collect();
         }
         if !self.not_promised.is_empty() {
             let _ = writeln!(o, "\n== not promised (PRIN-11): pairs of runs a condition leaves out, and what happens ==\n");
@@ -4030,7 +4168,19 @@ impl Ledger {
                 let _ = writeln!(o, "{l}");
             }
         }
+        // Every line after the table is wrapped at 120 columns, so the summary reads on its own in
+        // a terminal or a review (cold review of 14, round 3).
+        let wrapped = wrap_lines(&o[after_table..], 120);
+        o.truncate(after_table);
+        o.push_str(&wrapped);
         let _ = writeln!(o, "\n== full detail ==\n");
+        if !full_watch.is_empty() {
+            let _ = writeln!(o, "worth monitoring, in full: each assumption with every claim it reaches");
+            for l in &full_watch {
+                let _ = writeln!(o, "{l}");
+            }
+            let _ = writeln!(o);
+        }
     }
 
     /// The assumptions worth monitoring (decided 2026-12-18, evening tail: assumptions are also
