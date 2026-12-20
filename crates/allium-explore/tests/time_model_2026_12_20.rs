@@ -127,3 +127,41 @@ fn a_bound_over_another_order_is_an_error() {
     let e = run(&other).map(|_| ()).unwrap_err().join("\n");
     assert!(e.contains("counts `back.sent`") && e.contains("a count across two orders has no meaning, as there is no global time (decided 2026-12-19, Q5)"), "{e}");
 }
+
+const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-20");
+
+fn loaded() -> allium_pkg::Loaded {
+    use allium_pkg::{Loaded, LoadedLibrary};
+    use allium_pkg::formats::LibraryManifest;
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(LIBRARIES).unwrap() {
+        let d = entry.unwrap().path();
+        let name = d.file_name().unwrap().to_string_lossy().to_string();
+        let manifest = std::fs::read_to_string(d.join("allium.library")).unwrap();
+        let m = LibraryManifest::parse("allium.library", &manifest).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let file = d.join(format!("{name}.allium"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        libraries.push(LoadedLibrary { name: m.name, version: m.version, uses: m.uses.iter().map(|u| u.library.clone()).collect(), file, text });
+    }
+    libraries.sort_by(|a, b| a.name.cmp(&b.name));
+    Loaded { project: std::path::PathBuf::from(LIBRARIES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries }
+}
+
+/// Specimen 14 under the model of time (`fixtures/2026-12-20/data-sovereignty.allium`, time 11): its
+/// clocks are read by message, and India acts on its own readings of IST. At `fast` every claim the
+/// world copy of 2026-12-19 has keeps its verdict word; the two new claims over IST readings are
+/// never exercised at this depth (a 24-hour bound needs more than 24 readings).
+#[test]
+fn specimen_14_under_the_model_of_time_keeps_its_verdicts() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
+    let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..allium_explore::instance::Scope::default() };
+    scope.jobs = Some(std::env::var("WORLD_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
+    let options = Options { scope, imports: Some(loaded()), ..Options::default() };
+    let l = run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let word = |c: &str| l.entries.iter().find(|e| e.name == c && !e.cells.is_empty()).unwrap_or_else(|| panic!("no claim {c}\n{}", l.human())).cells[0].word;
+    for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "abroad-trail.acknowledged-kept", "escalated-only-when-overdue", "deleted-within-24-ist-hours"] {
+        assert_eq!(word(c), Word::NoViolationWithin, "{c}\n{}", l.human());
+    }
+    let h = l.human();
+    assert!(!h.contains("AgreeingClock") && !h.contains("Hours"), "{h}");
+}
