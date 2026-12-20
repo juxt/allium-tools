@@ -1526,7 +1526,10 @@ impl<'a> Design<'a> {
                             self.error(a.value.span, &decl, format!("`{head}` has no parameter `{}`", a.label.clone().unwrap_or_else(|| printer::expr(&a.value))));
                         }
                     }
-                    let local = library.is_none();
+                    // Written in this spec: the spec's own component, not one from a library file
+                    // that states no version (a library given directly), whose types are its
+                    // library's (found 2026-12-19).
+                    let local = self.local.get(&uc.name.text).is_some_and(|l| std::ptr::eq(*l, uc));
                     if Self::is_composite(uc) {
                         // A composite inside a composite: its members are held in turn, under its
                         // name; it keeps its own parameters, for its contracts.
