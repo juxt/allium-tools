@@ -27,7 +27,7 @@ type Part = domestic-part | foreign-part
 -- label it enforced nothing (F-1). Where a record may live is to come from its store (`RecordStore(india)`), open.
 type Record = record(p : Payment, part : Part)
 
-type Outcome     = settled | refused
+type Outcome     = settled | declined
 type Instruction = pay(p : Payment)
 type ToAbroad    = process(r : Record)
 type FromAbroad  = processed(p : Payment, o : Outcome) | deleted(p : Payment)

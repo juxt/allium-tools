@@ -269,7 +269,8 @@ fn a_library_constructor_the_spec_also_declares_is_reported() {
     let src = fixture("world-small.allium").replace("given here  : Site", "type Mood = stopped | calm\n\ngiven here  : Site");
     let l = ledger(&src, 4);
     assert!(l.contains("`stopped` is a constructor of the library's `Crash` (Machine (library network, version 7)) and also a constructor of its `Mood` in the spec: one name with two meanings"), "{l}");
-    // Specimen 14 has one: its `Outcome` has `refused`, as Kafka's `Answer` does.
+    // Specimen 14 had one (its `Outcome`'s `refused`, as Kafka's `Answer`'s); renamed `declined`
+    // in the spec on 2026-12-20, so it reports none.
     let l = ledger_scope(&fixture("data-sovereignty-world.allium"), "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
-    assert!(l.contains("`refused` is a constructor of the library's `Answer`"), "{l}");
+    assert!(!l.contains("is a constructor of the library's"), "{l}");
 }
