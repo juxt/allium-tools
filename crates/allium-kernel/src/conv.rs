@@ -45,7 +45,7 @@ pub(crate) fn tracking<R>(allowed: BTreeSet<Name>, f: impl FnOnce() -> R) -> (R,
 /// May this definition unfold here? Only an opaque one needs leave: the declaration being
 /// checked must ask for it.
 fn may_unfold(genv: &Environment, name: &Name) -> bool {
-    !genv.is_opaque(name) || UNFOLDING.with(|u| u.borrow().as_ref().is_some_and(|(allowed, _)| allowed.contains(name)))
+    !genv.has_opaque() || !genv.is_opaque(name) || UNFOLDING.with(|u| u.borrow().as_ref().is_some_and(|(allowed, _)| allowed.contains(name)))
 }
 
 fn note_unfolded(name: &Name) {

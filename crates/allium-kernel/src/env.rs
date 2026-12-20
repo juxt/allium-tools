@@ -208,6 +208,11 @@ impl Environment {
         }
     }
 
+    /// Is any definition opaque? (Most environments have none: then no name is looked up.)
+    pub fn has_opaque(&self) -> bool {
+        !self.opaque.is_empty()
+    }
+
     pub fn is_opaque(&self, name: &Name) -> bool {
         self.opaque.contains(name)
     }
