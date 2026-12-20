@@ -27,6 +27,7 @@ pub mod env;
 pub mod error;
 pub mod format;
 pub mod inductive;
+pub mod lean;
 pub mod level;
 pub mod name;
 pub mod nat;
