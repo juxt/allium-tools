@@ -221,3 +221,35 @@ fn a_library_pattern_binds_its_own_names_whatever_the_spec_declares() {
     }
     assert!(!shadowed.contains("does not cover"), "{shadowed}");
 }
+
+/// PRIN-14 (no privileged names; layering audit B3, B5): the world's machines, links and hosts
+/// are read from contracts and from the world record, never from their names. With `Machine`,
+/// `Link`, `Host`, `Site` and `Rack` renamed throughout a copy of network 7 and the specs, every
+/// verdict is the same. Names still read by the tool (B1, B2, B4: `carried-by`, a link's `loss`
+/// dial, power cuts) are left as they are, and listed as open in the world record's note.
+#[test]
+fn renaming_the_worlds_types_changes_no_verdict() {
+    let renames = [("Machine", "Node"), ("Link", "Wire"), ("Host", "Place"), ("Site", "Spot"), ("Rack", "Shelf")];
+    let edit = |t: &str| renames.iter().fold(t.to_string(), |acc, (a, b)| acc.replace(a, b));
+    let renamed_libs = {
+        let mut l = loaded();
+        for lib in l.libraries.iter_mut() {
+            lib.text = edit(&lib.text);
+        }
+        l
+    };
+    let run_with_libs = |src: &str, libs: Loaded| {
+        let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(libs), ..Options::default() };
+        let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(6), numbers: Some(4), ..Default::default() }, ..Request::default() };
+        run_with(src, &options, &req).map(|l| l.human()).unwrap_or_else(|e| panic!("{}", e.join("\n")))
+    };
+    for (file, claims) in [("world-small.allium", vec!["no-gap", "q.received-is-a-prefix-of-sent", "deadlock-free"]), ("world-each.allium", vec!["watcher.one-power-loss"])] {
+        let src = fixture(file);
+        let before = run_with_libs(&src, loaded());
+        let after = run_with_libs(&edit(&src), renamed_libs.clone());
+        for c in claims {
+            assert_eq!(verdict(&before, c), verdict(&after, c), "{file} {c}\n{after}");
+        }
+        assert!(after.contains("Node"), "{after}");
+    }
+}

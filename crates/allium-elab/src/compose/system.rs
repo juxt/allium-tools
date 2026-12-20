@@ -776,6 +776,8 @@ struct Design<'a> {
     /// Machines held as identities (`brokers := [world.mumbai-b1, ...]`, A7, 2026-12-19): each is a
     /// value of the type `Machine` in the flat spec.
     identities: BTreeSet<String>,
+    /// Instances that stand for fields of a world record (`world.desk-machine`), by name.
+    world_insts: BTreeSet<String>,
     /// A component's handlers of its own inputs, those of a contract it satisfies (`on crash`
     /// of `Crashable`): taken only where something wires them, never on their own.
     own_inputs: Vec<(String, String, Action)>,
@@ -958,6 +960,7 @@ impl<'a> Design<'a> {
             carried: Vec::new(),
             top: None,
             identities: BTreeSet::new(),
+            world_insts: BTreeSet::new(),
             own_inputs: Vec::new(),
             delivered: BTreeMap::new(),
             merges: Vec::new(),
@@ -1747,7 +1750,7 @@ impl<'a> Design<'a> {
                 }
                 let l = self.resolve(link, &format!("{path}.carrier"), &format!("{inst_name}.carrier"), decl)?;
                 match &l {
-                    Bound::Inst(ln) if self.instances[ln].comp.name.text == "Link" => {
+                    Bound::Inst(ln) if self.world_insts.contains(ln) && !self.is_host(ln) => {
                         if let Some((_, other)) = self.carried.iter().find(|(x, _)| x == qn) {
                             if other != ln {
                                 self.error(e.span, decl, format!("`{qn}` is carried by `{other}` and by `{ln}`; a queue is carried by one link"));
@@ -1770,7 +1773,11 @@ impl<'a> Design<'a> {
             ExprKind::Field { target, field } if self.world_field(target, field).is_some() => {
                 let v: &'a Expr = Box::leak(Box::new(self.world_field(target, field).unwrap()));
                 let inst = if matches!(v.kind, ExprKind::Name(_)) { inst_name.to_string() } else { self.world_inst_name(target, field) };
-                self.resolve(v, &format!("{path}.{field}"), &inst, decl)
+                let b = self.resolve(v, &format!("{path}.{field}"), &inst, decl);
+                if let Some(Bound::Inst(n)) = &b {
+                    self.world_insts.insert(n.clone());
+                }
+                b
             }
             // `w.server-machine |> with(restart := unknown)`: the same thing with another setting
             // (A3: `with` changes settings, never identity).
@@ -1979,10 +1986,25 @@ impl<'a> Design<'a> {
         }
     }
 
-    /// Does `e` name a machine of the world (`world.mumbai-b1`)?
+    /// Is `inst` a host: does its component take on a contract a placement definition asks of
+    /// its host (`fails-with(host : Host, member : Crashable)`)? Read from contracts, never from a
+    /// name (PRIN-14; layering audit B3).
+    fn is_host(&self, inst: &str) -> bool {
+        let wanted: BTreeSet<String> = self
+            .lib
+            .defs
+            .values()
+            .flat_map(|d| d.params.split_last().map(|(_, rest)| rest.to_vec()).unwrap_or_default())
+            .filter_map(|p| p.ty.map(|t| t.name.text.clone()))
+            .filter(|n| self.lib.contracts.contains_key(n))
+            .collect();
+        self.instances.get(inst).is_some_and(|i| std::iter::once(i.comp).chain(i.exts.iter().copied()).any(|c| c.satisfies.iter().any(|s| wanted.iter().any(|w| self.contract_reaches(&s.name.text, w, 0)))))
+    }
+
+    /// Does `e` name an instance of the world (`world.mumbai-b1`)?
     fn names_machine(&self, e: &Expr) -> bool {
         let v = self.world_value(e, 0);
-        matches!(e.kind, ExprKind::Field { .. }) && head_name(&v) == Some("Machine")
+        matches!(e.kind, ExprKind::Field { .. }) && head_name(&v).is_some_and(|h| self.component(h).is_some())
     }
 
     /// The expression a world record gives field `field`, when `target` is a record written with
@@ -2147,7 +2169,11 @@ impl<'a> Design<'a> {
                                     Some(fe) => {
                                         let fe: &'a Expr = Box::leak(Box::new(fe));
                                         let inst = if let ExprKind::Name(m) = &fe.kind { m.clone() } else { self.world_inst_name(target, field) };
-                                        self.resolve(fe, &format!("{n}.{field}"), &inst, decl)
+                                        let b = self.resolve(fe, &format!("{n}.{field}"), &inst, decl);
+                                        if let Some(Bound::Inst(i)) = &b {
+                                            self.world_insts.insert(i.clone());
+                                        }
+                                        b
                                     }
                                     None => None,
                                 }
@@ -4973,7 +4999,7 @@ impl<'a> Design<'a> {
             let mut machines: Vec<(String, String)> = self
                 .instances
                 .values()
-                .filter(|i| i.comp.name.text == "Machine" && i.library.as_ref().is_some_and(|(l, _)| l == "network"))
+                .filter(|i| self.world_insts.contains(&i.name) && self.is_host(&i.name))
                 .filter_map(|i| match i.args.get("rack") {
                     Some(Bound::Value(r)) => Some((i.name.clone(), printer::expr(&self.world_value(r, 0)))),
                     _ => None,
@@ -5061,7 +5087,7 @@ impl<'a> Design<'a> {
             for f in args {
                 let Some(field) = &f.label else { continue };
                 let v = self.world_value(&f.value, 0);
-                let comp = head_name(&v).filter(|h| matches!(*h, "Machine" | "Link"));
+                let comp = head_name(&v).filter(|h| self.component(h).is_some());
                 let Some(comp) = comp else { continue };
                 let key = match &f.value.kind {
                     ExprKind::Name(n) if self.binds.iter().any(|(b, _, _)| &b.text == n) => n.clone(),
@@ -5095,8 +5121,18 @@ impl<'a> Design<'a> {
             return;
         }
         let span = self.comp.span;
-        let alternatives = self.identities.iter().map(|m| Alternative { name: nm(m, span), payload: Vec::new() }).collect();
-        self.members.push(Member::Type(TypeDecl { name: nm("Machine", span), params: Vec::new(), definition: Some(TypeDef::Sum(alternatives)), span }));
+        // One type per component the identities are instances of, named as the component is
+        // (B5: whatever the library calls it), its values the instances.
+        let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for m in &self.identities {
+            if let Some(i) = self.instances.get(m) {
+                by.entry(i.comp.name.text.clone()).or_default().push(m.clone());
+            }
+        }
+        for (comp, ms) in by {
+            let alternatives = ms.iter().map(|m| Alternative { name: nm(m, span), payload: Vec::new() }).collect();
+            self.members.push(Member::Type(TypeDecl { name: nm(&comp, span), params: Vec::new(), definition: Some(TypeDef::Sum(alternatives)), span }));
+        }
     }
 
     fn events(&mut self) {
@@ -6706,7 +6742,7 @@ impl<'a> Design<'a> {
             // With a world (decided 2026-12-18, rule 5's queue half; check-rules Q4, built with the
             // world record 2026-12-19): a queue between two machines of the world crosses a link,
             // and says which.
-            let world_machine = |h: &Option<String>| h.as_ref().is_some_and(|h| self.instances.get(h).is_some_and(|i| i.comp.name.text == "Machine" && i.library.as_ref().is_some_and(|(l, _)| l == "network")));
+            let world_machine = |h: &Option<String>| h.as_ref().is_some_and(|h| self.world_insts.contains(h) && self.is_host(h));
             if let Some(link) = &carrier {
                 let loss = match self.carried_loss(q) {
                     Some((_, n)) => format!("may lose any item it holds, at most {n} over the whole run, shared by every queue `{link}` carries"),
@@ -7436,7 +7472,7 @@ impl<'a> Design<'a> {
             .filter(|i| !self.composites.contains(&i.name) && !self.is_core_queue(&i.name) && !hosts.contains(&i.name) && !self.wirings.iter().any(|w| w.member == i.name))
             .filter(|i| i.kind != Kind::User || !hosts.is_empty())
             // The world's machines and links are the world, not components placed in it.
-            .filter(|i| !(matches!(i.comp.name.text.as_str(), "Machine" | "Link") && i.library.as_ref().is_some_and(|(l, _)| l == "network")))
+            .filter(|i| !self.world_insts.contains(&i.name))
             .map(|i| format!("`{}`", i.name))
             .collect();
         if !hosts.is_empty() && !alone.is_empty() {
