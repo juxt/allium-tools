@@ -222,7 +222,9 @@ fn a_bound_in_the_view_s_own_postings_holds_where_it_is_wide_enough() {
 
 #[test]
 fn the_shortest_run_in_which_the_bound_passes_with_no_outcome() {
-    let src = RESPONDS.replace("within(_, 3)", "within(_, 2)");
+    // `within(_, 1)` since D1 (2026-12-21): the bound includes the response to the n-th advance,
+    // so the run that broke a bound of 2 before breaks a bound of 1 now.
+    let src = RESPONDS.replace("within(_, 3)", "within(_, 1)");
     let l = ledger(&src);
     let v = safety(&l, "finishes-every-job");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
@@ -235,7 +237,8 @@ fn the_shortest_run_in_which_the_bound_passes_with_no_outcome() {
 #[test]
 fn a_frame_given_as_a_pattern_counts_only_its_messages() {
     // Counting only `started(_)`, finishing another job does not advance the frame.
-    let src = RESPONDS.replace("within(_, 3)", "within(emitted(out) |> filter(started(_)), 1)");
+    // A bound of 0 since D1 (2026-12-21), as above.
+    let src = RESPONDS.replace("within(_, 3)", "within(emitted(out) |> filter(started(_)), 0)");
     let l = ledger(&src);
     let v = safety(&l, "finishes-every-job");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
@@ -251,8 +254,10 @@ fn a_frame_outside_the_view_needs_the_trigger_as_a_condition() {
 
 #[test]
 fn an_obligation_started_by_a_condition_keeps_how_far_its_frame_advanced() {
-    let l = ledger(CONDITION);
-    // Answered within one more answer: two asks, the second answered first, breaks it.
+    // The fixture's bound of one more answer reads, since D1 (2026-12-21), as one answer and the
+    // response to it; the run that broke a bound of 1 before breaks a bound of 0 now.
+    let l = ledger(&CONDITION.replace("within(emitted(answers), 1)", "within(emitted(answers), 0)"));
+    // Answered within no other answer: two asks, the second answered first, breaks it.
     let v = safety(&l, "answers-every-ask");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
     let t = v.trace.unwrap();
@@ -262,7 +267,8 @@ fn an_obligation_started_by_a_condition_keeps_how_far_its_frame_advanced() {
     assert!(e.lines.iter().any(|x| x.contains("frame: the length of `emitted(answers)`") && x.contains("starts when `emitted(asks) |> contains(ask(x) -> x == j)` becomes true")), "{:?}", e.lines);
     // The desk's own count of turns, a frame in state: two turns are always enough for two jobs.
     assert_eq!(safety(&l, "desk.within-two-turns").word, Word::NoViolationWithin, "{}", l.human());
-    let s2 = CONDITION.replace("within(turns, 2)", "within(turns, 1)");
+    // A bound of 0 turns since D1 (2026-12-21), which a bound of 1 was before.
+    let s2 = CONDITION.replace("within(turns, 2)", "within(turns, 0)");
     let l2 = ledger(&s2);
     assert_eq!(safety(&l2, "desk.within-two-turns").word, Word::Fails, "{}", l2.human());
 }

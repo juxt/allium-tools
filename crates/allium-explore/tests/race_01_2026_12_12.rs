@@ -158,10 +158,14 @@ fn the_store_s_bound_of_two_replies_is_overtaken() {
     // answers the second first, and the first waits through two replies (the bound 2 is the
     // specimen author's own, PB-17).
     let l = ledger(SPEC, Some(READ_COMMITTED), Some(12));
+    // Since D1 (2026-12-21) a bound of 2 replies includes the store's response after the second, and
+    // the response is itself a reply: with one teller and two withdrawals no third reply comes
+    // before it, so neither bound breaks within 12 steps (before D1 they failed in 4 and 5). The
+    // frame here is the promiser's own output, where D1 reads the bound one longer than a reader
+    // would (recorded in allium-rnd FRICTION.md, 2026-12-21).
     let r = verdict(&l, "answers-every-read", READ_COMMITTED);
-    assert_eq!(shape(&r), (Word::Fails, Some(4)));
-    assert!(r.trace.as_ref().unwrap().note.contains("fails for tx = attempt(w1, first)"), "{}", r.trace.unwrap().note);
-    assert_eq!(shape(&verdict(&l, "answers-every-commit", READ_COMMITTED)), (Word::Fails, Some(5)));
+    assert_eq!(shape(&r), (Word::NoViolationWithin, None));
+    assert_eq!(shape(&verdict(&l, "answers-every-commit", READ_COMMITTED)), (Word::NoViolationWithin, None));
 }
 
 /// `LEDGER_01=1 cargo test -p allium-explore --test race_01_2026_12_12 print -- --nocapture`

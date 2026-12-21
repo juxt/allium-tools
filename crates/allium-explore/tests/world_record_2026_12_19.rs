@@ -167,7 +167,8 @@ fn specimen_04_in_its_world_keeps_its_verdicts_under_loss_and_a_power_cut() {
         let src = fixture("04-world.allium").replace("world := ideal", &format!("world := {world}"));
         let l = ledger_scope(&src, "fast", None).unwrap_or_else(|e| panic!("{world}: {}", e.join("\n")));
         let h = l.human();
-        assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(4)), "{world}\n{h}");
+        // Five steps since D1 (2026-12-21): a bound of 2 sends includes the desk's response to the second.
+        assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(5)), "{world}\n{h}");
         for c in ["debited-at-most-once", "same-key-same-answer", "idempotent", "requests.received-is-a-prefix-of-sent", "replies.received-is-a-prefix-of-sent", "deadlock-free"] {
             assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{world} {c}\n{h}");
         }

@@ -61,7 +61,8 @@ fn the_ledger_quotes_each_predicate_as_written() {
     assert!(h.contains("20231712 states over 72 explorations"), "{h}");
     let v = verdicts(&l);
     let r = v.iter().find(|(n, c)| n.ends_with("answered-or-given-up") && !c.is_empty()).unwrap();
-    assert_eq!(r.1[0], (Word::Fails, Some(4)), "{h}");
+    // Five steps since D1 (2026-12-21): a bound of 2 sends includes the desk's response to the second.
+    assert_eq!(r.1[0], (Word::Fails, Some(5)), "{h}");
 }
 
 /// A test written out (`m -> match m debited(x, _, _) -> x == p _ -> false end`, the form of

@@ -87,7 +87,8 @@ fn word_and_steps(l: &Ledger, claim: &str) -> (Word, Option<usize>) {
 fn on_current_libraries_the_desk_breaks_its_bound_through_its_scratch_store() {
     let (src, dir) = variant("placed");
     let l = ledger(&src, dir, "fast", None).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(4)), "{}", l.human());
+    // Five steps since D1 (2026-12-21): a bound of 2 sends includes the desk's response to the second.
+    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(5)), "{}", l.human());
     for c in ["debited-at-most-once", "same-key-same-answer", "idempotent", "requests.received-is-a-prefix-of-sent", "replies.received-is-a-prefix-of-sent", "deadlock-free"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }

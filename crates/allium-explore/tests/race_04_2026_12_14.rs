@@ -205,8 +205,9 @@ fn word_and_steps(l: &Ledger, claim: &str) -> (allium_explore::ledger::Word, Opt
 #[test]
 fn the_desk_breaks_its_bound_in_four_steps_across_a_restart_of_its_store() {
     use allium_explore::ledger::Word;
-    let l = short(4);
-    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(4)), "{}", l.human());
+    // Five steps since D1 (2026-12-21): a bound of 2 sends includes the desk's response to the second.
+    let l = short(5);
+    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(5)), "{}", l.human());
     let e = l.entries.iter().find(|e| e.name == "answered-or-given-up").unwrap();
     let summary = &e.cells[0].trace.as_ref().unwrap().summary;
     assert!(summary.contains("desk-scratch.process-restarts"), "{summary}");
@@ -353,7 +354,8 @@ fn a_budget_is_stated_wherever_it_narrows_the_run_and_never_on_a_failure() {
     assert!(!plain.human().contains("a budget (part of the scope") && !plain.human().contains("at most, per run"), "{}", plain.human());
     // One crash of the desk's host per run, asked for by name: the scope line, what the whole
     // run rests on and every verdict of the search that is not a failure say so.
-    let l = short_with(4, |s| s.budget = allium_explore::budget::Asked::parse_flag("desk-machine.crashes=1").unwrap());
+    // Five steps since D1 (2026-12-21), for the failure below.
+    let l = short_with(5, |s| s.budget = allium_explore::budget::Asked::parse_flag("desk-machine.crashes=1").unwrap());
     let h = l.human();
     assert!(h.contains("; budget: `desk-machine.crashes` at most 1 time per run"), "{h}");
     let line = format!("{BUDGET_LINE}`desk-machine.crashes` 1; inputs and the spec's own components' actions are not budgeted; state symmetry and partial-order reduction are off under a budget");
@@ -361,13 +363,13 @@ fn a_budget_is_stated_wherever_it_narrows_the_run_and_never_on_a_failure() {
     for c in ["debited-at-most-once", "same-key-same-answer", "idempotent"] {
         assert!(rests_on_budget(&l, c), "{c}");
     }
-    // One crash is enough for the 4-step failure, which rests on no budget: it is a run of the
-    // system.
-    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (allium_explore::ledger::Word::Fails, Some(4)));
+    // One crash is enough for the failure (5 steps since D1), which rests on no budget: it is a
+    // run of the system.
+    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (allium_explore::ledger::Word::Fails, Some(5)));
     assert!(!rests_on_budget(&l, "answered-or-given-up"));
     // With no provider's own action allowed (no delivery, no timer, no crash or restart), every
     // failure is out of reach: what is left holds only within the budget, and says so.
-    let none = short_with(4, |s| s.budget = allium_explore::budget::Asked::parse_flag("0").unwrap());
+    let none = short_with(5, |s| s.budget = allium_explore::budget::Asked::parse_flag("0").unwrap());
     assert_ne!(word_and_steps(&none, "answered-or-given-up").0, allium_explore::ledger::Word::Fails, "{}", none.human());
     assert!(rests_on_budget(&none, "answered-or-given-up"));
 }

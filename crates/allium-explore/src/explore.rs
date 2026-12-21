@@ -586,8 +586,10 @@ fn reach(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<Option<(u64, u64
                                 } else {
                                     let fb = mach.apply(f.clone(), x.clone());
                                     if is_true(mach, &fb)? {
-                                        if k <= 1 {
-                                            best = Some(n);
+                                        // An advance past the n-th breaks it (D1: the n-th leaves
+                                        // room for the response to it).
+                                        if k == 0 {
+                                            best = Some(n + 1);
                                             break;
                                         }
                                         Some(k - 1)

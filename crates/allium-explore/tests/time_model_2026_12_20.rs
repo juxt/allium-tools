@@ -108,8 +108,9 @@ fn desk(plan: &[&str]) -> String {
     RESPONSE.replace(old, &actions.join("\n"))
 }
 
-/// Q1: counts are inclusive. Within two of the desk's own events, the answer may be the second
-/// event after the ask, and not the third.
+/// Q1 and D1: counts are inclusive, and a bound includes the response to its n-th event. Within
+/// two of the desk's own events, the answer may be the second event after the ask, or (D1,
+/// 2026-12-21) the desk's response to the second, the third; not the fourth.
 #[test]
 fn a_count_is_inclusive() {
     let second = run(&desk(&["ask(t)", "other(t)", "answer(t)", "other(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
@@ -117,7 +118,10 @@ fn a_count_is_inclusive() {
     assert_eq!(v.word, Word::NoViolationWithin, "{}", second.human());
     let third = run(&desk(&["ask(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = &third.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
-    assert_eq!(v.word, Word::Fails, "{}", third.human());
+    assert_eq!(v.word, Word::NoViolationWithin, "{}", third.human());
+    let fourth = run(&desk(&["ask(t)", "other(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = &fourth.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
+    assert_eq!(v.word, Word::Fails, "{}", fourth.human());
 }
 
 /// Q8: a report states how far each count got in the deepest run explored, so an unreached
