@@ -84,8 +84,7 @@ fn word_and_steps(l: &Ledger, claim: &str) -> (Word, Option<usize>) {
 #[test]
 fn on_perfect_queues_the_desk_still_breaks_its_bound_in_four_steps() {
     let l = ledger(SPEC, "fast", Some(6)).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    // Five steps since D1 (2026-12-21): a bound of 2 sends includes the desk's response to the second.
-    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(5)), "{}", l.human());
+    assert_eq!(word_and_steps(&l, "answered-or-given-up"), (Word::Fails, Some(4)), "{}", l.human());
     for c in ["debited-at-most-once", "same-key-same-answer", "idempotent", "requests.received-is-a-prefix-of-sent", "replies.received-is-a-prefix-of-sent"] {
         assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
     }

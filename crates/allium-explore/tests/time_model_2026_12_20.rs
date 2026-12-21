@@ -108,20 +108,21 @@ fn desk(plan: &[&str]) -> String {
     RESPONSE.replace(old, &actions.join("\n"))
 }
 
-/// Q1 and D1: counts are inclusive, and a bound includes the response to its n-th event. Within
-/// two of the desk's own events, the answer may be the second event after the ask, or (D1,
-/// 2026-12-21) the desk's response to the second, the third; not the fourth.
+/// Q1 and B1 (2026-12-21): counts are inclusive, and counted from the trigger, the trigger
+/// included where it is one of the frame's events, the answer too. Within two of the desk's own
+/// events, the ask and the answer are the two: the answer may come right after the ask, and
+/// with another event between them it is the third, too late.
 #[test]
 fn a_count_is_inclusive() {
+    let first = run(&desk(&["ask(t)", "answer(t)", "other(t)", "other(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let v = &first.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
+    assert_eq!(v.word, Word::NoViolationWithin, "{}", first.human());
     let second = run(&desk(&["ask(t)", "other(t)", "answer(t)", "other(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = &second.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
-    assert_eq!(v.word, Word::NoViolationWithin, "{}", second.human());
+    assert_eq!(v.word, Word::Fails, "{}", second.human());
     let third = run(&desk(&["ask(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = &third.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
-    assert_eq!(v.word, Word::NoViolationWithin, "{}", third.human());
-    let fourth = run(&desk(&["ask(t)", "other(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    let v = &fourth.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
-    assert_eq!(v.word, Word::Fails, "{}", fourth.human());
+    assert_eq!(v.word, Word::Fails, "{}", third.human());
 }
 
 /// Q8: a report states how far each count got in the deepest run explored, so an unreached
@@ -133,13 +134,14 @@ fn a_report_states_how_far_each_count_got() {
     let l = run(&roomy).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = &l.entries.iter().find(|e| e.name == "answered").unwrap().cells[0];
     assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
-    assert_eq!(v.reach, Some((1, 5)), "{}", l.human());
+    // The ask and one other event: two (B1, 2026-12-21: counted from the trigger, which is one).
+    assert_eq!(v.reach, Some((2, 5)), "{}", l.human());
     let h = l.human();
-    assert!(h.contains("no violation within, triggered, but no run reached its bound of 5 (count reached 1)"), "{h}");
-    assert!(h.contains("its count (`within(_, 5)`) reached at most 1 of 5 in any run explored"), "{h}");
+    assert!(h.contains("no violation within, triggered, but no run reached its bound of 5 (count reached 2)"), "{h}");
+    assert!(h.contains("its count (`within(_, 5)`) reached at most 2 of 5 in any run explored"), "{h}");
     let at_once = desk(&["ask(t)", "answer(t)", "other(t)", "other(t)"]).replace("within(_, 2)", "within(_, 5)");
     let l = run(&at_once).unwrap_or_else(|e| panic!("{}", e.join("\n")));
-    assert!(l.human().contains("(count reached 0)"), "{}", l.human());
+    assert!(l.human().contains("(count reached 1)"), "{}", l.human());
     let third = run(&desk(&["ask(t)", "other(t)", "other(t)", "answer(t)"])).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert!(!third.human().contains("count reached"), "{}", third.human());
 }
@@ -212,4 +214,84 @@ fn stored_before_sent_is_read_in_india_s_order() {
     let e = l.entries.iter().find(|e| e.name == "stored-in-india-before-sent" && !e.cells.is_empty()).unwrap();
     assert_eq!(e.cells[0].word, Word::Fails, "{}", l.human());
     assert_eq!(e.cells[0].trace.as_ref().map(|t| t.len), Some(2), "{}", l.human());
+}
+
+const ESCALATION: &str = "entity Job
+
+type Out = process(j : Job) | overdue(j : Job)
+type Reading = reading(at : Natural)
+
+contract Escalates(out : Sequence(Event(Out)), readings : Sequence(Event(Reading)))
+  guarantee escalated-in-time :
+    Job |> all(j -> merge([out, readings])
+      |> responds(process(x) -> x == j, overdue(x) -> x == j, within(readings, 2)))
+end
+
+component Clock(readings : Outgoing(Reading))
+  state count-now : Natural := 0
+
+  action ticks
+    () -> when count-now < TICKS
+          then count-now := count-now + 1
+               readings.send(reading(count-now))
+          end
+  end
+end
+
+component India(out : Outgoing(Out), readings : Incoming(Reading))
+  satisfies Escalates(out := out.sent, readings := readings.received)
+  state current : Job? := none
+  state heard : Natural := 0
+  state done : Boolean := false
+
+  action sends
+    j -> when current == none
+         then out.send(process(j))
+              current := some(j)
+         end
+  end
+
+  on readings.receive
+    reading(_) -> match current != none and not done
+                    true  -> heard := heard + 1
+                    false -> ()
+                  end
+  end
+
+  action escalates
+    j -> when current == some(j) and not done and heard >= HEARD
+         then out.send(overdue(j))
+              done := true
+         end
+  end
+end
+
+component Site
+  out = queue(Out, capacity := unbounded)
+  readings = queue(Reading, capacity := unbounded)
+  clock = Clock(readings := readings)
+  india = India(out := out, readings := readings)
+end
+
+@[check small := 8]
+def production = Site
+";
+
+/// B1 (2026-12-21): India escalates on its own step after its second reading since it sent the
+/// payment. With a bound of 2 readings that is in time where no third reading comes first (before
+/// D1 the second reading itself broke the bound). Where the clock may tick a third time, the third
+/// reading can reach India before its escalation, a step it only may take, and the bound breaks:
+/// B1 does not make an enabled step prompt.
+#[test]
+fn an_escalation_after_the_n_th_reading_is_in_time() {
+    let mut scope = allium_explore::instance::Scope::default();
+    scope.numbers = 4;
+    let options = Options { scope, no_recheck: true, ..Options::default() };
+    let mut req = Request { scope: Some("small".into()), ..Request::default() };
+    req.overrides.numbers = Some(4);
+    for (ticks, heard, word) in [("2", "2", Word::NoViolationWithin), ("3", "2", Word::Fails), ("3", "3", Word::Fails)] {
+        let l = run_with(&ESCALATION.replace("TICKS", ticks).replace("HEARD", heard), &options, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+        let v = &l.entries.iter().find(|e| e.name == "escalated-in-time").unwrap_or_else(|| panic!("{}", l.human())).cells[0];
+        assert_eq!(v.word, word, "{ticks} ticks, escalates after {heard}\n{}", l.human());
+    }
 }

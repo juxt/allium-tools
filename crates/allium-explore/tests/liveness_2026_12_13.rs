@@ -212,19 +212,22 @@ fn eventually_is_an_error_pointing_to_responds() {
 
 #[test]
 fn a_bound_in_the_view_s_own_postings_holds_where_it_is_wide_enough() {
+    // Since B1 (2026-12-21) the frame's events are counted from the trigger, which is one of them:
+    // two jobs started and one finished are three, so the other's finish is the fourth and a
+    // bound of 3 breaks (it held before, counting after the trigger). A bound of 4 holds.
     let l = ledger(RESPONDS);
+    assert_eq!(safety(&l, "finishes-every-job").word, Word::Fails, "{}", l.human());
+    let l = ledger(&RESPONDS.replace("within(_, 3)", "within(_, 4)"));
     let v = safety(&l, "finishes-every-job");
     assert_eq!(v.word, Word::NoViolationWithin, "{}", l.human());
     let e = l.entries.iter().find(|e| e.name == "finishes-every-job" && !e.cells.is_empty()).unwrap();
-    assert!(e.lines.iter().any(|x| x.contains("frame: every message of `emitted(out)` advances it; bound: 3 advances")), "{:?}", e.lines);
+    assert!(e.lines.iter().any(|x| x.contains("frame: every message of `emitted(out)` advances it; bound: 4 advances")), "{:?}", e.lines);
     assert_eq!(verdict(&l, "finishes-every-job: frame advances").word, Word::NoViolationWithin, "{}", l.human());
 }
 
 #[test]
 fn the_shortest_run_in_which_the_bound_passes_with_no_outcome() {
-    // `within(_, 1)` since D1 (2026-12-21): the bound includes the response to the n-th advance,
-    // so the run that broke a bound of 2 before breaks a bound of 1 now.
-    let src = RESPONDS.replace("within(_, 3)", "within(_, 1)");
+    let src = RESPONDS.replace("within(_, 3)", "within(_, 2)");
     let l = ledger(&src);
     let v = safety(&l, "finishes-every-job");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
@@ -237,8 +240,7 @@ fn the_shortest_run_in_which_the_bound_passes_with_no_outcome() {
 #[test]
 fn a_frame_given_as_a_pattern_counts_only_its_messages() {
     // Counting only `started(_)`, finishing another job does not advance the frame.
-    // A bound of 0 since D1 (2026-12-21), as above.
-    let src = RESPONDS.replace("within(_, 3)", "within(emitted(out) |> filter(started(_)), 0)");
+    let src = RESPONDS.replace("within(_, 3)", "within(emitted(out) |> filter(started(_)), 1)");
     let l = ledger(&src);
     let v = safety(&l, "finishes-every-job");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
@@ -254,21 +256,20 @@ fn a_frame_outside_the_view_needs_the_trigger_as_a_condition() {
 
 #[test]
 fn an_obligation_started_by_a_condition_keeps_how_far_its_frame_advanced() {
-    // The fixture's bound of one more answer reads, since D1 (2026-12-21), as one answer and the
-    // response to it; the run that broke a bound of 1 before breaks a bound of 0 now.
-    let l = ledger(&CONDITION.replace("within(emitted(answers), 1)", "within(emitted(answers), 0)"));
-    // Answered within no other answer: two asks, the second answered first, breaks it.
+    let l = ledger(CONDITION);
+    // Answered within one answer: two asks, the second answered first, breaks it. Since B1
+    // (2026-12-21) the answer counts if it is one of the frame's events, so the run breaks at the
+    // first job's answer, the second answer since its ask (step 4), not at the other's (step 3).
     let v = safety(&l, "answers-every-ask");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
     let t = v.trace.unwrap();
-    assert_eq!(t.len, 3);
-    assert!(t.steps[2].starts_with("desk.answer(j2)"), "{:?}", t.steps);
+    assert_eq!(t.len, 4);
+    assert!(t.steps[2].starts_with("desk.answer(j2)") && t.steps[3].starts_with("desk.answer(j1)"), "{:?}", t.steps);
     let e = l.entries.iter().find(|e| e.name == "answers-every-ask" && !e.cells.is_empty()).unwrap();
     assert!(e.lines.iter().any(|x| x.contains("frame: the length of `emitted(answers)`") && x.contains("starts when `emitted(asks) |> contains(ask(x) -> x == j)` becomes true")), "{:?}", e.lines);
     // The desk's own count of turns, a frame in state: two turns are always enough for two jobs.
     assert_eq!(safety(&l, "desk.within-two-turns").word, Word::NoViolationWithin, "{}", l.human());
-    // A bound of 0 turns since D1 (2026-12-21), which a bound of 1 was before.
-    let s2 = CONDITION.replace("within(turns, 2)", "within(turns, 0)");
+    let s2 = CONDITION.replace("within(turns, 2)", "within(turns, 1)");
     let l2 = ledger(&s2);
     assert_eq!(safety(&l2, "desk.within-two-turns").word, Word::Fails, "{}", l2.human());
 }

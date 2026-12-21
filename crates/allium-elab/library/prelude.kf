@@ -937,24 +937,26 @@
 
 ; An obligation that starts when a condition becomes true, in a frame measured outside the view
 ; (a log's length, a count, a clock's reading). The composition keeps, per obligation, how far the
-; frame has advanced while it waits: `advance e before after m0 m1 n` is that count after a step,
+; frame has advanced since its trigger: `advance e before after m0 m1 n` is that count after a step,
 ; where the obligation waited before the step (`before`) and after it (`after`), and the frame
-; measured `m0` before and `m1` after. A new obligation starts at zero; the count stops at `n + 1`,
-; where the bound is passed (so the state stays finite; a bound of `n` allows `n` advances and the
-; response before the next, B1). A frame that goes back (a wall clock set
-; back) advances by nothing.
+; measured `m0` before and `m1` after. B1 (decided 2026-12-21): the count starts with the trigger's
+; own step, which counts if it advances the frame, and it takes in the step that answers, which
+; counts if it advances the frame too; the next step, with nothing waiting, sets it back to zero. The
+; count stops at `n + 1`, where the bound is passed (so the state stays finite). A frame that goes back
+; (a wall clock set back) advances by nothing.
 (def Response.advance (-> Nat Bool Bool Nat Nat Nat Nat)
   (fun ((e Nat) (before Bool) (after Bool) (m0 Nat) (m1 Nat) (n Nat))
     ((const Bool.rec 1) (fun ((_ Bool)) Nat)
-      Nat.zero
-      ((const Bool.rec 1) (fun ((_ Bool)) Nat) Nat.zero (Nat.min (Nat.succ n) (Nat.add e (Nat.sub m1 m0))) before)
-      after)))
+      ((const Bool.rec 1) (fun ((_ Bool)) Nat) Nat.zero (Nat.min (Nat.succ n) (Nat.sub m1 m0)) after)
+      (Nat.min (Nat.succ n) (Nat.add e (Nat.sub m1 m0)))
+      before)))
 
-; While the obligation waits, the frame has advanced at most `n` times since its trigger (B1: the
-; response must come before the (n+1)-th advance).
+; The frame has advanced at most `n` times from the trigger to the answer (B1: the response must come
+; before the (n+1)-th advance, and counts if it is one). Read in every state: with nothing waiting the
+; count is zero, except in the state the answering step leaves, which holds the answer's own count.
 (def Response.within (-> Bool Nat Nat Prop)
   (fun ((waiting Bool) (e Nat) (n Nat))
-    ((const Bool.rec 1) (fun ((_ Bool)) Prop) True (Nat.le e n) waiting)))
+    (Nat.le e n)))
 
 ;; ---- Finite probability (2026-12-13) ---------------------------------------------------------------
 ; Randomness is a choice the program makes, drawn from a distribution over a finite type

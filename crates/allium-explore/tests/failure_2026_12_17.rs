@@ -128,8 +128,7 @@ fn the_crash_is_the_members_own_handler() {
     assert_eq!(
         outcome(&written),
         [
-            // One step later since D1 (2026-12-21): the desk's response to its second send is within the bound.
-            "answered-or-given-up fails 5",
+            "answered-or-given-up fails 4",
             "idempotent no violation within -",
             "debited-at-most-once no violation within -",
             "same-key-same-answer no violation within -",
