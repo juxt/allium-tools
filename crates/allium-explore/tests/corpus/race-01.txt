@@ -7,16 +7,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
 declare BankSystem.proof.0.answers-every-read.initially: accepted; type c52c83c8daf3aa1e (75 chars); value b215cf88df2369ca (62 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-tx,-s BankSystem.Settings.mk)
-  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-]-tx,-s BankSystem.Settings.mk)
   open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-tx,-s BankSystem.Settings.mk)
   open: 59 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -34,50 +34,50 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 26 goals, 12 costly; no rule applied
+  open: 25 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 25 goals, 12 costly; no rule applied
+  open: 24 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof e00f3b889199a8b1 (42 chars)
 declare BankSystem.proof.0.answers-every-commit.initially: accepted; type 65e5c845853159a7 (77 chars); value e00f3b889199a8b1 (42 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-tx,-s BankSystem.Settings.mk)
-  open: 28 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 27 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-tx,-s BankSystem.Settings.mk)
-  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 41 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-]-tx,-s BankSystem.Settings.mk)
   open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-tx,-s BankSystem.Settings.mk)
-  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 41 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-db.value-s->=-amount-w'6-]-tx,-s BankSystem.Settings.mk)
   open: 58 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -95,34 +95,34 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 91 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 27 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 26 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 26 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 25 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'11-==-me-and-n'11-==-tries-w'11-and-step-w'11-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 91 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.conserved.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 922a407245c384e3 (825 chars)
@@ -368,16 +368,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
 declare BankSystem.proof.0.answers-every-read.initially: accepted; type c52c83c8daf3aa1e (75 chars); value b215cf88df2369ca (62 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 32 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 65 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -395,16 +395,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 94 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -422,50 +422,50 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 26 goals, 12 costly; no rule applied
+  open: 25 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 25 goals, 12 costly; no rule applied
+  open: 24 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof e00f3b889199a8b1 (42 chars)
 declare BankSystem.proof.0.answers-every-commit.initially: accepted; type 65e5c845853159a7 (77 chars); value e00f3b889199a8b1 (42 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -483,16 +483,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 28 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 59 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -510,34 +510,34 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 27 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 26 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 26 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 25 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 62 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[unchecked]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'13-==-me-and-n'13-==-tries-w'13-and-step-w'13-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'16-==-me-and-n'16-==-tries-w'16-and-step-w'16-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 91 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.conserved.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 922a407245c384e3 (825 chars)
@@ -891,16 +891,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
 declare BankSystem.proof.0.answers-every-read.initially: accepted; type c52c83c8daf3aa1e (75 chars); value b215cf88df2369ca (62 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 32 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 65 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -918,16 +918,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 94 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -945,25 +945,25 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 27 goals, 16 costly; no rule applied
+  open: 26 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 55 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 55 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 94 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 26 goals, 16 costly; no rule applied
+  open: 25 goals, 16 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -981,26 +981,26 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof e00f3b889199a8b1 (42 chars)
 declare BankSystem.proof.0.answers-every-commit.initially: accepted; type 65e5c845853159a7 (77 chars); value e00f3b889199a8b1 (42 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1018,16 +1018,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 28 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 59 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1045,25 +1045,25 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 28 goals, 19 costly; the budget ran out (cases along one path (4))
+  open: 27 goals, 19 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 27 goals, 19 costly; the budget ran out (cases along one path (4))
+  open: 26 goals, 19 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 52 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 52 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[write-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1081,10 +1081,10 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.conserved.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 922a407245c384e3 (825 chars)
@@ -1486,16 +1486,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
 declare BankSystem.proof.0.answers-every-read.initially: accepted; type c52c83c8daf3aa1e (75 chars); value b215cf88df2369ca (62 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 32 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 65 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 45 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 61 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1513,16 +1513,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 94 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 31 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1540,25 +1540,25 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 27 goals, 20 costly; no rule applied
+  open: 26 goals, 20 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 55 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 55 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 94 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 26 goals, 20 costly; no rule applied
+  open: 25 goals, 20 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1576,26 +1576,26 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-read.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 16 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 15 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof e00f3b889199a8b1 (42 chars)
 declare BankSystem.proof.0.answers-every-commit.initially: accepted; type 65e5c845853159a7 (77 chars); value e00f3b889199a8b1 (42 chars)
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 30 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 64 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-some-_-]-tx,-s BankSystem.Settings.mk)
-  open: 44 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-some-_-]-tx,-s BankSystem.Settings.mk)
   open: 60 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1613,16 +1613,16 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 29 goals, 14 costly; the budget ran out (cases along one path (4))
+  open: 28 goals, 14 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-]-/-teller-2-ignores-it-[read-value-attempt-w,-n-,-_,-b-,-not-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading-,-none]-tx,-s BankSystem.Settings.mk)
   open: 63 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-]-/-requests-hands-it-over-/-db-[write-tx,-s,-v-]-/-requests-hands-it-over-/-db-[stage-tx,-p-]-/-requests-hands-it-over-/-db-[commit-tx-,-none]-tx,-s BankSystem.Settings.mk)
-  open: 43 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
+  open: 42 goals, 40 costly; the budget ran out (cases along one path (4), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.answer-read-/-replies-hands-it-over-/-teller-1-[read-value-attempt-w,-n-,-_,-b-,-till-w'1-==-me-and-n'1-==-tries-w'1-and-step-w'1-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'1-]-/-teller-2-[read-value-attempt-w,-n-,-_,-b-,-till-w'6-==-me-and-n'6-==-tries-w'6-and-step-w'6-==-reading,-not-$sent-own-or-db.wrote-tx,-s-,-own-or-db.snap-tx,-s-,-db.value-s->=-amount-w'6-,-none]-tx,-s BankSystem.Settings.mk)
   open: 59 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1640,25 +1640,25 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 28 goals, 24 costly; the budget ran out (cases along one path (4))
+  open: 27 goals, 24 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-some-p-]-tx BankSystem.Settings.mk)
-  open: 54 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-some-p-]-tx BankSystem.Settings.mk)
   open: 93 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 27 goals, 24 costly; the budget ran out (cases along one path (4))
+  open: 26 goals, 24 costly; the budget ran out (cases along one path (4))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-[outcome-attempt-w,-n-,-o-,-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing,-committed]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
-  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 52 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-[outcome-attempt-w,-n-,-o-,-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing,-committed,-none]-tx BankSystem.Settings.mk)
-  open: 53 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
+  open: 52 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.db.decide-[read-write,-Slot-|>-all-s-->-wrote-tx,-s-==-none-or-last-commit-s-<=-began-at-tx-and-Slot-|>-all-s-->-not-read-it-tx,-s-or-last-commit-s-<=-began-at-tx-]-/-replies-hands-it-over-/-teller-1-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'14-==-me-and-n'14-==-tries-w'14-and-step-w'14-==-committing-]-/-teller-2-ignores-it-[outcome-attempt-w,-n-,-o-,-not-till-w'17-==-me-and-n'17-==-tries-w'17-and-step-w'17-==-committing-,-none]-tx BankSystem.Settings.mk)
   open: 92 goals, 40 costly; the budget ran out (depth of argument (12), costly moves (40))
@@ -1676,10 +1676,10 @@ search: depth 12, 1000 goals, 40 costly, moves plain
   open: 1000 goals, 40 costly; the budget ran out (goals tried (1000), depth of argument (12), costly moves (40))
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-1.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.answers-every-commit.teller-2.take-/-requests-hands-it-over-/-db-/-requests-hands-it-over-/-db-w BankSystem.Settings.mk)
-  open: 12 goals, 12 costly; no rule applied
+  open: 11 goals, 12 costly; no rule applied
 search: depth 12, 1000 goals, 40 costly, moves plain
   goal (BankSystem.obligation.conserved.initially BankSystem.Settings.mk)
   proved: 2 goals, 0 costly; proof 922a407245c384e3 (825 chars)
