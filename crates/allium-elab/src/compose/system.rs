@@ -1094,6 +1094,7 @@ impl<'a> Design<'a> {
             return;
         }
         self.claims_of_contracts();
+        self.pushed_readings();
         self.contracts_state_guarantees();
         self.proofs_of_components();
         self.liveness_reliance();
@@ -3484,6 +3485,106 @@ impl<'a> Design<'a> {
                 self.declared.insert(flat.clone(), flat_state.clone());
                 self.states.insert(flat, role);
                 self.members.push(Member::State(flat_state));
+            }
+        }
+    }
+
+    /// D6 (decided 2026-12-20): a deadline claim whose end comes from a reading the acting component did not request is
+    /// warned about. A claim `h <= s + n` over the items a component sends (`confirmed(_, s, h)`) takes the end of its
+    /// interval, `h`, from what the component puts in that place. Where that is a reading heard on a queue whose sender
+    /// sends it in its own step, or in answer to someone else, it is pushed: it may be older than the end it stands for,
+    /// so the interval reads shorter than it was. Only a reading sent in answer to the component's own request bounds
+    /// the end from above (to overstate an interval, read before its start and request after its end).
+    fn pushed_readings(&mut self) {
+        let users: Vec<String> = self.instances.values().filter(|i| i.kind == Kind::User && !Self::is_composite(i.comp)).map(|i| i.name.clone()).collect();
+        for u in users {
+            let inst = self.instances[&u].clone();
+            // Each claim the component makes, with what its contract's parameters stand for.
+            let mut claims: Vec<(String, Expr, Span, HashMap<String, Expr>)> = Vec::new();
+            for m in &inst.comp.members {
+                if let Member::Claim(c) = m {
+                    if let Some(b) = &c.body {
+                        claims.push((c.name.text.clone(), b.clone(), c.span, HashMap::new()));
+                    }
+                }
+            }
+            for sat in &inst.comp.satisfies {
+                let Some((k, _)) = self.lib.contracts.get(&sat.name.text).copied() else { continue };
+                let header = k.header();
+                let mut map = HashMap::new();
+                for (i, a) in sat.args.iter().enumerate() {
+                    match &a.kind {
+                        ExprKind::Binary { op: BinaryOp::Eq, left, right } if matches!(left.kind, ExprKind::Name(_)) => {
+                            if let ExprKind::Name(n) = &left.kind {
+                                map.insert(n.clone(), (**right).clone());
+                            }
+                        }
+                        _ => {
+                            if let Some(p) = header.get(i) {
+                                map.insert(p.name.text.clone(), a.clone());
+                            }
+                        }
+                    }
+                }
+                for m in &k.members {
+                    if let Member::Claim(c) = m {
+                        if let Some(b) = &c.body {
+                            claims.push((c.name.text.clone(), b.clone(), c.span, map.clone()));
+                        }
+                    }
+                }
+            }
+            for (claim, body, span, map) in claims {
+                let mut intervals = Vec::new();
+                interval_ends(&body, &map, &mut intervals);
+                for (queue_param, ctor, at, end) in intervals {
+                    // What the component puts in that place, where it sends `ctor` on that queue.
+                    let mut sites = Vec::new();
+                    for m in &inst.comp.members {
+                        if let Member::Action(a) = m {
+                            sends_of(a, &queue_param, &ctor, at, &mut sites);
+                        }
+                    }
+                    let mut warned = BTreeSet::new();
+                    let mut found: Vec<(Span, String)> = Vec::new();
+                    for (put, heard) in sites {
+                        for (source, via) in reading_sources(inst.comp, &put, &heard) {
+                            let Some(Bound::Inst(q)) = inst.args.get(&source) else { continue };
+                            for w in self.instances.values().filter(|w| w.name != u && w.args.values().any(|b| matches!(b, Bound::Inst(j) if j == q))) {
+                                let Some(wp) = w.args.iter().find(|(_, b)| matches!(b, Bound::Inst(j) if j == q)).map(|(p, _)| p.clone()) else { continue };
+                                for a in w.comp.members.iter().filter_map(|m| if let Member::Action(a) = m { Some(a) } else { None }) {
+                                    if !sends_on(a.effects.as_deref().unwrap_or(&[]), &wp) {
+                                        continue;
+                                    }
+                                    // Sent in answer to `u`'s own request: in a handler of a queue `u` sends on.
+                                    let asked_by_u = a.on.as_ref().and_then(|o| receive_param(o)).and_then(|rp| match w.args.get(&rp) {
+                                        Some(Bound::Inst(rq)) => Some(inst.args.values().any(|b| matches!(b, Bound::Inst(j) if j == rq))),
+                                        _ => None,
+                                    });
+                                    if asked_by_u == Some(true) {
+                                        continue;
+                                    }
+                                    let how = match &a.on {
+                                        None => format!("in its own step `{}`", a.name.text),
+                                        Some(_) => format!("in answer to `{}`, not to `{u}`", a.name.text),
+                                    };
+                                    let key = (printer::expr(&put), q.clone());
+                                    if !warned.insert(key) {
+                                        continue;
+                                    }
+                                    found.push((span, format!(
+                                        "warning: `{claim}` takes the end of its interval (`{end}`, of `{ctor}` sent on `{queue_param}`) from `{}`{via}, a reading `{}` pushes on `{q}` {how}, not one `{u}` requested: a pushed reading may be older than the end it stands for, so the interval can read shorter than it was (decided 2026-12-20, D6: to overstate an interval, read before its start and request after its end)",
+                                        printer::expr(&put),
+                                        w.name
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    for (sp, text) in found {
+                        self.note(NoteKind::Finding, sp, text);
+                    }
+                }
             }
         }
     }
@@ -8505,4 +8606,187 @@ fn known_membership(e: &Expr, all: &dyn Fn(&[String]) -> bool) -> Expr {
         .map(|i| bin(BinaryOp::Eq, (**other).clone(), i.value.clone()))
         .reduce(|a, b| bin(BinaryOp::Or, a, b))
         .unwrap_or_else(|| name_e("false", span))
+}
+
+/// The ends of the intervals a claim bounds over the items of a sequence (D6): `xs |> all(c -> match c  k(.., s, .., h)
+/// -> h <= s + n ...)`, where `xs` is a queue slot's `sent` (directly or through a contract parameter `map` names). Each
+/// is the slot, the constructor, the end's place among its fields and its name.
+fn interval_ends(e: &Expr, map: &HashMap<String, Expr>, out: &mut Vec<(String, String, usize, String)>) {
+    if let ExprKind::Binary { op: BinaryOp::Pipe, left, right } = &e.kind {
+        if let ExprKind::Apply { function, args } = &right.kind {
+            if head_name(function) == Some("all") && args.len() == 1 {
+                if let ExprKind::ArmFn { pattern, body } = &args[0].value.kind {
+                    let xs = match &left.kind {
+                        ExprKind::Name(n) => map.get(n).cloned().unwrap_or((**left).clone()),
+                        _ => (**left).clone(),
+                    };
+                    if let (ExprKind::Field { target, field }, ExprKind::Name(c), ExprKind::Match { scrutinee, arms }) = (&xs.kind, &pattern.kind, &body.kind) {
+                        if let (ExprKind::Name(q), ExprKind::Name(sc), "sent") = (&target.kind, &scrutinee.kind, field.as_str()) {
+                            if sc == c {
+                                for arm in arms {
+                                    let (Some(ctor), fields) = (head_name(&arm.pattern), call_args(&arm.pattern)) else { continue };
+                                    let names: Vec<Option<&str>> = fields.iter().map(|a| if let ExprKind::Name(n) = &a.value.kind { Some(n.as_str()) } else { None }).collect();
+                                    let mut ends = Vec::new();
+                                    upper_bounds(&arm.body, &mut ends);
+                                    for (end, start) in ends {
+                                        if let (Some(i), true) = (names.iter().position(|n| *n == Some(end.as_str())), names.contains(&Some(start.as_str()))) {
+                                            out.push((q.clone(), ctor.to_string(), i, end));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for c in e.children() {
+        interval_ends(c, map, out);
+    }
+}
+
+/// `h <= s + n`, `h < s + n` or `h - s <= n`: the end `h` and the start `s`.
+fn upper_bounds(e: &Expr, out: &mut Vec<(String, String)>) {
+    if let ExprKind::Binary { op: BinaryOp::Le | BinaryOp::Lt, left, right } = &e.kind {
+        let name = |x: &Expr| if let ExprKind::Name(n) = &x.kind { Some(n.clone()) } else { None };
+        match (&left.kind, &right.kind) {
+            (ExprKind::Name(h), ExprKind::Binary { op: BinaryOp::Add, left: a, right: b }) => {
+                if let Some(s) = name(a).or_else(|| name(b)) {
+                    out.push((h.clone(), s));
+                }
+            }
+            (ExprKind::Binary { op: BinaryOp::Sub, left: a, right: b }, _) => {
+                if let (Some(h), Some(s)) = (name(a), name(b)) {
+                    out.push((h, s));
+                }
+            }
+            _ => {}
+        }
+    }
+    for c in e.children() {
+        upper_bounds(c, out);
+    }
+}
+
+/// The parameter an `on p.receive(...)` handler takes from.
+fn receive_param(on: &Expr) -> Option<String> {
+    let f = match &on.kind {
+        ExprKind::Apply { function, .. } => function,
+        _ => on,
+    };
+    match &f.kind {
+        ExprKind::Field { target, field } if field == "receive" => match &target.kind {
+            ExprKind::Name(p) => Some(p.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Does `effects` send on parameter `p`?
+fn sends_on(effects: &[Effect], p: &str) -> bool {
+    effects.iter().any(|e| match e {
+        Effect::Bare(x) => matches!(&x.kind, ExprKind::Apply { function, .. } if matches!(&function.kind, ExprKind::Field { target, field } if field == "send" && matches!(&target.kind, ExprKind::Name(n) if n == p))),
+        Effect::Match(m) => m.arms.iter().any(|a| sends_on(&a.effects, p)),
+        Effect::Every { effect, .. } => sends_on(std::slice::from_ref(&**effect), p),
+        _ => false,
+    })
+}
+
+/// Where action `a` sends `ctor(...)` on `q`: the expression in place `at`, and the names a handler's arm bound from what
+/// it heard, with the parameter heard on.
+fn sends_of(a: &Action, q: &str, ctor: &str, at: usize, out: &mut Vec<(Expr, Vec<(String, String)>)>) {
+    let heard_on = a.on.as_ref().and_then(receive_param);
+    let msg = a.on.as_ref().and_then(|o| call_args(o).first().and_then(|x| if let ExprKind::Name(n) = &x.value.kind { Some(n.clone()) } else { None }));
+    fn walk(effects: &[Effect], q: &str, ctor: &str, at: usize, heard_on: &Option<String>, msg: &Option<String>, bound: &mut Vec<(String, String)>, out: &mut Vec<(Expr, Vec<(String, String)>)>) {
+        for e in effects {
+            match e {
+                Effect::Bare(x) => {
+                    if let ExprKind::Apply { function, args } = &x.kind {
+                        if matches!(&function.kind, ExprKind::Field { target, field } if field == "send" && matches!(&target.kind, ExprKind::Name(n) if n == q)) {
+                            if let Some(m) = args.first() {
+                                if head_name(&m.value) == Some(ctor) {
+                                    if let Some(v) = call_args(&m.value).get(at) {
+                                        out.push((v.value.clone(), bound.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Effect::Match(m) => {
+                    let from_msg = matches!((&m.scrutinee.kind, msg), (ExprKind::Name(n), Some(x)) if n == x);
+                    for arm in &m.arms {
+                        let n = bound.len();
+                        if let (true, Some(p)) = (from_msg, heard_on) {
+                            for v in call_args(&arm.pattern) {
+                                if let ExprKind::Name(x) = &v.value.kind {
+                                    bound.push((x.clone(), p.clone()));
+                                }
+                            }
+                        }
+                        walk(&arm.effects, q, ctor, at, heard_on, msg, bound, out);
+                        bound.truncate(n);
+                    }
+                }
+                Effect::Every { effect, .. } => walk(std::slice::from_ref(&**effect), q, ctor, at, heard_on, msg, bound, out),
+                _ => {}
+            }
+        }
+    }
+    walk(a.effects.as_deref().unwrap_or(&[]), q, ctor, at, &heard_on, &msg, &mut Vec::new(), out);
+}
+
+/// The parameters a value put in a message was heard on: a name a handler bound from what it heard, or a state the
+/// component sets from one (one step back). Each with how, for the warning.
+fn reading_sources(comp: &Component, put: &Expr, heard: &[(String, String)]) -> Vec<(String, String)> {
+    let ExprKind::Name(v) = &put.kind else { return Vec::new() };
+    if let Some((_, p)) = heard.iter().rev().find(|(x, _)| x == v) {
+        return vec![(p.clone(), String::new())];
+    }
+    // A state the component keeps (a field placed in a store is written `store.name`).
+    let is_state = comp.members.iter().any(|m| matches!(m, Member::State(s) if s.name.text == *v || s.name.text.ends_with(&format!(".{v}"))));
+    if !is_state {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for a in comp.members.iter().filter_map(|m| if let Member::Action(a) = m { Some(a) } else { None }) {
+        let heard_on = a.on.as_ref().and_then(receive_param);
+        let msg = a.on.as_ref().and_then(|o| call_args(o).first().and_then(|x| if let ExprKind::Name(n) = &x.value.kind { Some(n.clone()) } else { None }));
+        fn walk(effects: &[Effect], v: &str, heard_on: &Option<String>, msg: &Option<String>, bound: &mut Vec<String>, out: &mut Vec<(String, String)>) {
+            for e in effects {
+                match e {
+                    Effect::Assign { target, value } => {
+                        if let (ExprKind::Name(t), ExprKind::Name(w), Some(p)) = (&target.kind, &value.kind, heard_on) {
+                            if t == v && bound.contains(w) {
+                                out.push((p.clone(), format!(" (set from `{w}`, heard on `{p}`)")));
+                            }
+                        }
+                    }
+                    Effect::Match(m) => {
+                        let from_msg = matches!((&m.scrutinee.kind, msg), (ExprKind::Name(n), Some(x)) if n == x);
+                        for arm in &m.arms {
+                            let n = bound.len();
+                            if from_msg {
+                                for x in call_args(&arm.pattern) {
+                                    if let ExprKind::Name(x) = &x.value.kind {
+                                        bound.push(x.clone());
+                                    }
+                                }
+                            }
+                            walk(&arm.effects, v, heard_on, msg, bound, out);
+                            bound.truncate(n);
+                        }
+                    }
+                    Effect::Every { effect, .. } => walk(std::slice::from_ref(&**effect), v, heard_on, msg, bound, out),
+                    _ => {}
+                }
+            }
+        }
+        walk(a.effects.as_deref().unwrap_or(&[]), v, &heard_on, &msg, &mut Vec::new(), &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
 }
