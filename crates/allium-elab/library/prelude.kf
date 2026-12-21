@@ -863,16 +863,18 @@
   (Response.waiting (-> Nat Response))
   (Response.broken Response))
 
-; One message `x` read: `t` starts an obligation, `o` is an outcome, `f` advances the frame, `n` is
-; the bound. An outcome answers what waits before anything else is read of the message; a trigger
-; while one waits starts nothing new. A bound of `n` includes the promising component's response to
-; the n-th advance (decided 2026-12-20, D1): the n-th advance leaves the obligation waiting with
-; nothing left, and only an advance past it breaks it.
+; One message `x` read: `t` starts an obligation, `o` is an outcome, `f` is one of the frame's events, `n`
+; is the bound. B1 (decided 2026-12-21, replacing D1's counting rule): the frame's events are counted
+; from the trigger, the trigger included if it is one of them; the response must come before the
+; (n+1)-th, and counts if it is one. `waiting k`: `k` more of the frame's events may come, the
+; response among them. An outcome answers what waits; one that is itself the (n+1)-th of the frame's
+; events comes too late. A trigger while one waits starts nothing new; an outcome that is also a
+; trigger starts the next obligation.
 (def Response.step
   (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat Response A Response))
   (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (r Response) (x A))
     ((const Response.rec 1) (fun ((_ Response)) Response)
-      ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear (Response.waiting n) (t x))
+      ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting n) ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting (Nat.pred n)) Response.broken (Nat.ble n Nat.zero)) (f x)) (t x))
       (fun ((k Nat))
         ((const Bool.rec 1) (fun ((_ Bool)) Response)
           ((const Bool.rec 1) (fun ((_ Bool)) Response)
@@ -882,7 +884,13 @@
               Response.broken
               (Nat.ble k Nat.zero))
             (f x))
-          ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear (Response.waiting n) (t x))
+          ((const Bool.rec 1) (fun ((_ Bool)) Response)
+            ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting n) ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting (Nat.pred n)) Response.broken (Nat.ble n Nat.zero)) (f x)) (t x))
+            ((const Bool.rec 1) (fun ((_ Bool)) Response)
+              ((const Bool.rec 1) (fun ((_ Bool)) Response) Response.clear ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting n) ((const Bool.rec 1) (fun ((_ Bool)) Response) (Response.waiting (Nat.pred n)) Response.broken (Nat.ble n Nat.zero)) (f x)) (t x))
+              Response.broken
+              (Nat.ble k Nat.zero))
+            (f x))
           (o x)))
       Response.broken
       r)))
@@ -897,8 +905,8 @@
       (fun ((u (List A)) (x A) (ih Response)) (Response.step A t o f n ih x))
       l)))
 
-; `s |> responds(trigger, outcomes, within(frame, n))`: no obligation in `l` waited past `n`
-; advances of the frame without an outcome (it may be answered after the n-th: D1).
+; `s |> responds(trigger, outcomes, within(frame, n))`: no obligation in `l` saw the (n+1)-th of the
+; frame's events, counted from its trigger, before an outcome (B1).
 (def List.responds
   (pi ((A (Type 0))) (-> (-> A Bool) (-> A Bool) (-> A Bool) Nat (List A) Prop))
   (fun ((A (Type 0)) (t (-> A Bool)) (o (-> A Bool)) (f (-> A Bool)) (n Nat) (l (List A)))
@@ -933,7 +941,7 @@
 ; where the obligation waited before the step (`before`) and after it (`after`), and the frame
 ; measured `m0` before and `m1` after. A new obligation starts at zero; the count stops at `n + 1`,
 ; where the bound is passed (so the state stays finite; a bound of `n` allows `n` advances and the
-; response after them, D1). A frame that goes back (a wall clock set
+; response before the next, B1). A frame that goes back (a wall clock set
 ; back) advances by nothing.
 (def Response.advance (-> Nat Bool Bool Nat Nat Nat Nat)
   (fun ((e Nat) (before Bool) (after Bool) (m0 Nat) (m1 Nat) (n Nat))
@@ -942,8 +950,8 @@
       ((const Bool.rec 1) (fun ((_ Bool)) Nat) Nat.zero (Nat.min (Nat.succ n) (Nat.add e (Nat.sub m1 m0))) before)
       after)))
 
-; While the obligation waits, the frame has advanced at most `n` times (D1: it may be answered after
-; the n-th advance, by the promising component's response to it).
+; While the obligation waits, the frame has advanced at most `n` times since its trigger (B1: the
+; response must come before the (n+1)-th advance).
 (def Response.within (-> Bool Nat Nat Prop)
   (fun ((waiting Bool) (e Nat) (n Nat))
     ((const Bool.rec 1) (fun ((_ Bool)) Prop) True (Nat.le e n) waiting)))

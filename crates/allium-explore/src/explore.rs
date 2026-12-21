@@ -570,38 +570,50 @@ fn reach(mach: &mut Machine, code: &Rc<Code>, frame: &[V]) -> R<Option<(u64, u64
                     let V::Nat(n) = mach.eval_in(&args[4], frame) else { return Ok(None) };
                     let n = n as u64;
                     let l = mach.eval_in(&args[5], frame);
-                    // `None`: no obligation waiting; `Some(k)`: the oldest has `k` advances left.
+                    // `None`: no obligation waiting; `Some(k)`: `k` more of the frame's events may come,
+                    // the response among them (B1: counted from the trigger, the trigger included if
+                    // it is one of them; the response must come before the (n+1)-th).
                     let mut waiting: Option<u64> = None;
                     let mut best: Option<u64> = None;
+                    let mut broken = false;
                     for x in list_elements(mach, &l)? {
-                        let starts = |mach: &mut Machine| -> R<bool> { let b = mach.apply(t.clone(), x.clone()); is_true(mach, &b) };
-                        waiting = match waiting {
-                            None => {
-                                if starts(mach)? { Some(n) } else { None }
+                        let is = |mach: &mut Machine, g: &V| -> R<bool> { let b = mach.apply(g.clone(), x.clone()); is_true(mach, &b) };
+                        let frame = is(mach, &f)?;
+                        let start = |mach: &mut Machine| -> R<Option<Option<u64>>> {
+                            if !is(mach, &t)? {
+                                return Ok(Some(None));
                             }
+                            Ok(match (frame, n) {
+                                (true, 0) => None,
+                                (true, n) => Some(Some(n - 1)),
+                                (false, n) => Some(Some(n)),
+                            })
+                        };
+                        let next = match waiting {
+                            None => start(mach)?,
                             Some(k) => {
-                                let ob = mach.apply(o.clone(), x.clone());
-                                if is_true(mach, &ob)? {
-                                    if starts(mach)? { Some(n) } else { None }
+                                if is(mach, &o)? {
+                                    if frame && k == 0 { None } else { start(mach)? }
+                                } else if frame {
+                                    if k == 0 { None } else { Some(Some(k - 1)) }
                                 } else {
-                                    let fb = mach.apply(f.clone(), x.clone());
-                                    if is_true(mach, &fb)? {
-                                        // An advance past the n-th breaks it (D1: the n-th leaves
-                                        // room for the response to it).
-                                        if k == 0 {
-                                            best = Some(n + 1);
-                                            break;
-                                        }
-                                        Some(k - 1)
-                                    } else {
-                                        Some(k)
-                                    }
+                                    Some(Some(k))
                                 }
                             }
                         };
+                        match next {
+                            None => {
+                                broken = true;
+                                break;
+                            }
+                            Some(w) => waiting = w,
+                        }
                         if let Some(k) = waiting {
                             best = Some(best.unwrap_or(0).max(n - k));
                         }
+                    }
+                    if broken {
+                        best = Some(n + 1);
                     }
                     Ok(best.map(|b| (b, n)))
                 }
