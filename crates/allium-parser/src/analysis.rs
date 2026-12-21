@@ -971,6 +971,7 @@ impl Ctx<'_> {
         let mut transitions_by_entity: HashMap<&str, HashMap<&str, HashSet<&str>>> =
             HashMap::new();
         let mut created_issues: Vec<Diagnostic> = Vec::new();
+        let mut undefined_value_issues: Vec<Diagnostic> = Vec::new();
 
         for rule in self.blocks(BlockKind::Rule) {
             let mut binding_types = collect_rule_binding_types(rule, &status_by_entity);
@@ -1022,7 +1023,21 @@ impl Ctx<'_> {
                     &binding_types,
                     &status_by_entity,
                     &field_entity_types,
-                    &mut |binding, target, entity| {
+                    &mut |binding, target, entity, target_span| {
+                        if status_by_entity
+                            .get(entity)
+                            .is_some_and(|(_, values)| !values.contains(target))
+                        {
+                            undefined_value_issues.push(
+                                Diagnostic::error(
+                                    target_span,
+                                    format!(
+                                        "Status value '{target}' is not declared in {entity}.status enum.",
+                                    ),
+                                )
+                                .with_code("allium.status.undefinedValue"),
+                            );
+                        }
                         assigned_by_entity
                             .entry(entity)
                             .or_default()
@@ -1211,7 +1226,7 @@ impl Ctx<'_> {
             }
         }
 
-        for issue in created_issues {
+        for issue in created_issues.into_iter().chain(undefined_value_issues) {
             self.push(issue);
         }
     }
@@ -2867,7 +2882,7 @@ fn visit_status_assignments<'a>(
     binding_types: &HashMap<&'a str, &'a str>,
     status_by_entity: &HashMap<&'a str, (Vec<&Ident>, HashSet<&'a str>)>,
     field_entity_types: &HashMap<&'a str, HashMap<&'a str, &'a str>>,
-    cb: &mut impl FnMut(&'a str, &'a str, &'a str),
+    cb: &mut impl FnMut(&'a str, &'a str, &'a str, Span),
 ) {
     match expr {
         Expr::Comparison {
@@ -2886,7 +2901,7 @@ fn visit_status_assignments<'a>(
                         status_by_entity,
                     );
                     if let Some(entity) = entity {
-                        cb(binding, target, entity);
+                        cb(binding, target, entity, right.span());
                     }
                 }
                 // Nested: binding.field.status = value
@@ -2905,7 +2920,7 @@ fn visit_status_assignments<'a>(
                         {
                             // Only track assignment, skip transition building
                             // by using a sentinel binding key
-                            cb("_nested_", target, nested_entity);
+                            cb("_nested_", target, nested_entity, right.span());
                         }
                     }
                 }
@@ -8834,6 +8849,49 @@ mod tests {
              requires: slot.status = completed\n  ensures: slot.status = confirmed\n}\n",
         );
         assert!(has_code(&ds, "allium.status.undeclaredTransition"));
+    }
+
+    #[test]
+    fn ensures_status_value_not_in_enum_is_error() {
+        let ds = analyze_src(
+            "entity Book {\n  status: available | on_loan\n}\n\n\
+             rule Return {\n  when: book: Book.status transitions_to on_loan\n  \
+             ensures: book.status = availble\n}\n",
+        );
+        let undefined: Vec<_> = ds
+            .iter()
+            .filter(|d| d.code == Some("allium.status.undefinedValue"))
+            .collect();
+        assert_eq!(undefined.len(), 1, "{ds:?}");
+        assert!(undefined[0].message.contains("'availble'"), "{ds:?}");
+        assert!(undefined[0].message.contains("Book.status"), "{ds:?}");
+    }
+
+    #[test]
+    fn nested_ensures_status_value_not_in_enum_is_error() {
+        let ds = analyze_src(
+            "entity Book {\n  status: available | on_loan\n}\n\n\
+             entity Loan {\n  book: Book\n  status: open | returned\n}\n\n\
+             rule Return {\n  when: MemberReturns(loan)\n  \
+             requires: loan.status = open\n  ensures: loan.status = returned\n  \
+             ensures: loan.book.status = availble\n}\n",
+        );
+        assert!(
+            ds.iter().any(|d| d.code == Some("allium.status.undefinedValue")
+                && d.message.contains("'availble'")
+                && d.message.contains("Book.status")),
+            "{ds:?}"
+        );
+    }
+
+    #[test]
+    fn ensures_status_value_in_enum_is_not_error() {
+        let ds = analyze_src(
+            "entity Book {\n  status: available | on_loan\n}\n\n\
+             rule Return {\n  when: book: Book.status transitions_to on_loan\n  \
+             ensures: book.status = available\n}\n",
+        );
+        assert!(!has_code(&ds, "allium.status.undefinedValue"), "{ds:?}");
     }
 
     #[test]
