@@ -41,6 +41,10 @@ pub struct Scope {
     /// The time the re-checks without each assumption may take together (R1); `None` gives them
     /// what the search itself took, at least 2 s (`--recheck-time SECS`).
     pub recheck_time: Option<Duration>,
+    /// `--only CLAIM,...`: the search checks only these claims (search reach, 2026-12-21: a claim's
+    /// visible steps are fewer, so partial-order reduction prunes more). Every other claim's search
+    /// verdict reads "unknown within", with why.
+    pub only: Option<Vec<String>>,
     /// How often each provider's own actions may happen in one run ([`crate::budget`]); none by
     /// default (unbounded). Part of what the search covers.
     pub budget: crate::budget::Asked,
@@ -95,6 +99,7 @@ impl Default for Scope {
             state_cap: 20_000,
             time_cap: Duration::from_secs(300),
             recheck_time: None,
+            only: None,
             budget: crate::budget::Asked::default(),
             symmetry: true,
             state_symmetry: true,

@@ -72,8 +72,9 @@ fn a_deadline_no_run_of_this_length_can_reach_says_how_long_a_run_it_needs() {
     assert!(advice.contains("`--size Payment=2 --steps 29`") && !advice.contains("--steps 7`"), "{advice}");
 }
 
-/// The scope's numbers bound keys and quantified numbers, not a number held in the state, so they
-/// do not stop a count (what the advice above says).
+/// The scope's numbers bound keys, quantified numbers and the messages a step takes, not a number
+/// held in the state: a counter passes them (a message carrying such a number is the queue test in
+/// `value_v1_2026_12_21.rs`).
 #[test]
 fn the_scope_s_numbers_do_not_cap_a_number_in_the_state() {
     let src = "component Counter

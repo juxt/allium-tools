@@ -179,7 +179,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--recheck-time SECS] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--no-cache] [--accept-proofs] [--recheck-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--recheck-time SECS] [--no-recheck] [--only CLAIM,...] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--no-cache] [--accept-proofs] [--recheck-proofs] [--json]");
     eprintln!("       allium-explore --migrate FILE...");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
@@ -584,6 +584,9 @@ fn main() -> ExitCode {
                 opts.scope.jobs = Some(n);
             }
             "--por" => opts.scope.por = true,
+            // Leave out the re-check of each claim without each assumption (R1), for runs that
+            // measure the search alone.
+            "--no-recheck" => opts.no_recheck = true,
             "--library" => {
                 let Some(p) = value() else { return usage() };
                 let path = std::path::Path::new(&p);
@@ -678,6 +681,11 @@ fn main() -> ExitCode {
                     }
                 }
                 req.asked.push(format!("--budget {v}"));
+            }
+            "--only" => {
+                let Some(v) = value() else { return usage() };
+                req.asked.push(format!("{a} {v}"));
+                opts.scope.only = Some(v.split(',').map(|x| x.trim().to_string()).collect());
             }
             "--recheck-time" => {
                 let Some(v) = value() else { return usage() };

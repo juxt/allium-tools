@@ -1,0 +1,192 @@
+-- V1 (b), checked compositionally (W3): 14's foreign site as 14 writes it (`ForeignProcessor`, its clock, its store),
+-- against its own contract `ForeignSite` with the claim as intended (`no-domestic-copy-stays-abroad`, no route
+-- exclusion), in an environment of small reference components standing for what it talks to: a sender that may send
+-- any one record abroad (in place of India), a trail that acknowledges every custody record (in place of the abroad
+-- Kafka cluster's acknowledgement), and a sink for what goes back to India. Types, contract and processor copied from
+-- base.allium + b.allium unchanged.
+import network refer [Crashable]
+import store refer [RecordStore, TransactionalStore]
+
+-- Kafka's answer, as kafka-3-7-1 8 declares it (copied: the harness runs no Kafka instance, and a library's
+-- constructors reach a design only through an instance of it).
+type Refusal   = not-enough-replicas | not-enough-replicas-after-append
+type Answer(E : Type) = acknowledged(e : E) | refused(e : E, why : Refusal) | timed-out(e : E)
+
+type Territory = india | abroad
+-- A site, as the network library has it (no machine runs here).
+type Site
+given territory(s : Site) : Territory
+
+type PaymentRef
+
+@[check fast := 1, thorough := 3]
+entity Payment(ref : PaymentRef)
+
+type Route = domestic | cross-border
+given route(p : Payment) : Route
+
+type Part = domestic-part | foreign-part
+-- The territory index (`Record(t : Territory)`) is left out: the tool does not read a type indexed by a value, and as a
+-- label it enforced nothing (F-1). Where a record may live is to come from its store (`RecordStore(india)`), open.
+type Record = record(p : Payment, part : Part)
+
+-- `declined`: the agent's provisional word (2026-12-20), so the spec's own outcome is not Kafka's `refused`.
+type Outcome     = settled | declined
+type Instruction = pay(p : Payment)
+type ToAbroad    = process(r : Record)
+type FromAbroad  = processed(p : Payment, o : Outcome) | deleted(p : Payment)
+type Custody     = holds(p : Payment, part : Part, t : Territory) | deletes(p : Payment, part : Part, t : Territory)
+type Escalation  = overdue(p : Payment)
+-- India's own record of an escalation: its IST reading before it sent the payment abroad, and the reading at which it
+-- escalated. Kept beside the escalation log, whose entries stay finite so its claims can be run.
+type Overdue     = overdue-at(p : Payment, sent : Natural, heard : Natural)
+-- A count a clock sends its reader: a lower bound on the clock's count when the reader hears it.
+type Reading     = reading(at : Natural)
+-- A deletion abroad confirmed to India, with India's IST reading before the payment went abroad and its first reading
+-- heard after the confirmation: every IST tick between processing and deletion lies between them.
+type Confirmation = confirmed(p : Payment, sent : Natural, heard : Natural)
+
+
+contract ForeignSite(
+  received : Sequence(Event(ToAbroad)),
+  custody  : Sequence(Event(Custody)),
+  readings : Sequence(Event(Reading)))
+
+  -- In the site's own order: within 24 readings of its own clock after it holds a domestic copy, it deletes it.
+  guarantee domestic-copies-deleted-within-24-hours :
+    Payment |> all(p -> route(p) == cross-border or merge([custody, readings])
+      |> responds(
+           e -> match e
+                  holds(x, _, t) -> x == p and t == abroad
+                  _              -> false
+                end,
+           e -> match e
+                  deletes(x, _, t) -> x == p and t == abroad
+                  _                -> false
+                end,
+           within(readings, 24)))
+
+  -- V1 (b), the claim as intended: every domestic part held abroad is deleted there within 24 of the site's readings,
+  -- whatever the payment's route.
+  guarantee no-domestic-copy-stays-abroad :
+    Payment |> all(p -> merge([custody, readings])
+      |> responds(
+           e -> match e
+                  holds(x, y, t) -> x == p and y == domestic-part and t == abroad
+                  _              -> false
+                end,
+           e -> match e
+                  deletes(x, y, t) -> x == p and y == domestic-part and t == abroad
+                  _                -> false
+                end,
+           within(readings, 24)))
+end
+
+component ReadClock(readings : Outgoing(Reading))
+  state count-now : Natural := 0
+
+  action ticks
+    () -> then count-now := count-now + 1
+               readings.send(reading(count-now))
+          end
+  end
+end
+
+component ForeignProcessor(
+  to-abroad       : Incoming(ToAbroad),
+  from-abroad     : Outgoing(FromAbroad),
+  clock           : Incoming(Reading),
+  cache           : RecordStore,
+  custody         : Outgoing(Custody),
+  custody-answers : Incoming(Answer(Custody)))
+  satisfies ForeignSite(
+    received := to-abroad.received,
+    custody  := custody.sent,
+    readings := clock.received),
+    Crashable
+
+  state cache.copy(p : Payment) : Record? := none
+  state cache.done-at(p : Payment) : Natural? := none
+  state cache.now : Natural := 0
+
+  on to-abroad.receive
+    process(r) ->
+      copy(r.p) := some(r)
+      custody.send(holds(r.p, r.part, abroad))
+      from-abroad.send(processed(r.p, settled))
+      match route(r.p)
+        domestic     -> done-at(r.p) := some(now)
+        cross-border -> ()
+      end
+  end
+
+  on clock.receive
+    reading(v) -> now := v
+  end
+
+  -- Deletion is a step of its own, per payment, once the site's own reading has passed 23 hours.
+  action deletes-copy
+    p -> when done-at(p) |> any(t -> now >= t + 23)
+         then copy(p) := none
+              done-at(p) := none
+              custody.send(deletes(p, domestic-part, abroad))
+              from-abroad.send(deleted(p))
+         end
+  end
+
+  on custody-answers.receive
+    acknowledged(_) -> ()
+    refused(c, _)   -> custody.send(c)
+    timed-out(c)    -> custody.send(c)
+  end
+
+  -- A crash loses nothing here: the processor's state is placed in `cache`, which says what a crash does to it.
+  on crash
+    () -> ()
+  end
+end
+
+-- In place of India: sends one record abroad, any payment and any part.
+component AnySender(out : Outgoing(ToAbroad))
+  state sent : Boolean := false
+
+  action sends
+    (p, part) -> when not sent
+                 then out.send(process(record(p, part)))
+                      sent := true
+                 end
+  end
+end
+
+-- In place of the abroad trail: acknowledges every custody record.
+component AckTrail(custody : Incoming(Custody), answers : Outgoing(Answer(Custody)))
+  on custody.receive
+    c -> answers.send(acknowledged(c))
+  end
+end
+
+-- In place of India's reading of what comes back.
+component Sink(back : Incoming(FromAbroad))
+  on back.receive
+    _ -> ()
+  end
+end
+
+component ForeignAlone
+  to-abroad       = queue(ToAbroad, capacity := bounded(2))
+  from-abroad     = queue(FromAbroad, capacity := unbounded)
+  readings        = queue(Reading, capacity := unbounded)
+  cache           = TransactionalStore
+  custody         = queue(Custody, capacity := unbounded)
+  custody-answers = queue(Answer(Custody), capacity := unbounded)
+
+  sender  = AnySender(out := to-abroad)
+  clock   = ReadClock(readings := readings)
+  foreign = ForeignProcessor(to-abroad := to-abroad, from-abroad := from-abroad, clock := readings, cache := cache,
+                             custody := custody, custody-answers := custody-answers)
+  trail   = AckTrail(custody := custody, answers := custody-answers)
+  india   = Sink(back := from-abroad)
+end
+
+@[check fast := 12, thorough := 60]
+def production = ForeignAlone

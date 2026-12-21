@@ -453,6 +453,8 @@ pub struct ClaimEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Vacuity {
     Exercised,
+    /// Left out of the search (`--only`): nothing is said of whether it was triggered.
+    NotSearched,
     Constant,
     Law(u64),
     Vacuous,
@@ -1200,6 +1202,19 @@ pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium
             ledger.performance.push(format!("{failed_hits} proof search(es) not run again: each found nothing before on exactly these inputs (the spec, its libraries, the proof files, the engine and the program unchanged), and its open obligation is reported as it was"));
         }
     }
+    // Claims the search left out (`--only`): a search verdict says so instead of reading as searched.
+    if let Some(only) = &given.scope.only {
+        for e in ledger.entries.iter_mut().filter(|e| !only.contains(&e.name)) {
+            for v in e.cells.iter_mut() {
+                if matches!(v.word, Word::NoViolationWithin | Word::Vacuous | Word::UnknownWithin) {
+                    v.word = Word::UnknownWithin;
+                    v.search = format!("not searched in this run: `--only` named {}", allium_elab::system::and_list(&only.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>()));
+                    v.exercised = None;
+                    v.reach = None;
+                }
+            }
+        }
+    }
     if !droppable.is_empty() && !given.no_recheck && !RECHECKING.with(|x| x.get()) {
         let t = Instant::now();
         recheck_without_assumptions(&mut ledger, &droppable, src, given, req, engine, searching);
@@ -1922,7 +1937,7 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
     if let (Some((_, n)), Some(d)) = (o.reach.filter(|(k, n)| k < n), o.reach.filter(|(k, n)| k < n).map(|(_, n)| o.exercised.as_ref().map(|t| t.len as u64).unwrap_or(0) + n)) {
         if d > scope.steps as u64 {
             known.push(format!(
-                "a count of {n} cannot be reached in runs of {} steps: the first trigger comes after {} step(s) and each advance of the count is a step of its own, so runs of at least {d} steps are needed (the scope's numbers do not limit it: a number in the state is kept as computed)",
+                "a count of {n} cannot be reached in runs of {} steps: the first trigger comes after {} step(s) and each advance of the count is a step of its own, so runs of at least {d} steps are needed; where the count's values travel in messages (a clock's readings), the scope's numbers must reach them too, as a queue cannot pass on a message with a number beyond them",
                 scope.steps,
                 d - n
             ));
@@ -4047,6 +4062,9 @@ impl Ledger {
         if v.exercised.is_some() || e.kind == "deadlock" {
             return Vacuity::Exercised;
         }
+        if v.search.starts_with("not searched in this run") {
+            return Vacuity::NotSearched;
+        }
         if v.word == Word::ProvedComputed || v.proof.starts_with("proved by computation") {
             return Vacuity::Constant;
         }
@@ -4076,6 +4094,12 @@ impl Ledger {
                 let word = if matches!(v.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::UnknownWithin) && self.vacuity(e, v) == Vacuity::Vacuous { format!("{word}, vacuous: never triggered") } else { word };
                 // How far its count got, where a search verdict rests on a count it never
                 // finished (decided 2026-12-19, Q8): an unreached deadline reads as unreached.
+                // A real run that breaks the claim, found by partial-order reduction past the step
+                // bound (V1, 2026-12-21: it sat in the detail under "no violation within").
+                let word = match &v.beyond {
+                    Some(t) if matches!(v.word, Word::NoViolationWithin | Word::UnknownWithin) => format!("{word}, but a real run breaks it in {} steps (past the bound; see the detail)", t.len),
+                    _ => word,
+                };
                 let word = match v.reach {
                     // Triggered, so not vacuous; but no run reached the bound, so the deadline itself
                     // was not checked (cold review of 14, round 2).

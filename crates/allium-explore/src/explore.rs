@@ -1084,6 +1084,10 @@ fn passes(cx: &Ctx, scope: &Scope) -> Vec<(Vec<bool>, Vec<bool>)> {
         if matches!(c.role, allium_elab::ClaimRole::Liveness | allium_elab::ClaimRole::TwoRun) {
             continue;
         }
+        // `--only`: a claim not named is not searched, so it adds nothing visible.
+        if scope.only.as_ref().is_some_and(|o| !o.contains(&c.name)) {
+            continue;
+        }
         match passes.iter_mut().find(|(x, _)| *x == c.excluded) {
             Some((_, check)) => check[i] = true,
             None => {
@@ -1898,6 +1902,33 @@ fn bfs(
             }
         }
         drop(spare);
+        // A queue holding a value with a number beyond the scope's numbers (V1, 2026-12-21): the
+        // step that takes it chooses its message among the scope's values, so it can never take
+        // this one, and the queue is stuck there. The run is cut, silently until now: say so.
+        if pass.stats {
+            fn above(d: &Data, n: u64) -> bool {
+                match d {
+                    Data::Nat(k) => *k > n,
+                    Data::Ctor(_, xs) => xs.iter().any(|x| above(x, n)),
+                    Data::Fun(kv) => kv.iter().any(|(k, v)| above(k, n) || above(v, n)),
+                    _ => false,
+                }
+            }
+            for (fi, name) in m.fields.iter().enumerate() {
+                let Some(q) = name.strip_suffix(".held") else { continue };
+                if !above(&codec.field_data(&row, fi), scope.numbers) {
+                    continue;
+                }
+                let msg = format!(
+                    "`{q}` holds a message with a number beyond the scope's numbers (up to {}): the step that takes it chooses among the scope's values, so it can never take this one, and the run is cut there; the search is incomplete; a larger `--numbers` reaches further",
+                    scope.numbers
+                );
+                if !cell.capped.iter().any(|c| c.starts_with(&msg)) {
+                    let (t, _) = trace_to(codec, sym, rows!(), &nodes, id, None);
+                    cell.capped.push(format!("{msg} (first after {} steps: {})", t.len, if t.summary.is_empty() { "at the start".to_string() } else { t.summary }));
+                }
+            }
+        }
         // A deadlock (PRIN-12): some send waits for a take, and nothing of the design can happen.
         if pass.stats {
             let mut waiting: BTreeSet<String> = BTreeSet::new();
