@@ -186,7 +186,9 @@ fn specimen_14_in_its_world_keeps_its_verdicts() {
     use allium_explore::ledger::Word;
     let l = fourteen().unwrap_or_else(|e| panic!("{}", e.join("\n")));
     for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "abroad-trail.acknowledged-kept"] {
-        assert_eq!(word_and_steps(&l, c).0, Word::NoViolationWithin, "{c}\n{}", l.human());
+        // "unknown within" since V1 (2026-12-21): the clock readings above the scope's numbers cut
+        // the search (silent before).
+        assert_eq!(word_and_steps(&l, c).0, Word::UnknownWithin, "{c}\n{}", l.human());
     }
     let h = l.human();
     assert!(h.contains("kafka-3-7-1, version 8") && h.contains("network 7"), "{h}");

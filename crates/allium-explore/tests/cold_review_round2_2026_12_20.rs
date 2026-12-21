@@ -55,7 +55,9 @@ fn watch() -> &'static str {
 
 #[test]
 fn a_triggered_claim_whose_bound_no_run_reached_says_so() {
-    assert_eq!(summary_line("brought-back-or-escalated"), "brought-back-or-escalated no violation within, triggered, but no run reached its bound of 24 (count reached 0) -");
+    // "unknown within" since V1 (2026-12-21): at the quick scope a reading above the numbers (up to
+    // 1) is stuck in its queue, so the search is cut, and says so.
+    assert_eq!(summary_line("brought-back-or-escalated"), "brought-back-or-escalated unknown within, triggered, but no run reached its bound of 24 (count reached 0) -");
 }
 
 #[test]

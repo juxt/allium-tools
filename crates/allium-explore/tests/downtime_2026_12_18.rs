@@ -208,7 +208,10 @@ def machine = CrashingHost(site)
 def production = System(notes := queue(Note, capacity := bounded(1)), host := machine)
 ";
     let l = ledger(src, 6);
-    assert!(verdict(&l, "receiver.nothing-after-crash").starts_with("receiver.nothing-after-crash no violation within"), "{l}");
+    // "unknown within" since V1 (2026-12-21): `note(2)` is beyond the scope's numbers (up to 1) and
+    // stuck in the queue, so the search is cut there (silent before).
+    assert!(verdict(&l, "receiver.nothing-after-crash").starts_with("receiver.nothing-after-crash unknown within"), "{l}");
+    assert!(l.contains("`notes` holds a message with a number beyond the scope's numbers"), "{l}");
     // The sender carried on until the queue was full, then waits for a receiver that never
     // comes back.
     assert!(verdict(&l, "deadlock-free").starts_with("deadlock-free fails 2"), "{l}");

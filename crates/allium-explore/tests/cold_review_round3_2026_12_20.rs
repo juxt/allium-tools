@@ -69,7 +69,9 @@ fn a_deadline_no_run_of_this_length_can_reach_says_how_long_a_run_it_needs() {
     assert!(h.contains("a count of 24 cannot be reached in runs of 5 steps"), "{h}");
     // The scope it suggests reaches the bound; two more steps would not.
     let advice = h.lines().find(|l| l.contains("for confidence") && l.contains("preserves `brought-back-or-escalated`")).unwrap_or_else(|| panic!("{h}"));
-    assert!(advice.contains("`--size Payment=2 --steps 29`") && !advice.contains("--steps 7`"), "{advice}");
+    // Since V1 (2026-12-21) the quick scope's search is cut where a reading passes the numbers, so
+    // the advice asks for the numbers as well as the length.
+    assert!(advice.contains("`--numbers 29 --steps 29`") && !advice.contains("--steps 7`"), "{advice}");
 }
 
 /// The scope's numbers bound keys, quantified numbers and the messages a step takes, not a number

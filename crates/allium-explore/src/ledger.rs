@@ -1890,7 +1890,19 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
         (Vec::new(), "none")
     } else if !co.complete() {
         let mut opts = Vec::new();
-        if !co.capped.is_empty() {
+        // A run cut where a queue held a number beyond the scope's numbers (V1): more numbers, and
+        // where a count needs longer runs, those too (no counter passes the run's length).
+        let numbers_cut = co.capped.iter().any(|c| c.contains("beyond the scope's numbers"));
+        let state_capped = co.capped.iter().any(|c| !c.contains("beyond the scope's numbers"));
+        if numbers_cut {
+            let needed = o.reach.filter(|(k, n)| k < n).map(|(_, n)| o.exercised.as_ref().map(|t| t.len as u64).unwrap_or(0) + n);
+            let steps = needed.unwrap_or(scope.steps as u64).max(scope.steps as u64);
+            opts.push(format!("--numbers {}", steps.max(scope.numbers * 2)));
+            if steps > scope.steps as u64 {
+                opts.push(format!("--steps {steps}"));
+            }
+        }
+        if state_capped {
             opts.push(format!("--state-cap {}", scope.state_cap.saturating_mul(2)));
         }
         if co.not_run > 0 {

@@ -180,10 +180,13 @@ fn specimen_14_under_the_model_of_time_keeps_its_verdicts() {
     let l = run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let word = |c: &str| l.entries.iter().find(|e| e.name == c && !e.cells.is_empty()).unwrap_or_else(|| panic!("no claim {c}\n{}", l.human())).cells[0].word;
     for c in ["entire-data-in-india", "stored-in-india-before-sent", "brought-back-or-escalated", "deletion-confirmed-or-escalated", "domestic-copies-deleted-within-24-hours", "trail-complete", "india-trail.acknowledged-kept", "escalation-log.acknowledged-kept", "abroad-trail.acknowledged-kept", "escalated-only-when-overdue", "deleted-within-24-ist-hours"] {
-        assert_eq!(word(c), Word::NoViolationWithin, "{c}\n{}", l.human());
+        // "unknown within" since V1 (2026-12-21): a reading above the scope's numbers is stuck in
+        // its queue, which cuts the search; before, this was silent and read "no violation within".
+        assert_eq!(word(c), Word::UnknownWithin, "{c}\n{}", l.human());
     }
     let h = l.human();
     assert!(!h.contains("AgreeingClock") && !h.contains("Hours"), "{h}");
+    assert!(h.contains("holds a message with a number beyond the scope's numbers (up to 1)"), "{h}");
 }
 
 /// A merge over a history of a library's sum over types (`Answer(Custody)`) knows its type (it
