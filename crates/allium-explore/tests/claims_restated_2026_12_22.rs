@@ -168,3 +168,62 @@ fn a_deadline_on_the_clock_s_value_bites() {
         println!("{what}: {:?} ({:.1} s)", verdicts(&l).get("india.brought-back-or-escalated"), t.elapsed().as_secs_f64());
     }
 }
+
+/// 04 with `DEDUP-WINDOW` and `RETRY-POLICY` named once (B5): every verdict as before.
+#[test]
+fn o4_with_its_numbers_named_once_keeps_every_verdict() {
+    let (a, b) = ledgers("04");
+    assert_eq!(diff(&a, &b), Vec::<String>::new());
+}
+
+/// 14's response claims as deadlines on the processors' own readings (B6): the old three claims go, the processors'
+/// own three come, each "unknown within" at `fast` as before (the readings past the scope's numbers cut the search,
+/// V1), and every other verdict as before. The foreign site's reading queue's law goes with the contract that read it.
+#[test]
+fn fourteen_s_deadlines_on_the_clock_s_value_keep_every_other_verdict() {
+    let (a, b) = ledgers("14");
+    let unknown = format!("{:?}", (Word::UnknownWithin, None::<usize>));
+    let want: Vec<String> = [
+        ("brought-back-or-escalated", "only before"),
+        ("deletion-confirmed-or-escalated", "only before"),
+        ("domestic-copies-deleted-within-24-hours", "only before"),
+        ("foreign-readings.received-is-a-prefix-of-sent", "only before"),
+        ("foreign.domestic-copies-deleted-within-24-hours", "only after"),
+        ("india.brought-back-or-escalated", "only after"),
+        ("india.deletion-confirmed-or-escalated", "only after"),
+    ]
+    .iter()
+    .map(|(c, side)| format!("{c}: {side} ({unknown})"))
+    .collect();
+    assert_eq!(diff(&a, &b), want, "{}", b.human());
+}
+
+/// Race 01's store promises progress only (B2): its two bounded claims, and their frame checks, become placeholders.
+#[test]
+fn race_01_s_store_promises_progress_only() {
+    let (a, b) = ledgers("01");
+    let none = format!("{:?}", (Word::NoViolationWithin, None::<usize>));
+    let want: Vec<String> = ["answers-every-commit", "answers-every-commit: frame advances", "answers-every-read", "answers-every-read: frame advances"]
+        .iter()
+        .map(|c| format!("{c}: only before ({none})"))
+        .collect();
+    assert_eq!(diff(&a, &b), want, "{}", b.human());
+}
+
+/// The fan-out, its acknowledged form and gallery 12: `reaches-every-link` becomes a placeholder for its progress
+/// half; the bug still fails `heard-by-one-sent-to-all`; fan-out-acks's counts of the message's own sends give the
+/// same verdicts as before.
+#[test]
+fn the_fan_outs_restated() {
+    for name in ["fan-out", "12-fixed", "12-bug"] {
+        let (a, b) = ledgers(name);
+        let d = diff(&a, &b);
+        assert_eq!(d.len(), 2, "{name}: {d:?}");
+        assert!(d.iter().all(|x| x.starts_with("reaches-every-link")), "{name}: {d:?}");
+        if name == "12-bug" {
+            assert_eq!(verdicts(&b).get("heard-by-one-sent-to-all").map(|v| v.0), Some(Word::Fails), "{}", b.human());
+        }
+    }
+    let (a, b) = ledgers("fan-out-acks");
+    assert_eq!(diff(&a, &b), Vec::<String>::new());
+}
