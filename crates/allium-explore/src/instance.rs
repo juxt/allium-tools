@@ -34,9 +34,11 @@ pub struct Scope {
     pub numbers: u64,
     /// Runs are explored up to this many steps.
     pub steps: u32,
-    /// Most states kept in one exploration (one instance, one choice of settings).
-    pub state_cap: usize,
-    /// Wall-clock limit for the whole search.
+    /// The memory one exploration (one instance, one choice of settings) may take for the states it keeps, in
+    /// bytes (decided 2026-12-20, O1: no fixed state cap; a resource budget instead). Read as a number of states
+    /// for each exploration from the width of its states ([`Scope::states_within`]).
+    pub memory_budget: usize,
+    /// The time budget: a wall-clock limit for the whole search.
     pub time_cap: Duration,
     /// The time the re-checks without each assumption may take together (R1); `None` gives them
     /// what the search itself took, at least 2 s (`--recheck-time SECS`).
@@ -96,7 +98,7 @@ impl Default for Scope {
             default_size: 2,
             numbers: 1,
             steps: 6,
-            state_cap: 20_000,
+            memory_budget: DEFAULT_MEMORY_BUDGET,
             time_cap: Duration::from_secs(300),
             recheck_time: None,
             only: None,
@@ -116,7 +118,34 @@ impl Default for Scope {
     }
 }
 
+/// The default memory budget of one exploration: 2 GiB (2026-12-21). Well inside the machine's guard for heavy runs
+/// (three at once, each started with half the memory free, stopped below a fifth free): a test run of four threads,
+/// each exploring four instances at once, is 32 GiB at worst, and the searches in the suite take far less.
+pub const DEFAULT_MEMORY_BUDGET: usize = 2 << 30;
+
+/// Bytes an exploration keeps for each state besides its row of atoms (4 bytes each): its slots in the index of
+/// states, its node (parent, step, depth, renaming) and the growth of both. An estimate of the explorer's own tables;
+/// the memo and the codec's atoms come on top.
+pub const BYTES_PER_STATE: usize = 96;
+
 impl Scope {
+    /// The states one exploration may keep within the memory budget, for states of `width` atoms.
+    pub fn states_within(&self, width: usize) -> usize {
+        (self.memory_budget / (width * 4 + BYTES_PER_STATE)).max(1)
+    }
+
+    /// The memory budget in words (`2 GiB`, `512 MiB`).
+    pub fn memory_text(&self) -> String {
+        let b = self.memory_budget;
+        if b >= 1 << 30 && b % (1 << 30) == 0 {
+            format!("{} GiB", b >> 30)
+        } else if b >= 1 << 20 {
+            format!("{} MiB", b.div_ceil(1 << 20))
+        } else {
+            format!("{b} bytes")
+        }
+    }
+
     pub fn size_of(&self, ty: &str) -> u32 {
         self.sizes.get(ty).copied().unwrap_or(self.default_size)
     }
@@ -136,8 +165,8 @@ impl Scope {
         out.extend(self.budget.options());
         // The search's limits, where they are not the default: they change what a run can find.
         let d = Scope::default();
-        if self.state_cap != d.state_cap {
-            out.push(format!("--state-cap {}", self.state_cap));
+        if self.memory_budget != d.memory_budget {
+            out.push(format!("--memory-budget {}", self.memory_budget.div_ceil(1 << 20)));
         }
         if self.time_cap != d.time_cap {
             out.push(format!("--time-cap {}", self.time_cap.as_secs()));

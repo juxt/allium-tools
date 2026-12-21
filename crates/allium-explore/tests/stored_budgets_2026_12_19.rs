@@ -43,11 +43,11 @@ fn the_report_states_its_budgets_and_caps() {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let scope = Scope { state_cap: 123_456, time_cap: std::time::Duration::from_secs(77), ..Scope::default() };
+    let scope = Scope { memory_budget: 512 << 20, time_cap: std::time::Duration::from_secs(77), ..Scope::default() };
     let opts = Options { scope, libraries, ..Options::default() };
     let l = run_with(SPEC, &opts, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let h = l.human();
-    assert!(h.contains("  within: the search: at most 123456 states in one exploration and 77 s for the whole search"), "{h}");
+    assert!(h.contains("  within: the search: a memory budget of 512 MiB for each exploration and a time budget of 77 s for the whole search"), "{h}");
     assert!(l.budgets.iter().any(|b| b.starts_with("proof search: depth ") && b.contains(" goals, ") && b.contains(" costly moves")), "{:?}", l.budgets);
     assert!(l.json().contains("\"budgets_and_caps\": ["), "{}", l.json());
 }

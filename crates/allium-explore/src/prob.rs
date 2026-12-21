@@ -533,7 +533,7 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
             continue;
         }
         if id % 16 == 0 && std::time::Instant::now() > deadline {
-            return Err("the time cap was hit while building the states for the probabilities".into());
+            return Err("the time budget stopped the building of the states for the probabilities".into());
         }
         let row = rows[id as usize].clone();
         let (sv, fields) = codec.decode(&row);
@@ -571,7 +571,7 @@ pub fn compute(m: &Model, mach: &mut Machine, codec: &mut Codec, cfg: &V, steps:
                     Some(&t) => t,
                     None => {
                         if rows.len() >= cap {
-                            return Err(format!("the state cap ({cap}) was hit while building the states for the probabilities"));
+                            return Err(format!("the memory budget ({cap} states of this width) stopped the building of the states for the probabilities"));
                         }
                         let t = rows.len() as u32;
                         rows.push(next.clone());

@@ -174,7 +174,7 @@ fn loaded() -> allium_pkg::Loaded {
 #[test]
 fn specimen_14_under_the_model_of_time_keeps_its_verdicts() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
-    let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..allium_explore::instance::Scope::default() };
+    let mut scope = allium_explore::instance::Scope { ..allium_explore::instance::Scope::default() };
     scope.jobs = Some(std::env::var("WORLD_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
     let options = Options { scope, imports: Some(loaded()), ..Options::default() };
     let l = run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")));
@@ -201,7 +201,7 @@ fn stored_before_sent_is_read_in_india_s_order() {
     let old = "    pay(p) ->\n      kept(p, domestic-part) := some(record(p, domestic-part))\n      custody.send(holds(p, domestic-part, india))\n";
     let early = src.replace(old, &format!("{old}      to-abroad.send(process(record(p, domestic-part)))\n"));
     assert_ne!(early, src);
-    let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..allium_explore::instance::Scope::default() };
+    let mut scope = allium_explore::instance::Scope { ..allium_explore::instance::Scope::default() };
     scope.jobs = Some(4);
     let options = Options { scope, imports: Some(loaded()), ..Options::default() };
     let l = run_with(&early, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")));

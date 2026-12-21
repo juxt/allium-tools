@@ -51,7 +51,7 @@ fn variant(name: &str) -> (String, &'static str) {
 }
 
 fn ledger(src: &str, dir: &str, scope: &str, steps: Option<u32>) -> Result<Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(std::env::var("LEDGER_0419_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
     let options = Options { scope: s, imports: Some(loaded(dir)), ..Options::default() };
     let mut req = Request { scope: Some(scope.into()), ..Request::default() };

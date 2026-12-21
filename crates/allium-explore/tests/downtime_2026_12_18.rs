@@ -43,7 +43,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn ledger_in(dir: &str, src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> String {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(dir, edit)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(dir, edit)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
     match run_with(&dated(src), &options, &req) {
         Ok(l) => l.human(),
@@ -367,7 +367,7 @@ def production = System(host := machine, clock := ReferenceClock)
     // Withdrawn (decided 2026-12-19, A4: no wall-clock promise in a spec): a restart bound is an
     // error naming what replaces it. Before, it read as the component's promise and moved the
     // failing run of `few-since-back` from 5 steps to 6.
-    let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(LIBRARIES, &same)), ..Options::default() };
+    let opts = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(LIBRARIES, &same)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(7), numbers: Some(4), ..Default::default() }, ..Request::default() };
     let err = run_with(&dated(&src.replace("RESTART", "RestartsWithin(clock, restart)")), &opts, &req).err().unwrap_or_default().join("\n");
     assert!(err.contains("a restart bound is withdrawn (decided 2026-12-19: a spec makes no wall-clock promise)"), "{err}");

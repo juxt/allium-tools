@@ -21,7 +21,7 @@ const FOURTEEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026
 const FOURTEEN_LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures/library-2026-12-20");
 
 fn fourteen() -> Result<allium_explore::ledger::Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(4);
     let options = Options { scope: s, imports: Some(loaded_from(FOURTEEN_LIBRARIES)), ..Options::default() };
     run_with(&std::fs::read_to_string(FOURTEEN).unwrap(), &options, &Request { scope: Some("fast".into()), ..Request::default() })
@@ -43,7 +43,7 @@ fn loaded_from(dir: &str) -> Loaded {
 }
 
 fn run(src: &str, steps: u32) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }
@@ -109,7 +109,7 @@ fn a_budget_is_withdrawn_in_favour_of_world_dials() {
 }
 
 fn ledger_scope(src: &str, scope: &str, steps: Option<u32>) -> Result<allium_explore::ledger::Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(std::env::var("WORLD_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
     let options = Options { scope: s, imports: Some(loaded()), ..Options::default() };
     let mut req = Request { scope: Some(scope.into()), ..Request::default() };
@@ -260,7 +260,7 @@ fn renaming_the_worlds_types_changes_no_verdict() {
         l
     };
     let run_with_libs = |src: &str, libs: Loaded| {
-        let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(libs), ..Options::default() };
+        let options = Options { scope: Scope { ..Scope::default() }, imports: Some(libs), ..Options::default() };
         let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(6), numbers: Some(4), ..Default::default() }, ..Request::default() };
         run_with(src, &options, &req).map(|l| l.human()).unwrap_or_else(|e| panic!("{}", e.join("\n")))
     };

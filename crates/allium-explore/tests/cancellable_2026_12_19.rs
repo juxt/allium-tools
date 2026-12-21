@@ -29,7 +29,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn run(src: &str, edit: &dyn Fn(&str, String) -> String) -> Result<Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(4);
     let options = Options { scope: s, imports: Some(loaded(edit)), no_recheck: true, ..Options::default() };
     let mut req = Request { scope: Some("fast".into()), ..Request::default() };

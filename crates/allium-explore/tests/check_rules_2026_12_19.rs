@@ -30,7 +30,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn run_in(src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }
@@ -134,7 +134,7 @@ fn race_01_on_kafka_2_is_refused() {
             allium_explore::ledger::LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let options = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, libraries, ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, libraries, ..Options::default() };
     let e = run_with(include_str!("fixtures/race-gallery/01-lost-update.allium"), &options, &Request::default()).err().expect("refused").join("\n");
     assert!(e.contains("uses `Kafka-3-7-1` (library kafka-3-7-1, version 2), whose model is not complete: it contains `<placeholder: every o"), "{e}");
 }
@@ -355,7 +355,7 @@ fn ledger_04(steps: u32) -> String {
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
     let imports = Loaded { project: PathBuf::from(QUEUES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries };
-    let mut scope = Scope { state_cap: 5_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = Some(4);
     let options = Options { scope, imports: Some(imports), no_recheck: true, ..Options::default() };
     let req = Request { scope: Some("fast".into()), overrides: allium_explore::ledger::Overrides { steps: Some(steps), ..Default::default() }, asked: vec![format!("--steps {steps}")], ..Request::default() };
@@ -500,7 +500,7 @@ def production = System(ARGS)
 
 /// The same-machine spec at its own scope (`@[check loss := 8]`: runs of eight steps).
 fn ledger_at_loss(src: &str) -> String {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(&same)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(&same)), ..Options::default() };
     let req = Request { scope: Some("loss".into()), ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }

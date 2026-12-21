@@ -72,7 +72,7 @@ fn loaded() -> allium_pkg::Loaded {
 fn probe_04() {
     use allium_explore::ledger::{run_with, Options, Request};
     let spec = std::fs::read_to_string(std::env::var("PROBE_SPEC").unwrap()).unwrap();
-    let scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..Default::default() };
+    let scope = allium_explore::instance::Scope { ..Default::default() };
     let opts = Options { scope, imports: Some(loaded()), ..Options::default() };
     let req = Request { scope: Some(std::env::var("PROBE_SCOPE").unwrap_or("fast".into())), ..Request::default() };
     match run_with(&spec, &opts, &req) {

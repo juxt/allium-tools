@@ -75,7 +75,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn ledger(src: &str, edit: &dyn Fn(&str, String) -> String, scope: &str, steps: Option<u32>) -> Ledger {
-    let options = Options { scope: Scope { state_cap: 50_000_000, ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
     let mut req = Request { scope: Some(scope.into()), ..Request::default() };
     if let Some(n) = steps {
         req.overrides.steps = Some(n);

@@ -78,7 +78,7 @@ fn design(handler: &str, links: &str) -> String {
 }
 
 fn ledger(handler: &str, links: &str) -> String {
-    let mut scope = Scope { state_cap: 20_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = Some(6);
     let options = Options { scope, imports: Some(loaded()), ..Options::default() };
     let req = Request { scope: Some("small".into()), ..Request::default() };

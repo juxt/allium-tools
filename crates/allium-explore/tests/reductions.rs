@@ -34,7 +34,7 @@ fn intake_libraries() -> Vec<LibrarySource> {
 /// Scope A: `--size 1 --size Account=2 --size Value=2 --numbers 1 --steps 12 --state-cap 200000`,
 /// with both reductions on.
 fn scope_a() -> Scope {
-    let mut s = Scope { numbers: 1, steps: 12, default_size: 1, state_cap: 200_000, por: true, state_symmetry: true, ..Scope::default() };
+    let mut s = Scope { numbers: 1, steps: 12, default_size: 1, por: true, state_symmetry: true, ..Scope::default() };
     s.sizes.insert("Account".into(), 2);
     s.sizes.insert("Value".into(), 2);
     s
@@ -106,7 +106,7 @@ fn scope_a_compared(reduced_scope: Scope, name: &str) {
     let (reduced, tr) = timed(&intake(), reduced_scope, intake_libraries());
     table(name, &full, tf, &reduced, tr);
     assert_eq!(full.cells.len(), 12);
-    assert!(full.tool.iter().all(|t| !t.contains("was hit")), "{:?}", full.tool);
+    assert!(full.tool.iter().all(|t| !t.contains("stopped an exploration")), "{:?}", full.tool);
     for d in same_verdicts(&full, &reduced) {
         println!("  {d}");
     }

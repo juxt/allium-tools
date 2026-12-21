@@ -29,7 +29,7 @@ fn quick() -> &'static Ledger {
     static L: OnceLock<Ledger> = OnceLock::new();
     L.get_or_init(|| {
         let src: String = SPEC.lines().filter(|l| !l.starts_with("import ")).collect::<Vec<_>>().join("\n");
-        let opts = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None, record: None, no_recheck: false, failed_proofs: None };
+        let opts = Options { scope: Scope { ..Scope::default() }, proofs: vec![], libraries: libraries(), imports: None, record: None, no_recheck: false, failed_proofs: None };
         let req = Request { scope: Some("quick".into()), ..Request::default() };
         run_with(&src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
     })
@@ -45,7 +45,7 @@ const ACKS: [&str; 2] = ["on-take", "on-applied"];
 #[test]
 fn every_proof_agrees_with_the_search_in_every_cell() {
     let l = quick();
-    assert!(l.tool.iter().all(|t| !t.contains("SOUNDNESS BUG") && !t.contains("was hit")), "{:?}", l.tool);
+    assert!(l.tool.iter().all(|t| !t.contains("SOUNDNESS BUG") && !t.contains("stopped an exploration")), "{:?}", l.tool);
     let mut proved = 0;
     for e in &l.entries {
         for v in &e.cells {

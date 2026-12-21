@@ -37,7 +37,7 @@ fn ledger() -> &'static Ledger {
                 LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
             })
             .collect();
-        let mut scope = Scope { numbers: 1, steps: 7, default_size: 1, state_cap: 2_000_000, ..Scope::default() };
+        let mut scope = Scope { numbers: 1, steps: 7, default_size: 1, ..Scope::default() };
         scope.sizes.insert("Account".into(), 2);
         scope.sizes.insert("Value".into(), 2);
         let opts = Options { scope, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };

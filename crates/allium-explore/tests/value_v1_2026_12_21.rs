@@ -111,7 +111,7 @@ fn only_searches_the_named_claims() {
 /// (`nothing-domestic-abroad`) fails in 6 steps: a domestic payment's record reaches the foreign site.
 #[test]
 fn v1_c_domestic_data_is_sent_abroad() {
-    let scope = Scope { state_cap: 50_000_000, jobs: Some(4), only: Some(vec!["nothing-domestic-abroad".into()]), ..Scope::default() };
+    let scope = Scope { jobs: Some(4), only: Some(vec!["nothing-domestic-abroad".into()]), ..Scope::default() };
     let l = run(&fixture("c.allium"), scope, Some(6), None);
     assert_eq!(word_and_steps(&l, "nothing-domestic-abroad"), (Word::Fails, Some(6)), "{}", l.human());
 }
@@ -128,7 +128,6 @@ fn v1_d_k1_in_fourteen_s_trail() {
     // The sizes as the command line gives them without a named scope (`--size Entry=2 --size
     // Rack=3 --size Site=1 --steps 16`): a named scope sizes `Rack` before `--size` applies.
     let scope = Scope {
-        state_cap: 300_000_000,
         jobs: Some(6),
         time_cap: std::time::Duration::from_secs(2000),
         sizes: [("Entry".to_string(), 2), ("Rack".to_string(), 3), ("Site".to_string(), 1)].into_iter().collect(),
@@ -146,7 +145,7 @@ fn v1_d_k1_in_fourteen_s_trail() {
 #[test]
 #[ignore]
 fn v1_b_a_domestic_copy_is_held_abroad_past_its_bound() {
-    let scope = Scope { state_cap: 50_000_000, jobs: Some(6), time_cap: std::time::Duration::from_secs(1500), ..Scope::default() };
+    let scope = Scope { jobs: Some(6), time_cap: std::time::Duration::from_secs(1500), ..Scope::default() };
     let l = run(&fixture("b-foreign.allium"), scope, Some(52), Some(30));
     assert_eq!(word_and_steps(&l, "no-domestic-copy-stays-abroad"), (Word::Fails, Some(50)), "{}", l.human());
 }

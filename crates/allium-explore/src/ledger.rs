@@ -171,7 +171,7 @@ pub enum ProofRoute {
 pub struct ToRaise {
     pub proof: ProofRoute,
     /// Options for a search that would cover more (`--size Transfer=3 --steps 8`), or more room
-    /// for a search that was cut short (`--state-cap 40000`); empty where no search can settle
+    /// for a search that was cut short (`--memory-budget 4096`); empty where no search can settle
     /// the claim.
     pub search: Vec<String>,
     /// What the search went short of (`wider` for more instances or longer runs, `room` for the
@@ -278,8 +278,8 @@ fn failed_key(src: &str, opts: &Options, engine: &allium_elab::engine::EngineSet
 /// within a budget never reads as full coverage.
 fn stated_budgets(scope: &Scope, budgets: &BTreeMap<String, u64>, reused: &BTreeMap<String, u64>) -> Vec<String> {
     let mut out = vec![format!(
-        "the search: at most {} states in one exploration and {} s for the whole search{}",
-        scope.state_cap,
+        "the search: a memory budget of {} for each exploration and a time budget of {} s for the whole search{}",
+        scope.memory_text(),
         scope.time_cap.as_secs_f64(),
         if scope.random_runs > 0 { format!("; {} random runs, each up to {} steps", scope.random_runs, scope.random_depth) } else { String::new() }
     )];
@@ -1486,7 +1486,7 @@ fn recheck_without_assumptions(ledger: &mut Ledger, droppable: &[(String, allium
                     Some(w) if !matches!(w.word, Word::NoViolationWithin | Word::Holds | Word::HoldsAssuming | Word::ProvedComputed) => {
                         // Not settled without it (the search was cut short): it stays listed.
                         unsettled += 1;
-                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("no breaking run found within the re-check's limits ({:.1} s, the scope's state cap): {}; not settled, so it stays listed", cap.as_secs_f64(), w.word.text()) });
+                        v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("no breaking run found within the re-check's limits ({:.1} s, the scope's memory budget): {}; not settled, so it stays listed", cap.as_secs_f64(), w.word.text()) });
                     }
                     Some(w) if proof => {
                         v.breaking.push(Breaking { assumption: words.clone(), run: None, without: format!("{} (the search, in the same scope): no run breaks the claim without it, but the proof was not redone without it, so it stays listed", w.word.text()) });
@@ -1893,7 +1893,7 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
         // A run cut where a queue held a number beyond the scope's numbers (V1): more numbers, and
         // where a count needs longer runs, those too (no counter passes the run's length).
         let numbers_cut = co.capped.iter().any(|c| c.contains("beyond the scope's numbers"));
-        let state_capped = co.capped.iter().any(|c| !c.contains("beyond the scope's numbers"));
+        let memory_cut = co.capped.iter().any(|c| c.contains("memory budget"));
         if numbers_cut {
             let needed = o.reach.filter(|(k, n)| k < n).map(|(_, n)| o.exercised.as_ref().map(|t| t.len as u64).unwrap_or(0) + n);
             let steps = needed.unwrap_or(scope.steps as u64).max(scope.steps as u64);
@@ -1902,8 +1902,11 @@ fn to_raise(scope: &Scope, m: &Model, cm: &crate::model::ClaimModel, co: &CellOu
                 opts.push(format!("--steps {steps}"));
             }
         }
-        if state_capped {
-            opts.push(format!("--state-cap {}", scope.state_cap.saturating_mul(2)));
+        if memory_cut {
+            opts.push(format!("--memory-budget {}", (scope.memory_budget >> 20).max(1).saturating_mul(2)));
+        }
+        if co.capped.iter().any(|c| c.contains("time budget")) && co.not_run == 0 {
+            opts.push(format!("--time-cap {}", scope.time_cap.as_secs().max(1).saturating_mul(2)));
         }
         if co.not_run > 0 {
             opts.push(format!("--time-cap {}", scope.time_cap.as_secs().max(1).saturating_mul(2)));
@@ -2339,7 +2342,10 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                         None => format!("a violation in {} steps{within}", t.len),
                     },
                     (None, true) => format!("no violation in {} explorations ({})", co.explorations, scope_text),
-                    (None, false) => "no violation found, but the search was cut short".into(),
+                    (None, false) => match co.cut {
+                        Some(c) => format!("no violation found, but the search was cut short: every run up to {} step{} checked in full", c.checked, if c.checked == 1 { "" } else { "s" }),
+                        None => "no violation found, but the search was cut short".into(),
+                    },
                 };
                 let provider_specs: Vec<String> = d
                     .composition()
@@ -2903,7 +2909,18 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                 performance.push(format!("    and {} states in searches restricted to some claims", co.restricted_states));
             }
             for cap in &co.capped {
-                tool.push(format!("{tag}, {}: {cap}; the verdicts there are at best unknown within the scope", co.alts.join(", ")));
+                // How far a budget's cut search got (O1, 2026-12-21).
+                let got = match (&co.cut, cap.contains("budget")) {
+                    (Some(c), true) => format!(
+                        "; how far it got: {} states expanded, {} found but not expanded, every run up to {} step{} checked in full",
+                        c.expanded,
+                        c.waiting,
+                        c.checked,
+                        if c.checked == 1 { "" } else { "s" }
+                    ),
+                    _ => String::new(),
+                };
+                tool.push(format!("{tag}, {}: {cap}{got}; the verdicts there are at best unknown within the scope", co.alts.join(", ")));
             }
             for e in &co.errors {
                 tool.push(format!("{tag}, {}: the explorer could not run a step: {e}", co.alts.join(", ")));
@@ -2924,7 +2941,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
     }
     let run_details = designs.iter().flat_map(|d| run_details(&if d.choice.is_empty() { "as written".into() } else { d.label() }, &d.exploration.run)).collect();
     if tool.is_empty() {
-        tool.push("none: every exploration ran to its bound, within the state cap and the time cap".into());
+        tool.push("none: every exploration ran to its bound, within the memory budget and the time budget".into());
     }
     let columns: Vec<String> = claim_names.iter().map(|(n, _)| n.clone()).collect();
     Ledger {
@@ -3097,7 +3114,7 @@ fn run_lines(designs: &[Design]) -> RunLines {
                 cell.explorations,
                 cell.pairs.classes,
                 cell.pairs.pairs,
-                if cell.pairs.capped { "; a cap was hit, so pairs beyond it were not evaluated" } else { "" }
+                if cell.pairs.capped { "; a budget stopped it, so pairs beyond it were not evaluated" } else { "" }
             );
             pairs.push(line.clone());
             for (i, c) in d.model.claims.iter().enumerate() {
@@ -4059,9 +4076,9 @@ impl Ledger {
         if add.is_empty() {
             return;
         }
-        let none = "none: every exploration ran to its bound, within the state cap and the time cap";
+        let none = "none: every exploration ran to its bound, within the memory budget and the time budget";
         if let Some(i) = self.tool.iter().position(|t| t == none) {
-            self.tool[i] = "every exploration ran to its bound, within the state cap and the time cap; but:".into();
+            self.tool[i] = "every exploration ran to its bound, within the memory budget and the time budget; but:".into();
         }
         self.tool.extend(add);
     }

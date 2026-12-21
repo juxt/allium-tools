@@ -177,7 +177,7 @@ def run = scope(sizes := {{ Payment: {payments} }}, depth := {depth})
 }
 
 fn options() -> Options {
-    Options { scope: Scope { state_cap: 5_000_000, ..Scope::default() }, ..Options::default() }
+    Options { scope: Scope { ..Scope::default() }, ..Options::default() }
 }
 
 pub fn ledger(src: &str) -> Ledger {

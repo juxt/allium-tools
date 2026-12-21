@@ -75,7 +75,7 @@ fn design(handler: &str, links: &str) -> String {
 }
 
 fn ledger(handler: &str, links: &str) -> Ledger {
-    let mut scope = Scope { state_cap: 5_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = Some(4);
     let opts = Options { scope, imports: Some(loaded()), ..Options::default() };
     run_with(&design(handler, links), &opts, &Request { scope: Some("small".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n")))
@@ -128,7 +128,7 @@ fn every_subscriber_hears_it_or_the_publisher_knows_over_perfect_links() {
 /// With nothing to stop the publisher, no run is found in which the promise waits for ever.
 #[test]
 fn without_a_crash_nothing_waits_for_ever() {
-    let mut scope = Scope { state_cap: 5_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = Some(4);
     let opts = Options { scope, imports: Some(loaded()), ..Options::default() };
     for h in ["atomic", "stepped"] {

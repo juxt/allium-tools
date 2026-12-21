@@ -30,7 +30,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn run_in(src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }

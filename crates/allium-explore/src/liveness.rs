@@ -86,7 +86,7 @@ pub(crate) struct Graph {
     pub(crate) capped: bool,
     /// The time cap was hit (the graph stops where it was).
     pub(crate) timed_out: bool,
-    /// Where the state cap first left a new state out: the state expanded, the step and choice,
+    /// Where the memory budget first left a new state out: the state expanded, the step and choice,
     /// and the row left out. The safety search walking this graph stops there, as it would on its
     /// own.
     pub(crate) first_drop: Option<(u32, u16, u32, Box<[u32]>)>,
@@ -270,7 +270,7 @@ pub(crate) fn search_in(m: &Model, mach: &mut Machine, codec: &mut Codec, inst: 
         live.found = match (best, inconclusive) {
             (Some(t), _) => Found::Loop(t),
             (None, Some(w)) => Found::Inconclusive(w),
-            (None, None) if g.capped => Found::Inconclusive(format!("the state cap ({cap}) or the time cap was hit before every state was reached")),
+            (None, None) if g.capped => Found::Inconclusive(format!("the memory budget ({cap} states of this width) or the time budget stopped the search before every state was reached")),
             (None, None) => Found::None,
         };
         lives.push(live);

@@ -35,7 +35,7 @@ fn spec(pair: &str, which: &str) -> String {
 }
 
 fn run(src: &str) -> Result<Ledger, Vec<String>> {
-    let options = Options { scope: Scope { state_cap: 5_000_000, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
     run_with(src, &options, &Request { scope: Some("small".into()), ..Request::default() })
 }
 

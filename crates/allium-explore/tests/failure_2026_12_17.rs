@@ -34,7 +34,7 @@ fn loaded(edit: &dyn Fn(&str, String) -> String) -> Loaded {
 /// The ledger's text, or the errors, for a variant of the specimen and its libraries, at a
 /// scope cut to `steps` (the whole `fast` run when `None`).
 fn run(src: &str, edit: &dyn Fn(&str, String) -> String, steps: Option<u32>) -> Result<String, String> {
-    let scope = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let scope = Scope { ..Scope::default() };
     let options = Options { scope, imports: Some(loaded(edit)), ..Options::default() };
     let mut req = Request { scope: Some("fast".into()), ..Request::default() };
     if let Some(n) = steps {

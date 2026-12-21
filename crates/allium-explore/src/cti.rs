@@ -133,7 +133,8 @@ pub fn search(m: &Model, scope: &Scope, holds: usize, open: &[usize], residual: 
             }
             let settings_text = render::settings(m, &cfg_d);
             let budget = scope.budget.resolve(m);
-            let (step_choices, g) = crate::liveness::reachable(m, &mut mach, &mut codec, &cfg, scope.steps, scope.state_cap, budget.as_ref(), deadline)?;
+            let room = scope.states_within(codec.width());
+            let (step_choices, g) = crate::liveness::reachable(m, &mut mach, &mut codec, &cfg, scope.steps, room, budget.as_ref(), deadline)?;
             let f = mach.constant(m.claims[holds].cid);
             let claim = mach.apply(f, cfg.clone());
             let holds_in = |mach: &mut Machine, s: &V| -> R<bool> {

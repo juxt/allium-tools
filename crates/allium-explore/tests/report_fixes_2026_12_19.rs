@@ -51,7 +51,7 @@ fn report_14() -> &'static str {
         }
         libraries.sort_by(|a, b| a.name.cmp(&b.name));
         let imports = Loaded { project: std::path::PathBuf::from(dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries };
-        let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..Default::default() };
+        let mut scope = allium_explore::instance::Scope { ..Default::default() };
         scope.jobs = Some(4);
         let options = Options { scope, imports: Some(imports), ..Options::default() };
         let req = Request { scope: Some("fast".into()), ..Request::default() };

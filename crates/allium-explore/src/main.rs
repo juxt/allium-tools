@@ -67,8 +67,8 @@ The scope as engine options (ask for a wider one explicitly):
                      --budget N and over the spec's `@[budget RUN := ...]` for the run asked for
 
 Room for the search (the ledger says when either cut a search short):
-  --state-cap N      most states in one exploration (default {state_cap})
-  --time-cap SECS    wall-clock limit for the search of each design (default {time_cap})
+  --memory-budget MB the memory each exploration may keep its states in, in MiB (default {memory})
+  --time-cap SECS    the time budget: wall-clock limit for the search of each design (default {time_cap})
   --recheck-time SECS  time the re-checks without each assumption may take together (default:
                      what the search itself took, at least 2 s)
 
@@ -154,7 +154,7 @@ Random runs (reported separately, never as a verdict within the scope):
         size = d.default_size,
         numbers = d.numbers,
         steps = d.steps,
-        state_cap = d.state_cap,
+        memory = d.memory_budget >> 20,
         time_cap = d.time_cap.as_secs(),
     )
 }
@@ -179,7 +179,7 @@ fn top_level_parts(v: &str) -> Vec<&str> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--state-cap N] [--time-cap SECS] [--recheck-time SECS] [--no-recheck] [--only CLAIM,...] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--no-cache] [--accept-proofs] [--recheck-proofs] [--json]");
+    eprintln!("usage: allium-explore SPEC [--library FILE|DIR]... [--proofs FILE]... [--project DIR] [--cache DIR] [--scope NAME] [--cell B=ALT,...] [--size N | --size Type=N]... [--numbers N] [--steps N] [--budget N | --budget ACTION=N,...]... [--memory-budget MB] [--time-cap SECS] [--recheck-time SECS] [--no-recheck] [--only CLAIM,...] [--no-symmetry] [--por | --no-por] [--jobs N] [--memo-check | --no-memo] [--random-runs N [--depth D]] [--proof-record FILE | --no-proof-record] [--no-cache] [--accept-proofs] [--recheck-proofs] [--json]");
     eprintln!("       allium-explore --migrate FILE...");
     eprintln!("       allium-explore --help");
     ExitCode::from(2)
@@ -693,7 +693,7 @@ fn main() -> ExitCode {
                 req.asked.push(format!("{a} {n}"));
                 opts.scope.recheck_time = Some(Duration::from_secs(n));
             }
-            "--numbers" | "--steps" | "--state-cap" | "--time-cap" | "--random-runs" | "--depth" => {
+            "--numbers" | "--steps" | "--memory-budget" | "--time-cap" | "--random-runs" | "--depth" => {
                 let Some(v) = value() else { return usage() };
                 let Ok(n) = v.parse::<u64>() else { return usage() };
                 req.asked.push(format!("{a} {n}"));
@@ -707,7 +707,7 @@ fn main() -> ExitCode {
                         opts.scope.steps = n as u32;
                         req.overrides.steps = Some(n as u32);
                     }
-                    "--state-cap" => opts.scope.state_cap = n as usize,
+                    "--memory-budget" => opts.scope.memory_budget = (n as usize).saturating_mul(1 << 20),
                     "--random-runs" => opts.scope.random_runs = n,
                     "--depth" => random_depth = Some(n as u32),
                     _ => opts.scope.time_cap = Duration::from_secs(n),

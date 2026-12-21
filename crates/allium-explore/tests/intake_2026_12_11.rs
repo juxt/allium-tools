@@ -33,7 +33,7 @@ fn libraries() -> Vec<LibrarySource> {
 }
 
 fn scope(steps: u32) -> Scope {
-    let mut s = Scope { numbers: 1, steps, default_size: 1, state_cap: 2_000_000, ..Scope::default() };
+    let mut s = Scope { numbers: 1, steps, default_size: 1, ..Scope::default() };
     s.sizes.insert("Account".into(), 2);
     s.sizes.insert("Value".into(), 2);
     s
@@ -75,7 +75,7 @@ fn the_design_space_is_ledger_db_by_out_by_ack_point() {
     let l = gate();
     assert_eq!(l.cells.len(), 12);
     assert_eq!(l.bindings.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), ["ledger-db", "out"]);
-    assert!(l.tool.iter().all(|t| !t.contains("was hit")), "{:?}", l.tool);
+    assert!(l.tool.iter().all(|t| !t.contains("stopped an exploration")), "{:?}", l.tool);
 }
 
 #[test]

@@ -17,7 +17,7 @@ fn ledger(numbers: u64) -> Ledger {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };
+    let opts = Options { scope: Scope { ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };
     let req = Request { scope: Some("two".into()), overrides: Overrides { numbers: Some(numbers), ..Overrides::default() }, ..Request::default() };
     run_with(SPEC, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }
@@ -60,7 +60,7 @@ fn all_fails_where_one_message_breaks_its_condition() {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };
+    let opts = Options { scope: Scope { ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None };
     let req = Request { scope: Some("two".into()), overrides: Overrides { numbers: Some(2), ..Overrides::default() }, ..Request::default() };
     let l = run_with(&src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let v = verdict(&l, "within-two");

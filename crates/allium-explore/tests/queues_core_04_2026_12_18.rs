@@ -47,7 +47,7 @@ fn rough() -> String {
 }
 
 fn options(jobs: Option<usize>) -> Options {
-    let mut scope = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = jobs.or_else(|| std::env::var("LEDGER_Q04_JOBS").ok().and_then(|v| v.parse().ok()));
     Options { scope, imports: Some(loaded()), ..Options::default() }
 }

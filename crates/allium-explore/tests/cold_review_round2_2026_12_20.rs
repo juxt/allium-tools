@@ -34,7 +34,7 @@ fn report() -> &'static str {
     static R: OnceLock<String> = OnceLock::new();
     R.get_or_init(|| {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
-        let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..allium_explore::instance::Scope::default() };
+        let mut scope = allium_explore::instance::Scope { ..allium_explore::instance::Scope::default() };
         scope.jobs = Some(4);
         let options = Options { scope, imports: Some(loaded()), ..Options::default() };
         run_with(&src, &options, &Request { scope: Some("fast".into()), ..Request::default() }).unwrap_or_else(|e| panic!("{}", e.join("\n"))).human()

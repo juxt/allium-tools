@@ -31,7 +31,7 @@ fn loaded() -> Loaded {
 }
 
 fn ledger(src: &str) -> Ledger {
-    let scope = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let scope = Scope { ..Scope::default() };
     let opts = Options { scope, imports: Some(loaded()), ..Options::default() };
     let req = Request { scope: Some("fast".into()), ..Request::default() };
     run_with(src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))

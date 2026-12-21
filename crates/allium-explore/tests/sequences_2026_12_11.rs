@@ -54,7 +54,7 @@ fn libraries() -> Vec<LibrarySource> {
 fn ledger() -> &'static Ledger {
     static L: OnceLock<Ledger> = OnceLock::new();
     L.get_or_init(|| {
-        let mut scope = Scope { numbers: 1, steps: 6, default_size: 1, state_cap: 2_000_000, ..Scope::default() };
+        let mut scope = Scope { numbers: 1, steps: 6, default_size: 1, ..Scope::default() };
         scope.sizes.insert("Account".into(), 2);
         scope.sizes.insert("Value".into(), 2);
         let opts = Options { scope, proofs: vec![], libraries: libraries(), imports: None, record: None, no_recheck: false, failed_proofs: None };

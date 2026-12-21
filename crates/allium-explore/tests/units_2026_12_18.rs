@@ -48,7 +48,7 @@ fn ledger(src: &str) -> Result<String, String> {
 }
 
 fn ledger_with(src: &str, imports: Loaded) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 1_000_000, ..Scope::default() }, imports: Some(imports), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(imports), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(5), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 5".into(), "--numbers 4".into()], ..Request::default() };
     run_with(&dated(src), &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }

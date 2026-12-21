@@ -31,7 +31,7 @@ fn same(_: &str, t: String) -> String {
 }
 
 fn run_in(src: &str, edit: &dyn Fn(&str, String) -> String, steps: u32) -> Result<String, String> {
-    let options = Options { scope: Scope { state_cap: 2_000_000, ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
+    let options = Options { scope: Scope { ..Scope::default() }, imports: Some(loaded(edit)), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(steps), numbers: Some(4), ..Default::default() }, asked: vec![format!("--steps {steps}"), "--numbers 4".into()], ..Request::default() };
     run_with(src, &options, &req).map(|l| l.human()).map_err(|e| e.join("\n"))
 }
@@ -118,7 +118,7 @@ fn run_04(src: &str, steps: u32) -> Result<String, String> {
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
     let imports = Loaded { project: PathBuf::from(QUEUES), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries };
-    let mut scope = Scope { state_cap: 5_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.jobs = Some(4);
     let options = Options { scope, imports: Some(imports), no_recheck: true, ..Options::default() };
     let req = Request { scope: Some("fast".into()), overrides: allium_explore::ledger::Overrides { steps: Some(steps), ..Default::default() }, asked: vec![format!("--steps {steps}")], ..Request::default() };

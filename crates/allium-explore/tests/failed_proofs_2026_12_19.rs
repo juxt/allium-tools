@@ -21,7 +21,7 @@ fn ledger(src: &str, failed: Option<String>) -> Ledger {
     }
     libraries.sort_by(|a, b| a.name.cmp(&b.name));
     let imports = Loaded { project: std::path::PathBuf::from(dir), direct: libraries.iter().map(|l| l.name.clone()).collect(), libraries };
-    let mut scope = allium_explore::instance::Scope { state_cap: 50_000_000, ..Default::default() };
+    let mut scope = allium_explore::instance::Scope { ..Default::default() };
     scope.jobs = Some(4);
     let options = Options { scope, imports: Some(imports), failed_proofs: failed, no_recheck: true, ..Options::default() };
     let mut req = Request { scope: Some("fast".into()), ..Request::default() };

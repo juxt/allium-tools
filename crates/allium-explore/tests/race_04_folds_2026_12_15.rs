@@ -34,7 +34,7 @@ fn loaded() -> Loaded {
 }
 
 fn options() -> Options {
-    let mut scope = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     if std::env::var("LEDGER_04_MEMO").as_deref() == Ok("check") {
         scope.memo = allium_explore::memo::MemoMode::Check;
     }

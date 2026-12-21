@@ -28,7 +28,7 @@ fn loaded() -> Loaded {
 }
 
 fn options() -> Options {
-    let mut scope = Scope { state_cap: 2_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.sizes.insert("Item".into(), 2);
     Options { scope, imports: Some(loaded()), ..Options::default() }
 }
@@ -86,7 +86,7 @@ const CORE: &str = include_str!("fixtures/2026-12-17/core-queue.allium");
 
 /// The core queue needs no library.
 fn core_run(src: &str) -> Result<Ledger, Vec<String>> {
-    let mut scope = Scope { state_cap: 2_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     scope.sizes.insert("Item".into(), 2);
     let req = Request { scope: Some("small".into()), ..Request::default() };
     run_with(src, &Options { scope, ..Options::default() }, &req)

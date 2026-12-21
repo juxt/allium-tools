@@ -510,7 +510,7 @@ fn the_naive_04_invariant_is_never_proved_and_its_counterexample_names_forget() 
     let mut req = Request { scope: Some("fast".into()), ..Request::default() };
     req.overrides.sizes = vec![("Account".into(), 1), ("Payment".into(), 1)];
     req.overrides.steps = Some(4);
-    let opts = Options { scope: allium_explore::instance::Scope { state_cap: 50_000_000, ..Default::default() }, ..s.opts.clone() };
+    let opts = Options { scope: allium_explore::instance::Scope { ..Default::default() }, ..s.opts.clone() };
     let l = allium_explore::ledger::run_with(&s.src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let e = l.entries.iter().find(|e| e.name == "debited-at-most-once" && !e.cells.is_empty()).expect("an entry for the naive promise");
     for c in &e.cells {

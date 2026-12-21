@@ -45,7 +45,7 @@ fn run(src: &str) -> Ledger {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    let opts = Options { scope: Scope { state_cap: 200_000, ..Scope::default() }, libraries, ..Options::default() };
+    let opts = Options { scope: Scope { ..Scope::default() }, libraries, ..Options::default() };
     let req = Request { scope: Some("fast".into()), ..Request::default() };
     run_with(src, &opts, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")))
 }

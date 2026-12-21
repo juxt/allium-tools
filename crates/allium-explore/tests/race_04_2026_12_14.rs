@@ -40,7 +40,7 @@ fn loaded() -> Loaded {
 
 /// `LEDGER_04_SECONDS` raises the time cap of each search (the default is the tool's).
 fn options() -> Options {
-    let mut scope = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     if let Some(n) = std::env::var("LEDGER_04_SECONDS").ok().and_then(|v| v.parse().ok()) {
         scope.time_cap = std::time::Duration::from_secs(n);
     }
@@ -312,18 +312,18 @@ fn how_the_search_runs_changes_nothing_it_finds() {
     }
 }
 
-/// Cut by the state cap, the safety search stops at the same state whether it walks the graph
+/// Cut by the memory budget, the safety search stops at the same state whether it walks the graph
 /// built for loops and pairs or runs the steps itself.
 #[test]
-fn walking_the_graph_stops_where_the_search_would_at_the_state_cap() {
+fn walking_the_graph_stops_where_the_search_would_at_the_memory_budget() {
     let run = |walk: bool| {
         findings(&short_with(6, |s| {
-            s.state_cap = 2_500;
+            s.memory_budget = 500_000;
             s.walk_graph = walk;
         }))
     };
     let walked = run(true);
-    assert!(walked.contains("the state cap (2500) was hit"), "{walked}");
+    assert!(walked.contains("the memory budget (500000 bytes an exploration) stopped an exploration"), "{walked}");
     assert_eq!(walked, run(false));
 }
 

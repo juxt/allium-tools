@@ -67,14 +67,14 @@ def production = Site(clock := CLOCK, reference := ist)
 ";
 
 fn ledger(clock: &str) -> String {
-    ledger_capped(clock, 1_000_000)
+    ledger_capped(clock, allium_explore::instance::DEFAULT_MEMORY_BUDGET)
 }
 
-fn ledger_capped(clock: &str, state_cap: usize) -> String {
+fn ledger_capped(clock: &str, memory_budget: usize) -> String {
     // Written before the model of time (2026-12-19, T1): its watcher hears the clocks in their own
     // steps, which a file of today's surface may not; read as written then.
     let src = format!("{}\n-- (surface: 2026-12-19)\n", SPEC.replace("CLOCK", clock));
-    let options = Options { scope: Scope { state_cap, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
+    let options = Options { scope: Scope { memory_budget, ..Scope::default() }, imports: Some(loaded()), ..Options::default() };
     let req = Request { overrides: allium_explore::ledger::Overrides { steps: Some(4), numbers: Some(4), ..Default::default() }, asked: vec!["--steps 4".into(), "--numbers 4".into()], ..Request::default() };
     match run_with(&src, &options, &req) {
         Ok(l) => l.human(),
@@ -113,11 +113,12 @@ fn a_skewing_clock_is_opted_into_and_its_gain_is_found() {
 }
 
 /// A re-check cut short is not settled (the race_01 bug of 2026-12-18): where the search without
-/// an assumption stops at its state cap before finding a breaking run, the assumption stays listed
+/// an assumption stops at its memory budget before finding a breaking run, the assumption stays listed
 /// and the ledger says no breaking run was found, never that the claim holds without it.
 #[test]
 fn a_recheck_cut_short_keeps_the_assumption_listed() {
-    let l = ledger_capped("AgreeingClock(reference := ist)", 4);
+    // A memory budget of about four states.
+    let l = ledger_capped("AgreeingClock(reference := ist)", 1_000);
     let summary = l.split("the whole run rests on:").next().unwrap();
     let line = summary.lines().find(|x| x.contains("never-ahead")).unwrap_or_else(|| panic!("{l}"));
     assert!(!line.contains(" fails"), "{line}");

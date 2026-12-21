@@ -24,7 +24,7 @@ fn options() -> Options {
             LibrarySource { name: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap() }
         })
         .collect();
-    Options { scope: Scope { state_cap: 4_000_000, ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None }
+    Options { scope: Scope { ..Scope::default() }, proofs: vec![], libraries, imports: None, record: None, no_recheck: false, failed_proofs: None }
 }
 
 fn ledger(scope: &str, cell: &[(&str, &str)]) -> Ledger {
@@ -53,7 +53,7 @@ fn the_design_space_is_duplicates_by_store_by_dedup() {
     let l = one_payment();
     assert_eq!(l.cells.len(), 12);
     assert_eq!(l.bindings.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), ["requests.duplicates", "dedup-db", "dedup"]);
-    assert!(l.tool.iter().all(|t| !t.contains("was hit")), "{:?}", l.tool);
+    assert!(l.tool.iter().all(|t| !t.contains("stopped an exploration")), "{:?}", l.tool);
 }
 
 #[test]

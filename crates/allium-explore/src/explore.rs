@@ -158,6 +158,8 @@ pub struct CellOutcome {
     /// The longest run explored hit the step bound with states still unexplored.
     pub bounded: bool,
     pub capped: Vec<String>,
+    /// Where a budget stopped some exploration: how far it got, summed over the explorations it stopped.
+    pub cut: Option<Cut>,
     pub errors: BTreeSet<String>,
     pub elapsed: Duration,
     pub not_run: u64,
@@ -181,6 +183,16 @@ pub struct CellOutcome {
     /// Per two-run claim (by index): pairs its condition does not cover, and what happens there
     /// (the text of the part that fails, the pair, whether the conclusion held).
     pub not_promised: std::collections::HashMap<usize, Vec<(String, Trace, bool)>>,
+}
+
+/// How far explorations a budget stopped got ([`CellOutcome::cut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// States expanded, and states found but not expanded.
+    pub expanded: u64,
+    pub waiting: u64,
+    /// Every run up to this many steps was checked in full, in every exploration stopped.
+    pub checked: u32,
 }
 
 /// The search of pairs of runs, folded over the explorations.
@@ -995,6 +1007,7 @@ impl CellOutcome {
             restricted_states: 0,
             bounded: false,
             capped: Vec::new(),
+            cut: None,
             errors: BTreeSet::new(),
             elapsed: Duration::ZERO,
             not_run: 0,
@@ -1113,7 +1126,7 @@ pub fn explore_with(m: &Model, scope: &Scope, proved: &Proved, helpers: Option<&
             fold(m, cell, r);
         }
     }
-    let timed_out = (explored < insts.len()).then(|| format!("the time cap ({} s) was hit after {explored} of {} instances", scope.time_cap.as_secs(), insts.len()));
+    let timed_out = (explored < insts.len()).then(|| format!("the time budget ({} s) stopped the search after {explored} of {} instances", scope.time_cap.as_secs(), insts.len()));
     let run = RunInfo {
         jobs: if helpers.is_some() { scope.jobs() } else { 1 },
         jobs_asked: scope.jobs.is_some(),
@@ -1323,7 +1336,9 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
             spent[0] = safety(None, mach, &mut codec, &mut sym, &mut found);
         }
         let mut lap = Instant::now();
-        let graph = needs_graph.then(|| crate::liveness::reachable(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, budget.as_ref(), plan.deadline));
+        // The states an exploration may keep within the memory budget, for rows of this codec's width.
+        let room = scope.states_within(codec.width());
+        let graph = needs_graph.then(|| crate::liveness::reachable(m, mach, &mut codec, &cfg, scope.steps, room, budget.as_ref(), plan.deadline));
         spent[1] = lap.elapsed();
         // Walked where the time cap did not cut the graph short.
         let walked = could_walk && matches!(&graph, Some(Ok((_, g))) if !g.timed_out);
@@ -1332,7 +1347,7 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
             spent[0] = safety(g, mach, &mut codec, &mut sym, &mut found);
         }
         lap = Instant::now();
-        let live = (!m.live.is_empty()).then(|| crate::liveness::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, scope.state_cap, graph.as_ref().expect("the graph, built for loops")));
+        let live = (!m.live.is_empty()).then(|| crate::liveness::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, room, graph.as_ref().expect("the graph, built for loops")));
         spent[2] = lap.elapsed();
         lap = Instant::now();
         let pairs = two_run.then(|| crate::pairs::search_in(m, mach, &mut codec, inst, &cfg, &settings_text, &inst_text, graph.as_ref().expect("the graph, built for pairs"), plan.deadline));
@@ -1359,7 +1374,7 @@ fn explore_instance(w: &mut Worker, plan: &Plan, ii: usize) -> Option<InstanceRe
             );
         }
         // Exact probabilities over schedulers (2026-12-13), searched without symmetry.
-        let prob = (!m.probs.is_empty()).then(|| crate::prob::compute(m, mach, &mut codec, &cfg, scope.steps, scope.state_cap, plan.deadline));
+        let prob = (!m.probs.is_empty()).then(|| crate::prob::compute(m, mach, &mut codec, &cfg, scope.steps, room, plan.deadline));
         if scope.random_runs > 0 {
             let (before, per) = plan.seeds[k];
             let seed = (ii as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (ii as u64 * per + before);
@@ -1472,6 +1487,12 @@ fn fold(m: &Model, cell: &mut CellOutcome, r: CfgResult) {
         if !cell.capped.iter().any(|x| capped_key(x) == capped_key(&c)) {
             cell.capped.push(c);
         }
+    }
+    if let Some(n) = f.cut {
+        let c = cell.cut.get_or_insert(Cut { expanded: 0, waiting: 0, checked: u32::MAX });
+        c.expanded += n.expanded;
+        c.waiting += n.waiting;
+        c.checked = c.checked.min(n.checked);
     }
     cell.errors.extend(f.errors);
     let (red, n) = (&mut cell.reductions, f.reductions);
@@ -1762,7 +1783,7 @@ fn bfs(
     // the steps: the same states in the same order, so the same verdicts and traces. Only where
     // nothing here would make the two differ: no symmetry, no partial-order reduction, no relies
     // to check, no step left out, and a graph not cut short by the time cap. A graph cut by the
-    // state cap holds the first state it left out, where this search stops too.
+    // memory budget holds the first state it left out, where this search stops too.
     let graph = graph.filter(|g| !g.timed_out && sym.is_trivial() && !pass.por && rely_true && !pass.excluded.iter().any(|x| *x));
     let mut own = States::new(start.len());
     if graph.is_none() {
@@ -1799,10 +1820,11 @@ fn bfs(
             return Ok(());
         }
         if popped.is_multiple_of(16) && Instant::now() > pass.deadline {
-            let msg = format!("the time cap ({} s) was hit within an exploration", scope.time_cap.as_secs());
+            let msg = format!("the time budget ({} s) stopped an exploration", scope.time_cap.as_secs());
             if !cell.capped.contains(&msg) {
                 cell.capped.push(msg);
             }
+            cut_at(cell, &nodes, nodes[id as usize].depth);
             count_states(cell, pass, nodes.len());
             return Ok(());
         }
@@ -2205,11 +2227,12 @@ fn bfs(
                 }
                 continue;
             }
-            if nodes.len() >= scope.state_cap {
-                let msg = format!("the state cap ({}) was hit in an exploration", scope.state_cap);
+            if nodes.len() >= scope.states_within(codec.width()) {
+                let msg = format!("the memory budget ({} an exploration) stopped an exploration", scope.memory_text());
                 if !cell.capped.contains(&msg) {
                     cell.capped.push(msg);
                 }
+                cut_at(cell, &nodes, depth + 1);
                 count_states(cell, pass, nodes.len());
                 return Ok(());
             }
@@ -2233,6 +2256,19 @@ fn bfs(
     }
     count_states(cell, pass, nodes.len());
     Ok(())
+}
+
+/// How far an exploration got where a budget stopped it (O1, 2026-12-21): states expanded, states found but not
+/// expanded, and the length of runs checked in full: every state up to that many steps was reached and its claims
+/// checked, as every state before it was expanded. `at` is the depth of the state being expanded when it stopped.
+fn cut_at(cell: &mut CellOutcome, nodes: &[Node], at: u32) {
+    let expanded = nodes.iter().filter(|n| n.expanded).count() as u64;
+    let waiting = nodes.len() as u64 - expanded;
+    let first_waiting = nodes.iter().filter(|n| !n.expanded).map(|n| n.depth).min().unwrap_or(at).min(at);
+    let c = cell.cut.get_or_insert(Cut { expanded: 0, waiting: 0, checked: u32::MAX });
+    c.expanded += expanded;
+    c.waiting += waiting;
+    c.checked = c.checked.min(first_waiting);
 }
 
 fn count_states(cell: &mut CellOutcome, pass: &Pass, n: usize) {

@@ -55,7 +55,7 @@ fn library() -> String {
 }
 
 fn ledger(src: &str, scope: &str, with_queue: bool) -> Result<Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(4);
     let options = Options { scope: s, imports: Some(loaded(with_queue)), ..Options::default() };
     let req = Request { scope: Some(scope.into()), ..Request::default() };

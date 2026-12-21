@@ -25,7 +25,7 @@ fn snapshot(check: &str) -> String {
 fn options() -> Options {
     // Written before the rule that a library model with a `todo` is an error (2026-12-18): read as then.
     allium_elab::compose::system::models_before_the_todo_rule();
-    let mut scope = Scope { state_cap: 2_000_000, ..Scope::default() };
+    let mut scope = Scope { ..Scope::default() };
     match std::env::var("LEDGER_01_MEMO").as_deref() {
         Ok("off") => scope.memo = allium_explore::memo::MemoMode::Off,
         Ok("check") => scope.memo = allium_explore::memo::MemoMode::Check,

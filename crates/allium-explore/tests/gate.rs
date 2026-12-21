@@ -139,7 +139,7 @@ fn nothing_is_silent() {
         assert!(not_elab.iter().any(|t| t.contains(expected)), "missing {expected}: {not_elab:?}");
     }
     assert!(l.findings.iter().any(|f| f.contains("`acked`, `declined` are not placed in the deployment")), "{:?}", l.findings);
-    assert_eq!(l.tool, ["none: every exploration ran to its bound, within the state cap and the time cap"]);
+    assert_eq!(l.tool, ["none: every exploration ran to its bound, within the memory budget and the time budget"]);
     // Non-vacuity of the frame bound: a run in which the frame passes a bound with the answer given.
     let p = cell(l, "prompt-answer", "TransactionalStore", "on-applied");
     let ex = p.exercised.as_ref().expect("prompt-answer exercised");

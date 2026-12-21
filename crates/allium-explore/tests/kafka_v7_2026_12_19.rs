@@ -32,7 +32,7 @@ fn loaded(dir: &str) -> Loaded {
 }
 
 fn ledger(src: &str, scope: &str, steps: Option<u32>) -> Result<Ledger, Vec<String>> {
-    let mut s = Scope { state_cap: 50_000_000, ..Scope::default() };
+    let mut s = Scope { ..Scope::default() };
     s.jobs = Some(std::env::var("LEDGER_K7_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
     // `LEDGER_K7_NORECHECK=1`: no re-checks of assumptions (for timing by hand).
     // `LEDGER_K7_FAILED=path`: keep failed proof searches there, as the command does beside a spec.
