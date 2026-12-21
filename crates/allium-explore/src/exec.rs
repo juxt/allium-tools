@@ -499,6 +499,8 @@ pub enum Data {
     /// A finite function, as an association list sorted by key.
     Fun(Vec<(Data, Data)>),
     Proof,
+    /// `Prop` (true) or a type universe, where it is a parameter of a value (`Maybe.some Prop p`, 2026-12-21).
+    Sort(bool),
 }
 
 pub type R<T> = Result<T, String>;
@@ -1138,6 +1140,7 @@ impl<'p> Machine<'p> {
                 Ok(Data::Fun(out))
             }
             V::Carrier(c) => Ok(Data::Carrier(*c)),
+            V::Sort(p) => Ok(Data::Sort(*p)),
             V::Stuck(r) => Err(r.to_string()),
             V::Lam(_) | V::Pap(_) => Err("cannot compare two functions".into()),
             _ => Err("cannot compare types".into()),
@@ -1151,6 +1154,7 @@ impl<'p> Machine<'p> {
             Data::Nat(n) => V::Nat(*n),
             Data::Elem(c, i) => V::Elem(*c, *i),
             Data::Carrier(c) => V::Carrier(*c),
+            Data::Sort(p) => V::Sort(*p),
             Data::Ctor(c, args) => V::Head(*c, Rc::new(args.iter().map(|a| self.from_data(a)).collect())),
             Data::Fun(pairs) => V::Table(Rc::new(Table {
                 keys: pairs.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().into(),

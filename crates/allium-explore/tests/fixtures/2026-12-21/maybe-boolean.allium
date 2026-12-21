@@ -1,0 +1,44 @@
+type Key
+
+@[check fast := 1]
+entity Trade(key : Key)
+
+component Ledger(notes : Outgoing(Trade))
+  state approved(o : Trade) : Boolean? := none
+
+  action decides
+    (o, b) -> when approved(o) == none
+              then approved(o) := some(b)
+                   notes.send(o)
+              end
+  end
+
+  action forgets
+    o -> when approved(o) != none
+         then approved(o) := none
+         end
+  end
+
+  guarantee once-decided-says-so :
+    Trade |> all(o -> match approved(o)
+                        some(b) -> b or not b
+                        none    -> true
+                      end)
+end
+
+component Reader(notes : Incoming(Trade))
+  on notes.receive
+    _ -> ()
+  end
+end
+
+component System
+  notes  = queue(Trade, capacity := bounded(2))
+  ledger = Ledger(notes := notes)
+  reader = Reader(notes := notes)
+end
+
+@[check fast := 4]
+def production = System
+
+-- (surface: 2026-12-19)

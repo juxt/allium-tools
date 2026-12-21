@@ -1302,6 +1302,10 @@ impl<'s> Elab<'s> {
             }
         }?;
         if t.maybe {
+            // `Boolean?`: a maybe of a truth value, `Maybe Prop` (2026-12-21).
+            if matches!(&*ty, E::Sort(l) if l.is_zero().unwrap_or(false)) {
+                return Ok(core::app(core::cnst("Maybe"), ty));
+            }
             if core::const_name(&ty).is_none() && !matches!(&*ty, E::App(..)) {
                 let decl = cx.decl.clone();
                 self.err(t.span, &decl, format!("`{name}?`: a maybe of a truth value is not yet supported"));

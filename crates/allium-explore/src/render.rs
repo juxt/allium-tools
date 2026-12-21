@@ -19,6 +19,8 @@ pub fn data(m: &Model, d: &Data) -> String {
         Data::Nat(n) => n.to_string(),
         Data::Elem(c, i) => elem(m, *c, *i),
         Data::Proof => "(proof)".into(),
+        Data::Sort(true) => "Boolean".into(),
+        Data::Sort(false) => "Type".into(),
         Data::Carrier(c) => m.carriers.get(*c as usize).map(|k| k.name.clone()).unwrap_or_else(|| "?".into()),
         Data::Fun(pairs) => {
             let parts: Vec<String> = pairs.iter().map(|(k, v)| format!("{} ↦ {}", data(m, k), data(m, v))).collect();
