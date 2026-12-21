@@ -291,3 +291,18 @@ fn a_library_constructor_the_spec_also_declares_is_reported() {
     let l = fourteen().unwrap_or_else(|e| panic!("{}", e.join("\n"))).human();
     assert!(!l.contains("is a constructor of the library's"), "{l}");
 }
+
+/// A power cut takes every machine on the rack, compared by value, not by the rack's given name (soundness record,
+/// 2026-12-21). `a` and `b` are given `rack-a`, `c` `rack-b`; where the two racks are one, a cut of `rack-a` takes
+/// all three. Before the fix the cut compared names, never reached that instance's run, and read "no violation".
+#[test]
+fn a_cut_takes_every_machine_on_the_rack_whatever_its_name() {
+    let src = fixture("world-each.allium")
+        .replace("  guarantee one-power-loss : powerless <= 1", "  guarantee one-power-loss : powerless <= 1\n\n  -- At most the two machines given rack-a lose power.\n  guarantee at-most-two : powerless <= 2")
+        .replace("System(world := ideal)", "System(world := ideal |> rack-a-loses-power)");
+    let l = ledger(&src, 4);
+    assert!(verdict(&l, "watcher.at-most-two").starts_with("watcher.at-most-two fails 1"), "{l}");
+    assert!(l.contains("rack-a = r1; rack-b = r1"), "{l}");
+    // Where the racks differ, the cut takes `a` and `b` only, as before.
+    assert!(verdict(&l, "watcher.one-power-loss").starts_with("watcher.one-power-loss fails 1"), "{l}");
+}

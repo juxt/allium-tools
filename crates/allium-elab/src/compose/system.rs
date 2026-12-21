@@ -5105,8 +5105,8 @@ impl<'a> Design<'a> {
             if most == 0 {
                 continue;
             }
-            let racks: Vec<String> = match &self.world_value(&racks, 0).kind {
-                ExprKind::Apply { function, args } if head_name(function) == Some("$list") => args.iter().map(|a| printer::expr(&self.world_value(&a.value, 0))).collect(),
+            let racks: Vec<(String, Expr)> = match &self.world_value(&racks, 0).kind {
+                ExprKind::Apply { function, args } if head_name(function) == Some("$list") => args.iter().map(|a| { let r = self.world_value(&a.value, 0); (printer::expr(&r), r) }).collect(),
                 _ => {
                     self.error(racks.span, "the world", format!("`{}`: the racks a power cut may take are a list, `[rack-a, ...]`", printer::expr(&racks)));
                     continue;
@@ -5116,22 +5116,24 @@ impl<'a> Design<'a> {
             self.states.insert(counter.clone(), StateRole { owner: Some(field.clone()), ..Default::default() });
             self.members.push(Member::State(State { ghost: false, store: None, name: nm(&counter, span), params: None, result: Some(TypeExpr::named(nm("Natural", span))), start: Some(ex(ExprKind::Number("0".into()), span)), span }));
             let num = |n: u64| ex(ExprKind::Number(n.to_string()), span);
-            let mut machines: Vec<(String, String)> = self
+            let mut machines: Vec<(String, String, Expr)> = self
                 .instances
                 .values()
                 .filter(|i| self.world_insts.contains(&i.name) && self.is_host(&i.name))
                 .filter_map(|i| match i.args.get("rack") {
-                    Some(Bound::Value(r)) => Some((i.name.clone(), printer::expr(&self.world_value(r, 0)))),
+                    Some(Bound::Value(r)) => { let r = self.world_value(r, 0); Some((i.name.clone(), printer::expr(&r), r)) }
                     _ => None,
                 })
                 .collect();
-            machines.sort();
-            for rack in racks {
-                let on: Vec<String> = machines.iter().filter(|(_, r)| r == &rack).map(|(m, _)| m.clone()).collect();
-                if on.is_empty() {
+            machines.sort_by(|a, b| a.0.cmp(&b.0));
+            for (rack, rack_e) in racks {
+                // Racks are compared by value, not by name (soundness record, 2026-12-21): a machine given another
+                // rack's name is on this rack in every instance where the two racks are one.
+                if machines.is_empty() {
                     self.notes.push((NoteKind::Assumed, v.span, format!("a power cut on `{rack}` takes no machine: no machine of the world is on it")));
                     continue;
                 }
+                let on: Vec<(String, Option<Expr>)> = machines.iter().map(|(m, r, re)| (m.clone(), (r != &rack).then(|| re.clone()))).collect();
                 let spent = name_e(&counter, span);
                 let mut lists = vec![vec![Piece {
                     guards: vec![bin(BinaryOp::Lt, spent.clone(), num(most))],
@@ -5141,7 +5143,7 @@ impl<'a> Design<'a> {
                     writes: [counter.clone()].into_iter().collect(),
                     ..Default::default()
                 }]];
-                for m in &on {
+                for (m, other_rack) in &on {
                     // Up: the machine crashes with `lost-power`, and everything placed on it with it.
                     let up = name_e(&format!("{m}.up"), span);
                     let crash = Action {
@@ -5167,6 +5169,17 @@ impl<'a> Design<'a> {
                         reads: [format!("{m}.up")].into_iter().collect(),
                         ..Default::default()
                     });
+                    // Given another rack's name: on this rack only where the two are one rack.
+                    if let Some(re) = other_rack {
+                        for p in down.iter_mut() {
+                            p.guards.insert(0, bin(BinaryOp::Eq, re.clone(), rack_e.clone()));
+                        }
+                        down.push(Piece {
+                            guards: vec![bin(BinaryOp::NotEq, re.clone(), rack_e.clone())],
+                            labels: vec![format!("{PART}{m} is on another rack")],
+                            ..Default::default()
+                        });
+                    }
                     lists.push(down);
                 }
                 let combos = match product(lists, "a power cut", span) {
