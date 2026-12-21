@@ -150,6 +150,16 @@ Random runs (reported separately, never as a verdict within the scope):
                      chosen at random among those enabled, checking every claim at every state
   --depth D          the length of each random run (default: the scope's --steps)
   -h, --help         this text
+
+Exit status (checking a spec):
+  0  no claim fails, and every claim the run was asked to settle is settled within the scope
+     (proved, or no violation within it)
+  1  the spec or a library cannot be read or elaborated (nothing was checked)
+  2  the command line is not understood
+  3  a claim fails: a counterexample, a run ending in a loop, a refutation, or a team's assertion
+     about a provider contradicted (whatever else is unknown)
+  4  no claim fails, but one is unknown within the scope or inconclusive, or the search was cut
+     short; a claim left out by --only does not count
 ",
         size = d.default_size,
         numbers = d.numbers,
@@ -798,7 +808,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            ExitCode::SUCCESS
+            ExitCode::from(ledger.exit_status())
         }
         Err(errs) => {
             for e in errs {

@@ -468,6 +468,12 @@ pub struct StepLine {
     pub fired: Vec<(Cell, Option<u64>)>,
 }
 
+/// Exit status: a claim fails (or a team's assertion about a provider is contradicted).
+pub const EXIT_FAILS: u8 = 3;
+/// Exit status: nothing fails, but a claim the run was asked to settle is unknown within the scope
+/// or inconclusive, or the search was cut short.
+pub const EXIT_UNSETTLED: u8 = 4;
+
 /// A team's assertion about a provider, checked against the provider's own behaviour.
 #[derive(Clone, Debug)]
 pub struct ExtensionClaim {
@@ -4040,6 +4046,25 @@ impl Ledger {
         if !short.is_empty() {
             let _ = writeln!(o, "- deadlines no run of this length can reach: {}", allium_elab::system::and_list(&short));
         }
+    }
+
+    /// The command line's exit status for this ledger (2026-12-21: a checker must be able to gate
+    /// CI): [`EXIT_FAILS`] where a claim fails (a counterexample, a run ending in a loop, a
+    /// refutation, or a team's assertion about a provider contradicted); otherwise
+    /// [`EXIT_UNSETTLED`] where a claim the run was asked to settle is "unknown within" or
+    /// inconclusive (a search cut short reads so); otherwise 0. A claim `--only` left out of the
+    /// search is not one the run was asked to settle.
+    pub fn exit_status(&self) -> u8 {
+        let cells = || self.entries.iter().flat_map(|e| &e.cells);
+        let fails = cells().any(|v| matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted))
+            || self.extensions.iter().flat_map(|x| &x.claims).any(|c| c.word == Word::Fails);
+        if fails {
+            return EXIT_FAILS;
+        }
+        if cells().any(|v| matches!(v.word, Word::UnknownWithin | Word::Inconclusive) && !v.search.starts_with("not searched in this run")) {
+            return EXIT_UNSETTLED;
+        }
+        0
     }
 
     /// Nothing in the run was taken from outside it.

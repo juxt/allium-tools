@@ -1,0 +1,87 @@
+//! The command line's exit status follows the verdicts (2026-12-21, the port-plan audit: a checker
+//! that cannot gate CI is a bug): 0 when nothing fails and nothing asked for is unknown, 3 when a
+//! claim fails, 4 when one is unknown within the scope, 1 when the spec cannot be read, 2 for a
+//! command line not understood.
+
+use std::process::Command;
+
+fn status(spec: &str, args: &[&str]) -> i32 {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("allium-exit-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("spec.allium");
+    std::fs::write(&file, spec).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_allium-explore")).arg(&file).args(args).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out.status.code().unwrap()
+}
+
+const COUNTER: &str = "component Counter
+  state c : Natural := 0
+
+  action up
+    () -> when c < 3
+          then c := c + 1
+          end
+  end
+
+  guarantee small : c <= LIMIT
+end
+
+@[check small := 4]
+def production = Counter
+";
+
+#[test]
+fn a_failing_claim_exits_three() {
+    assert_eq!(status(&COUNTER.replace("LIMIT", "1"), &["--scope", "small", "--no-recheck"]), 3);
+}
+
+#[test]
+fn a_run_with_nothing_failing_or_unknown_exits_zero() {
+    assert_eq!(status(&COUNTER.replace("LIMIT", "3"), &["--scope", "small", "--no-recheck"]), 0);
+}
+
+/// A queue holding a number beyond the scope's numbers cuts the search: unknown within.
+#[test]
+fn an_unknown_within_exits_four() {
+    let spec = "type Reading = reading(at : Natural)
+
+component ReadClock(readings : Outgoing(Reading))
+  state count-now : Natural := 0
+
+  action ticks
+    () -> then count-now := count-now + 1
+               readings.send(reading(count-now))
+          end
+  end
+end
+
+component Reader(clock : Incoming(Reading))
+  state heard : Natural := 0
+
+  on clock.receive
+    reading(_) -> heard := heard + 1
+  end
+
+  guarantee few : heard <= 30
+end
+
+component Site
+  readings = queue(Reading, capacity := unbounded)
+  clock = ReadClock(readings := readings)
+  reader = Reader(clock := readings)
+end
+
+@[check small := 6]
+def production = Site
+";
+    assert_eq!(status(spec, &["--scope", "small", "--numbers", "1", "--no-recheck"]), 4);
+}
+
+#[test]
+fn a_spec_that_cannot_be_read_exits_one_and_a_bad_command_line_two() {
+    assert_eq!(status("component Broken\n  state\nend\n", &[]), 1);
+    assert_eq!(status(&COUNTER.replace("LIMIT", "3"), &["--no-such-option"]), 2);
+}
