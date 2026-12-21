@@ -31,7 +31,7 @@ fn loaded() -> allium_pkg::Loaded {
 fn report() -> &'static str {
     static R: OnceLock<String> = OnceLock::new();
     R.get_or_init(|| {
-        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty-before-d4.allium")).unwrap();
         let mut scope = allium_explore::instance::Scope { ..allium_explore::instance::Scope::default() };
         scope.jobs = Some(4);
         let options = Options { scope, imports: Some(loaded()), ..Options::default() };
@@ -48,7 +48,7 @@ fn summary() -> &'static str {
 fn printed() -> &'static str {
     static P: OnceLock<String> = OnceLock::new();
     P.get_or_init(|| {
-        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty.allium")).unwrap();
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/2026-12-20/data-sovereignty-before-d4.allium")).unwrap();
         let mut scope = allium_explore::instance::Scope { ..allium_explore::instance::Scope::default() };
         scope.jobs = Some(4);
         let options = Options { scope, imports: Some(loaded()), ..Options::default() };

@@ -1,5 +1,8 @@
 -- Specimen 14, the one current copy (merged 2026-12-20): the model of time's copy below, on Kafka 8 over
 -- `Set(Machine)` (`brokers := [...]`), from the world-record copy, which is retired. Libraries: library-2026-12-20.
+-- With 14's two bugs fixed (decided 2026-12-20, D4): a cross-border payment sends only its foreign part abroad, and the
+-- deployment routes only cross-border payments abroad, checked by `DomesticStaysHome`'s claim. The deployment that
+-- routed everything is kept as a gallery teaching pair (allium-rnd frontier/gallery-2026-12-19/13-...).
 -- Race-gallery specimen 14 (data sovereignty) under the model of time (night plan item 44 and the day of 2026-12-20;
 -- decided 2026-12-19, T1 to T7, Q1 to Q8, B4): the world copy of 2026-12-19 (`2026-12-19/data-sovereignty-world.allium`),
 -- with its clocks read by message. IST and the foreign site's clock each send the count of every tick to their reader
@@ -57,13 +60,6 @@ def parts-of(p : Payment) : Sequence(Part) =
     domestic     -> [domestic-part]
     cross-border -> [domestic-part, foreign-part]
   end
-
-def payments-routed(h : Sequence(Event(Instruction)), r : Route) : Sequence(Payment) =
-  h |> map(pay(p) -> p)
-    |> filter(p -> route(p) == r)
-
-def foreign-view(h : Sequence(Event(ToAbroad))) : Sequence(Record) =
-  h |> map(process(r) -> r)
 
 contract IndianOperator(
   arrived     : Sequence(Event(Instruction)),
@@ -188,13 +184,12 @@ contract DomesticStaysHome(
   instructed  : Sequence(Event(Instruction)),
   seen-abroad : Sequence(Event(ToAbroad)))
 
-  -- For any two runs, a third with the first's cross-border instructions, the second's domestic ones and the first's
-  -- foreign view (a claim over three runs, which the tool does not read yet).
-  guarantee foreign-view-independent-of-domestic :
-    <placeholder: Run(Self) |> all(r1 -> Run(Self) |> all(r2 -> Run(Self) |> any(r3 ->
-      payments-routed(r3.instructed, cross-border) == payments-routed(r1.instructed, cross-border)
-        and payments-routed(r3.instructed, domestic) == payments-routed(r2.instructed, domestic)
-        and foreign-view(r3.seen-abroad) == foreign-view(r1.seen-abroad))))>
+  -- Nothing of a domestic payment is seen abroad (decided 2026-12-20, D4: a real claim in place of the placeholder over
+  -- three runs, which the tool does not read).
+  guarantee nothing-domestic-abroad :
+    seen-abroad |> all(e -> match e
+      process(r) -> route(r.p) == cross-border
+    end)
 end
 
 type Routing = cross-border-only | everything
@@ -311,7 +306,12 @@ component IndianProcessor(
     acknowledged(holds(p, part, _)) ->
       stored(p, part) := true
       match goes-abroad(routing, p) and stored(p, domestic-part) and (route(p) == domestic or stored(p, foreign-part))
-        true  -> to-abroad.send(process(record(p, domestic-part)))
+        -- What goes abroad is the part processed there (decided 2026-12-20, D4): a cross-border payment's foreign part,
+        -- never its domestic part; only a domestic payment sent abroad (which routing should never do) sends its own.
+        true  -> match route(p)
+                   cross-border -> to-abroad.send(process(record(p, foreign-part)))
+                   domestic     -> to-abroad.send(process(record(p, domestic-part)))
+                 end
                  abroad-since(p) := some(now)
                  sent-at(p) := some(now)
         false -> ()
@@ -558,6 +558,6 @@ def rack-a-loses-power(w : World) : World =
 @[check fast := 5, thorough := 40]
 def production = PaymentNetwork(
   world         := ideal,
-  routing       := everything,
+  routing       := cross-border-only,
   kafka         := mumbai-kafka)
 
