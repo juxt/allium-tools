@@ -119,12 +119,18 @@ fn v1_c_domestic_data_is_sent_abroad() {
 /// V1 (d), compositionally: 14's India trail as 14 configures it (min-in-sync-replicas 2, three
 /// racks, rack a may lose power) with a reference producer: 14's `trail-complete`
 /// (`acknowledged-never-skipped`) fails in 15 steps (K1: the in-sync set shrinks after the
-/// acknowledgement). About a minute and 7.6 million states in a release build.
+/// acknowledgement). With the racks as 14 writes them (givens that may coincide) the shortest run
+/// is 14 steps and has all three on one rack; `d-trail-three-racks.allium` states the three racks
+/// apart. About three minutes and 7.6 million states in a release build.
 #[test]
 #[ignore]
 fn v1_d_k1_in_fourteen_s_trail() {
-    let scope = Scope { state_cap: 200_000_000, jobs: Some(4), ..Scope::default() };
-    let l = run(&fixture("d-trail.allium"), scope, Some(16), None);
+    let scope = Scope { state_cap: 300_000_000, jobs: Some(6), time_cap: std::time::Duration::from_secs(2000), ..Scope::default() };
+    let options = Options { scope, imports: Some(loaded()), no_recheck: true, ..Options::default() };
+    let mut req = Request::default();
+    req.overrides.sizes = vec![("Entry".into(), 2), ("Rack".into(), 3), ("Site".into(), 1)];
+    req.overrides.steps = Some(16);
+    let l = run_with(&fixture("d-trail-three-racks.allium"), &options, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert_eq!(word_and_steps(&l, "acknowledged-never-skipped"), (Word::Fails, Some(15)), "{}", l.human());
     assert_eq!(word_and_steps(&l, "acknowledged-kept").0, Word::NoViolationWithin, "{}", l.human());
 }
@@ -134,7 +140,7 @@ fn v1_d_k1_in_fourteen_s_trail() {
 #[test]
 #[ignore]
 fn v1_b_a_domestic_copy_is_held_abroad_past_its_bound() {
-    let scope = Scope { state_cap: 50_000_000, jobs: Some(4), ..Scope::default() };
+    let scope = Scope { state_cap: 50_000_000, jobs: Some(6), time_cap: std::time::Duration::from_secs(1500), ..Scope::default() };
     let l = run(&fixture("b-foreign.allium"), scope, Some(52), Some(30));
     assert_eq!(word_and_steps(&l, "no-domestic-copy-stays-abroad"), (Word::Fails, Some(50)), "{}", l.human());
 }
