@@ -117,8 +117,8 @@ fn a_skewing_clock_is_opted_into_and_its_gain_is_found() {
 /// and the ledger says no breaking run was found, never that the claim holds without it.
 #[test]
 fn a_recheck_cut_short_keeps_the_assumption_listed() {
-    // A memory budget of about four states.
-    let l = ledger_capped("AgreeingClock(reference := ist)", 1_000);
+    // A memory budget of four states of this width (the state cap of 4 it replaces).
+    let l = ledger_capped("AgreeingClock(reference := ist)", 500);
     let summary = l.split("the whole run rests on:").next().unwrap();
     let line = summary.lines().find(|x| x.contains("never-ahead")).unwrap_or_else(|| panic!("{l}"));
     assert!(!line.contains(" fails"), "{line}");

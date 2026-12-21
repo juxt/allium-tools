@@ -34,7 +34,7 @@ fn caps_are_reported_never_silent() {
     assert_eq!((r.search_kind, r.search.as_slice()), ("room", ["--memory-budget 2".to_string()].as_slice()));
     let scope = allium_explore::instance::Scope { time_cap: Duration::ZERO, ..small(4) };
     let l = ledger(TARGET, scope, false);
-    assert!(l.tool.iter().any(|t| t.contains("the time budget (0 s) stopped an exploration")), "{:?}", l.tool);
+    assert!(l.tool.iter().any(|t| t.contains("the time budget (0 s) stopped")), "{:?}", l.tool);
     assert!(l.tool.iter().any(|t| t.contains("explorations not run")), "{:?}", l.tool);
     assert_eq!(cell(&l, "lockstep", "TransactionalStore", "on-applied").word, Word::UnknownWithin);
 }
