@@ -79,6 +79,10 @@ pub struct Transitions {
     /// Scratch for the closure: a stamp per transition.
     stamp: Vec<u32>,
     gen: u32,
+    /// Per transition: the call of [`Transitions::stubborn`] in which its own closure failed (reached a visible
+    /// enabled transition, or the limit). A closure that reaches it fails too: it takes in all of that one's.
+    failed_in: Vec<u32>,
+    call: u32,
 }
 
 impl Transitions {
@@ -151,6 +155,8 @@ impl Transitions {
             touchers,
             stamp: vec![0; n],
             gen: 0,
+            failed_in: vec![0; n],
+            call: 0,
         }
     }
 
@@ -213,18 +219,28 @@ impl Transitions {
         if n_enabled <= 1 {
             return None;
         }
+        self.call = self.call.wrapping_add(1);
+        if self.call == 0 {
+            self.failed_in.iter_mut().for_each(|s| *s = 0);
+            self.call = 1;
+        }
         let mut best: Option<Vec<u32>> = None;
         for seed in 0..self.len() {
             if failed[seed].is_some() || self.visible[seed] {
                 continue;
             }
             let limit = best.as_ref().map_or(n_enabled, |b| b.len());
-            if let Some(set) = self.closure(seed, failed, limit) {
-                let one = set.len() == 1;
-                best = Some(set);
-                if one {
-                    break;
+            match self.closure(seed, failed, limit) {
+                Some(set) => {
+                    let one = set.len() == 1;
+                    best = Some(set);
+                    if one {
+                        break;
+                    }
                 }
+                // The limit only falls, so a closure that failed stays failed for the rest of this call: any later
+                // closure that reaches this seed contains its closure, and fails as well (2026-12-21, reach on 14).
+                None => self.failed_in[seed] = self.call,
             }
         }
         best.filter(|b| b.len() < n_enabled)
@@ -244,6 +260,9 @@ impl Transitions {
         let mut enabled = Vec::new();
         while let Some(t) = stack.pop() {
             let t = t as usize;
+            if t != seed && self.failed_in[t] == self.call {
+                return None;
+            }
             let next: Rc<[u32]> = match failed[t] {
                 None => {
                     if self.visible[t] {
