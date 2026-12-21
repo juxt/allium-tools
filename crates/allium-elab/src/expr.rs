@@ -277,7 +277,7 @@ impl<'s> Elab<'s> {
 
     fn name(&mut self, cx: &mut Cx, e: &Expr, x: &str, args: &[&Expr]) -> R<(Ex, Ex)> {
         // The composition's internal operations on sequences (never written in a spec).
-        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge" | "$waiting" | "$within" | "$advance" | "$measure" | "$has" | "$remove-first" | "$cons" | "$typed") {
+        if matches!(x, "$nil" | "$snoc" | "$tail" | "$first" | "$length" | "$view" | "$merge" | "$waiting" | "$within" | "$within-view" | "$advance" | "$measure" | "$has" | "$remove-first" | "$cons" | "$typed") {
             return self.sequence_op(cx, e, x, args);
         }
         // `eventually` is withdrawn (decided 2026-12-13): no bare "eventually".

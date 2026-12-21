@@ -257,14 +257,14 @@ fn a_frame_outside_the_view_needs_the_trigger_as_a_condition() {
 #[test]
 fn an_obligation_started_by_a_condition_keeps_how_far_its_frame_advanced() {
     let l = ledger(CONDITION);
-    // Answered within one answer: two asks, the second answered first, breaks it. Since B1
-    // (2026-12-21) the answer counts if it is one of the frame's events, so the run breaks at the
-    // first job's answer, the second answer since its ask (step 4), not at the other's (step 3).
+    // Answered within one answer: two asks, the second answered first, breaks it (B1, 2026-12-21:
+    // the frame is the view, so the first job's answer would be the second answer since its ask,
+    // too late, and the bound is broken as soon as the other is answered).
     let v = safety(&l, "answers-every-ask");
     assert_eq!(v.word, Word::Fails, "{}", l.human());
     let t = v.trace.unwrap();
-    assert_eq!(t.len, 4);
-    assert!(t.steps[2].starts_with("desk.answer(j2)") && t.steps[3].starts_with("desk.answer(j1)"), "{:?}", t.steps);
+    assert_eq!(t.len, 3);
+    assert!(t.steps[2].starts_with("desk.answer(j2)"), "{:?}", t.steps);
     let e = l.entries.iter().find(|e| e.name == "answers-every-ask" && !e.cells.is_empty()).unwrap();
     assert!(e.lines.iter().any(|x| x.contains("frame: the length of `emitted(answers)`") && x.contains("starts when `emitted(asks) |> contains(ask(x) -> x == j)` becomes true")), "{:?}", e.lines);
     // The desk's own count of turns, a frame in state: two turns are always enough for two jobs.

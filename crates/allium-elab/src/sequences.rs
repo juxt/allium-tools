@@ -220,6 +220,14 @@ impl<'s> Elab<'s> {
                 let n = self.natural(cx, n)?;
                 Ok((core::apps(core::cnst("Response.within"), [w, e1, n]), core::prop()))
             }
+            // A frame that is the view itself, whose every outcome is one of its events (B1): while
+            // the obligation waits, fewer than `n` advances, as the answer must be one of them.
+            ("$within-view", [w, e1, n]) => {
+                let w = self.test(cx, w)?;
+                let e1 = self.natural(cx, e1)?;
+                let n = self.natural(cx, n)?;
+                Ok((core::apps(core::cnst("Response.within-view"), [w, e1, n]), core::prop()))
+            }
             ("$advance", [e1, b, a, m0, m1, n]) => {
                 let e1 = self.natural(cx, e1)?;
                 let (b, a) = (self.test(cx, b)?, self.test(cx, a)?);

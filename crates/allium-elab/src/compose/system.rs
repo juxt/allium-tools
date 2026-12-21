@@ -4621,7 +4621,9 @@ impl<'a> Design<'a> {
             shown(&frame.1), starts, self.shown_view(view), written(outcomes)
         ));
         self.loop_check(name, contract, owner, body, close(waiting.clone(), &typed), close(answered, &typed), span);
-        close(apply_e("$within", vec![waiting, elapsed, frame.1.clone()], span), &typed)
+        // B1: where the frame is the view itself, the answer is one of its events, so a waiting
+        // obligation that has seen `n` of them can no longer be answered in time.
+        close(apply_e(if every { "$within-view" } else { "$within" }, vec![waiting, elapsed, frame.1.clone()], span), &typed)
     }
 
     /// A deadline counted in the promiser's own events (decided 2026-12-18, cold review Q3):
