@@ -349,7 +349,8 @@ fn rests_on_budget(l: &Ledger, claim: &str) -> bool {
 fn a_budget_is_stated_wherever_it_narrows_the_run_and_never_on_a_failure() {
     // `fast` has no budget: nothing says one.
     let plain = short(4);
-    assert!(!plain.human().contains("budget"), "{}", plain.human());
+    // (The search's own memory and time budgets, O1 2026-12-21, are another sense: a run's budget is per provider action.)
+    assert!(!plain.human().contains("a budget (part of the scope") && !plain.human().contains("at most, per run"), "{}", plain.human());
     // One crash of the desk's host per run, asked for by name: the scope line, what the whole
     // run rests on and every verdict of the search that is not a failure say so.
     let l = short_with(4, |s| s.budget = allium_explore::budget::Asked::parse_flag("desk-machine.crashes=1").unwrap());

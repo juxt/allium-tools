@@ -144,7 +144,7 @@ fn the_ledger_names_the_scope_on_every_line() {
         }
     }
     let human = l.human();
-    assert!(human.contains("  asked for with: `--scope quick --steps 3`, the same as `--size 1 --size Account=2 --size Transfer=1 --numbers 1 --steps 3 --state-cap 200000`"), "{human}");
+    assert!(human.contains("  asked for with: `--scope quick --steps 3`, the same as `--size 1 --size Account=2 --size Transfer=1 --numbers 1 --steps 3`"), "{human}");
     // The extension's check states its own sizes.
     assert!(human.contains("checked on VolatileStore's own model alone, within scope `quick` (every instance up to 2 Slot, 2 Value;"), "{human}");
 }
