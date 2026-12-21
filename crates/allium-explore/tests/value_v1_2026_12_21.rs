@@ -125,12 +125,18 @@ fn v1_c_domestic_data_is_sent_abroad() {
 #[test]
 #[ignore]
 fn v1_d_k1_in_fourteen_s_trail() {
-    let scope = Scope { state_cap: 300_000_000, jobs: Some(6), time_cap: std::time::Duration::from_secs(2000), ..Scope::default() };
+    // The sizes as the command line gives them without a named scope (`--size Entry=2 --size
+    // Rack=3 --size Site=1 --steps 16`): a named scope sizes `Rack` before `--size` applies.
+    let scope = Scope {
+        state_cap: 300_000_000,
+        jobs: Some(6),
+        time_cap: std::time::Duration::from_secs(2000),
+        sizes: [("Entry".to_string(), 2), ("Rack".to_string(), 3), ("Site".to_string(), 1)].into_iter().collect(),
+        steps: 16,
+        ..Scope::default()
+    };
     let options = Options { scope, imports: Some(loaded()), no_recheck: true, ..Options::default() };
-    let mut req = Request::default();
-    req.overrides.sizes = vec![("Entry".into(), 2), ("Rack".into(), 3), ("Site".into(), 1)];
-    req.overrides.steps = Some(16);
-    let l = run_with(&fixture("d-trail-three-racks.allium"), &options, &req).unwrap_or_else(|e| panic!("{}", e.join("\n")));
+    let l = run_with(&fixture("d-trail-three-racks.allium"), &options, &Request::default()).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     assert_eq!(word_and_steps(&l, "acknowledged-never-skipped"), (Word::Fails, Some(15)), "{}", l.human());
     assert_eq!(word_and_steps(&l, "acknowledged-kept").0, Word::NoViolationWithin, "{}", l.human());
 }
