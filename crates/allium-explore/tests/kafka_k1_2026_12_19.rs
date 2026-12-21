@@ -38,6 +38,10 @@ fn ledger(src: &str, steps: Option<u32>) -> Result<Ledger, Vec<String>> {
         req.overrides.steps = Some(n);
         req.asked.push(format!("--steps {n}"));
     }
+    if let Some(n) = std::env::var("K1_RACKS").ok().and_then(|v| v.parse().ok()) {
+        req.overrides.sizes.push(("Rack".into(), n));
+        req.asked.push(format!("--size Rack={n}"));
+    }
     run_with(src, &options, &req)
 }
 

@@ -276,6 +276,57 @@ pub(crate) struct Choice {
     pub(crate) args: Vec<V>,
     /// `Π s. guard1 -> ... -> fires cfg label s after`.
     pub(crate) rest: Clo,
+    /// Whether this choice fails at the same guard condition in every state: its first conditions read no state, and
+    /// one of them is false under these settings and values (a power cut's "these two racks are one", 2026-12-21).
+    /// Worked out at the choice's first firing.
+    pub(crate) fixed: std::cell::OnceCell<Option<u16>>,
+}
+
+/// Does `c` read slot `at` of its frame?
+fn reads_slot(c: &Code, at: u32) -> bool {
+    match c {
+        Code::Var(i) => *i == at,
+        Code::Const(_) | Code::Sort(_) | Code::Lit(_) => false,
+        Code::App(f, args) => reads_slot(f, at) || args.iter().any(|a| reads_slot(a, at)),
+        Code::Lam(f) => f.captures.contains(&at),
+        Code::Pi(d, f) => reads_slot(d, at) || f.captures.contains(&at),
+        Code::Proj { major, rest, general, .. } => reads_slot(major, at) || rest.iter().any(|a| reads_slot(a, at)) || reads_slot(general, at),
+        Code::Native { args, .. } => args.iter().any(|a| reads_slot(a, at)),
+    }
+}
+
+/// The guard condition `c` fails at in every state, if its conditions up to that one read no state: then the state
+/// `s` stands for any. `None` where a condition before the failing one reads the state, or none fails.
+fn fixed_failure(mach: &mut Machine, c: &Choice, n_hyps: usize, s: &V) -> R<Option<u16>> {
+    let mut fun = c.rest.fun.clone();
+    // The state is the rule's argument: slot 0 of its body's frame; under each guard, where that body captured it.
+    let mut state_slot = Some(0u32);
+    let mut t = mach.inst(&c.rest, s.clone());
+    for h in 0..n_hyps {
+        let Code::Pi(d, f) = &*fun.body else { return Ok(None) };
+        if state_slot.is_some_and(|at| reads_slot(d, at)) {
+            return Ok(None);
+        }
+        let V::Pi(dom, clo) = t else { return Ok(None) };
+        if !mach.decide(&dom)? {
+            return Ok(Some(h as u16));
+        }
+        state_slot = state_slot.and_then(|at| f.captures.iter().position(|x| *x == at).map(|i| (f.arity + i) as u32));
+        let f = f.clone();
+        t = mach.inst(&clo, V::Proof);
+        fun = f;
+    }
+    Ok(None)
+}
+
+/// Where `c` fails in every state, worked out once from `s`.
+pub(crate) fn fixed(mach: &mut Machine, c: &Choice, n_hyps: usize, s: &V) -> R<Option<u16>> {
+    if let Some(f) = c.fixed.get() {
+        return Ok(*f);
+    }
+    let f = fixed_failure(mach, c, n_hyps, s)?;
+    let _ = c.fixed.set(f);
+    Ok(f)
 }
 
 /// Every choice for a step under settings `cfg`.
@@ -303,7 +354,7 @@ pub(crate) fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_p
         let mut all = Vec::with_capacity(args.len() + 1);
         all.push(cfg.clone());
         all.extend(args);
-        out.push(Choice { params_data, args: all, rest });
+        out.push(Choice { params_data, args: all, rest, fixed: std::cell::OnceCell::new() });
     }
     Ok(out)
 }
@@ -313,6 +364,10 @@ pub(crate) fn choices(mach: &mut Machine, code: &Rc<Code>, n_choices: usize, n_p
 pub(crate) fn firings(mach: &mut Machine, choices: &[Choice], n_hyps: usize, s: &V) -> R<Vec<Result<V, u16>>> {
     let mut out = Vec::with_capacity(choices.len());
     'each: for c in choices.iter() {
+        if let Some(h) = fixed(mach, c, n_hyps, s)? {
+            out.push(Err(h));
+            continue;
+        }
         let mut t = mach.inst(&c.rest, s.clone());
         for h in 0..n_hyps {
             let V::Pi(dom, clo) = t else { return Err("a step with fewer guard conditions than expected".into()) };

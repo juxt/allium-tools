@@ -5191,10 +5191,17 @@ impl<'a> Design<'a> {
                 };
                 let role = StepRole::Provider(ProviderAction { binding: field.clone(), provider: "PowerCuts".into(), action: "cuts".into() });
                 let several = combos.len() > 1;
+                // What is fixed for an instance and a choice comes first: which racks are one, and how the machines
+                // go down. A combination that cannot apply then fails before reading the state, and the explorer
+                // refuses it once rather than in every state (2026-12-21, the rack fix's cost).
+                let fixed: Vec<Expr> = on.iter().filter_map(|(_, r)| r.as_ref()).flat_map(|re| [bin(BinaryOp::Eq, re.clone(), rack_e.clone()), bin(BinaryOp::NotEq, re.clone(), rack_e.clone())]).collect();
                 for mut p in combos {
                     // Every machine on the rack crashes `lost-power`.
                     let lost = if self.lib_ctor_clash.iter().any(|c| c == "lost-power") { "lost-power'lib" } else { "lost-power" };
-                    p.guards.push(bin(BinaryOp::Eq, name_e("how", span), name_e(lost, span)));
+                    let (mut first, rest): (Vec<Expr>, Vec<Expr>) = p.guards.drain(..).partition(|g| fixed.contains(g));
+                    first.push(bin(BinaryOp::Eq, name_e("how", span), name_e(lost, span)));
+                    first.extend(rest);
+                    p.guards = first;
                     p.params = vec![Param { name: nm("how", span), ty: None }];
                     p.parts.insert(field.clone());
                     let name = step_name(&format!("{field}.cuts-{rack}"), &p, several);

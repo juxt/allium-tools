@@ -377,6 +377,11 @@ fn row_after(row: &[u32], deps: &[u32], atoms: &[u32]) -> Row {
 #[allow(clippy::too_many_arguments)]
 fn fire_remembered(memo: &mut Memo, mach: &mut Machine, codec: &mut Codec, si: usize, choices: &[Choice], n_hyps: usize, row: &[u32], dec: &mut Decoded, out: &mut Vec<Result<Post, u16>>) -> R<()> {
     for ci in 0..choices.len() {
+        // A choice that fails at the same condition in every state, once known.
+        if let Some(Some(h)) = choices[ci].fixed.get() {
+            out.push(Err(*h));
+            continue;
+        }
         // Run directly: the memo is off for this step, or this is the choice's first firing.
         if memo.step_off[si] || !std::mem::replace(&mut memo.fired[si][ci], true) {
             memo.stats.step_direct += 1;
