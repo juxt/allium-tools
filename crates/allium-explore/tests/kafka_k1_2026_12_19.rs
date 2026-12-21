@@ -71,9 +71,13 @@ fn a_power_cut_on_the_last_broker_in_sync_loses_an_acknowledged_record() {
     assert_eq!(word_and_steps(&calm, "acknowledged-kept").0, Word::NoViolationWithin, "{}", calm.human());
     let cut = ledger(&SPEC.replace("world    := steady", "world    := steady |> rack-a-loses-power"), None).unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let h = cut.human();
-    assert_eq!(word_and_steps(&cut, "acknowledged-never-skipped"), (Word::Fails, Some(13)), "{h}");
+    // Racks compared by value (2026-12-21): the three racks are givens, so one instance has them as one rack, and
+    // there one cut takes all three brokers, at 11 steps. The 13-step run of K1 proper, with `b1` the last in sync
+    // on a rack of its own, is no longer the shortest.
+    assert_eq!(word_and_steps(&cut, "acknowledged-never-skipped"), (Word::Fails, Some(11)), "{h}");
+    assert!(h.contains("rack-a = r1; rack-b = r1; rack-c = r1"), "{h}");
     assert_eq!(word_and_steps(&cut, "acknowledged-kept").0, Word::NoViolationWithin, "{h}");
     let run = h.split("in short:").filter_map(|r| r.lines().next()).find(|r| r.contains("power.cuts-rack-a") && r.contains("kafka.hands")).unwrap_or_else(|| panic!("{h}"));
     let at = |s: &str| run.find(s).unwrap_or_else(|| panic!("no `{s}` in {run}"));
-    assert!(at("kafka.commits") < at("power.cuts-rack-a / rack-a loses power") && at("power.cuts-rack-a") < at("b1.recovers") && at("b1.recovers") < at("kafka.catches-up") && at("kafka.catches-up") < at("kafka.hands"), "{run}");
+    assert!(at("kafka.commits") < at("power.cuts-rack-a / rack-a loses power") && at("power.cuts-rack-a") < at(".recovers") && at(".recovers") < at("kafka.catches-up") && at("kafka.catches-up") < at("kafka.hands"), "{run}");
 }
