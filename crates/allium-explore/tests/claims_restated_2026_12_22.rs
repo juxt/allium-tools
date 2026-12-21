@@ -14,11 +14,22 @@ use std::path::{Path, PathBuf};
 const TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const PKG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../allium-pkg/tests/fixtures");
 
+/// A library set: a folder of the package fixtures, `@gallery` (the teaching gallery's own), or a list of single
+/// libraries `set:name+set:name`.
 fn loaded(set: &str) -> Loaded {
-    let dir = Path::new(PKG).join(set);
+    let (dir, only): (PathBuf, Option<Vec<(String, String)>>) = if set == "@gallery" {
+        (Path::new(TESTS).join("gallery-2026-12-19/libraries"), None)
+    } else if set.contains(':') {
+        (PathBuf::from(PKG), Some(set.split('+').map(|x| { let (a, b) = x.split_once(':').unwrap(); (a.to_string(), b.to_string()) }).collect()))
+    } else {
+        (Path::new(PKG).join(set), None)
+    };
     let mut libraries = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let d = entry.unwrap().path();
+    let entries: Vec<PathBuf> = match &only {
+        Some(list) => list.iter().map(|(a, b)| dir.join(a).join(b)).collect(),
+        None => std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect(),
+    };
+    for d in entries {
         let name = d.file_name().unwrap().to_string_lossy().to_string();
         let Ok(manifest) = std::fs::read_to_string(d.join("allium.library")) else { continue };
         let m = LibraryManifest::parse("allium.library", &manifest).unwrap();
@@ -48,17 +59,19 @@ struct Pair {
     libraries: &'static [&'static str],
     library_set: &'static str,
     scope: Option<&'static str>,
+    /// Read as before the rule that a library model with a `todo` is an error (race 01, 2026-12-13), in one cell.
+    before_todo: Option<(&'static str, &'static str)>,
 }
 
 fn pair(name: &str) -> Pair {
     match name {
-        "04" => Pair { old: "2026-12-19/04-world.allium", new: "2026-12-22/04-world.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: Some("fast") },
-        "14" => Pair { old: "2026-12-20/data-sovereignty.allium", new: "2026-12-22/data-sovereignty.allium", imports: Some("library-2026-12-20"), libraries: &[], library_set: "", scope: Some("fast") },
-        "01" => Pair { old: "race-gallery/01-lost-update.allium", new: "2026-12-22/01-lost-update.allium", imports: None, libraries: &["log", "store", "kafka-3-7-1", "queue"], library_set: "library-2026-12-12-evening", scope: None },
-        "fan-out" => Pair { old: "2026-12-19/fan-out-world.allium", new: "2026-12-22/fan-out-world.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: Some("small") },
-        "fan-out-acks" => Pair { old: "2026-12-19/fan-out-acks.allium", new: "2026-12-22/fan-out-acks.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: Some("small") },
-        "12-bug" => Pair { old: "gallery-2026-12-19/12-fan-out/bug.allium", new: "2026-12-22/gallery-12-fan-out/bug.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: None },
-        "12-fixed" => Pair { old: "gallery-2026-12-19/12-fan-out/fixed.allium", new: "2026-12-22/gallery-12-fan-out/fixed.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: None },
+        "04" => Pair { old: "2026-12-19/04-world.allium", new: "2026-12-22/04-world.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: Some("fast"), before_todo: None },
+        "14" => Pair { old: "2026-12-20/data-sovereignty.allium", new: "2026-12-22/data-sovereignty.allium", imports: Some("library-2026-12-20"), libraries: &[], library_set: "", scope: Some("fast"), before_todo: None },
+        "01" => Pair { old: "race-gallery/01-lost-update.allium", new: "2026-12-22/01-lost-update.allium", imports: None, libraries: &["log", "store", "kafka-3-7-1", "queue"], library_set: "library-2026-12-12-evening", scope: Some("two-tellers"), before_todo: Some(("db", "ReadCommittedStore(requests := requests, replies := replies, changes := postings)")) },
+        "fan-out" => Pair { old: "2026-12-19/fan-out-world.allium", new: "2026-12-22/fan-out-world.allium", imports: Some("library-2026-12-19-world"), libraries: &[], library_set: "", scope: Some("small"), before_todo: None },
+        "fan-out-acks" => Pair { old: "2026-12-19/fan-out-acks.allium", new: "2026-12-22/fan-out-acks.allium", imports: Some("library-2026-12-18-queues:connection+library-2026-12-18:network"), libraries: &[], library_set: "", scope: Some("small"), before_todo: None },
+        "12-bug" => Pair { old: "gallery-2026-12-19/12-fan-out/bug.allium", new: "2026-12-22/gallery-12-fan-out/bug.allium", imports: Some("@gallery"), libraries: &[], library_set: "", scope: Some("small"), before_todo: None },
+        "12-fixed" => Pair { old: "gallery-2026-12-19/12-fan-out/fixed.allium", new: "2026-12-22/gallery-12-fan-out/fixed.allium", imports: Some("@gallery"), libraries: &[], library_set: "", scope: Some("small"), before_todo: None },
         _ => panic!("no pair {name}"),
     }
 }
@@ -70,7 +83,12 @@ fn run(p: &Pair, file: &str) -> Result<Ledger, Vec<String>> {
         Some(set) => Options { scope, imports: Some(loaded(set)), ..Options::default() },
         None => Options { scope, libraries: sources(p.library_set, p.libraries), ..Options::default() },
     };
-    run_with(&src, &options, &Request { scope: p.scope.map(String::from), ..Request::default() })
+    let mut req = Request { scope: p.scope.map(String::from), ..Request::default() };
+    if let Some((b, alt)) = p.before_todo {
+        allium_elab::compose::system::models_before_the_todo_rule();
+        req.cell = vec![(b.to_string(), alt.to_string())];
+    }
+    run_with(&src, &options, &req)
 }
 
 /// Each claim's verdict word and shortest failing run.
