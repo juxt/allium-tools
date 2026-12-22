@@ -199,14 +199,18 @@ fn fourteen_s_deadlines_on_the_clock_s_value_keep_every_other_verdict() {
 }
 
 /// Race 01's store promises progress only (B2): its two bounded claims, and their frame checks, become placeholders.
+/// Under B1 (2026-12-21) the bounded claims as they were fail again, as before D1: the frame is the store's replies,
+/// the answer is one of them, so two other replies first leave no room (4 and 5 steps).
 #[test]
 fn race_01_s_store_promises_progress_only() {
     let (a, b) = ledgers("01");
     let none = format!("{:?}", (Word::NoViolationWithin, None::<usize>));
-    let want: Vec<String> = ["answers-every-commit", "answers-every-commit: frame advances", "answers-every-read", "answers-every-read: frame advances"]
-        .iter()
-        .map(|c| format!("{c}: only before ({none})"))
-        .collect();
+    let want: Vec<String> = vec![
+        format!("answers-every-commit: only before ({:?})", (Word::Fails, Some(5usize))),
+        format!("answers-every-commit: frame advances: only before ({none})"),
+        format!("answers-every-read: only before ({:?})", (Word::Fails, Some(4usize))),
+        format!("answers-every-read: frame advances: only before ({none})"),
+    ];
     assert_eq!(diff(&a, &b), want, "{}", b.human());
 }
 
