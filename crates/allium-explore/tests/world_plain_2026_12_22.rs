@@ -53,3 +53,32 @@ fn an_assumption_a_world_meets_beside_one_component_is_shown_and_sized() {
     assert!(out.contains("the assumptions can all hold together: the assumption `limits-are-set`"), "{out}");
     assert!(out.contains("every instance up to 1 Account"), "{out}");
 }
+
+/// A value parameter of a component deployed by itself: the error says to hold the component in a
+/// composition that gives the value (2026-12-22).
+#[test]
+fn a_value_parameter_of_a_component_deployed_by_itself_says_what_to_write() {
+    let spec = "-- allium: 4
+component Counter(cap : Natural)
+  state c : Natural := 0
+
+  action up
+    () -> when c < cap
+          then c := c + 1
+          end
+  end
+end
+
+@[check small := 4]
+def production = Counter(cap := 1)
+";
+    let dir = std::env::temp_dir().join(format!("allium-world-plain-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("spec.allium");
+    std::fs::write(&file, spec).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_allium-explore")).arg(&file).args(["--scope", "small", "--no-cache"]).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("`cap` is a parameter of `Counter`") && err.contains("`counter = Counter(cap := ...)` inside `component System ... end`"), "{err}");
+}

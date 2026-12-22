@@ -49,3 +49,13 @@ fn a_library_component_keeping_its_contract_leads_with_nothing() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("a library's own check fails"), "{out}");
 }
+
+/// The claim names the component that satisfies the contract, not the composition holding it
+/// (2026-12-22).
+#[test]
+fn the_claim_names_the_component_that_satisfies_the_contract() {
+    let (_, out) = run("spec.allium", Some("libraries"));
+    assert!(out.contains("by: contract `Ledger`, which `Book` (here `book`) satisfies (public)"), "{out}");
+    assert!(out.contains("== guarantees of `Ledger`, a contract `Book` (here `book`) satisfies"), "{out}");
+    assert!(!out.contains("which `Bank` satisfies"), "{out}");
+}

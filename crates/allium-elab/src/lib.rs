@@ -354,7 +354,25 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
         return Err(errs);
     }
     world_into_component(&mut spec);
-    elaborate_with(&spec, None)
+    elaborate_with(&spec, None).map_err(|errs| errs.into_iter().map(|e| parameter_unbound(&spec, e)).collect())
+}
+
+/// "unknown name `cap`" where `cap` is a value parameter of the one component, deployed directly
+/// (`def production = Counter(cap := 1)`): nothing binds the parameter on this path, so the error
+/// says what to write instead (2026-12-22): hold the component in a composition that gives it.
+fn parameter_unbound(spec: &Spec, mut e: ElabError) -> ElabError {
+    let Some(x) = e.message.strip_prefix("unknown name `").and_then(|r| r.strip_suffix('`')) else { return e };
+    let comp = spec.items.iter().find_map(|i| match i {
+        Item::Component(c) if c.kind == allium_surface::ast::ComponentKind::Component => Some(c),
+        _ => None,
+    });
+    let Some(c) = comp.filter(|c| c.header().iter().any(|p| p.name.text == x)) else { return e };
+    let inst = c.name.text.to_lowercase();
+    e.message = format!(
+        "unknown name `{x}`: `{x}` is a parameter of `{c}`, and a component deployed by itself has nothing to give it a value. Hold `{c}` in a composition that gives it, with `{inst} = {c}({x} := ...)` inside `component System ... end`, and deploy that: `def production = System`",
+        c = c.name.text
+    );
+    e
 }
 
 /// The spec's world, written outside its one component (types, dimensions, entities, givens and

@@ -337,6 +337,10 @@ pub struct Basis {
     /// the component, the contract and the library (`ledger 3`, or the file it came from). A
     /// failure of one is a failure of the library's own check, which the run leads with.
     pub library_claims: Vec<LibraryClaim>,
+    /// Per guarantee of a contract a held component satisfies: the claim's name, the instance and
+    /// the component (2026-12-22: the report names the component that satisfies the contract, not
+    /// the composition holding it).
+    pub contract_claims: Vec<(String, String, String)>,
     /// Per step that draws (2026-12-13): the guard conditions (by position) that weigh a drawn
     /// value, `Drawn (probability d x)`, and the drawn parameter. The explorer reads the step's
     /// choices of those parameters as a probabilistic choice.

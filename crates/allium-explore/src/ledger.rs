@@ -2247,7 +2247,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
                     owner_text = format!("this team, added to {provider} version {version} (bound to `{binding}`)");
                 }
                 Some(ClaimOwner::Contract { contract: k }) => {
-                    owner_text = format!("contract `{k}`, which `{}` satisfies (public)", d.e.component);
+                    owner_text = format!("contract `{k}`, which {} satisfies (public)", satisfier(d, name));
                     contract = Some(k);
                 }
                 Some(ClaimOwner::Proof { proof }) => {
@@ -2580,7 +2580,7 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
             let l = &d.model.live[li];
             text = l.text.clone();
             (contract, owner_text, kind) = match &l.contract {
-                Some(k) if l.of_composition => (Some(k.clone()), format!("contract `{k}`, which `{}` satisfies (public)", d.e.component), "guarantee"),
+                Some(k) if l.of_composition => (Some(k.clone()), format!("contract `{k}`, which {} satisfies (public)", satisfier(d, name)), "guarantee"),
                 Some(k) => (None, format!("contract `{k}`, which the component `{}` satisfies", l.owner), "component promise"),
                 None => (None, format!("`{}` alone (private)", l.owner), "component promise"),
             };
@@ -3094,6 +3094,16 @@ fn wrap_lines(text: &str, width: usize) -> String {
 /// "library versions run: ...": every library reached through the spec's imports (directly or as
 /// one library uses another), with its version, and, where a library's manifest asks for a version
 /// of another library other than the one run, what it asks for. `None` where no import reached one.
+/// The component that satisfies the contract a claim comes from, in words: `Book` (here `book`)
+/// for a held instance, or the design's own component where it is the one that satisfies it
+/// (2026-12-22: before, always the composition, which holds the instance but satisfies nothing).
+fn satisfier(d: &Design, claim: &str) -> String {
+    match d.composition().and_then(|c| c.basis.contract_claims.iter().find(|(n, _, _)| n == claim)) {
+        Some((_, inst, comp)) if comp != &d.e.component => format!("`{comp}` (here `{inst}`)"),
+        _ => format!("`{}`", d.e.component),
+    }
+}
+
 /// `ledger 3`, or a library file's path `ledger.allium (library ledger, version 3)`, in words:
 /// `ledger` version 3.
 fn library_words(library: &str) -> String {
@@ -3841,7 +3851,16 @@ impl Ledger {
         for k in &contracts {
             let k = (*k).clone();
             groups.push((
-                format!("guarantees of `{k}`, a contract `{}` satisfies (public: what others may rely on)", self.component),
+                format!(
+                    "guarantees of `{k}`, a contract {} satisfies (public: what others may rely on)",
+                    // The satisfier as each claim's owner names it (2026-12-22: the component, not the
+                    // composition holding it).
+                    self.entries
+                        .iter()
+                        .filter(|e| e.contract.as_ref() == Some(&k))
+                        .find_map(|e| e.owner.strip_prefix(&format!("contract `{k}`, which ")).and_then(|r| r.strip_suffix(" satisfies (public)")).map(str::to_string))
+                        .unwrap_or_else(|| format!("`{}`", self.component))
+                ),
                 "guarantee",
                 Box::new(move |e: &ClaimEntry| e.contract.as_ref() == Some(&k)),
             ));

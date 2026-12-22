@@ -3739,6 +3739,7 @@ impl<'a> Design<'a> {
                     let from_library = self.lib.contracts.get(&k.name.text).is_some_and(|(_, i)| *i > 0);
                     let shared = from_library && users_all.iter().filter(|x| !Self::is_composite(self.instances[*x].comp) && self.instances[*x].comp.satisfies.iter().any(|t| t.name.text == k.name.text)).count() > 1;
                     let name = if taken || shared { format!("{u}.{}", c.name.text) } else { c.name.text.clone() };
+                    self.basis.contract_claims.push((name.clone(), u.clone(), inst.comp.name.text.clone()));
                     // A library's own component taking on a contract (E1, 2026-12-20): its failure
                     // is the library's own check failing at use.
                     if let Some((_, i)) = self.lib.providers.get(&inst.comp.name.text).copied().filter(|(_, i)| *i > 0) {
