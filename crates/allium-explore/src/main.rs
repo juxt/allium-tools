@@ -100,7 +100,9 @@ Inputs:
   --proofs FILE      a proof file; any number. Checked by the proof kernel on every run
   --proof-record FILE
                      the proof record: what automation used for each obligation of a `proof`
-                     that satisfies `Invariant` (default: SPEC.proofs, beside the spec). Each
+                     that satisfies `Invariant` (default: in the cache directory `.allium/` at the
+                     project root, or the spec's folder with no project; a SPEC.proofs beside the
+                     spec, from before, is moved there once). Each
                      run replays it first and reports any difference; it is written only to add
                      what is missing, or with --accept-proofs (provisional, 2026-12-12)
   --accept-proofs    where a recorded proof no longer replays, take the one automation finds
@@ -167,6 +169,39 @@ Exit status (checking a spec):
         memory = d.memory_budget >> 20,
         time_cap = d.time_cap.as_secs(),
     )
+}
+
+/// Where the proof record of `spec` lives (CLI5): `.allium/` at the project root (the nearest
+/// directory, from the spec's own upwards, holding `allium.project`) or, with no project, in the
+/// spec's folder; the record keeps the spec's path below that root, with `.proofs` added. The
+/// directory is made with a `.gitignore` that ignores everything in it. A `SPEC.proofs` (and its
+/// `.failed`) beside the spec, from before, is moved into it, and the move is said on stderr.
+fn cache_record_path(spec: &str) -> Result<String, String> {
+    use std::path::{Path, PathBuf};
+    let spec_path = Path::new(spec);
+    let abs = std::fs::canonicalize(spec_path).map_err(|e| format!("cannot read {spec}: {e}"))?;
+    let folder = abs.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let root = allium_pkg::find_project(&folder).unwrap_or_else(|| folder.clone());
+    let rel = abs.strip_prefix(&root).map(Path::to_path_buf).unwrap_or_else(|_| PathBuf::from(abs.file_name().unwrap_or_default()));
+    let cache = root.join(".allium");
+    let record = cache.join(format!("{}.proofs", rel.display()));
+    if let Some(dir) = record.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make the cache directory {}: {e}", dir.display()))?;
+    }
+    let ignore = cache.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "# Allium's cache of proof records and failed proof searches (decided 2026-12-21, CLI5).\n*\n")
+            .map_err(|e| format!("cannot write {}: {e}", ignore.display()))?;
+    }
+    for (old, new) in [(format!("{spec}.proofs"), record.clone()), (format!("{spec}.proofs.failed"), PathBuf::from(format!("{}.failed", record.display())))] {
+        let old_path = Path::new(&old);
+        if old_path.exists() && !new.exists() {
+            std::fs::rename(old_path, &new).or_else(|_| std::fs::copy(old_path, &new).map(|_| ()).and_then(|_| std::fs::remove_file(old_path)))
+                .map_err(|e| format!("cannot move {old} to {}: {e}", new.display()))?;
+            eprintln!("moved {old} to {} (proof records live in the cache directory now)", new.display());
+        }
+    }
+    Ok(record.display().to_string())
 }
 
 /// `a=x,b=F(p: q, r: s)` split at the commas outside parentheses.
@@ -762,7 +797,20 @@ fn main() -> ExitCode {
     if let Err(code) = read_imports(&spec, &src, project, cache, &mut opts) {
         return code;
     }
-    let record_path = record_path.unwrap_or_else(|| format!("{spec}.proofs"));
+    // The proof record and the failed searches live in a cache directory, `.allium/` at the project
+    // root (or the spec's folder where there is no project), ignored by git (decided 2026-12-21,
+    // CLI5). A record found beside the spec, where earlier runs kept it, is moved there once.
+    let record_path = match record_path {
+        Some(p) => p,
+        None if !keep_record => format!("{spec}.proofs"),
+        None => match cache_record_path(&spec) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     if keep_record {
         // The record's header names the spec it belongs to: its own file name without `.proofs`.
         let spec_name = std::path::Path::new(&record_path)

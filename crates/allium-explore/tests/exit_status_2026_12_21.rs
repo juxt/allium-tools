@@ -85,3 +85,30 @@ fn a_spec_that_cannot_be_read_exits_one_and_a_bad_command_line_two() {
     assert_eq!(status("component Broken\n  state\nend\n", &[]), 1);
     assert_eq!(status(&COUNTER.replace("LIMIT", "3"), &["--no-such-option"]), 2);
 }
+
+/// CLI5 (2026-12-21): proof records live in `.allium/` in the spec's folder (with no project),
+/// with a `.gitignore`; one beside the spec from before is moved there with a message; a run
+/// that reuses the failed searches is not clean, and `--no-cache` gives a clean run.
+#[test]
+fn proof_records_live_in_the_cache_directory() {
+    let dir = std::env::temp_dir().join(format!("allium-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("spec.allium");
+    // A claim no proof covers (it fails), so its failed proof search is stored and reused.
+    std::fs::write(&file, COUNTER.replace("LIMIT", "1")).unwrap();
+    std::fs::write(dir.join("spec.allium.proofs.failed"), "").unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_allium-explore")).arg(&file).args(args).args(["--scope", "small", "--no-recheck"]).output().unwrap();
+    let first = run(&[]);
+    assert!(String::from_utf8_lossy(&first.stderr).contains("moved"), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(!dir.join("spec.allium.proofs.failed").exists());
+    assert!(dir.join(".allium/spec.allium.proofs.failed").exists());
+    assert_eq!(std::fs::read_to_string(dir.join(".allium/.gitignore")).unwrap().lines().last(), Some("*"));
+    let second = String::from_utf8_lossy(&run(&[]).stdout).to_string();
+    let clean = String::from_utf8_lossy(&run(&["--no-cache"]).stdout).to_string();
+    assert!(clean.contains("\nclean: "), "{clean}");
+    // The rerun reuses the failed search the first run stored, and says it is not clean.
+    assert!(!std::fs::read_to_string(dir.join(".allium/spec.allium.proofs.failed")).unwrap().trim().is_empty());
+    assert!(second.contains("not clean"), "{second}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
