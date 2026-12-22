@@ -504,6 +504,10 @@ pub struct ExtensionCheck {
 #[derive(Clone, Debug)]
 pub struct Ledger {
     pub component: String,
+    /// The guarantees of contracts that a library's own component satisfies, where the spec holds
+    /// an instance of it (decided 2026-12-20, E1). One that fails is the library's own check
+    /// failing at use: the run leads with it.
+    pub library_claims: Vec<allium_elab::compose::LibraryClaim>,
     pub scope: String,
     /// The scope as command-line options (`--size 2 --numbers 1 --steps 6`), and whether it is
     /// the default.
@@ -2982,8 +2986,17 @@ fn assemble(designs: Vec<Design>, opts: &Options, mut tool: Vec<String>, timing:
         tool.push("none: every exploration ran to its bound, within the memory budget and the time budget".into());
     }
     let columns: Vec<String> = claim_names.iter().map(|(n, _)| n.clone()).collect();
+    let mut library_claims: Vec<allium_elab::compose::LibraryClaim> = Vec::new();
+    for d in &designs {
+        for x in d.composition().map(|c| c.basis.library_claims.clone()).unwrap_or_default() {
+            if !library_claims.contains(&x) {
+                library_claims.push(x);
+            }
+        }
+    }
     Ledger {
         component: d0.e.component.clone(),
+        library_claims,
         scope: scope_text,
         scope_options: opts.scope.options(),
         scope_is_default: opts.scope.same_bound(&Scope::default()),
@@ -3081,6 +3094,16 @@ fn wrap_lines(text: &str, width: usize) -> String {
 /// "library versions run: ...": every library reached through the spec's imports (directly or as
 /// one library uses another), with its version, and, where a library's manifest asks for a version
 /// of another library other than the one run, what it asks for. `None` where no import reached one.
+/// `ledger 3`, or a library file's path `ledger.allium (library ledger, version 3)`, in words:
+/// `ledger` version 3.
+fn library_words(library: &str) -> String {
+    let inner = library.split_once("(library ").and_then(|(_, r)| r.strip_suffix(')')).unwrap_or(library);
+    match inner.split_once(", version ").or_else(|| inner.rsplit_once(' ')) {
+        Some((n, v)) if v.chars().all(|c| c.is_ascii_digit()) => format!("`{n}` version {v}"),
+        _ => format!("`{inner}`"),
+    }
+}
+
 fn libraries_reached(libs: &[LibraryFile], loaded: Option<&allium_pkg::Loaded>) -> Option<String> {
     let loaded = loaded?;
     let reached: Vec<&allium_pkg::LoadedLibrary> = loaded
@@ -3723,7 +3746,10 @@ impl Ledger {
         let h = self.human();
         let Some(table) = h.find("\n== summary ==\n") else { return h };
         // The table ends at the first blank line after its header.
-        let body = table + "\n== summary ==\n\n".len();
+        // Past the lines a failing library check leads with (E1), written already wrapped.
+        let lead = self.library_failures();
+        let lead_len = if lead.is_empty() { 0 } else { lead.iter().map(|l| wrap_lines(l, 120).len() + 1).sum::<usize>() + 1 };
+        let body = table + "\n== summary ==\n\n".len() + lead_len;
         let Some(end_of_table) = h[body..].find("\n\n").map(|i| body + i + 1) else { return h };
         let Some(detail) = h.find("\n== full detail ==") else { return h };
         if detail < end_of_table {
@@ -4164,8 +4190,37 @@ impl Ledger {
         Vacuity::Vacuous
     }
 
+    /// The run's opening lines where a library's own check fails at use (decided 2026-12-20, E1):
+    /// each failing guarantee of a contract a library's own component satisfies, naming the
+    /// library and showing the run. The verdict words below are unchanged; the run exits as failed.
+    pub fn library_failures(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for x in &self.library_claims {
+            let Some(e) = self.entries.iter().find(|e| e.name == x.claim) else { continue };
+            for v in e.cells.iter().filter(|v| matches!(v.word, Word::Fails | Word::FailsLoop | Word::Refuted)) {
+                let cell = if self.cells.len() > 1 { format!(" (in the cell {})", v.cell.values().join(", ")) } else { String::new() };
+                let run = match &v.trace {
+                    Some(t) => format!(" in {} steps: {}", t.len, t.summary),
+                    None => String::new(),
+                };
+                out.push(format!(
+                    "a library's own check fails: library {}'s component `{}` (here `{}`) does not satisfy its contract `{}`: `{}` {}{cell}{run}. Every verdict that relies on `{}` rests on a contract the library's own component breaks (decided 2026-12-20, E1); the run is under `{}` in the detail",
+                    library_words(&x.library), x.component, x.instance, x.contract, x.claim, v.word.text(), x.contract, x.claim
+                ));
+            }
+        }
+        out
+    }
+
     fn summary(&self, o: &mut String) {
         let _ = writeln!(o, "\n== summary ==\n");
+        let lead = self.library_failures();
+        for l in &lead {
+            let _ = writeln!(o, "{}", wrap_lines(l, 120));
+        }
+        if !lead.is_empty() {
+            let _ = writeln!(o);
+        }
         let mut rows: Vec<[String; 3]> = vec![["claim".into(), "verdict".into(), "steps".into()]];
         for e in &self.entries {
             if e.cells.is_empty() {

@@ -263,6 +263,16 @@ pub enum Trailing {
     WithinNumbers(String),
 }
 
+/// A guarantee of a contract that a library's own component satisfies, held in a spec (E1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryClaim {
+    pub claim: String,
+    pub instance: String,
+    pub component: String,
+    pub contract: String,
+    pub library: String,
+}
+
 /// What the verdicts on one design rest on (PRIN-11): placeholders read as no effect (never as
 /// code), the providers' models, declared simplifications, and what the tool left out.
 #[derive(Clone, Debug, Default)]
@@ -322,6 +332,11 @@ pub struct Basis {
     /// Per contract a component satisfies: each parameter mapped to a published view, and whose
     /// events the view holds, in words (cold review H6), shown beside the contract's claims.
     pub view_owners: Vec<(String, String)>,
+    /// Per guarantee of a contract that a library's own component satisfies, where a spec holds
+    /// an instance of that component (decided 2026-12-20, E1): the claim's name, the instance,
+    /// the component, the contract and the library (`ledger 3`, or the file it came from). A
+    /// failure of one is a failure of the library's own check, which the run leads with.
+    pub library_claims: Vec<LibraryClaim>,
     /// Per step that draws (2026-12-13): the guard conditions (by position) that weigh a drawn
     /// value, `Drawn (probability d x)`, and the drawn parameter. The explorer reads the step's
     /// choices of those parameters as a probabilistic choice.

@@ -1,0 +1,23 @@
+-- allium: 4
+-- E1 (2026-12-20): a spec holding a library's own component, `Book`, which does not satisfy its contract `Ledger`.
+import ledger refer [Credit, Book]
+
+component Desk(cap : Natural)
+  state opened : Natural := 0
+
+  guarantee few-openings : opened <= 1
+  action open
+    () -> when opened < cap
+          then opened := opened + 1
+          end
+  end
+end
+
+component Bank
+  credits = queue(Credit, capacity := unbounded)
+  book = Book(out := credits)
+  desk = Desk(cap := 1)
+end
+
+@[check small := 4]
+def production = Bank
