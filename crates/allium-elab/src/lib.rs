@@ -71,7 +71,7 @@ pub use elab::{Note, NoteKind};
 pub use error::ElabError;
 pub use system::{GuaranteeInfo, Obligation};
 
-use allium_surface::ast::{Item, Spec, Span};
+use allium_surface::ast::{Item, Member, Spec, Span};
 use std::collections::HashMap;
 
 /// The kernel's logic library (`Eq`, `And`, `Or`, `Nat`, ...).
@@ -353,7 +353,40 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
     if !errs.is_empty() {
         return Err(errs);
     }
+    world_into_component(&mut spec);
     elaborate_with(&spec, None)
+}
+
+/// The spec's world, written outside its one component (types, dimensions, entities, givens and
+/// named assumptions), taken into the component as the composed forms take it (`compose::call`'s
+/// and `compose::system`'s world). Before 2026-12-22 a spec of one plain component lost them
+/// silently, so an assumption no world can meet (`assume impossible : Account |> all(a -> limit(a)
+/// > 2 and limit(a) < 1)`) was found to have a world, while the same assumption beside a
+/// composition was refused (gallery 01).
+fn world_into_component(spec: &mut Spec) {
+    let world: Vec<Member> = spec
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Member(m @ (Member::Type(_) | Member::Dimension(_) | Member::Entity(_) | Member::Given(_))) => Some(vec![m.clone()]),
+            Item::Member(Member::Claim(k)) if k.kind == allium_surface::ast::ClaimKind::Asserts && k.body.is_some() => Some(compose::assumption_given(k).into_iter().collect()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if world.is_empty() {
+        return;
+    }
+    for i in spec.items.iter_mut() {
+        if let Item::Component(c) = i {
+            if c.kind == allium_surface::ast::ComponentKind::Component {
+                let mut members = world.clone();
+                members.append(&mut c.members);
+                c.members = members;
+                return;
+            }
+        }
+    }
 }
 
 thread_local! {
