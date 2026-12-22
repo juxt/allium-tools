@@ -822,7 +822,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
         }
         files.extend(opts.libraries.iter().map(|l| (l.name.clone(), language_tag(&l.text))));
         if files.iter().any(|(_, t)| *t != Some(v)) {
-            eprintln!("{spec}: a spec and everything it imports share one language version (`-- allium: N` on each file's first line); these differ:");
+            eprintln!("{spec}: a spec and every library it is given share one language version (`-- allium: N` on each file's first line); these differ:");
             for (f, t) in &files {
                 eprintln!("  {}  {f}", t.map(|t| format!("allium {t}")).unwrap_or_else(|| "untagged".into()));
             }

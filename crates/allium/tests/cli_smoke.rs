@@ -147,6 +147,9 @@ fn plan_valid_spec_exits_zero_with_empty_diagnostics() {
 // a later refactor cannot silently regress the format an LLM consumer relies on.
 // ---------------------------------------------------------------------------
 
+// The September v4 checker no longer runs under `check`: a file tagged `-- allium: 4` is checked by
+// the v4 explorer (decided 2026-12-21, CLI1 and CLI6). Its diagnostics are still reported by
+// `analyse`, so the tests below that once ran `check` on September syntax run `analyse`.
 const V4_UNDECLARED: &str = "-- allium: 4\n\
     component C\n  observable state x : Number\n  invariant i means y >= 0\nend\n";
 
@@ -171,7 +174,7 @@ fn one_diag(stdout: &str) -> serde_json::Value {
 #[test]
 fn v4_check_diagnostic_uses_unified_shape() {
     let spec = SpecFile::new("v4-undeclared", V4_UNDECLARED);
-    let out = allium().arg("check").arg(spec.arg()).output().expect("spawn allium");
+    let out = allium().arg("analyse").arg(spec.arg()).output().expect("spawn allium");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let d = one_diag(&stdout);
     assert_eq!(d["code"], "undeclared-name", "stable code expected: {stdout}");
@@ -217,7 +220,7 @@ fn v4_contradiction_carries_code_fix_and_keeps_gate_keyword() {
 #[test]
 fn v4_identical_diagnostics_are_deduplicated() {
     let spec = SpecFile::new("v4-dup", V4_DUP);
-    let out = allium().arg("check").arg(spec.arg()).output().expect("spawn allium");
+    let out = allium().arg("analyse").arg(spec.arg()).output().expect("spawn allium");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     let diags = json["diagnostics"].as_array().expect("diagnostics array");
@@ -247,8 +250,8 @@ fn diags_of(command: &str, name: &str, src: &str) -> Vec<serde_json::Value> {
 fn no_diagnostic_appears_more_than_once() {
     // exact-duplicate guard across several specs: no two diagnostics share (code, message, location).
     for (name, src, cmd) in [
-        ("nodup-dup", V4_DUP, "check"),
-        ("nodup-undecl", V4_UNDECLARED, "check"),
+        ("nodup-dup", V4_DUP, "analyse"),
+        ("nodup-undecl", V4_UNDECLARED, "analyse"),
         ("nodup-contra", V4_CONTRADICTION, "analyse"),
     ] {
         let ds = diags_of(cmd, name, src);
@@ -266,9 +269,9 @@ fn no_diagnostic_appears_more_than_once() {
 fn every_warning_carries_a_code() {
     // regression guard for the "warnings without a code" gap: no warning may have a null/absent code.
     for (name, src, cmd) in [
-        ("codes-dup", V4_DUP, "check"),
-        ("codes-undecl", V4_UNDECLARED, "check"),
-        ("codes-entity", V4_UNDECLARED_ENTITY, "check"),
+        ("codes-dup", V4_DUP, "analyse"),
+        ("codes-undecl", V4_UNDECLARED, "analyse"),
+        ("codes-entity", V4_UNDECLARED_ENTITY, "analyse"),
         ("codes-contra", V4_CONTRADICTION, "analyse"),
     ] {
         for d in diags_of(cmd, name, src) {
@@ -306,7 +309,7 @@ fn same_kind_warnings_get_distinct_locations() {
 
 #[test]
 fn location_is_a_file_line_col_string_everywhere() {
-    for (name, src, cmd) in [("loc-undecl", V4_UNDECLARED, "check"), ("loc-contra", V4_CONTRADICTION, "analyse")] {
+    for (name, src, cmd) in [("loc-undecl", V4_UNDECLARED, "analyse"), ("loc-contra", V4_CONTRADICTION, "analyse")] {
         for d in diags_of(cmd, name, src) {
             let loc = d["location"].as_str().unwrap_or_else(|| panic!("location must be a string in `{name}`: {d}"));
             let (_, line, col) = split_location(loc);
@@ -318,7 +321,7 @@ fn location_is_a_file_line_col_string_everywhere() {
 #[test]
 fn v4_messages_have_no_em_dashes() {
     for (tag, src, cmd) in [
-        ("undeclared", V4_UNDECLARED, "check"),
+        ("undeclared", V4_UNDECLARED, "analyse"),
         ("contradiction", V4_CONTRADICTION, "analyse"),
     ] {
         let spec = SpecFile::new(&format!("v4-emdash-{tag}"), src);
@@ -343,7 +346,7 @@ const V4_MALFORMED: &str = "-- allium: 4\n\
 #[test]
 fn v4_malformed_predicate_is_not_silently_accepted() {
     let spec = SpecFile::new("v4-malformed", V4_MALFORMED);
-    let out = allium().arg("check").arg(spec.arg()).output().expect("spawn allium");
+    let out = allium().arg("analyse").arg(spec.arg()).output().expect("spawn allium");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     let diags = json["diagnostics"].as_array().expect("diagnostics array");
@@ -361,7 +364,7 @@ const V4_UNDECLARED_ENTITY: &str = "-- allium: 4\n\
 #[test]
 fn v4_undeclared_entity_sort_is_flagged() {
     let spec = SpecFile::new("v4-undeclared-entity", V4_UNDECLARED_ENTITY);
-    let out = allium().arg("check").arg(spec.arg()).output().expect("spawn allium");
+    let out = allium().arg("analyse").arg(spec.arg()).output().expect("spawn allium");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid JSON");
     assert!(
@@ -440,13 +443,13 @@ const V4_CLEAN: &str = "-- allium: 4\ncomponent C\n  observable state n : Number
 #[test]
 fn v4_exit_code_gates_on_warnings_not_advisories() {
     // A clean spec whose only output is info + coverage exits 0, on both commands.
-    for command in ["check", "analyse"] {
+    for command in ["analyse"] {
         let spec = SpecFile::new(&format!("v4-clean-{command}"), V4_CLEAN);
         let out = allium().arg(command).arg(spec.arg()).output().expect("spawn allium");
         assert!(out.status.success(), "{command} on a clean spec (advisories/coverage only) should exit 0: {:?}", out.status);
     }
     // A spec with a warning (undeclared name) fails, on both commands.
-    for command in ["check", "analyse"] {
+    for command in ["analyse"] {
         let spec = SpecFile::new(&format!("v4-warn-{command}"), V4_UNDECLARED);
         let out = allium().arg(command).arg(spec.arg()).output().expect("spawn allium");
         assert_eq!(out.status.code(), Some(1), "{command} on a spec with a warning should exit 1");
