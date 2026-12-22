@@ -356,6 +356,20 @@ pub fn elaborate(spec: &Spec) -> Result<Elaborated, Vec<ElabError>> {
     elaborate_with(&spec, None)
 }
 
+thread_local! {
+    /// Elaborate without the proof obligations (decided 2026-12-21, CLI2: the save hook runs only
+    /// parsing and type checking): set by [`without_obligations`].
+    static NO_OBLIGATIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with every elaboration in it leaving out the proof obligations, which only a proof needs
+/// (the save hook's elaborate-only run, CLI2). What is elaborated is otherwise the same.
+pub fn without_obligations<R>(f: impl FnOnce() -> R) -> R {
+    let before = NO_OBLIGATIONS.with(|c| c.replace(true));
+    let r = f();
+    NO_OBLIGATIONS.with(|c| c.set(before));
+    r
+}
 fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<Elaborated, Vec<ElabError>> {
     let comps: Vec<_> = spec
         .items
@@ -406,7 +420,7 @@ fn elaborate_with(spec: &Spec, info: Option<&compose::Composition>) -> Result<El
     // Proof first: for each claim about a log, the stronger claims the tool proves it through.
     let (stronger, routes) = el.pending_claims(&claims);
     let all_claims: Vec<ClaimInfo> = claims.iter().cloned().chain(stronger).collect();
-    let (obligations, guarantees) = el.obligations(&actions, &env, &all_claims);
+    let (obligations, guarantees) = if NO_OBLIGATIONS.with(|c| c.get()) { (Vec::new(), Vec::new()) } else { el.obligations(&actions, &env, &all_claims) };
     if !el.errors.is_empty() {
         return Err(el.errors);
     }

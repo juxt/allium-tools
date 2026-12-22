@@ -110,6 +110,9 @@ Inputs:
                      report any difference (provisional, 2026-12-16)
   --no-proof-record  keep no proof record
   --no-cache         read and write no stored proof-search failures (every search runs)
+  --elaborate-only   parse, type check and elaborate the spec with its libraries, and show that a
+                     world exists within the scope; no proof or search (what the save hook runs,
+                     CLI2). Exit 0, or 1 with the errors
   --nominal-data-types  treat a plain data type from two libraries as two types, as before
                      2026-12-19 (structural matching off; each match it would rely on is listed)
   --project DIR      the project whose allium.lock provides the spec's imports (default: the
@@ -576,6 +579,7 @@ fn main() -> ExitCode {
     let mut record_path: Option<String> = None;
     let mut keep_record = true;
     let mut no_cache = false;
+    let mut elaborate_only = false;
     let mut nominal = false;
     let mut accept = false;
     let mut recheck = false;
@@ -632,6 +636,7 @@ fn main() -> ExitCode {
             // Leave out the re-check of each claim without each assumption (R1), for runs that
             // measure the search alone.
             "--no-recheck" => opts.no_recheck = true,
+            "--elaborate-only" => elaborate_only = true,
             "--library" => {
                 let Some(p) = value() else { return usage() };
                 let path = std::path::Path::new(&p);
@@ -802,7 +807,7 @@ fn main() -> ExitCode {
     // CLI5). A record found beside the spec, where earlier runs kept it, is moved there once.
     let record_path = match record_path {
         Some(p) => p,
-        None if !keep_record => format!("{spec}.proofs"),
+        None if !keep_record || elaborate_only => format!("{spec}.proofs"),
         None => match cache_record_path(&spec) {
             Ok(p) => p,
             Err(e) => {
@@ -837,6 +842,26 @@ fn main() -> ExitCode {
         },
         ..Default::default()
     };
+    // CLI2 (2026-12-21): what the save hook runs. Parse, types, composition, and a world that can
+    // exist; no proof, no search, no record.
+    if elaborate_only {
+        return match allium_explore::ledger::elaborate_only(&src, &opts, &req) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(errs) => {
+                for e in errs {
+                    if e.starts_with(|c: char| c.is_ascii_digit()) {
+                        eprintln!("{spec}:{e}");
+                    } else {
+                        eprintln!("{spec}: {e}");
+                    }
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
     let ran = if nominal { allium_explore::imports::with_nominal_data_types(|| run_with_engine(&src, &opts, &req, &engine)) } else { run_with_engine(&src, &opts, &req, &engine) };
     match ran {
         Ok(ledger) => {

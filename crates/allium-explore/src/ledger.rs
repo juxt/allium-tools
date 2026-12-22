@@ -1024,6 +1024,38 @@ pub fn run_with(src: &str, opts: &Options, req: &Request) -> Result<Ledger, Vec<
 }
 
 /// [`run_with`], with the proof engine run as `engine` says (tracing it, for developers).
+/// What the save hook runs (decided 2026-12-21, CLI2): parse, type check and elaborate the spec
+/// with its libraries, and show that a world exists within the scope (an instance satisfying the
+/// spec's assumptions), without proofs or a search. The text says what was done and how long it
+/// took; an error is the same as a full run's.
+pub fn elaborate_only(src: &str, opts: &Options, req: &Request) -> Result<String, Vec<String>> {
+    let t0 = Instant::now();
+    let Front { spec, libs, built, .. } = allium_elab::without_obligations(|| front(src, opts, req))?;
+    let mut opts = opts.clone();
+    choose_scope(&spec, &libs, &built[0].2, &mut opts.scope, req)?;
+    let elaborated = t0.elapsed();
+    let t1 = Instant::now();
+    let mut lines = Vec::new();
+    let mut errs = Vec::new();
+    for (choice, _, model) in &built {
+        let tag = if choice.is_empty() { String::new() } else { format!(" ({})", choice.iter().map(|(b, p)| format!("{b} = {p}")).collect::<Vec<_>>().join(", ")) };
+        let mut mach = crate::exec::Machine::new(&model.prog, opts.scope.numbers);
+        let (insts, census) = crate::instance::instances(model, &mut mach, &opts.scope);
+        if !census.errors.is_empty() {
+            errs.extend(census.errors.iter().map(|e| format!("cannot read the scope's instances{tag}: {e}")));
+        } else if insts.is_empty() {
+            errs.push(format!("the assumptions cannot all hold together{tag}: no world within the scope ({}) satisfies them", opts.scope.options().join(" ")));
+        } else {
+            lines.push(format!("a world exists{tag}: {} instance(s) within the scope satisfy the spec's assumptions; {} claim(s), {} step(s)", insts.len(), model.claims.len(), model.steps.len()));
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    lines.push(format!("elaborated in {} ms (parse, types, composition), the world shown in {} ms; no proof or search was run (`allium-explore SPEC` checks it)", elaborated.as_millis(), t1.elapsed().as_millis()));
+    Ok(lines.join("\n") + "\n")
+}
+
 pub fn run_with_engine(src: &str, opts: &Options, req: &Request, engine: &allium_elab::engine::EngineSettings) -> Result<Ledger, Vec<String>> {
     let given = opts;
     let Front { spec, libs, mut tool, structural, elaborating, built } = front(src, opts, req)?;

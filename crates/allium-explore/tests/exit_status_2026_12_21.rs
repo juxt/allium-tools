@@ -112,3 +112,48 @@ fn proof_records_live_in_the_cache_directory() {
     assert!(second.contains("not clean"), "{second}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// CLI2 (2026-12-21): `--elaborate-only` parses, type checks, elaborates and shows a world exists,
+/// with no proof, search or cache: it exits 0 on a spec whose claim fails (nothing is checked),
+/// and 1 where no world can exist.
+#[test]
+fn elaborate_only_checks_the_spec_and_not_its_claims() {
+    let dir = std::env::temp_dir().join(format!("allium-elab-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("spec.allium");
+    std::fs::write(&file, COUNTER.replace("LIMIT", "1")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_allium-explore")).arg(&file).args(["--scope", "small", "--elaborate-only"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("a world exists") && text.contains("no proof or search was run"), "{text}");
+    assert!(!dir.join(".allium").exists());
+    // Gallery pair 01's bug: no account can exist.
+    let impossible = "entity Account
+given limit(a : Account) : Natural
+assume limits-are-set : Account |> all(a -> limit(a) > 2 and limit(a) < 1)
+
+component Teller(cap : Natural)
+  state served : Natural := 0
+
+  action serve
+    () -> when served < cap
+          then served := served + 1
+          end
+  end
+
+  guarantee within-cap : served <= cap
+end
+
+component Branch(cap : Natural)
+  teller = Teller(cap := cap)
+end
+
+@[check small := 4]
+def production = Branch(cap := 2)
+";
+    std::fs::write(&file, impossible).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_allium-explore")).arg(&file).args(["--scope", "small", "--elaborate-only"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
