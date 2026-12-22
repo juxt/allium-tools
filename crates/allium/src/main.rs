@@ -37,6 +37,14 @@ const CHECK_HELP: &str = "\
 allium check - validate spec files and report structural diagnostics
 
 Usage: allium check [--min-severity <level>] [-q] <path>...
+       allium check SPEC [options]     (a spec of language version 4)
+
+A spec whose first line is `-- allium: 4` is checked by the v4 explorer: every
+verdict, proved, explored or trusted, with the explorer's options and exit
+status (`allium-explore --help` lists them; 0 nothing fails or is unknown,
+1 the spec cannot be read, 2 the command line, 3 a claim fails, 4 unknown
+within the scope). Every file it imports must say `-- allium: 4` too. The
+rest of this text is about files of versions 1 to 3, and untagged files.
 
 Each <path> is a .allium file or a directory. Directories are searched
 recursively for .allium files. Outputs JSON with a diagnostics array
@@ -627,6 +635,18 @@ fn run_multi_file(
         return ExitCode::from(2);
     }
 
+    // `check` of language version 4 is the explorer's, one spec at a time (CLI1, CLI6); the
+    // September v4 checker no longer runs under `check` (CLI3).
+    if has_v4 && command == "check" {
+        eprintln!("error: a spec of language version 4 is checked one at a time, `allium check SPEC [options]`; these are version 4:");
+        for (p, _, v) in &files_src {
+            if *v == Some(4) {
+                eprintln!("  {}", p.display());
+            }
+        }
+        return ExitCode::from(2);
+    }
+
     // v4 pipeline: fully parallel, sharing only this JSON envelope with v3. For now
     // it is the 4a parse pass; check/analyse/monitor logic grows in the allium-v4
     // crate and is selected on `command` here.
@@ -1060,6 +1080,16 @@ fn canonical_key(path: &Path) -> PathBuf {
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
+    // One spec of language version 4 (`-- allium: 4` on its first line, decided 2026-12-21, CLI1 and
+    // CLI6): checked by the v4 explorer, with its options, and every file it imports must say 4 too.
+    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    if let [first, ..] = paths.as_slice() {
+        if let Ok(text) = std::fs::read_to_string(first) {
+            if allium_explore::cli::language_tag(&text) == Some(4) {
+                return allium_explore::cli::run(args.to_vec());
+            }
+        }
+    }
     run_multi_file("check", args, |path, source, result, source_map, external_refs, resolved_use_paths, imported_triggers, imported_entity_fields, ambiguous_imports, reverse, referenced_triggers, _imported_entity_statuses, missing_use_paths| {
         // `check` emits diagnostics only, not findings, so it needs no imported
         // status vocabulary (conflicts are findings, surfaced by `analyse`).

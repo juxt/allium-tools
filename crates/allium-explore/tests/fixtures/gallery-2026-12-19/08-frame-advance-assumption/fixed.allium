@@ -1,3 +1,4 @@
+-- allium: 4
 -- Fixed: the desk pays and logs in one atomic step, so no crash falls between them.
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 

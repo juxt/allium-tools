@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY kafka-producer-0-10-2: the Kafka 0.10.2 producer as a channel to one partition, with its callbacks.
 -- source: https://kafka.apache.org/0102/documentation.html#producerconfigs (acks, retries,
 --         max.in.flight.requests.per.connection)

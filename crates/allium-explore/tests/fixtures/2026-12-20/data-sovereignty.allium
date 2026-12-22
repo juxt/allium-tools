@@ -1,3 +1,4 @@
+-- allium: 4
 -- Specimen 14, the one current copy (merged 2026-12-20): the model of time's copy below, on Kafka 8 over
 -- `Set(Machine)` (`brokers := [...]`), from the world-record copy, which is retired. Libraries: library-2026-12-20.
 -- With 14's two bugs fixed (decided 2026-12-20, D4): a cross-border payment sends only its foreign part abroad, and the

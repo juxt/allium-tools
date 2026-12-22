@@ -1,3 +1,4 @@
+-- allium: 4
 -- 14 as it stood before its two bugs were fixed (D4, 2026-12-21): the version the second and third cold readings read;
 -- the report tests of those readings run on it. The current 14 is data-sovereignty.allium.
 -- Specimen 14, the one current copy (merged 2026-12-20): the model of time's copy below, on Kafka 8 over

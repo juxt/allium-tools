@@ -1,3 +1,4 @@
+-- allium: 4
 -- Specimen 04 in its world, its bounded claims restated (2026-12-22; DECISIONS 2026-12-21, B5): the server's dedup
 -- window and the desk's retry policy are both design and requirement, so each is named once (`DEDUP-WINDOW`,
 -- `RETRY-POLICY`, spellings provisional) and the claims and the deployment use the names. Otherwise

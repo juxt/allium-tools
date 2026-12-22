@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the assumption is about what the teller does (its state), so it would leave only the runs it allows.
 component Teller(cap : Natural)
   state served : Natural := 0

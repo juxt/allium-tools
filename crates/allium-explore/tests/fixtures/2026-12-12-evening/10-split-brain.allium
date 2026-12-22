@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax, illustrative, not CLI-checkable (race gallery, specimen 10; written cold 2026-12-12; revised the same
 -- day under PRIN-10, PRIN-11 and METHOD-6, and again that evening to the consolidated forms: `on` inputs, queues
 -- between components, log views, liveness as a component's own promise; friction/revision-07-12.md,

@@ -1,3 +1,4 @@
+-- allium: 4
 -- The library author's check of Kafka-3-7-1 version 7 (night item 7b): the contract's guarantees on its own
 -- description, with one producer, one reader and three brokers that may crash and recover.
 import kafka-3-7-1 refer [Kafka-3-7-1, Settings, Acks, IsrChange, Answer, Refusal]

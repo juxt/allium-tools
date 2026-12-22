@@ -1,3 +1,4 @@
+-- allium: 4
 -- Race-gallery specimen 14 (data sovereignty) on core queues and Kafka-3-7-1 version 7 (night item 7c, 2026-12-19).
 -- The custody trail and the escalation log are Kafka contracts on three brokers in Mumbai; the foreign custody trail on
 -- three brokers abroad. The hours logs are gone (D4): each processor hears its clock's hours on a queue, and the

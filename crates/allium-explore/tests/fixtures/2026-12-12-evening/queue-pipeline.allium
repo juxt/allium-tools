@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-12 evening: two components connected by a queue from library `queue` (PRIN-12),
 -- in the evening forms. The tests vary the queue's capacity and full policy and the producer's manners.
 import core exclude [Order]

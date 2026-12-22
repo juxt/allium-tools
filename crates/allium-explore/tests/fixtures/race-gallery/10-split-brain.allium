@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/10-split-brain.allium. Fixture-only changes,
 -- each also marked `FIXTURE`: imports given as libraries; queue ends (`QueueIn`, `QueueOut`, `full: drop-newest` on the
 -- unbounded queues); one store per replica and per client (FR-08), the replica stores as three axes run equal; one

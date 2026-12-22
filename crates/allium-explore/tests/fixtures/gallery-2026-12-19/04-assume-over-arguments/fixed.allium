@@ -1,3 +1,4 @@
+-- allium: 4
 -- Fixed: the assumption is about an argument fixed at the start, the teller's capacity.
 component Teller(cap : Natural)
   state served : Natural := 0

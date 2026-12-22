@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax; read by allium-explore (allium-tools, branch v4-open)
 --
 -- LIBRARY: a record store, in the three forms a design usually chooses between.

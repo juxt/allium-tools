@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the payments queue has both ends on the front-office machine, so it lives in the memory of that machine and a crash loses what it holds.
 import network refer [Site, Host, CrashingHost, Recoverable, fails-with, recovers-with]
 

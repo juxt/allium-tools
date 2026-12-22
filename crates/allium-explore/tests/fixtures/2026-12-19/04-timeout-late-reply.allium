@@ -1,3 +1,4 @@
+-- allium: 4
 -- Race-gallery specimen 04 on core queues (2026-12-19, night item 7a): 04-queues-core moved onto network 6 and time 9
 -- (downtime: a crash stops a component until something starts it) and store 5. The server's ledger is placed on the
 -- server's machine, as every crashable component a design places must be (decided 2026-12-18).

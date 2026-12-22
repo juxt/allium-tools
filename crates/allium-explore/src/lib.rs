@@ -55,6 +55,7 @@ pub mod fx;
 pub mod imports;
 pub mod instance;
 pub mod json;
+pub mod cli;
 pub mod ledger;
 pub mod liveness;
 pub mod memo;

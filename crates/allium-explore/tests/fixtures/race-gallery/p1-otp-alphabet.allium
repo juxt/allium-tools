@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/p1-otp-alphabet.allium (Fineract's OTP
 -- alphabet), read by the explorer. Fixture-only changes, each also marked `FIXTURE` where it is made:
 --   1. A token is two characters, drawn one after the other in the action's `do` block (the specimen's `otp-token` is

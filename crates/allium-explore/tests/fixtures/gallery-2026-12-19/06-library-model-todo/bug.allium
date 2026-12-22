@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the bank uses a settlement engine whose model still has a `todo` in a step: using it is an error.
 import settlement refer [Settles, QuickSettlement]
 

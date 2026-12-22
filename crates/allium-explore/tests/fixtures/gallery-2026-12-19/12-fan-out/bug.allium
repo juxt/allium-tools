@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the publisher sends a payment notice to three subscribers one link per step; a crash part-way leaves it on one link only.
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 

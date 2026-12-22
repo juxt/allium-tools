@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-19: a fan-out from one publisher to three subscribers, each over its own link
 -- (night plan 2026-12-18, item 8). Written as design (a): one handler sends a message to every subscriber in one
 -- atomic step. The tests derive design (b), one send per step, and swap the perfect core queues for the lossy

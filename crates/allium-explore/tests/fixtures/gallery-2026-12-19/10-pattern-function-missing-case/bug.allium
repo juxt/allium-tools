@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: `map(paid(x) -> x)` covers `paid` only; `refused` messages would be dropped unseen.
 type Outcome = paid(n : Natural) | refused(n : Natural)
 

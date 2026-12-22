@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY time: clocks and timers as providers (PRIN-8), each counting in its own unit. Under the model of time
 -- (decided 2026-12-19, T1 to T7): a clock's ticks and readings reach another component only by message, so no
 -- component here hears another's ticks in its step; clocks do not agree unless the world says so (T2), so the

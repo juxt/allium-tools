@@ -1,3 +1,4 @@
+-- allium: 4
 -- The fan-out in its world, `reaches-every-link` restated (2026-12-22): a placeholder for its progress half. Otherwise
 -- `2026-12-19/fan-out-world.allium`, which stays as the dated copy.
 -- FIXTURE (allium-tools), 2026-12-19: the fan-out in a world (night item 37). Ordinary queues, each carried by its own

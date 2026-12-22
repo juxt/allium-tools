@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the desk pays in one step and logs in the next, counting its deadline in its own sends: a crash between them stops the count, and the log never comes.
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 

@@ -1,3 +1,4 @@
+-- allium: 4
 -- V1 (b), checked compositionally (W3): 14's foreign site as 14 writes it (`ForeignProcessor`, its clock, its store),
 -- against its own contract `ForeignSite` with the claim as intended (`no-domestic-copy-stays-abroad`, no route
 -- exclusion), in an environment of small reference components standing for what it talks to: a sender that may send

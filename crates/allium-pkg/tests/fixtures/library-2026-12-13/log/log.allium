@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY log: contracts for ordered logs and logs that take appends, with their three views.
 
 library log

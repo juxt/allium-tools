@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY lease: a lease service, its fencing-token variant, and a resource that checks fencing tokens.
 -- source: Kleppmann, "How to do distributed locking", 2016; Burrows, "The Chubby lock service", OSDI 2006 (sequencers)
 

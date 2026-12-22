@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/02-write-skew.allium, read by the explorer
 -- with the evening libraries (allium-pkg tests/fixtures/library-2026-12-12-evening). Fixture-only changes, each also
 -- marked `FIXTURE` where it is made:

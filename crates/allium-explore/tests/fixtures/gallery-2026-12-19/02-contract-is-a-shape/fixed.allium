@@ -1,3 +1,4 @@
+-- allium: 4
 -- Fixed: `Ledger` states its behaviour as a guarantee, and `Book` is checked against it.
 type Credit = credit(n : Natural)
 

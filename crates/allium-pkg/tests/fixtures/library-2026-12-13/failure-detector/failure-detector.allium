@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY failure-detector: a failure detector that can be wrong.
 -- source: Chandra and Toueg, "Unreliable failure detectors for reliable distributed systems", JACM 43(2), 1996
 

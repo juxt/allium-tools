@@ -1,3 +1,4 @@
+-- allium: 4
 -- Race-gallery specimen 04 (as written 2026-12-14), moved to core queues (2026-12-18, allium-tools `queues-core`):
 -- every connection is a core queue; slots are `Outgoing` / `Incoming` (2026-12-18); histories `sent` and `received`.
 -- `@[budget thorough := 1]` as in the 2026-12-14 tool copy.

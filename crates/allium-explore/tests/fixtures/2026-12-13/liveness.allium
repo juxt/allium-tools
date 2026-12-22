@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-13: the one unbounded part of a bounded response, that its frame advances, checked
 -- as a run ending in a loop (SCOPE-2 as amended; `eventually` withdrawn the same day). A worker promises to finish
 -- each job it starts within three of its own postings. The tests vary its manners: one that finishes; one that dithers between two states, in

@@ -1,3 +1,4 @@
+-- allium: 4
 -- Report fixes (2026-12-19): a claim over a history that never fills is vacuous, and the report says so; a claim
 -- that reads no state has nothing to exercise; a queue's law is checked at every receive.
 type Msg = ping | pong

@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/p2-fair-choice.allium (a fair choice among
 -- waiting desks), read by the explorer. Fixture-only changes, each also marked `FIXTURE` where it is made:
 --   1. The desks are the lock's environment, written as the lock's own steps (`asks`, `releases`): which desk asks and

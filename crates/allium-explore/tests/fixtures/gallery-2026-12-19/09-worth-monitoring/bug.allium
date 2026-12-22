@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the teller relies on every overdraft limit covering the fee, which nothing says: the claim fails on an account with a limit of 0.
 entity Account
 given limit(a : Account) : Natural

@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-19: the fan-out in a world (night item 37). Ordinary queues, each carried by its own
 -- link of the world; roughness is the links' loss dial in a scenario, not a lossy queue type (decided 2026-12-19,
 -- group D). Written as design (a): one handler sends to every subscriber in one atomic step; the tests derive design

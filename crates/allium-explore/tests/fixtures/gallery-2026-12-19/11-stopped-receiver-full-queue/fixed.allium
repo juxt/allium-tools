@@ -1,3 +1,4 @@
+-- allium: 4
 -- Fixed: the payments queue is unbounded, so the intake never waits; the poster restarts with its machine, and the
 -- payments wait in the queue until it does (a restart may still never come: its time is unknown by default).
 import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]

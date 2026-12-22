@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY kafka-3-7-1: Kafka 3.7.1 brokers and consumer groups as an ordered log, at their roughest.
 -- source: https://kafka.apache.org/37/documentation.html (broker and consumer configs; replication design)
 -- source: KIP-966 (eligible leader replicas; not on by default in 3.7.1), KIP-211 (committed offsets expire),

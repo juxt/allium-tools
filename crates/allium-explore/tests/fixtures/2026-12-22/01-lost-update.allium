@@ -1,3 +1,4 @@
+-- allium: 4
 -- Race 01, its store's bounded claims restated (2026-12-22; DECISIONS 2026-12-21, B2): progress only, as placeholders
 -- until progress has a form. Otherwise `race-gallery/01-lost-update.allium`, which stays as the dated copy.
 -- FIXTURE (allium-tools, 2026-12-13): allium-rnd frontier/race-gallery/01-lost-update.allium, read by the explorer

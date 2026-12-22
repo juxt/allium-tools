@@ -1,3 +1,4 @@
+-- allium: 4
 -- Race-gallery specimen 04 with its world (night item 32, 2026-12-19): the composite takes one world record of machines,
 -- links and power cuts (`frontier/increments/kafka-v7-world/timeout-late-reply-world.allium`, with today's answers:
 -- `restart := unknown`, no `progress`, whole-run dials only). The machines' crash dials replace `@[budget thorough := 1]`.

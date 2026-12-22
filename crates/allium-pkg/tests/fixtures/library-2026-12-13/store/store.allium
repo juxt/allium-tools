@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY store: record stores by what survives a restart, and an outbox that relays to a log.
 
 library store

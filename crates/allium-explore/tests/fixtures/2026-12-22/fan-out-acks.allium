@@ -1,3 +1,4 @@
+-- allium: 4
 -- The fan-out with acknowledgements, its bounds restated (2026-12-22; P3, B5): each claim counts the publisher's sends
 -- of the message, named once as `MOST-SENDS`. Otherwise `2026-12-19/fan-out-acks.allium`, which stays as the dated copy.
 -- FIXTURE (allium-tools), 2026-12-19: the fan-out with acknowledgements (DECISIONS 2026-12-19, B6). A publisher sends

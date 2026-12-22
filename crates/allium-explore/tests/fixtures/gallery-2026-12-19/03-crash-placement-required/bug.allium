@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the back-office teller can crash and is placed on no machine, while the front one is: forgetting placement is an error.
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
 

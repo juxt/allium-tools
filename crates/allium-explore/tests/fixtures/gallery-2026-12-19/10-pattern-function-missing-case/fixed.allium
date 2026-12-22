@@ -1,3 +1,4 @@
+-- allium: 4
 -- Fixed: the function covers every case of `Outcome`.
 type Outcome = paid(n : Natural) | refused(n : Natural)
 

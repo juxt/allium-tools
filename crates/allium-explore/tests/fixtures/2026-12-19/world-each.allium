@@ -1,3 +1,4 @@
+-- allium: 4
 -- One handler over a set of machines (night item 32, 2026-12-19): `on each(servers, s -> s.crashes)`, machines held as
 -- identities (A7), and a power cut that takes every machine on a rack down in one step with `lost-power`.
 import network refer [Site, Rack, Machine, Link, PowerCuts, Crash, at-most, whole-run, unknown, no-cuts, cuts]

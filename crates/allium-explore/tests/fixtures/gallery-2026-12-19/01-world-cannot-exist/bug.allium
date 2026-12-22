@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the assumptions cannot all hold together. An overdraft limit is assumed above zero and below zero at once, so
 -- no account can exist; every verdict would hold of nothing.
 entity Account

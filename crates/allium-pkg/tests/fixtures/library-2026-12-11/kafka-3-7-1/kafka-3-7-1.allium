@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax; read by allium-explore (allium-tools, branch v4-open)
 --
 -- LIBRARY: Kafka 3.7.1 as a provider of a durable, ordered log (the contract `DurableLog`, library `log`), and of a

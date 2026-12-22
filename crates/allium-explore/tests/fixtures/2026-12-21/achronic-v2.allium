@@ -1,3 +1,4 @@
+-- allium: 4
 -- Achronic's idempotent intake across a crash (night plan V2, 2026-12-21), read from ~/code/achronic at 7f011d3 and
 -- written to check two suspected bugs found by reading on 2026-12-18 (FRICTION.md, "Achronic in the new surface", A5
 -- and A6). One instance, one Kafka partition, one shard, one maintenance thread. Every step cites the code it stands

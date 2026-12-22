@@ -1,3 +1,4 @@
+-- allium: 4
 -- LIBRARY isolation: transactional stores by isolation level, each level a set of forbidden anomalies.
 -- source: Adya, "Weak consistency", MIT PhD thesis, 1999; Berenson et al., "A critique of ANSI SQL isolation levels",
 --         SIGMOD 1995; Bernstein, Hadzilacos and Goodman, "Concurrency control and recovery", 1987 (MVSG)

@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax; read by allium-explore (allium-tools, branch v4-open) with the library files loaded: (surface: 2026-12-11)
 --   allium-explore PaymentIntakeOnLibrary.allium --library ../../library
 --

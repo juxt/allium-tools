@@ -15,6 +15,7 @@ dependencies = [
 name = "allium-cli"
 version = "3.6.0"
 dependencies = [
+ "allium-explore",
  "allium-parser",
  "allium-v4",
  "serde",

@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-13: state keyed by a number (unblocks race-gallery specimen 10). A keeper writes
 -- each item it is given into the next numbered slot; the slots are kept for the numbers the scope allows, and a
 -- write beyond them is reported, never dropped.

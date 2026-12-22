@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: `Ledger` is named for a behaviour but states no guarantee, so `satisfies Ledger` checks only that the names match.
 type Credit = credit(n : Natural)
 

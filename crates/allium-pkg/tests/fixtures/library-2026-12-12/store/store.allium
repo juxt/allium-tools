@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax. Reworked 2026-12-11 (walkthrough stop 10); published promises moved into contracts the same day
 -- (contracts are the public API). Revised 2026-12-12 (library version 2): each store declares where its model is
 -- gentler than the thing it stands for (METHOD-6), and the outbox relays by identity (PRIN-10). The tool reads the

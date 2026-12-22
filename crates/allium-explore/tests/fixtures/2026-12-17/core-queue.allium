@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-17: the core queue (decided 2026-12-17: one-way, perfect, first in first out;
 -- operations `send` and `receive`, histories `sent` and `received`). A producer sends each item once into `q`; a
 -- consumer receives. The pipeline promises, over the queue's two histories, that nothing is invented and that what

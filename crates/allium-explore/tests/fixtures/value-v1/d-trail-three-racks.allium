@@ -1,3 +1,4 @@
+-- allium: 4
 -- V1 (d), K1 inside 14, checked compositionally (W3): 14's India trail as 14 configures it (`mumbai-kafka`: acks=all,
 -- min-in-sync-replicas 2, unclean election off, idempotent; three brokers on racks a, b and c; rack a may lose power
 -- once, as 14's `rack-a-loses-power`), with a reference producer that may write any two entries in place of India,

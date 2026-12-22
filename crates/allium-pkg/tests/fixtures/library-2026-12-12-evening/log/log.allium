@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools): the 2026-12-12 library copy rewritten by hand in the evening forms (SYNTAX-NOW addendum
 -- "evening"): inputs `on`, internal steps `action`, `()` for no change, declared simplifications as `asserts`
 -- items in the provider's own body (METHOD-6, read by the tool and listed in verdicts). allium-rnd's own rewrite

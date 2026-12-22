@@ -1,3 +1,4 @@
+-- allium: 4
 -- new syntax, illustrative. Revised 2026-12-12 under PRIN-10, PRIN-11 and METHOD-6 (library version 2). The tool
 -- reads the version-1 copy in allium-tools (allium-pkg tests/fixtures/library-2026-12-11), not this file.
 --

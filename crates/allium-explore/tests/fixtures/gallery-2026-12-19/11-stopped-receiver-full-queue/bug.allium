@@ -1,3 +1,4 @@
+-- allium: 4
 -- Bug: the poster can crash and never restarts; once the one-slot payments queue is full, the intake waits for room for ever.
 import network refer [Site, Host, CrashingHost, Crashable, Recoverable, fails-with, recovers-with]
 

@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-13: push and pull delivery (decided 2026-12-13). A producer sends each order into a
 -- capacity-0 queue; the consumer takes the next order as its own event (`inbox.take`) and appends what it is handed.
 -- Under pull, the send happens only together with a take the consumer has made (CSP's rendezvous); the tests vary

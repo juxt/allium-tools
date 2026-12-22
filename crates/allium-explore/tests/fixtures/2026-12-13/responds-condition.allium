@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-13: a bounded response whose obligation starts when a condition becomes true (a
 -- request on one log), answered on another log, the bound counted in a frame outside the answering view: the
 -- answering log's length, or the desk's own count of turns. The composition keeps how far the frame advanced while

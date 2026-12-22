@@ -1,3 +1,4 @@
+-- allium: 4
 -- FIXTURE (allium-tools), 2026-12-13: a liveness promise relying on another's (decided 2026-12-13), restated the same
 -- day as bounded responses: what is checked as a run ending in a loop is that each response's frame advances. The office's
 -- promise that every job is finished needs the server to answer; the server promises that, with fairness on its own

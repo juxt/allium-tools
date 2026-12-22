@@ -1,3 +1,4 @@
+-- allium: 4
 -- Gallery 12, `reaches-every-link` restated (2026-12-22). Otherwise `gallery-2026-12-19/12-fan-out/fixed.allium`.
 -- Fixed: the publisher sends to all three subscribers in one atomic step, so it never stops part-way.
 import network refer [Site, Host, CrashingHost, Crashable, fails-with]
