@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/juxt/allium-tools"
 
 # The CLI and the WASM bindings use the parser from this workspace. The version
-# is pinned exactly and moves with the workspace version (`scripts/version-bump.sh`
+# is pinned exactly and moves with the workspace version (`scripts/version-bump.mjs`
 # updates both), so a published `allium-cli` always builds against the parser
 # released with it. Cargo refuses to build if the two ever disagree.
 [workspace.dependencies]

@@ -25,7 +25,7 @@ This bumps versions, commits, tags, pushes, and watches CI through to completion
 
 For major language version bumps, also follow the checklist in `docs/versioning.md`.
 
-Requires `gh` (GitHub CLI) and `cargo` on the PATH. It does not touch the AUR.
+Requires `gh` (GitHub CLI), `node` and `cargo` on the PATH. It does not touch the AUR.
 
 ## AUR
 
@@ -41,7 +41,7 @@ Pushing needs an AUR account whose SSH key is registered against the package, so
 
 ## Manual steps (if not using the script)
 
-1. Bump versions: `./scripts/version-bump.sh <version>`
+1. Bump versions: `./scripts/version-bump.mjs <version>`
 2. Commit, tag and push: `git add -A && git commit -m "v<version>" && git tag v<version> && git push origin main --tags`
 3. Watch CI build, attach and publish everything
 4. Bump the AUR package — see [AUR](#aur). Needed whether or not you used the script.
