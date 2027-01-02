@@ -56,6 +56,27 @@ rule PackageChannelsPublishAfterGitHubRelease {
         -- from the GitHub release, so neither may come first.
 }
 
+rule ReleaseConfirmsPackageChannels {
+    when: PackageChannelsPublished(release)
+
+    ensures: ChannelVersionsCompared(release)
+
+    @guidance
+        -- Fails if the GitHub release, crates.io or Homebrew is at another
+        -- version. The AUR package is reported only, as it is bumped by hand.
+}
+
+rule WeeklyCheckComparesEveryChannel {
+    when: WeeklyChannelCheckDue()
+
+    ensures: ToolsChannelVersionsCompared()
+    ensures: PluginChannelVersionsCompared()
+
+    @guidance
+        -- The plugin is versioned separately from the tools, so its tag and
+        -- marketplace copy are compared with the version in juxt/allium.
+}
+
 rule ManualBuildUploadsArtifacts {
     when: WorkflowDispatched(release_artifacts)
 

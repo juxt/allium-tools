@@ -302,3 +302,23 @@ jobs:
           git add "Formula/allium.rb"
           git commit -m "allium ${VERSION}"
           git push
+
+  check-channels:
+    needs: [publish-release, publish-crates, update-homebrew]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that every channel has this version
+        run: |
+          # crates.io and raw.githubusercontent.com can serve a cached answer
+          # for several minutes after a release.
+          for _ in $(seq 10); do
+            if ./scripts/check-channels.sh --tools "$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+            sleep 60
+          done
+          ./scripts/check-channels.sh --tools "$GITHUB_REF_NAME"

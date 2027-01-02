@@ -1,0 +1,23 @@
+name: Check Channels
+
+# Finds a channel that has fallen behind between releases, such as the plugin
+# marketplace, which is updated from another repository.
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+# The job only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  check-channels:
+    if: github.repository == 'juxt/allium-tools'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that every channel has the same version
+        run: ./scripts/check-channels.sh

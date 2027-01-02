@@ -28,9 +28,21 @@ For major language version bumps, also follow the checklist in `docs/versioning.
 
 Requires `gh` (GitHub CLI), `node` and `cargo` on the PATH. It does not touch the AUR.
 
+## Checking the channels
+
+```bash
+./scripts/check-channels.sh
+```
+
+This prints the version on every channel and fails if one is behind. The release workflow runs it with `--tools` once everything is published, and the Check Channels workflow runs the whole check every week.
+
+The plugin (skills and agents) is released from [juxt/allium](https://github.com/juxt/allium) with version numbers of its own, so its channels are compared with the version there. After a plugin release, tag `juxt/allium`, then update the copy in [juxt/claude-plugins](https://github.com/juxt/claude-plugins) with its `scripts/sync-allium.sh`. Users get the plugin from that copy, so until it is updated they stay on the old version.
+
+An outdated AUR package is reported but doesn't fail the check, because neither CI nor `release.sh` can publish it.
+
 ## AUR
 
-The AUR package is the one channel neither CI nor `release.sh` publishes, so it goes stale silently until someone bumps it by hand. It builds `allium` from the release source tarball, which means a bump is only ever "point at the new tag, refresh the checksum, build once to check".
+The AUR package is the one channel neither CI nor `release.sh` publishes, so it stays at its old version until someone bumps it by hand. It builds `allium` from the release source tarball, which means a bump is only ever "point at the new tag, refresh the checksum, build once to check".
 
 `aur/` is a submodule tracking the AUR repo. The procedure lives in `aur/README.md`:
 
