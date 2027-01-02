@@ -6,6 +6,8 @@ Behaviour changes worth knowing before you upgrade. Releases ship from a single 
 
 `allium model --format mermaid` prints the domain model as a Mermaid class diagram: entities and value types with their fields, enums, and an association for each relationship or field typed by another entity or value type, labelled with its multiplicity. A spec with nothing to draw prints a Mermaid note saying so, so the diagram is valid and says why it is empty. Diagnostics go to stderr, as with `plan --format tsv`. `--format json` is the default and unchanged. (#159)
 
+`SHA256SUMS.txt` on each GitHub release now covers every file, including the CLI binaries. It listed only the VS Code extension and the language server. (#148)
+
 The Homebrew formula now has checksums for Intel macOS and x86_64 Linux. The release workflow left both empty, so Homebrew could not verify those downloads. (#148)
 
 ## 3.10.0

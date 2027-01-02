@@ -1,8 +1,8 @@
 # Releasing
 
-Pushing a `v*` tag triggers the release workflow, which builds and publishes all artifacts: Rust binaries, VSIX, npm tarballs, LSP and tree-sitter outputs. Everything ships from a single tag.
+Pushing a `v*` tag triggers the release workflow, which builds and publishes all artifacts: Rust binaries, the VSIX and the language server. Everything ships from a single tag.
 
-Publishing is automated for every channel except the AUR: CI publishes the GitHub release, pushes the crates to crates.io (`publish-crates` job, via the `CARGO_REGISTRY_TOKEN` secret) and updates the Homebrew formula (`update-homebrew` job, via the `HOMEBREW_TAP_TOKEN` secret). No local crates.io login or tap checkout is needed. The AUR package is bumped by hand once the tag is live — see [AUR](#aur) below.
+Publishing is automated for every channel except the AUR: CI publishes the GitHub release, pushes the crates to crates.io (`publish-crates` job, via the `CARGO_REGISTRY_TOKEN` secret) and updates the Homebrew formula (`update-homebrew` job, via the `HOMEBREW_TAP_TOKEN` secret). Nothing is published until the Rust and npm tests pass, the manifests match the tag and every release file is present. The GitHub release goes out first, then crates.io and Homebrew. No local crates.io login or tap checkout is needed. The AUR package is bumped by hand once the tag is live — see [AUR](#aur) below.
 
 ## What goes where
 
@@ -11,7 +11,8 @@ Publishing is automated for every channel except the AUR: CI publishes the GitHu
 | Rust CLI binaries (5 targets) | GitHub release | CI |
 | Rust crates (allium-parser, allium-cli) | crates.io | CI |
 | VSIX | GitHub release | CI |
-| npm tarballs (allium-cli, allium-lsp, tree-sitter) | GitHub release | CI |
+| `allium-lsp` tarball | GitHub release | CI |
+| `SHA256SUMS.txt`, covering every file above | GitHub release | CI |
 | Homebrew formula | homebrew-allium tap | CI |
 | AUR package | aur.archlinux.org/allium-tools | manual — see [AUR](#aur) |
 
