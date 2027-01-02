@@ -208,10 +208,11 @@ jobs:
       - name: Compute checksums
         id: checksums
         run: |
-          for target in aarch64_apple_darwin x86_64_apple_darwin aarch64_unknown_linux_gnu x86_64_unknown_linux_gnu; do
-            tarball="artifacts/allium-${target//_/-}/allium-${target//_/-}.tar.gz"
-            sha=$(sha256sum "$tarball" | awk '{print $1}')
-            echo "${target}=${sha}" >> "$GITHUB_OUTPUT"
+          # Without pipefail a missing tarball would give an empty checksum.
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            sha=$(sha256sum "artifacts/allium-${target}/allium-${target}.tar.gz" | awk '{print $1}')
+            echo "${target//-/_}=${sha}" >> "$GITHUB_OUTPUT"
           done
 
       - name: Assemble bottle block
