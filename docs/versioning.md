@@ -18,7 +18,7 @@ The canonical version lives in two places:
 
 These two must always agree.
 
-The CLI requires the parser at exactly the workspace version, through `allium-parser` in `[workspace.dependencies]`, so a published `allium-cli` always builds against the parser released with it. `scripts/version-bump.sh` moves that requirement with the version, and Cargo refuses to build if the two disagree.
+The CLI requires the parser at exactly the workspace version, through `allium-parser` in `[workspace.dependencies]`, so a published `allium-cli` always builds against the parser released with it. `scripts/version-bump.mjs` moves that requirement with the version, and Cargo refuses to build if the two disagree.
 
 ## Using allium-parser as a library
 
@@ -38,21 +38,23 @@ Editor plugins in separate repos version independently and note compatible core 
 
 ## Bumping versions
 
-Use `scripts/version-bump.sh` to update all package versions:
+Use `scripts/version-bump.mjs` to update all package versions:
 
 ```bash
 # Set all packages to 3.1.0
-./scripts/version-bump.sh 3.1.0
+./scripts/version-bump.mjs 3.1.0
 
 # Dry run — show what would change without writing
-./scripts/version-bump.sh --dry-run 3.1.0
+./scripts/version-bump.mjs --dry-run 3.1.0
 ```
+
+The script also moves the versions in `Cargo.lock` and `package-lock.json`. CI runs `node scripts/check-versions.mjs`, which fails if any manifest or lockfile has a different version from the rest.
 
 ## Major language version release checklist
 
 When the Allium language version changes (e.g. v2 → v3):
 
-1. Run `scripts/version-bump.sh <new-version>` to update all manifests.
+1. Run `scripts/version-bump.mjs <new-version>` to update all manifests.
 2. Update the language version statement at the top of this file.
 3. Update the "Compatibility" line in each external editor plugin README.
 4. CI publishes the release, the crates and the Homebrew formula automatically. See `docs/releasing.md` for the full steps.

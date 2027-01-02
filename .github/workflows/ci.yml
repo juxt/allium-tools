@@ -30,6 +30,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run test
+      - run: npm run test:scripts
+      - name: Check that every manifest and lockfile has the same version
+        run: node scripts/check-versions.mjs
 
   rust:
     runs-on: ubuntu-latest
