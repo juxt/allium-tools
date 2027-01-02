@@ -11,14 +11,14 @@
 
 entity ReleaseArtifact {
     name: String
-    kind: vsix | cli_npm_tgz
+    kind: vsix | lsp_tarball
 }
 
 rule LocalReleaseBuildCreatesArtifacts {
     when: CommandInvoked("npm run release:artifacts")
 
     ensures: ReleaseArtifact.created(kind: vsix, name: "allium-vscode-<version>.vsix")
-    ensures: ReleaseArtifact.created(kind: cli_npm_tgz, name: "allium-cli-<version>.tgz")
+    ensures: ReleaseArtifact.created(kind: lsp_tarball, name: "allium-lsp-<version>.tar.gz")
     ensures: FileWritten(path: "artifacts/SHA256SUMS.txt")
 }
 
@@ -27,14 +27,61 @@ rule TaggedBuildPublishesReleaseAssets {
 
     ensures: CIWorkflowExecuted(name: release_artifacts)
     ensures: ReleaseArtifactUploaded(kind: vsix)
-    ensures: ReleaseArtifactUploaded(kind: cli_npm_tgz)
+    ensures: ReleaseArtifactUploaded(kind: lsp_tarball)
+}
+
+rule ReleasePublishedOnlyAfterVerification {
+    when: ReleaseWorkflowFinishedBuilding(release)
+
+    requires: release.tests_passed
+    requires: release.versions_match_tag
+    requires: release.all_expected_files_present
+
+    ensures: GitHubReleasePublished(release)
+    ensures: FileWritten(path: "SHA256SUMS.txt")
+
+    @guidance
+        -- SHA256SUMS.txt covers every published file: the CLI binaries, the
+        -- Homebrew bottle, the VSIX and the language server.
+}
+
+rule PackageChannelsPublishAfterGitHubRelease {
+    when: GitHubReleasePublished(release)
+
+    ensures: CratesPublished(release)
+    ensures: HomebrewFormulaUpdated(release)
+
+    @guidance
+        -- A crates.io version can never be replaced, and the formula downloads
+        -- from the GitHub release, so neither may come first.
+}
+
+rule ReleaseConfirmsPackageChannels {
+    when: PackageChannelsPublished(release)
+
+    ensures: ChannelVersionsCompared(release)
+
+    @guidance
+        -- Fails if the GitHub release, crates.io or Homebrew is at another
+        -- version. The AUR package is reported only, as it is bumped by hand.
+}
+
+rule WeeklyCheckComparesEveryChannel {
+    when: WeeklyChannelCheckDue()
+
+    ensures: ToolsChannelVersionsCompared()
+    ensures: PluginChannelVersionsCompared()
+
+    @guidance
+        -- The plugin is versioned separately from the tools, so its tag and
+        -- marketplace copy are compared with the version in juxt/allium.
 }
 
 rule ManualBuildUploadsArtifacts {
     when: WorkflowDispatched(release_artifacts)
 
     ensures: ReleaseArtifactUploaded(kind: vsix)
-    ensures: ReleaseArtifactUploaded(kind: cli_npm_tgz)
+    ensures: ReleaseArtifactUploaded(kind: lsp_tarball)
 }
 
 rule WorkspaceUnitTestStageIsShellGlobIndependent {

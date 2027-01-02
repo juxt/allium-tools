@@ -1,8 +1,8 @@
 # Releasing
 
-Pushing a `v*` tag triggers the release workflow, which builds and publishes all artifacts: Rust binaries, VSIX, npm tarballs, LSP and tree-sitter outputs. Everything ships from a single tag.
+Pushing a `v*` tag triggers the release workflow, which builds and publishes all artifacts: Rust binaries, the VSIX and the language server. Everything ships from a single tag.
 
-Publishing is automated for every channel except the AUR: CI publishes the GitHub release, pushes the crates to crates.io (`publish-crates` job, via the `CARGO_REGISTRY_TOKEN` secret) and updates the Homebrew formula (`update-homebrew` job, via the `HOMEBREW_TAP_TOKEN` secret). No local crates.io login or tap checkout is needed. The AUR package is bumped by hand once the tag is live — see [AUR](#aur) below.
+Publishing is automated for every channel except the AUR: CI publishes the GitHub release, pushes the crates to crates.io (`publish-crates` job, via the `CARGO_REGISTRY_TOKEN` secret) and updates the Homebrew formula (`update-homebrew` job, via the `HOMEBREW_TAP_TOKEN` secret). Nothing is published until the Rust and npm tests pass, the manifests match the tag and every release file is present. The GitHub release goes out first, then crates.io and Homebrew. No local crates.io login or tap checkout is needed. The AUR package is bumped by hand once the tag is live — see [AUR](#aur) below.
 
 ## What goes where
 
@@ -11,7 +11,8 @@ Publishing is automated for every channel except the AUR: CI publishes the GitHu
 | Rust CLI binaries (5 targets) | GitHub release | CI |
 | Rust crates (allium-parser, allium-cli) | crates.io | CI |
 | VSIX | GitHub release | CI |
-| npm tarballs (allium-cli, allium-lsp, tree-sitter) | GitHub release | CI |
+| `allium-lsp` tarball | GitHub release | CI |
+| `SHA256SUMS.txt`, covering every file above | GitHub release | CI |
 | Homebrew formula | homebrew-allium tap | CI |
 | AUR package | aur.archlinux.org/allium-tools | manual — see [AUR](#aur) |
 
@@ -25,11 +26,23 @@ This bumps versions, commits, tags, pushes, and watches CI through to completion
 
 For major language version bumps, also follow the checklist in `docs/versioning.md`.
 
-Requires `gh` (GitHub CLI) and `cargo` on the PATH. It does not touch the AUR.
+Requires `gh` (GitHub CLI), `node` and `cargo` on the PATH. It does not touch the AUR.
+
+## Checking the channels
+
+```bash
+./scripts/check-channels.sh
+```
+
+This prints the version on every channel and fails if one is behind. The release workflow runs it with `--tools` once everything is published, and the Check Channels workflow runs the whole check every week.
+
+The plugin (skills and agents) is released from [juxt/allium](https://github.com/juxt/allium) with version numbers of its own, so its channels are compared with the version there. After a plugin release, tag `juxt/allium`, then update the copy in [juxt/claude-plugins](https://github.com/juxt/claude-plugins) with its `scripts/sync-allium.sh`. Users get the plugin from that copy, so until it is updated they stay on the old version.
+
+An outdated AUR package is reported but doesn't fail the check, because neither CI nor `release.sh` can publish it.
 
 ## AUR
 
-The AUR package is the one channel neither CI nor `release.sh` publishes, so it goes stale silently until someone bumps it by hand. It builds `allium` from the release source tarball, which means a bump is only ever "point at the new tag, refresh the checksum, build once to check".
+The AUR package is the one channel neither CI nor `release.sh` publishes, so it stays at its old version until someone bumps it by hand. It builds `allium` from the release source tarball, which means a bump is only ever "point at the new tag, refresh the checksum, build once to check".
 
 `aur/` is a submodule tracking the AUR repo. The procedure lives in `aur/README.md`:
 
@@ -41,7 +54,7 @@ Pushing needs an AUR account whose SSH key is registered against the package, so
 
 ## Manual steps (if not using the script)
 
-1. Bump versions: `./scripts/version-bump.sh <version>`
+1. Bump versions: `./scripts/version-bump.mjs <version>`
 2. Commit, tag and push: `git add -A && git commit -m "v<version>" && git tag v<version> && git push origin main --tags`
 3. Watch CI build, attach and publish everything
 4. Bump the AUR package — see [AUR](#aur). Needed whether or not you used the script.

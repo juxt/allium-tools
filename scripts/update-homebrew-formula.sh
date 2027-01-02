@@ -62,13 +62,17 @@ if [[ ! -f "$FORMULA" ]]; then
   exit 1
 fi
 
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+
 echo "Fetching checksums for v$VERSION..."
 
 declare -A CHECKSUMS
 for target in "${TARGETS[@]}"; do
   url="https://github.com/$REPO/releases/download/v$VERSION/allium-$target.tar.gz"
   echo "  $target"
-  sha=$(curl -fsSL "$url" | shasum -a 256 | awk '{print $1}')
+  sha=$(curl -fsSL "$url" | sha256 | awk '{print $1}')
   CHECKSUMS[$target]="$sha"
 done
 
@@ -84,8 +88,18 @@ if $DRY_RUN; then
   exit 0
 fi
 
+# `sed -i` takes its backup suffix differently on macOS and Linux, so write a
+# copy and put its contents back.
+edit_formula() {
+  local edited
+  edited=$(mktemp)
+  sed "$1" "$FORMULA" > "$edited"
+  cat "$edited" > "$FORMULA"
+  rm -f "$edited"
+}
+
 # Update version
-sed -i '' "s/^  version \".*\"/  version \"$VERSION\"/" "$FORMULA"
+edit_formula "s/^  version \".*\"/  version \"$VERSION\"/"
 
 # Update checksums using the placeholder/previous values
 for target in "${TARGETS[@]}"; do
@@ -93,7 +107,7 @@ for target in "${TARGETS[@]}"; do
   placeholder=$(echo "$target" | tr '-' '_' | tr '[:lower:]' '[:upper:]')
   sha="${CHECKSUMS[$target]}"
   # Replace either a placeholder or a previous 64-char hex hash on the line following the matching URL
-  sed -i '' "/allium-${target}\.tar\.gz/{ n; s/sha256 \"[^\"]*\"/sha256 \"${sha}\"/; }" "$FORMULA"
+  edit_formula "/allium-${target}\.tar\.gz/{ n; s/sha256 \"[^\"]*\"/sha256 \"${sha}\"/; }"
 done
 
 echo "Updated $FORMULA to v$VERSION"

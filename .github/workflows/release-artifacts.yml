@@ -10,6 +10,26 @@ permissions:
   contents: write
 
 jobs:
+  # A release tag goes out without waiting for CI on main, so the tests run here
+  # as well, and nothing is published until they pass.
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check that every manifest and lockfile has the same version
+        run: node scripts/check-versions.mjs
+
+      - name: Check that the version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/check-versions.mjs --tag "$GITHUB_REF_NAME"
+
+      - name: Test the Rust workspace
+        run: cargo test --workspace
+
   rust-binaries:
     strategy:
       matrix:
@@ -157,28 +177,32 @@ jobs:
           path: artifacts/*
 
   publish-release:
-    needs: [rust-binaries, build-and-release, bottles]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [verify, rust-binaries, build-and-release, bottles]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
 
+      - name: Collect the release files and their checksums
+        run: scripts/collect-release-assets.sh "${GITHUB_REF_NAME#v}" artifacts release
+
       - name: Publish GitHub release
-        # The `allium-*/*.tar.gz` glob attaches both the binary tarballs and the
-        # `allium-bottle-*/` bottle tarballs (the bottle do root_url points here).
+        # Includes the bottle tarballs: the bottle do root_url points here.
         uses: softprops/action-gh-release@v3
         with:
-          files: |
-            artifacts/allium-*/*.tar.gz
-            artifacts/allium-*/*.zip
-            artifacts/allium-release-artifacts/*
+          files: release/*
+          fail_on_unmatched_files: true
 
+  # A version on crates.io can be yanked but never replaced, so this waits for
+  # the tests and for everything that could still stop the release.
   publish-crates:
-    needs: rust-binaries
+    needs: publish-release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
@@ -194,8 +218,9 @@ jobs:
           cargo publish -p allium-parser
           cargo publish -p allium-cli
 
+  # The formula downloads from the GitHub release, so that has to exist first.
   update-homebrew:
-    needs: [rust-binaries, bottles]
+    needs: [rust-binaries, bottles, publish-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
@@ -208,10 +233,11 @@ jobs:
       - name: Compute checksums
         id: checksums
         run: |
-          for target in aarch64_apple_darwin x86_64_apple_darwin aarch64_unknown_linux_gnu x86_64_unknown_linux_gnu; do
-            tarball="artifacts/allium-${target//_/-}/allium-${target//_/-}.tar.gz"
-            sha=$(sha256sum "$tarball" | awk '{print $1}')
-            echo "${target}=${sha}" >> "$GITHUB_OUTPUT"
+          # Without pipefail a missing tarball would give an empty checksum.
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            sha=$(sha256sum "artifacts/allium-${target}/allium-${target}.tar.gz" | awk '{print $1}')
+            echo "${target//-/_}=${sha}" >> "$GITHUB_OUTPUT"
           done
 
       - name: Assemble bottle block
@@ -276,3 +302,23 @@ jobs:
           git add "Formula/allium.rb"
           git commit -m "allium ${VERSION}"
           git push
+
+  check-channels:
+    needs: [publish-release, publish-crates, update-homebrew]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that every channel has this version
+        run: |
+          # crates.io and raw.githubusercontent.com can serve a cached answer
+          # for several minutes after a release.
+          for _ in $(seq 10); do
+            if ./scripts/check-channels.sh --tools "$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+            sleep 60
+          done
+          ./scripts/check-channels.sh --tools "$GITHUB_REF_NAME"

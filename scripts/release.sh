@@ -70,7 +70,12 @@ if ! command -v gh &>/dev/null; then
 fi
 
 if ! command -v cargo &>/dev/null; then
-  echo "Error: cargo not found" >&2
+  echo "Error: cargo not found (needed by the tests in the pre-push hook)" >&2
+  exit 1
+fi
+
+if ! command -v node &>/dev/null; then
+  echo "Error: node not found (needed to bump versions)" >&2
   exit 1
 fi
 
@@ -86,9 +91,9 @@ echo ""
 
 echo "==> Bumping versions to $VERSION"
 if $DRY_RUN; then
-  "$ROOT/scripts/version-bump.sh" --dry-run "$VERSION"
+  "$ROOT/scripts/version-bump.mjs" --dry-run "$VERSION"
 else
-  "$ROOT/scripts/version-bump.sh" "$VERSION"
+  "$ROOT/scripts/version-bump.mjs" "$VERSION"
 fi
 echo ""
 
@@ -136,3 +141,6 @@ echo "Published:"
 echo "  - GitHub release: https://github.com/juxt/allium-tools/releases/tag/$TAG"
 echo "  - crates.io:      updated automatically by CI"
 echo "  - Homebrew:        updated automatically by CI"
+echo ""
+echo "Still to do by hand: bump the AUR package, see docs/releasing.md."
+echo "Run ./scripts/check-channels.sh to see every channel's version."
